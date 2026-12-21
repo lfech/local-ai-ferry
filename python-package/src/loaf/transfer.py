@@ -23,7 +23,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable, Sequence
 import zlib
 
-from . import assets, config, docs, insight, locks, luntu, mcpo, training, websearch
+from . import assets, config, docs, insight, locks, luntu, mcpo, packagelocks, training, websearch
 from .progress import Progress, TrackedStream, format_bytes
 from .selection import Selection
 from .setup import (
@@ -136,6 +136,49 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 tar -xpf - -C /transfer
 trap - EXIT
+"""
+
+# A restore that replaces a volume empties it first. A folder that a service mounts as a subpath keeps its own identity,
+# because the mount follows the folder and not its name: only its contents go. The luntu type replaces its own folders
+# and leaves the settings database and the secrets of the same volume alone.
+CLEAR_VOLUME = """\
+set -eu
+cd /volume
+mode=$1
+shift
+if [ "$mode" = all ]; then
+    find . -mindepth 1 -maxdepth 1 | while IFS= read -r entry; do
+        for keep do
+            if [ "$entry" = "./$keep" ]; then
+                continue 2
+            fi
+        done
+        rm -rf -- "$entry"
+    done
+    for keep do
+        if [ -d "./$keep" ]; then
+            find "./$keep" -mindepth 1 -delete
+        fi
+    done
+else
+    for path do
+        if [ -d "./$path" ]; then
+            find "./$path" -mindepth 1 -delete
+        else
+            rm -f -- "./$path"
+        fi
+    done
+fi
+"""
+# The folders that services mount from a volume as a subpath, by volume key (compose.yml: research-ui and luntu-runner).
+SUBPATH_MOUNTS = {"models-training": ("ui",)}
+
+# The luntu volume also holds the settings database and secrets, so its restore adds to what is there.
+RESTORE_MERGE = """\
+set -eu
+trap 'exit 130' INT
+trap 'exit 143' TERM
+tar -xpf - -C /transfer
 """
 
 SHOW_SAVED_MODELFILES = """\
@@ -990,7 +1033,7 @@ def check_file_members(members: Iterable[tarfile.TarInfo], prefix: str, label: s
         link = prefix == "config" and member.issym()
         if (not (member.isfile() or link) or not path.is_relative_to(prefix) or ".." in path.parts
                 or path.is_absolute() or path in seen
-                or (prefix == "config" and path.suffix not in CONFIG_SUFFIXES | {".json"})):
+                or (prefix == "config" and path.suffix not in CONFIG_SUFFIXES | {".json"} and path.name not in packagelocks.STORED)):
             raise TransferError(f"Invalid file in {label}: {member.name!r}")
         seen.add(path)
         if link:
@@ -1057,11 +1100,15 @@ def checkout_paths(project: Path) -> set[Path] | None:
         return None
 
     # Scope Git trust to this checkout and avoid repository fsmonitor hooks.
-    files = subprocess.check_output(
-        ["git", "-c", f"safe.directory={project.resolve().as_posix()}",
-         "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-        cwd=project,
-    )
+    try:
+        files = subprocess.check_output(
+            ["git", "-c", f"safe.directory={project.resolve().as_posix()}",
+             "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            cwd=project,
+        )
+    except FileNotFoundError:
+        # Luntu's command guard has no git: it cannot list a checkout's files, so it saves no source.
+        return None
 
     return {Path(os.fsdecode(name)) for name in files.split(b"\0") if name}
 
@@ -1096,7 +1143,7 @@ def config_entries(config_dir: Path, *, mcpo_definition: Path | None = None) -> 
     # Exclude entries stored in the secrets folder by path, also when a link there points out. A link elsewhere that
     # points into it stays in the list so the link check below refuses it instead of hiding it.
     files = sorted(path for path in config_dir.rglob("*")
-                   if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
+                   if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name in (mcpo.DEFINITION, *packagelocks.STORED))
                    and path.is_file()
                    and not Path(os.path.abspath(path)).is_relative_to(Path(os.path.abspath(secrets)))) \
         if config_dir.is_dir() else []
@@ -1491,10 +1538,26 @@ def publish_checkout(entries: list[tuple[Path, Path]], replaced: Path) -> None:
 # Refuse to archive or replace a volume that a container still uses.
 def require_inactive_volume(project: Path, volume: str) -> None:
     consumers = subprocess.check_output(
-        ["docker", "ps", "--quiet", "--filter", f"volume={volume}"], cwd=project,
-    )
-    if consumers.strip():
+        ["docker", "ps", "--filter", f"volume={volume}", "--format", '{{.Label "com.docker.compose.service"}}'],
+        cwd=project,
+    ).decode().splitlines()
+    if [name for name in consumers if name not in _paused_services]:
         raise TransferError(f"The {volume} volume is in use. Stop its containers before transferring it.")
+
+
+# The Compose services whose containers may keep a volume that a transfer reads or replaces. Only Luntu's command guard
+# sets them, for Luntu's own services while they are paused; the guard itself cannot stop and still run the transfer.
+_paused_services: frozenset[str] = frozenset()
+
+
+@contextmanager
+def paused_services(names: Iterable[str]):
+    global _paused_services
+    previous, _paused_services = _paused_services, frozenset(names)
+    try:
+        yield
+    finally:
+        _paused_services = previous
 
 
 # Check for a local image without pulling.
@@ -1550,6 +1613,32 @@ def require_empty_volume(project: Path, namespace: str, name: str) -> dict | Non
     return volume
 
 
+# Preflight a restore target that the restore replaces: it must be idle, but it may hold data.
+def replaceable_volume(project: Path, namespace: str, name: str) -> dict | None:
+    """The existing volume's record, or None when restore will create the volume."""
+    volume = existing_volume(project, name)
+    if volume is None:
+        return None
+    require_inactive_volume(project, name)
+    image = image_names(namespace)[0]
+    if not local_image(project, image):
+        raise TransferError(f"The {name} volume exists. Replacing it needs the local image {image}. "
+                            "Import the images first, then the volumes.")
+    return volume
+
+
+# Empty a volume that a restore replaces: all of it, or only the named paths.
+def clear_volume(project: Path, namespace: str, name: str, paths: Sequence[str] = ()) -> None:
+    print(f"  Replace {name}", file=sys.stderr, flush=True)
+    key = name.removeprefix(f"{namespace}-")
+    arguments = ("paths", *paths) if paths else ("all", *SUBPATH_MOUNTS.get(key, ()))
+    subprocess.run([
+        "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+        "--mount", f"type=volume,source={name},target=/volume,volume-nocopy",
+        "--entrypoint", "/bin/sh", image_names(namespace)[0], "-c", CLEAR_VOLUME, "loaf-clear-volume", *arguments,
+    ], cwd=project, check=True, capture_output=True)
+
+
 # Roll back only volumes created by this restore.
 @contextmanager
 def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Sequence[str]):
@@ -1580,7 +1669,7 @@ def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Se
 
 # Build the helper container that streams one tar for named volumes.
 def volume_command(*, restore: bool = False, namespace: str = config.DEPLOYMENT,
-                   volumes: dict[str, str] | None = None, paths: Sequence[str] = ()) -> list[str]:
+                   volumes: dict[str, str] | None = None, paths: Sequence[str] = (), merge: bool = False) -> list[str]:
     """Stream named volumes as one tar whose top-level directories name the volumes; paths takes only these of them."""
     volumes = volume_names(namespace) if volumes is None else volumes
     command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only"]
@@ -1593,6 +1682,8 @@ def volume_command(*, restore: bool = False, namespace: str = config.DEPLOYMENT,
         command += ["--mount", mount if restore else mount + ",readonly"]
 
     image = image_names(namespace)[0]
+    if restore and merge:
+        return command + ["--entrypoint", "/bin/sh", image, "-c", RESTORE_MERGE, "loaf-restore-volumes"]
     if restore:
         return command + ["--entrypoint", "/bin/sh", image, "-c", RESTORE_VOLUMES,
                           "loaf-restore-volumes", *(f"/transfer/{directory}" for directory in volumes.values())]
@@ -2454,14 +2545,19 @@ def backup(
 
 # Publish a launcher plus archive pair and report hashes on both channels.
 def backup_bundle(project: Path, destination: Path, prepare_services: Callable[[], None], *,
-                  namespace_name: str, executable: Path | None = None, **options) -> dict[str, str]:
+                  namespace_name: str, executable: Path | None = None, launcherless: bool = False,
+                  **options) -> dict[str, str]:
     """Publish a backup folder with the archive and the launcher that can restore it. loaf.json records both hashes.
 
     Returns the SHA-256 of the published archive and launcher by path, for a check on another channel.
     """
     if destination.is_relative_to(project / ".git"):
         raise TransferError("Choose an export directory outside .git.")
-    if executable is None:
+    if launcherless:
+        # Luntu's command guard can make a backup where the installation has no standalone launcher; only loaf import
+        # of the archive file restores it, because every other command needs the folder's launcher.
+        executable = None
+    elif executable is None:
         executable = release_executable(project)
     elif not standalone_executable(executable):
         raise TransferError(f"The build did not produce a standalone executable at {executable}.")
@@ -2475,16 +2571,21 @@ def backup_bundle(project: Path, destination: Path, prepare_services: Callable[[
         bundle.mkdir()
         bundle.chmod(runnable | (bundle.stat().st_mode & stat.S_ISGID))
         copy = bundle / LAUNCHER
-        shutil.copyfile(executable, copy)
-        copy.chmod(runnable)
+        launcher = None
+        if executable is not None:
+            shutil.copyfile(executable, copy)
+            copy.chmod(runnable)
+            launcher = launcher_record(copy)
 
         archive = bundle / f"{destination.name}.tar.gz"
-        launcher = launcher_record(copy)
         digest = backup(project, archive, prepare_services, namespace=config.namespace(namespace_name),
                         namespace_name=namespace_name, launcher=launcher, **options)
         bundle.rename(destination)
 
-    return {str(destination / archive.name): digest, str(destination / LAUNCHER): launcher["sha256"]}
+    hashes = {str(destination / archive.name): digest}
+    if launcher is not None:
+        hashes[str(destination / LAUNCHER)] = launcher["sha256"]
+    return hashes
 
 
 # --- Review before a change ---
@@ -2879,31 +2980,34 @@ class ImportTargets:
 
 
 # Refuse an import that Docker's current state rejects, from loaf.json alone and without changing anything.
-def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], namespace: str) -> ImportTargets:
+def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], namespace: str, *,
+                   replace: bool = False) -> ImportTargets:
     """Check the helper and image prerequisites and that every target volume is new, idle or empty.
 
     This reads no archive payload, so loaf import runs it before it asks for confirmation and import runs it again
     before it changes anything. Checks that need the archive's content, such as the terminal key, come later.
     """
     items = archive.items
+    # A replacing restore accepts volumes with data when they are idle.
+    claim = replaceable_volume if replace else require_empty_volume
     if {"models", *SERVICE_TYPES} & set(requested) and "images" not in requested:
         require_helper_image(project, namespace)
     webui = next(name for name, role in volume_names(namespace).items() if role == "chats")
-    new_chats = "chats" in requested and require_empty_volume(project, namespace, webui) is None
+    new_chats = "chats" in requested and claim(project, namespace, webui) is None
     users = terminal_volume(namespace)
     restores_users = "terminals" in requested and TERMINAL_VOLUME in {
         member["path"] for member in items["terminals"]["members"]}
-    existing_users = require_empty_volume(project, namespace, users) if restores_users else None
+    existing_users = claim(project, namespace, users) if restores_users else None
     managed_targets = {kind: {f"{namespace}-{key}": directory for key, directory in MANAGED_VOLUMES[kind].items()}
                         for kind in MANAGED_VOLUMES if kind in requested}
     if managed_targets and "images" not in requested:
         require_helper_image(project, namespace)
     # A failed restore removes the volumes it created, so a retry finds them new again.
     created_managed = [volume for volumes in managed_targets.values() for volume in volumes
-                        if require_empty_volume(project, namespace, volume) is None]
+                        if claim(project, namespace, volume) is None]
     mcpo_volume = mcpo.volume_name(namespace)
     restores_mcpo = "tools" in requested
-    existing_mcpo = require_empty_volume(project, namespace, mcpo_volume) if restores_mcpo else None
+    existing_mcpo = claim(project, namespace, mcpo_volume) if restores_mcpo else None
     if existing_mcpo is not None:
         check_mcpo_volume(existing_mcpo, namespace)
     created_volumes = [*created_managed]
@@ -2932,25 +3036,26 @@ def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], 
 
 
 # Run the import's content-independent refusals, for the review before the confirmation.
-def check_import(project: Path, archive: Archive, types, *, namespace: str) -> None:
+def check_import(project: Path, archive: Archive, types, *, namespace: str, replace: bool = False) -> None:
     """Refuse an import that would fail before changing anything, without reading the archive payload."""
     # The project directory is created only after the confirmation; Docker runs beside its nearest existing parent.
     existing = next(path for path in (project, *project.parents) if path.is_dir())
-    import_targets(existing, archive, requested_types(archive, types), namespace)
+    import_targets(existing, archive, requested_types(archive, types), namespace, replace=replace)
 
 
 # Apply a verified archive in dependency order, rolling back new volumes (RST-3, RST-6).
 def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection | None = None, *,
             namespace: str = config.DEPLOYMENT,
             settings: config.Settings | None = None, configuration: tuple[tuple[Path, ...], Path, str] | None = None,
-            delete: bool = False, system: bool = False,
+            delete: bool = False, replace: bool = False, system: bool = False,
             sha256_hex: str | None = None) -> RestoredBackup:
     """Verify the whole archive, then restore the selected types in order.
 
     The system deployment shares restored settings and installers with its directories' group. The archived settings of
     the database go to its copy in the project, from which Luntu's next start fills a new database, and into the database
     when there is one. A backup made with --no-terminal-server restores the terminal server disabled and without loaf's saved WebUI connection.
-    With sha256_hex, restore changes nothing unless the archive file has that SHA-256.
+    With sha256_hex, restore changes nothing unless the archive file has that SHA-256. With replace, volumes that hold
+    data are emptied first, the models too, and the luntu type replaces only its ledger and exported accounts.
     """
     items = archive.items
     requested = requested_types(archive, types)
@@ -2959,13 +3064,13 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     project.mkdir(parents=True, exist_ok=True)
 
     # Docker checks that need only loaf.json run before the archive is read, which can take long.
-    targets = import_targets(project, archive, requested, namespace)
+    targets = import_targets(project, archive, requested, namespace, replace=replace)
     webui, users, existing_users = targets.webui, targets.users, targets.existing_users
     managed_targets, created_managed = targets.managed_targets, targets.created_managed
     created_volumes, target_volumes = targets.created_volumes, targets.target_volumes
     mcpo_volume, restores_mcpo = targets.mcpo_volume, targets.restores_mcpo
     drop_connection, drop_mcpo = targets.drop_connection, targets.drop_mcpo
-    model_command = model_volume_command(project, namespace, restore=True, delete=delete) if "models" in requested else None
+    model_command = model_volume_command(project, namespace, restore=True, delete=delete or replace) if "models" in requested else None
 
     # Stage extraction and publication in one ExitStack so failures unwind.
     with ExitStack() as stack:
@@ -3052,6 +3157,12 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
 
         # Every volume that this import creates is removed again if a later step fails.
         with remove_volumes_on_failure(project, created_volumes, target_volumes):
+            if replace:
+                # Only now, after every check, the data that the archive replaces goes.
+                for name in target_volumes:
+                    if name not in created_volumes:
+                        clear_volume(project, namespace, name,
+                                     LUNTU_FOLDERS if name == luntu.volume_name(namespace) else ())
             if model_command is not None:
                 ensure_compose_volume(project, namespace, "models")
                 docker_archive(project, model_command, staging / "models.tar", "Import models.tar", send=True)
@@ -3077,7 +3188,8 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             for kind, volumes in managed_targets.items():
                 for key in MANAGED_VOLUMES[kind]:
                     ensure_compose_volume(project, namespace, key)
-                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes),
+                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes,
+                                                       merge=replace and kind == "luntu"),
                                staging / f"{kind}.tar", f"Import {kind}.tar", send=True)
 
     return RestoredBackup(requested, restored_settings)

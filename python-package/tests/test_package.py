@@ -7,10 +7,12 @@ from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import importlib
 import importlib.metadata
+import importlib.util
 from io import StringIO
 import json
 from os import environ, terminal_size
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -112,6 +114,31 @@ class PackageTests(ProjectCase):
             with self.subTest(file=name):
                 license_file, = [path for path in distribution.files if path.parts[-2:] == ("licenses", name)]
                 self.assertEqual(license_file.read_binary(), (ROOT / name).read_bytes())
+
+    # Luntu's license page shows the project license and links every notice of the inventory; a component that the
+    # inventory gains needs a row there. Lines that only add a second link to a listed component are named here.
+    def test_luntu_license_page_follows_the_repository_license_files(self):
+        web = DATA / "docker/luntu/web/src/lib"
+        self.assertEqual((web / "license.txt").read_bytes(), (ROOT / "LICENSE.txt").read_bytes())
+        listed = (web / "licenses.ts").read_text(encoding="utf-8")
+        second = {"https://www.gnu.org/licenses/lgpl-3.0.html", "https://pypi.org/project/mcpo/0.0.21/",
+                  "https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF",
+                  "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF",
+                  "https://huggingface.co/Qwen/Qwen3-14B-GGUF/blob/main/LICENSE",
+                  "https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/blob/main/LICENSE"}
+        notices = re.findall(r"https://\S+", (ROOT / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8"))
+        self.assertGreater(len(notices), 30)
+        self.assertEqual([url for url in notices if url not in second and f"'{url}'" not in listed], [])
+
+    # The file types that Luntu's help page lists are those that the prepare worker accepts.
+    def test_luntu_file_support_page_lists_the_prepared_file_types(self):
+        spec = importlib.util.spec_from_file_location("loaf_test_route", DATA / "docker/dataprep/route.py")
+        route = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(route)
+        page = json.loads((DATA / "docker/luntu/web/src/lib/file-types.json").read_text(encoding="utf-8"))
+        for kind, accepted in (("documents", route.DOCUMENT_SUFFIXES), ("text", route.TEXT_SUFFIXES)):
+            with self.subTest(kind=kind):
+                self.assertEqual(sorted(ending for group in page[kind] for ending in group["types"]), sorted(accepted))
 
     # Console and module entry points print the same help outside a checkout.
     def test_console_and_module_help_match_outside_checkout(self):
@@ -808,7 +835,7 @@ class WorkflowPreviewTests(ProjectCase):
             (root / 'dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             previews = {
                 mode: workers.submit(
-                    self.invoke_project, folder, mode, *(('offline',) if mode in ('run', 'restart') else ()), '--dry-run',
+                    self.invoke_project, folder, mode, *(('offline',) if mode == 'run' else ()), '--dry-run',
                 )
                 for mode in (*cli.COMPOSE_COMMANDS, "export")
             }

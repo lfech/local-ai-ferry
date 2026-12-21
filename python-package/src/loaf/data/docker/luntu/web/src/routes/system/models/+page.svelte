@@ -2,6 +2,7 @@
 	import { api } from '../../../lib/api';
 	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
 	import { confirmAction, runCommand } from '../../../lib/command.svelte';
+	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
@@ -102,8 +103,13 @@
 									<td class="nowrap">{sizeText(m.size)}</td>
 									<td class="muted small nowrap">{dateText(m.time)}</td>
 									<td><div class="btns">
-										<button class="btn" data-testid="model-rename" disabled={!can('m.edit')} onclick={() => (editing ? rename() : (renaming = { kind: g.kind, name: m.name, to: m.name }))}>{editing ? 'Save' : 'Rename'}</button>
-										<button class="btn danger" data-testid="model-delete" disabled={!can('m.edit')} onclick={() => remove(g.kind, m)}>Delete</button>
+										{#if editing}
+											<button class="btn ghost icon-btn" title="Save name" aria-label="Save name" data-testid="model-rename-save" disabled={!can('m.edit')} onclick={rename}><Icon name="check" /></button>
+											<button class="btn ghost icon-btn" title="Cancel" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="close" /></button>
+										{:else}
+											<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {m.name}" data-testid="model-rename" disabled={!can('m.edit')} onclick={() => (renaming = { kind: g.kind, name: m.name, to: m.name })}><Icon name="pencil" /></button>
+											<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {m.name}" data-testid="model-delete" disabled={!can('m.edit')} onclick={() => remove(g.kind, m)}><Icon name="trash" /></button>
+										{/if}
 									</div></td>
 								</tr>
 							{/each}

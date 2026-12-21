@@ -9,6 +9,73 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 13:27 CET — Dataprep releases, Activity popup, leftovers and stopping Luntu
+
+- Unit: `test_packagelocks`, `test_commands`, `test_guard` (incl. `GeneralSwitchTests`, `NewPermissionTests`),
+  `test_dataprep`; `loaf test` 0 failed (88 skipped); documentation tests passed.
+- Frontend: check 0/0, build passed; browser walk exit 0 with new checks: Activity description and popup with x,
+  leftovers popup, dataprep releases lock and reset, MCPO release box, Luntu stop warning with restart command and the
+  stopped page, dataset preview x at the far right.
+- Live (developer `dpx`, cleaned up): default dataprep build (docling 2.159.1, Data-Juicer 1.6.4, gitleaks 8.30.1);
+  re-locks of gitleaks 8.30.0, Data-Juicer 1.6.3, Docling 2.158.0 and a build with them. Leftovers read-only on the
+  default deployment: 14 untagged images 4.95 GB naive, 574 MB freed.
+- Default deployment: Luntu rebuilt and restarted; through the guard: admin received `x.backups`, leftovers and backups
+  views answer, the Luntu stop preview names `loaf --project-dir /prj/local-ai-ferry --namespace= run luntu`.
+- Not verified live: running the Luntu stop and the restart command.
+
+## 2026-12-21 12:53 CET — Backups in Luntu, /luntu/ path, telemetry and MCPO versions
+
+- Unit: `tests.test_backups` (38), `test_commands`, `test_guard`, `test_luntu_gate`, `test_luntu_backend`
+  (`BackupPauseTests`), `test_transfer`, `test_mcpo` (`McpoLockTests`), `test_config` passed; `loaf test` 0 failed
+  (88 skipped); `tests.test_documentation` passed.
+- Frontend: `npm run check` 0 errors, 0 warnings; build passed. Browser walk against the fixture server: 501 checks,
+  exit 0, including the part tree (defaults, partial group, requires both ways, unavailable part), create, delete,
+  restore with the pause screen and reload, Operator/Viewer read-only, MCPO release box and the x closes.
+- Live (developer, throwaway namespaces, cleaned up): `bkptest` backup folder outside the project; create config+luntu,
+  restore luntu (ledger replaced), restore with chat running (stopped and started again; API 200 → 503 → 200; gate
+  restore-status while paused), delete, `../project` refused. `lockt`: `mcpo_version = 0.0.20` re-locked and built,
+  offline refusal without lock, telemetry built with the default pin.
+- Default deployment: Luntu image rebuilt and restarted; `/luntu/` redirects to `/luntu/login`, `/luntu/health` 200,
+  restore-status answers without a session; the guard mounts `exports/` at its host path.
+- Not verified: a backup carrying the launcher and the `installers` part from inside the guard.
+
+## 2026-12-21 12:13 CET — Luntu sidebar, close buttons and deletable research models
+
+- Frontend: `npm run check` 0 errors, 0 warnings; build passed. The browser walk (light, dark, control center, accounts)
+  passed with exit 0, with new checks: About starts folded, the selected job's single x close, the dataset preview
+  closes with its x, the red trash can on research models deletes one through the confirmation, and a Researcher has
+  no delete.
+- `loaf test`: 0 failed (88 skipped); documentation and backend tests passed. Luntu rebuilt and restarted in the default
+  deployment.
+
+## 2026-12-21 11:51 CET — Deletable uploaded dataset sources
+
+- Backend: `ArchiveSourceTests.test_an_uploaded_source_is_deleted_and_its_datasets_stay` (409 while prepare is queued,
+  200 afterwards with the folder gone, 403 for a host folder, 404 on a second delete) passed.
+- Frontend: `npm run check` 0 errors, 0 warnings; the build passed. The browser walk against the fixture server
+  (light and dark, control center, theme checks) passed with exit 0, including the red trash can on the uploaded source
+  only and the row disappearing after the delete.
+- `loaf test`: 1146 cases, 88 skipped, 0 failed. Luntu image rebuilt and restarted in the default deployment.
+
+## 2026-12-19 17:45 CET — Luntu polish and every opt-in suite
+
+Linux with Docker Compose 2.26.1 and an NVIDIA GPU. Each opt-in suite first ran alone.
+
+- Frontend: `svelte-check` without errors or warnings, build passed. `luntu_browser.py` against the fixture server: 457
+  checks in the light and dark theme.
+- Fast suite: 1144 cases, 88 skipped, none failed.
+- Alone, after the repairs of the [development record](development.md): catalog, acceleration and Compose, native
+  accounts, MCPO, the Debian package on Debian 12 and 13, terminal server, CPU and GPU models, MS-SWIFT, Luntu end to end
+  on CPU and GPU, and data preparation passed.
+- Browser workflow, 6 of 6: chat with terminal and web search, two trainings in Luntu, export, update beside a kept
+  version, deletion of the replaced GGUF (it failed before the fix), removal and restart.
+- The independent audit of the working tree reported 8 findings. The reserved model name, broken archives, the folder
+  limit and the preset confirmation were fixed with tests where they change behavior; the specification wording, deleting
+  uploaded sources and the remaining guides are open for the author.
+- Full run with every option: 1158 cases, 3 skipped, none failed; see the [test run record](testing.md).
+- Not covered: AMD ROCm and Windows.
+- Follow-up: `loaf stop` leaves one anonymous volume of the SearXNG image (8 KB) per start.
+
 ## 2026-12-19 15:38 CET — Disableable OpenWebUI, group separation and unified names
 
 - Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; 243 backend/config/docs
@@ -770,309 +837,3 @@ Older entries use the current command and project names in examples.
   research workload on the native dashboard, live vLLM GPU inference and MS-SWIFT account provisioning.
   [Research backlog](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership) ·
   [Automated suites](testing.md)
-
-## 2026-12-06 22:17 +0100 — Tool calls with vLLM
-
-- A disposable vLLM container with the Qwen 2.5 0.5B GGUF and `hermes` returned a parsed call with
-  `tool_choice: auto`, streamed and not. Unit suite: 583 tests, 75 skipped, the same three `config.ini` subtests fail.
-- Not run: a chat with tools in Open WebUI.
-
-## 2026-12-06 22:14 +0100 — Upstream dependencies and vLLM models from models.ini
-
-- Scope: the dependency fixes and the vLLM models above, on Engine 26.1.5, Compose 2.26.1 and an RTX 4070 Ti SUPER,
-  in disposable namespaces. The default deployment was not changed.
-- Unit suite: 583 tests, 75 skipped. Three subtests of `test_documentation` fail because the working `config.ini`
-  differs from the documented `[vllm] enabled`, `[login] port` and `[insight.openlit] port`.
-- Passed Docker suites: login with the OpenLIT gate (7), research on CPU (1), vLLM with a GGUF model (2), the MCPO
-  workflow (1), and the terminal server (7; one failed first because its fixture left vLLM enabled, and passed after
-  the fixture disabled it). `nvidia-smi` listed the GPU in an Ollama container with only the device reservation.
-- vLLM 0.34.0 with its GGUF plugin answered with Qwen2.5 0.5B Q4_K_M, and with a LoRA on it.
-  `loaf download vllm` staged the GGUF and the safetensors model and checked that LoRA against both. Granite 4.0 H
-  failed to load as GGUF: the plugin does not know `granitemoehybrid`.
-- Not run: Engine 29 and Compose 5, ROCm, ARM64, GPU serving with the rebuilt Ollama image, and the example models
-  other than those named here.
-
-## 2026-12-06 17:22 +0100 — Rebuilt vLLM manifest adoption and health
-
-- The default deployment's `loaf/vllm:latest` image was built at 15:20, before the `serve` entrypoint, and its
-  old script returned 0 after the download check. Compose restarted `loaf-vllm-1` (exit 0) until stopped.
-  Rebuilding the image copied the current `vllm-download.py`.
-- `loaf download vllm` completed and wrote `loaf-base.json` for the pinned Qwen commit on the existing
-  `loaf-vllm` volume; the existing files matched the pinned download. `loaf run online` started
-  `loaf-vllm-1` and `loaf-inference-vllm-1`, both `healthy`. The vLLM API listed `qwen2.5-0.5b-instruct`
-  with a 8192-token maximum. Base manifest
-
-## 2026-12-06 17:18 +0100 — Base-checkpoint manifest unit checks
-
-- Scope was the P1.2 safetensors base manifest in `vllm-download.py`. `tests.test_vllm` passed 20 cases,
-  including the manifest's source, weight, tokenizer, chat-template and quantization fields, an identity that
-  changes with the commit or template, a changed weight file failing verification, and the deployment-pin
-  mismatch. `tests.test_documentation` passed 7 cases after the guide update.
-- Not rerun: the live `test_docker_vllm` download and serve gate and the full `loaf test` suite. The live gate's
-  checkpoint precondition now requires `loaf-base.json`, but the staged `loaf-vllm` volume predates the
-  manifest, so a fresh `loaf download vllm` is required before that gate can run.
-  Base manifest
-
-## 2026-12-06 17:15 +0100 — OpenLIT login page loads its route-group chunks
-
-- Scope was the browser gate in `loaf-dashboard-access.js` on the running default deployment. Before the
-  change, `/login` answered `200` but its `/_next/static/chunks/app/(auth)/*.js` requests, literal and
-  `%28auth%29`, answered `302` to `/login`. The browser received the login HTML where it expected JavaScript,
-  which left the sign-in page blank. Other chunk paths answered `200 application/javascript`.
-- The rebuilt `loaf/insight-openlit:latest` image was applied by recreating only `insight-openlit` on the
-  existing `loaf-openlit-data` volume. All 40 static assets referenced by `/login` then answered `200`,
-  including the three `(auth)` chunks. `/dashboard` still answered `302 /login` and `/api/auth/session`
-  answered `200`.
-- The live research gate now asserts that the login page's route-group chunks serve JavaScript before a
-  session exists; it was not rerun for this change, and the check above used the same assertions. No serving
-  container was restarted. [Insight](../insight.md#openlit)
-
-## 2026-12-06 17:06 +0100 — Ten adapters, mixed batches and cache use
-
-- One RTX 4070 Ti SUPER ran one Qwen2.5-0.5B-Instruct base with vLLM 0.34.0 at a 22% GPU memory allocation
-  and a 512-token context. The fixture registered both approved adapters and eight distinct rank-16 weight
-  variants made by rescaling their LoRA B factors. Each of ten Rauthy accounts had a WebUI grant for one
-  alias. Each saw only that alias and received HTTP 403 for the next account's alias on the OpenAI route.
-- Four concurrent WebUI clients submitted 40 requests across the ten aliases with zero errors. Median
-  latency was 0.44 s and p95 was 0.60 s, with 8.38 requests/s and 402 output tokens/s. Device-wide peak VRAM
-  was 5,433 MiB. This was a short workload with synthetic variants and the regular Compose serving settings.
-- A disposable scheduler probe observed all ten aliases and a two-request batch with both SQL and banking.
-  The CPU cache reached its four configured slots and 70,385,664 bytes (67.13 MiB) of unique CPU tensor
-  storage for the cached LoRA factors. The probe saw 49 evictions and a later reload of an evicted adapter.
-  [Upstream LoRA cache implementation](https://docs.vllm.ai/en/v0.34.0/api/vllm/lora/worker_manager/)
-- An identical 170-token prefix registered 0 hits on its first SQL request and 128 on the repeat. Its first
-  banking request again registered 0 hits, then 128 on the repeat. This checks separation by adapter.
-  Per-account cache salting stays deferred. [Upstream prefix-cache keys](https://docs.vllm.ai/en/v0.34.0/api/vllm/v1/core/kv_cache_utils/)
-- The first fixture launch refused the unreadable synthetic weights. Repeating the test with the same
-  read-only file permissions used by production staging passed. Physical multi-GPU operation remains
-  unverified because the host has one device.
-
-## 2026-12-06 17:00 +0100 — vLLM account grants and deployment binding
-
-- The router filtered a live signed test listing to `sql` and refused a `banking` completion signed for
-  `sql`. It also refused a listing signed for a different deployment. Unit checks covered absent and
-  mismatched scope, forwarding the active pin identity, and an upstream identity mismatch.
-- The first concurrent WebUI run found that account-scoped listings could displace a different account's
-  adapter in WebUI's shared routing cache. After the fix, the two real accounts each listed their own
-  adapter and received concurrent completions. WebUI refused requests for the other account's adapter.
-- Removing the SQL account's native grant removed its model from the next listing and denied its next
-  completion. The banking account could still complete. The rebuilt vLLM backend refused a request bearing
-  a different pin identity, and WebUI had no direct route to the backend.
-- The automated suite had 503 passes and 71 skips. [Test run record](testing.md)
-
-## 2026-12-06 16:51 +0100 — Direct WebUI catalogue and separate device rendering
-
-- Started a disposable login-disabled `loaf run offline` with Qwen in vLLM and Stories in the Ollama
-  catalogue. Qwen's GGUF remained installed in Ollama. The aggregate WebUI model listing and both
-  Ollama listing formats excluded the GGUF alias and included the configured Stories alias.
-- The administrator received completions from Stories and the vLLM Qwen base. Requests for the old
-  GGUF alias were denied through generic WebUI completion and Ollama chat, generate and OpenAI-compatible
-  routes. WebUI model copy and download were also denied. Both models remained installed, and
-  `ollama ps` showed only the approved model loaded.
-- Docker Compose rendered Ollama with CUDA device `0` and vLLM with a single reservation for device `1`
-  when configured separately. The test host's single GPU allows render verification only for this case.
-- The signed-in WebUI regression passed for account grants, private chats and account removal on the rebuilt
-  image. The test namespaces were removed. The full automated run recorded 502 passes and 71 skips.
-  [Test run record](testing.md)
-
-## 2026-12-06 16:44 +0100 — Duplicate-base admission and GPU placement
-
-- Scope was the [P1.1 residency requirement](../proposals/llm-research/todo.md#p11--offline-selectable-backend).
-  Unit checks exercised same-publisher GGUF and explicit mirror lineage, `run` and `restart` before Docker mutation,
-  the opt-in path and validated device selectors.
-- A disposable `loaf run offline` rejected a catalogue with Qwen's Q4_K_M GGUF and the pinned Qwen2.5-0.5B-Instruct
-  safetensors base before the namespace had any containers. `loaf download models` then staged the public GGUF.
-  With the duplicate explicitly allowed, the normal offline launcher brought up both runtimes. Docker inspection
-  showed a single vLLM device reservation matching the configured GPU UUID.
-- Both runtimes returned completions on the RTX 4070 Ti SUPER. While vLLM served the safetensors at a 22% memory
-  allocation and a 384-token context, `ollama ps` still reported the 442 MB GGUF at 100% GPU with a 1,024-token
-  context. The fixture used login-disabled offline mode and both requests were issued to the local backend APIs.
-  Separate-device placement needs a multi-GPU host. The catalogue check has no inventory of models served by a
-  direct Ollama connection outside that catalogue. [Published GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
-- Removed the fixture's containers, networks, volumes and image tags. The full automated run recorded 501 passes
-  and 71 skips. [Test run record](testing.md)
-
-## 2026-12-06 16:38 +0100 — Shared-base GPU benchmark
-
-- Each mode used a fresh network-disabled vLLM 0.34.0 process on an RTX 4070 Ti SUPER, Qwen2.5-0.5B-Instruct,
-  a 22% GPU memory allocation, a 384-token context and eager execution. After one warm-up per alias, four
-  concurrent clients submitted 32 requests per mode. Each request generated up to 48 tokens.
-
-| Mode | p50 latency | p95 latency | Requests/s | Output tokens/s | Mean engine queue | Peak device VRAM (idle) | Errors |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Base only | 0.56 s | 0.58 s | 7.07 | 340 | 9 µs | 5,894 MiB (2,125 MiB) | 0/32 |
-| SQL adapter | 1.55 s | 2.06 s | 2.49 | 119 | 12 µs | 5,988 MiB (2,140 MiB) | 0/32 |
-| SQL and banking adapters | 1.58 s | 2.03 s | 2.45 | 117 | 14 µs | 5,948 MiB (2,231 MiB) | 0/32 |
-
-- These results describe the short, warmed, direct-API workload. VRAM is device-wide usage sampled every 200 ms.
-  The adapter runs used two batch slots and four CPU cache slots. CPU cache bytes, scheduler batch membership and
-  ten registered adapters remain unmeasured.
-
-## 2026-12-06 16:35 +0100 — Shared vLLM streaming and adapter slots
-
-- Both individually granted accounts received concurrent Open WebUI event streams, with their own model IDs
-  and a final `[DONE]` event. With the batch LoRA limit and CPU cache both reduced to one, four calls
-  alternating between the two adapters all returned the requested model. This checks eviction and reload by
-  exercising more adapters than either configured capacity. Prefix-cache salting remains deferred.
-- Removing the banking pin and recreating vLLM and its router denied new banking completions while SQL
-  still worked. Restoring the previous pin list enabled banking completions again using the same staged files.
-- `loaf backup vllm` saved a 1,020.5 MiB volume payload and `loaf backup --verify` passed. Restoring to a
-  different namespace preserved the SHA-256 of every staged adapter file, including the validation manifests
-  and safetensors weights. The first attempt in the test namespace needed the standard namespaced
-  `loaf/ollama-online` helper image for volume transfer. Both disposable volumes and the backup were removed.
-
-## 2026-12-06 16:30 +0100 — Static LoRA staging and two-account serving
-
-- Downloaded both pinned adapters for the default Qwen2.5-0.5B-Instruct
-  base in a disposable volume. Each passed rank-16, target, shape, dtype and finite-value checks. The container
-  staged manifests and the server started from the read-only volume with the Hugging Face offline switches.
-- A network-disabled GPU fixture listed the base plus `sql` and `banking`. On an RTX 4070 Ti SUPER, the two
-  separate adapter prompts returned SQL and `{"intent":"card_arrival"}` while concurrent base calls returned
-  different outputs. The SQL sample used `>= 18` for “over 18”. This exercise checked adapter selection.
-- In the disposable login-enabled Compose deployment, one WebUI account received a grant for `sql` and one
-  for `banking`. Each listing returned only its own alias. Concurrent completions returned the requested aliases
-  and distinguishable output. The other alias was refused on `/api/chat/completions` (HTTP 400) and
-  `/openai/chat/completions` (HTTP 403). The router refused requests without a signed identity, the WebUI
-  container could not reach the backend directly, and both accounts could use their adapters after restart.
-- The wheel contained the vLLM Dockerfile and entrypoint. The unit suite passed with 499 results and 71 skips.
-  The earlier badge run exposed an APT test that counted `LOAF_VLLM_ADAPTERS` as an APT setting. Its selector
-  now checks the `_APT_` token. [Test run record](testing.md)
-
-## 2026-12-06 16:20 +0100 — vLLM backup and restore
-
-- `loaf backup vllm images` with vLLM enabled saved 31.3 GB of images, including `loaf/vllm:latest`, and the
-  954 MB `vllm` volume. `loaf backup --verify` passed. A first attempt into the scratch directory on a 7.6 GB tmpfs
-  failed with `No space left on device` and left no folder behind.
-- `loaf --namespace vr1 restore vllm` restored the volume into another namespace with Compose's labels. The
-  checkpoint's `model.safetensors` there had the same SHA-256 as in `loaf-vllm`. Without images in the restore,
-  the namespace needed its own helper image tag first, as documented.
-- `loaf restore images` into the default namespace accepted the `loaf/vllm` tag and loaded the same image ID.
-  Afterwards the test namespace, its tag and the 13 GB test backup were removed and the default deployment served
-  online again without vLLM.
-- The unit suite passed: 567 tests, 71 skipped.
-
-## 2026-12-06 15:35 +0100 — vLLM serving on the RTX 4070 Ti SUPER
-
-- Scope: the optional vLLM backend with Qwen2.5-0.5B-Instruct at `7ae5576…`, NVIDIA driver 610.88, Docker Engine
-  26.1.5 and Compose 2.26.1, in the default deployment and two disposable namespaces.
-- `loaf build` with `[vllm] enabled = true` built `loaf/vllm` (25.7 GB on disk); `loaf download vllm` fetched the
-  checkpoint (954 MB, eight files, no pickled weights) and ended with `[ok]`.
-- Finding: the first `loaf run online` failed because Docker mounts tmpfs `noexec` and Triton loads the kernels
-  that torch.compile builds from `/tmp`. The `vllm` service now mounts `/tmp` with `exec,nosuid,nodev`. The next
-  start was healthy after 40 seconds, with 0.93 GiB for the weights, a 1.88 GiB KV cache for 163,840 tokens and
-  CUDA graphs captured in 3 seconds; the GPU used 5.7 GiB in total with Ollama loaded.
-- Finding: Open WebUI had saved its default `https://api.openai.com/v1` connection with the OpenAI API switched
-  off, and turning the API on for vLLM would have activated it. The sync now turns such connections off one by one
-  first. The default deployment's database then held the default address with `enable: false` and loaf's router
-  address; after `loaf run online` with vLLM disabled, the `vllm` and `inference-vllm` containers stopped and
-  loaf's address was gone while the default stayed off.
-- `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 python -m unittest tests.test_docker_vllm` passed both cases. Without the
-  login service, the first account of a fresh WebUI listed the model and got a reply over the direct connection
-  (50 seconds in total). With it, the WebUI administrator listed the model, a plain account saw none until the
-  administrator granted it to all users, and then two accounts each listed it and got a reply through the router
-  (66 seconds). From the WebUI container, `vllm:8000` was unreachable, and the router answered `401` to unsigned
-  listing and chat requests and to a forged assertion. Both cases left no containers, volumes or image tags.
-- `loaf status` reported `Optional service vLLM: [ok]` and the image. `loaf test --badges` passed: 496 ok, 71 skipped.
-- Follow-up: static LoRA adapters, per-account adapter routing and the benchmarks of P1.1; backups of the `vllm`
-  volume and image.
-
-## 2026-12-06 15:25 +0100 — OpenLIT-only research gate and chat search privacy
-
-- With the author's permission, recreated the default deployment's login, Open WebUI and OpenLIT volumes. Rauthy
-  now answers the old `langfuse` client with `404`, so the follow-up of 15:05 is closed. Removed a leftover
-  network and two volumes of an earlier test run.
-- `RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1` ran the CPU research gate on the rebuilt images in 118 seconds and
-  passed. On `cpu-zen4` with build `b1-f5e6915c2`, conformance deviated by at most 0.00078 nats (tolerance
-  0.02). OpenLIT held all 18 measurements with the local margins, the chat span carried no message content and
-  `loaf status` reported OpenLIT's drops while it was stopped. After an `insight-openlit` backup and restore into a
-  second namespace, OpenLIT held the same 18 measurements. The reproduction there drifted by 0.0.
-- `tests/test_docker_login.py` now also searches chats. The owner finds a chat by its unique title; the second
-  user and the WebUI administrator get an empty search result, and their refused reads by ID do not contain
-  the title. All 5 login tests passed. The first attempt failed while the default deployment and the gate ran
-  together: Docker had no free address pool for another network.
-
-## 2026-12-06 15:05 +0100 — Default deployment without Langfuse
-
-- With the author's permission, rebuilt the default deployment `loaf` with `loaf build` and started it with
-  `loaf run online`. The containers had no Langfuse service. `loaf status` reported OpenLIT, the collector and
-  the controller as ready. A test span sent to the collector reached OpenLIT's `otel_traces` within 8 seconds.
-- The Rauthy database still holds the enabled `langfuse` client: an authorization request with its old redirect
-  address got Rauthy's sign-in page. No secret for it remains on disk. Delete it under **Clients** in Rauthy's
-  admin UI.
-
-## 2026-12-06 14:40 +0100 — Training consent groups
-
-- `RUN_DOCKER_TESTS=1` ran the `LoginBoundaryTests` against the existing `loaf/login` image: 4 tests passed. The
-  new test finds each consent group once and assigns `consent-given`, then `consent-denied`, then none,
-  through Rauthy's user API.
-- A separate check recreated the login container on the same data. Rauthy then listed its seeded `admin` and
-  `user` groups and each consent group once, and the account kept `consent-given`.
-- Rauthy did not grant the `groups` scope to the password grant of the OpenLIT or research client: the tokens
-  and user info carried no group claim. A later training export should read the group from Rauthy's user
-  API, not from a user's token.
-
-## 2026-12-06 14:10 +0100 — Langfuse removal
-
-- The unit suite passed with 551 tests and 68 opt-in skips. The documentation tests passed. The editable install
-  was refreshed so its `THIRD_PARTY_NOTICES.txt` matches the checkout.
-- The new collector wrapper ran in the existing `loaf/research` image with the checkout's `collector.py` mounted
-  read-only. It became healthy and accepted OTLP traces. Only the `otlp_http/openlit` exporter existed, and the
-  wrapper and `otelcol` ran as UID 65534.
-- `loaf run offline --dry-run -v` named no Langfuse service. `loaf backup --dry-run` listed `insight-openlit` as
-  the only insight type. `loaf status` read the cleaned configuration.
-- With the author's go-ahead, removed the Langfuse data of the default deployment `loaf`: the volumes
-  `loaf-langfuse-{postgres,clickhouse,redis,minio}`, the networks `loaf_insight-langfuse` and
-  `loaf_research-langfuse`, eight Langfuse images, `config/insight-langfuse.env`, the `LANGFUSE_SECRET` line of
-  `config/login.env` and the runtime file `data/login/loaf/langfuse.env`. The inventory of 2026-12-06 13:36 lists
-  what the volumes held.
-- Follow-up: the deployment's Rauthy database still holds the `langfuse` client, which its earlier bootstrap
-  enabled; see the entry of 15:05. The research gate
-  `tests/test_docker_research.py` now checks only OpenLIT delivery and an OpenLIT backup and restore. It has not
-  been rerun since this change.
-
-## 2026-12-06 13:36 +0100 — Deployed Langfuse inventory
-
-- Ran read-only count queries against the running default deployment `loaf`. Its Langfuse PostgreSQL volume
-  was created 2026-12-05 16:33 +0100. PostgreSQL held one user, organization, project and API key. It held no
-  datasets, dataset items or runs, prompts, score configurations, annotation queues, comments, LLM keys or batch
-  exports.
-- Langfuse's ClickHouse held no traces, observations or scores. `events_full` held four `GENERATION` events from
-  2026-12-05 17:39 to 17:43 +0100: three `chat Qwen3-14B-Chat:latest` events and one `chat loaf-check` event. Their
-  input and output were empty, and each carried a 16-character pseudonymous user ID. The deployment held no
-  research experiments in Langfuse.
-- No backup, migration or deletion was attempted. `loaf backup` stops the deployment's services and needs the
-  operator's go-ahead.
-
-## 2026-12-06 13:36 +0100 — Login data cold restore
-
-- Built the standalone executable with `loaf package binary --default-config-dir config` in 10 seconds. Without
-  the option, the build stopped: the committed `config/config.ini` still sets `[research.controller] port`,
-  which the working-tree code rejects. Commit the configuration together with the code before a release build.
-- A disposable login namespace from the login test fixture held the bootstrap administrator, a `user` +
-  `researcher` account and a `user` + `admin` account. The fixture was stopped and `loaf backup login` saved it.
-  `docker compose down --volumes` removed the volume, and `loaf restore` restored it. The login service then
-  restarted from the restored data.
-- After restore, Rauthy listed each role once and kept all three accounts with their IDs and grants. The token
-  issued before backup still mapped to the same opaque research owner, as did a new token. Removing `researcher`
-  refused the old token with `403`. Volume export needed the namespace's `loaf/ollama-online` helper image tag.
-  The check removed its namespace, volumes and tags.
-
-## 2026-12-06 13:32 +0100 — Repeatable login boundary tests
-
-- Added the opt-in `tests/test_docker_login.py` (`RUN_DOCKER_TESTS=1`, group *Login service workflow*). It starts the
-  login service and, for the WebUI case, the offline WebUI in a disposable namespace from loaf's runtime files. A
-  test-only API key administers accounts. The password grant on the research and OpenLIT clients issues API tokens.
-  WebUI sign-in uses the normal OAuth endpoints with Rauthy's proof of work and its `x-csrf-token` header.
-- The research boundary case checks single bootstrap roles and distinct opaque owners. It refuses `user`,
-  `user` + `admin`, `rauthy_admin` and no grant with `403`. Removing `researcher` refuses an issued token,
-  restoring the grant admits it again, and disabling the account returns `401`. It returns `401` for a payload
-  with another subject, an OpenLIT token and another issuer, and `503` without the login service.
-- The WebUI case uses a WebUI image built from this checkout, tagged by `LOAF_TEST_WEBUI_TAG`. It refused
-  `researcher`, `admin` and `rauthy_admin` alone. `user` and `user` + `researcher` received native `user`; `user` +
-  `admin` received `admin`. A private chat stayed hidden from another user and the administrator in reads and
-  listings, and the administrator could not export all chats. A changed session signature returned `401`.
-  Removing `user` ended the open session on its next request with `401` and refused a new sign-in.
-- Run at 13:28 with a disposable `loaf/open-webui` build of this checkout: 4 cases passed in 30 seconds. Against
-  the older local `latest` image, the WebUI case failed with direct `unittest`. Under `loaf test`, its precondition
-  stops the run. Cleanup removed the namespaces, volumes and test image tags. The baseline passed 485 tests with
-  68 opt-in skips. [Badge run](testing.md#2026-12-06-133251-0100--test-badge-run)

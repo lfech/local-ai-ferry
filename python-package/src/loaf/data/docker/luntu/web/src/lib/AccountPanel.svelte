@@ -145,12 +145,12 @@
 			<button class="item" class:on={tab === 'mine'} data-testid="tab-mine" onclick={() => show('mine')}>My account</button>
 			{#if mayList}<button class="item" class:on={tab === 'accounts'} data-testid="tab-accounts" onclick={() => show('accounts')}>Accounts</button>{/if}
 			<span class="spacer"></span>
-			<a class="item" href="/loaf/logout" data-sveltekit-reload>Sign out</a>
+			<a class="item" href="/luntu/logout" data-sveltekit-reload>Sign out</a>
 		</div>
 
 		<div class="content">
 			{#if tab === 'mine'}
-				<div class="row"><h2 class="grow">My account</h2><button class="btn" onclick={close}>Close</button></div>
+				<div class="row"><h2 class="grow">My account</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close the panel" onclick={close}><Icon name="close" /></button></div>
 				<p class="muted">Signed in as {app.account}, {app.role}.</p>
 				<div class="block">
 					<strong>Theme</strong>
@@ -171,7 +171,7 @@
 				<div class="row">
 					<div class="grow"><h2>Accounts</h2><p class="muted small">These accounts sign in to Luntu. Open WebUI and OpenLIT keep their own.</p></div>
 					<button class="btn primary" data-testid="account-new" disabled={!can('x.users')} onclick={() => edit()}>New account</button>
-					<button class="btn" onclick={close}>Close</button>
+					<button class="btn ghost icon-btn" title="Close" aria-label="Close the panel" onclick={close}><Icon name="close" /></button>
 				</div>
 				{@render secret()}
 				<div class="card list">
@@ -190,7 +190,7 @@
 					</table>
 				</div>
 			{:else}
-				<div class="row"><h2 class="grow">{draft.id ? `Edit ${draft.name}` : 'New account'}</h2><button class="btn" onclick={() => (draft = null)}>Back to accounts</button></div>
+				<div class="row"><h2 class="grow">{draft.id ? `Edit ${draft.name}` : 'New account'}</h2><button class="btn" onclick={() => (draft = null)}>Back to accounts</button><button class="btn ghost icon-btn" title="Close" aria-label="Close the panel" onclick={close}><Icon name="close" /></button></div>
 				<label class="field"><span>Name</span>
 					<input data-testid="account-name" bind:value={draft.name} maxlength="64" placeholder="lower case letters, digits, dot, hyphen" autocomplete="off" />
 				</label>
@@ -225,11 +225,10 @@
 				{#if error}<div class="error" role="alert" data-testid="account-error">{error}</div>{/if}
 				<div class="row foot">
 					{#if draft.id}
-						<button class="btn danger" data-testid="account-delete" disabled={draft.last} onclick={remove}>Delete account</button>
+						<button class="btn icon-btn danger" title="Delete account" aria-label="Delete account" data-testid="account-delete" disabled={draft.last} onclick={remove}><Icon name="trash" /></button>
 						<button class="btn" disabled={draft.last} onclick={() => (draft!.blocked = !draft!.blocked)}>{draft.blocked ? 'Allow sign-in' : 'Block sign-in'}</button>
 					{/if}
 					<span class="spacer"></span>
-					<button class="btn" onclick={close}>Close</button>
 					<button class="btn primary" data-testid="account-save" disabled={busy || !draft.name.trim()} onclick={save}>{draft.id ? 'Save' : 'Add account'}</button>
 				</div>
 			{/if}

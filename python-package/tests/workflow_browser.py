@@ -35,9 +35,9 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
         page.get_by_test_id("project-create").click()
     # A raw file of the host folder is imported first; the step then trains on the project's frozen copy.
     page.get_by_test_id("stage-data").click()
-    host = page.get_by_test_id("host-datasets")
+    host = page.get_by_test_id("dataset-sources")
     host.get_by_role("row").filter(has_text=dataset).get_by_role("button", name="Import").click()
-    host.get_by_text("Imported").wait_for(timeout=30000)
+    host.get_by_role("status").get_by_text("Imported").wait_for(timeout=30000)
     page.get_by_test_id("stage-train").click()
     page.locator('[data-testid="recipe-sft-lora"], [data-testid="add-step"]').first.wait_for(timeout=30000)
     # A new project opens the recipe picker directly; later steps are added after picking.
@@ -48,13 +48,19 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     card = page.get_by_test_id("train-step").last
 
     card.get_by_test_id("step-model").select_option(model)
-    # The imported copy is listed by its file name.
-    options = card.get_by_test_id("step-dataset").locator("option")
+    # The imported copy is listed by its file name. A new card starts with a dataset of the project chosen: keep or
+    # add this step's own and remove every other one.
     stem = dataset.rsplit(".", 1)[0]
+    chips = card.get_by_test_id("dataset-chip")
+    options = card.get_by_test_id("step-dataset").locator("option")
     # The lists load after the card appears.
-    options.filter(has_text=stem).first.wait_for(state="attached", timeout=30000)
-    value = next(o.get_attribute("value") for o in options.all() if stem in o.inner_text() and o.get_attribute("value"))
-    card.get_by_test_id("step-dataset").select_option(value)
+    chips.or_(options).filter(has_text=stem).first.wait_for(state="attached", timeout=30000)
+    if not chips.filter(has_text=stem).count():
+        value = next(o.get_attribute("value") for o in options.all() if stem in o.inner_text() and o.get_attribute("value"))
+        card.get_by_test_id("step-dataset").select_option(value)
+    while (others := chips.filter(has_not_text=stem)).count():
+        others.first.get_by_role("button").click()
+    expect(chips).to_have_count(1)
 
     card.get_by_test_id("step-advanced").click()
     page.get_by_test_id("drawer-tab-yaml").click()

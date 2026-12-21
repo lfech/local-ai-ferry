@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import time
+from collections.abc import Callable
 from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
@@ -56,6 +57,17 @@ OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.2.0"
 OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
 OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
 OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
+# The Python base of the data-preparation worker, built only with [research.ui] prepare.
+DATAPREP_IMAGE = "python:3.12-slim-trixie"
+DATAPREP_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+# Packages and binaries that images build from by release, no image bases: the shipped locks are in packagelocks.py's
+# folders (docker/mcpo, docker/dataprep).
+MCPO_VERSION = "0.0.21"
+DOCLING_VERSION = "2.159.1"
+DATAJUICER_VERSION = "1.6.4"
+GITLEAKS_VERSION = "8.30.1"
+TELEMETRY_IMAGE = "otel/opentelemetry-collector:0.166.0"
+TELEMETRY_IMAGE_HASH = "5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
 WEB_SEARCH_IMAGE_HASH = "dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a"
 # Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
 # system deployment (RUI-5).
@@ -264,6 +276,17 @@ def image_value(value: str) -> str:
         raise ValueError("expected repository:tag without a digest; set the digest in the matching *_image_hash")
 
     return value
+
+
+# A release of a package or binary that the build locks with hashes (GEN-6).
+def release_value(name: str, example: str) -> Callable[[str], str]:
+    def parse(value: str) -> str:
+        if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,3}", value):
+            raise ValueError(f"expected a released {name} version such as {example}")
+
+        return value
+
+    return parse
 
 
 # Accept a SHA-256 image digest in hex, or empty for an unpinned tag (SYS-3, GEN-6).
@@ -607,6 +630,14 @@ class Settings:
     openlit_image_hash: str = setting("images", image_hash_value, OPENLIT_IMAGE_HASH)
     openlit_clickhouse_image: str = setting("images", image_value, OPENLIT_CLICKHOUSE_IMAGE)
     openlit_clickhouse_image_hash: str = setting("images", image_hash_value, OPENLIT_CLICKHOUSE_IMAGE_HASH)
+    mcpo_version: str = setting("images", release_value("MCPO", "0.0.21"), MCPO_VERSION)
+    dataprep_image: str = setting("images", image_value, DATAPREP_IMAGE)
+    dataprep_image_hash: str = setting("images", image_hash_value, DATAPREP_IMAGE_HASH)
+    docling_version: str = setting("images", release_value("Docling", "2.159.1"), DOCLING_VERSION)
+    datajuicer_version: str = setting("images", release_value("Data-Juicer", "1.6.4"), DATAJUICER_VERSION)
+    gitleaks_version: str = setting("images", release_value("gitleaks", "8.30.1"), GITLEAKS_VERSION)
+    telemetry_image: str = setting("images", image_value, TELEMETRY_IMAGE)
+    telemetry_image_hash: str = setting("images", image_hash_value, TELEMETRY_IMAGE_HASH)
     web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
@@ -675,11 +706,16 @@ class Settings:
             "LOAF_INI_WEBUI_IMAGE": image_reference(self.webui_image, self.webui_image_hash),
             "LOAF_INI_VLLM_IMAGE": image_reference(self.vllm_image, self.vllm_image_hash),
             "LOAF_INI_SWIFT_IMAGE": image_reference(self.swift_image, self.swift_image_hash),
+            "LOAF_INI_DATAPREP_IMAGE": image_reference(self.dataprep_image, self.dataprep_image_hash),
+            "LOAF_INI_DOCLING_VERSION": self.docling_version,
+            "LOAF_INI_DATAJUICER_VERSION": self.datajuicer_version,
+            "LOAF_INI_GITLEAKS_VERSION": self.gitleaks_version,
             "LOAF_TERMINAL_BASE_IMAGE": image_reference(self.terminal_server_image, self.terminal_server_image_hash),
             "LOAF_WEB_SEARCH_BASE_IMAGE": image_reference(self.web_search_image, self.web_search_image_hash),
             "LOAF_OPENLIT_BASE_IMAGE": image_reference(self.openlit_image, self.openlit_image_hash),
             "LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE": image_reference(self.openlit_clickhouse_image,
                                                                   self.openlit_clickhouse_image_hash),
+            "LOAF_TELEMETRY_BASE_IMAGE": image_reference(self.telemetry_image, self.telemetry_image_hash),
             "LOAF_WEBUI_BANNERS": json.dumps([{
                 "id": "loaf-web-search-notice",
                 "type": "warning",

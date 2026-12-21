@@ -22,7 +22,7 @@ from loaf import acceleration, cli, config, models, readiness, transfer
 from loaf.testing import Precondition
 from tests import ROOT
 from tests.docker_support import (
-    CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, GPU_TESTS, PROJECT_IMAGES,
+    CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, FixtureCompose, GPU_TESTS, PROJECT_IMAGES,
     command, compose_command, compose_config, gpu_settings, poll_fixture_health,
 )
 from tests.webui_chat import WebUIChat
@@ -142,8 +142,6 @@ class ModelWorkflow:
                 if details:
                     raise AssertionError(details) from None
                 raise
-        cls.workflow(seed, "download", SELECTION)
-        compose_command(seed, cli.STOP_DOWNLOADER)
 
     # Clone the Compose template into a uniquely named project and seed its model volume.
     @classmethod
@@ -159,7 +157,7 @@ class ModelWorkflow:
         root = Path(folder.name)
         compose_file = root / "compose.json"
         compose_file.write_text(json.dumps(config), encoding="utf-8")
-        compose = cli.Compose(root, files=(compose_file,), project_name=project)
+        compose = FixtureCompose(root, files=(compose_file,), project_name=project)
         volume = cls.model_volume(compose)
         command([
             "docker", "volume", "create",
@@ -197,9 +195,8 @@ class ModelWorkflow:
 
     # Run every planned step of one CLI mode against the fixture project.
     @classmethod
-    def workflow(cls, compose, mode, models=(), **options):
-        for step in cli.plan(mode, models, cpu=cls.cpu, **options):
-            # The pull can take much longer than the Compose readiness wait.
+    def workflow(cls, compose, mode, **options):
+        for step in cli.plan(mode, cpu=cls.cpu, **options):
             compose_command(compose, step, timeout=1800)
 
     # Run one raw Compose command under a profile.
@@ -317,7 +314,7 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "offline", "ollama-offline"), backend)
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME})
 
-    # loaf restart registers a new definition; another plain run keeps the containers and ignores it.
+    # A recreating start, as loaf restart does it, registers a new definition; another plain run keeps the containers and ignores it.
     def test_restart_replays_a_new_definition_and_a_plain_run_ignores_it(self):
         compose = self.new_deployment()
         self.workflow(compose, "offline")
@@ -337,7 +334,7 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertNotIn(alias, self.model_names(compose, "offline"))
 
-        self.workflow(compose, "restart", serving="offline")
+        self.workflow(compose, "offline", recreate=True)
         self.assertNotEqual(self.container_id(compose, "offline", "ollama-offline"), backend)
         self.assertNotEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME, alias})

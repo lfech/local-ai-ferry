@@ -41,13 +41,14 @@ port = {webui}
 [research.training]
 enabled = true
 [research.ui]
-enabled = true
 port = {ui}
-data_dir = {data}
+sources_dir = {data}
 [terminal_server]
 enabled = true
 [mcpo]
 enabled = false
+[online]
+enabled = true
 [web_search]
 enabled = true
 [insight.telemetry]
@@ -203,13 +204,13 @@ class BrowserWorkflowTests(unittest.TestCase):
     @step
     def test_1_deployment_starts(self):
         command(["docker", "build", "-q", "-t", self.browser_image, "-"], input=DOCKERFILE, timeout=1800)
-        self.loaf("setup", "terminal-server-key")
         self.loaf("build")
         # A dropped connection to Hugging Face fails the download; a user runs the command again.
         if "Cannot fetch" in self.loaf("download", "models", check=False):
             self.loaf("download", "models")
-        self.loaf("research", "ui-account", "tester")
-        self.loaf("run")
+        # The first start creates the settings database and the secrets; the chat joins Luntu afterwards.
+        self.loaf("run", "online")
+        self.loaf("run", "chat")
 
     # The first visitor signs up; the chat runs a terminal command and a web search.
     @step

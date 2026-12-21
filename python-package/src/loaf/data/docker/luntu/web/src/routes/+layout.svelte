@@ -63,7 +63,22 @@
 				<button class="btn ghost" aria-label="Dismiss" onclick={() => (app.error = '')}><Icon name="close" /></button>
 			</div>
 		{/if}
-		{#if research && !research.available && onResearch}
+		{#if app.stopped}
+			<div class="page restoring" role="status" data-testid="luntu-stopped">
+				<h1>Luntu is stopped</h1>
+				<p>This page and the sign-in are unavailable until Luntu runs again. Start it on the host with:</p>
+				<pre class="mono" data-testid="luntu-restart">{app.stopped}</pre>
+				<p class="small muted">Then reload this page.</p>
+			</div>
+		{:else if app.restoring}
+			<div class="page restoring" role="status" aria-live="polite" data-testid="restoring">
+				<h1>Restoring a backup</h1>
+				<p>{app.restoring.title ?? 'A backup is restored.'}</p>
+				<div class="bar indeterminate" role="progressbar" aria-label="Restore"><i></i></div>
+				<p class="muted" data-testid="restoring-progress">{app.restoring.progress ?? 'Working...'}</p>
+				<p class="small muted">Luntu neither reads nor writes its own volume until the restore ends, then it loads again by itself.</p>
+			</div>
+		{:else if research && !research.available && onResearch}
 			<div class="page" data-testid="research-locked">
 				<h1>Research is not available</h1>
 				<p class="muted">{research.reason}</p>
@@ -80,6 +95,13 @@
 <CommandBar />
 
 <style>
+	.restoring { max-width: 560px; margin: 12vh auto 0; display: flex; flex-direction: column; gap: 10px; }
+	.restoring p { margin: 0; }
+	.restoring pre { margin: 0; background: var(--bg-sunk); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
+	.restoring .bar { height: 4px; border-radius: 2px; background: var(--bg-sunk); overflow: hidden; }
+	.restoring .bar i { display: block; height: 100%; width: 35%; background: var(--accent); animation: restore-slide 1.4s ease-in-out infinite alternate; }
+	@keyframes restore-slide { from { margin-left: 0; } to { margin-left: 65%; } }
+	@media (prefers-reduced-motion: reduce) { .restoring .bar i { animation: none; width: 100%; } }
 	.shell { display: flex; height: 100vh; position: relative; }
 	main { flex: 1; overflow-y: auto; position: relative; min-width: 0; }
 	.banner { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--bg-sunk); border-bottom: 1px solid var(--bad); color: var(--bad); }

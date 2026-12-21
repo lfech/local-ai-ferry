@@ -240,23 +240,23 @@ function events(req, res, id) {
 http.createServer(async (req, res) => {
 	const url = new URL(req.url, 'http://x');
 	const p = url.pathname;
-	// The app and its gate cookie live below /loaf, as they do behind the gate.
-	if (p === '/' || p === '/loaf') {
-		res.writeHead(303, { Location: '/loaf/' });
+	// The app and its gate cookie live below /luntu, as they do behind the gate.
+	if (p === '/' || p === '/luntu') {
+		res.writeHead(303, { Location: '/luntu/' });
 		return res.end();
 	}
-	// Stand-in for the gate's sign-in (/loaf/login), only with MOCK_LOGIN=1: any account and password; a cookie marks the session.
+	// Stand-in for the gate's sign-in (/luntu/login), only with MOCK_LOGIN=1: any account and password; a cookie marks the session.
 	const signedIn = !process.env.MOCK_LOGIN || (req.headers.cookie ?? '').includes('mock=1');
-	if (p === '/loaf/login') {
+	if (p === '/luntu/login') {
 		if (req.method === 'POST') {
 			for await (const _ of req);
-			res.writeHead(303, { 'Set-Cookie': 'mock=1; Path=/loaf', Location: '/loaf/' });
+			res.writeHead(303, { 'Set-Cookie': 'mock=1; Path=/luntu', Location: '/luntu/' });
 			return res.end();
 		}
 		res.writeHead(200, { 'Content-Type': 'text/html' });
-		return res.end('<form method="post" action="/loaf/login"><label>Account <input name="account" required></label><label>Password <input type="password" name="password" required></label><button type="submit">Sign in</button></form>');
+		return res.end('<form method="post" action="/luntu/login"><label>Account <input name="account" required></label><label>Password <input type="password" name="password" required></label><button type="submit">Sign in</button></form>');
 	}
-	if (!p.startsWith('/loaf/')) {
+	if (!p.startsWith('/luntu/')) {
 		res.writeHead(404, { 'Content-Type': 'text/plain' });
 		return res.end('not found');
 	}
@@ -264,10 +264,10 @@ http.createServer(async (req, res) => {
 	const act = system.actor(req, url);
 	if (act.cookie) res.setHeader('Set-Cookie', act.cookie);
 	if (!signedIn) {
-		res.writeHead(303, { Location: '/loaf/login' });
+		res.writeHead(303, { Location: '/luntu/login' });
 		return res.end();
 	}
-	const inner = p.slice('/loaf'.length);
+	const inner = p.slice('/luntu'.length);
 	if (!inner.startsWith('/api/')) {
 		const relative = inner === '/' ? 'index.html' : inner.slice(1);
 		let file = path.join(root, relative);
@@ -283,6 +283,9 @@ http.createServer(async (req, res) => {
 	const m = req.method;
 	// The browser walk starts each pass from the fixtures again.
 	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
+	if (a === 'restore-status') return json(res, system.restoreStatus());
+	const paused = system.paused();
+	if (paused) return json(res, { error: 'Luntu is paused while a backup is restored.', restoring: paused }, 503);
 	if (system.isDown()) {
 		res.writeHead(502, { 'Content-Type': 'text/html' });
 		return res.end('<h1>502 Bad Gateway</h1>');
@@ -291,7 +294,7 @@ http.createServer(async (req, res) => {
 	const answer = system.handle(m, [a, b, c, d], url, body, me);
 	if (answer) return json(res, answer[1], answer[0]);
 	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
-	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: 1, queued: 0, cpu: 14 });
+	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: 1, queued: 0, cpu: 14, memory_total_mib: 65536, memory_used_percent: 41.5 });
 	if (a === 'projects') {
 		if (m === 'POST') {
 			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a training with this name' }, 400);
@@ -434,8 +437,23 @@ http.createServer(async (req, res) => {
 	}
 	if (a === 'sources') {
 		const s = fx.sources.find((x) => x.name === b);
+		if (!b && m === 'POST') {
+			// An uploaded archive becomes an unprepared source in the datasets volume.
+			const file = /filename="([^"]*)"/.exec(raw)?.[1] ?? '';
+			const name = /name="name"\r\n\r\n([^\r]*)/.exec(raw)?.[1];
+			if (!/\.(tar\.gz|tgz|tar)$/i.test(file)) return json(res, { error: 'upload a .tar, .tar.gz or .tgz archive of a dataset source' }, 400);
+			if (fx.sources.some((x) => x.name === name)) return json(res, { error: 'a dataset source with this name exists already' }, 409);
+			const added = { name, files: 2, size: 2048, types: { pdf: 1, md: 1 }, truncated: false, mode: 'prepare', storage: 'Docker volume', prepared: null };
+			fx.sources.push(added);
+			return json(res, added, 201);
+		}
 		if (!b) return json(res, fx.sources);
 		if (!s) return json(res, { error: 'no such dataset source' }, 404);
+		if (!c && m === 'DELETE') {
+			if (s.storage !== 'Docker volume') return json(res, { error: 'only uploaded sources can be deleted; a host folder belongs to the owner' }, 403);
+			fx.sources = fx.sources.filter((x) => x !== s);
+			return json(res, { deleted: s.name });
+		}
 		if (c === 'import' && s.mode === 'import') {
 			const n = { id: 'dsrc' + (fx.datasets.length + 1), name: s.name, project: body.project ?? null, rows: 40, format: 'messages', readonly: false, importable: false, source: 'import', valid: true, errors: [], missing: false, status: 'ok' };
 			fx.datasets.push(n);

@@ -1,9 +1,11 @@
 """Run Docker test commands with captured output and bounded waits."""
 
+import dataclasses
 import json
 import os
 from pathlib import Path
 import subprocess
+from unittest.mock import patch
 
 from loaf import acceleration, cli, config, readiness, transfer
 from loaf.testing import Precondition
@@ -95,6 +97,32 @@ def compose_command(compose, step, *, env=None, **options):
     if env is None:
         env = dict(os.environ, **compose.prepare_step(step))
     return command(compose.command(step), env=env, cwd=compose.project_dir, **options)
+
+
+# A rendered template already holds the insight overlays, and perhaps not every service that a plan stops.
+class FixtureCompose(cli.Compose):
+    """A Compose project of exactly its own file."""
+
+    # Assemble the command line without overlays, and stop only services that the fixture has.
+    def command(self, step):
+        if step.arguments[0] == "stop":
+            services = json.loads(self.files[0].read_text(encoding="utf-8"))["services"]
+            step = dataclasses.replace(step, arguments=("stop", *(name for name in step.arguments[1:] if name in services)))
+        with patch("loaf.cli.insight.compose_files", return_value=()):
+            return super().command(step)
+
+
+# loaf writes this secret from the settings database; a fixture without Luntu writes a random one.
+def provide_terminal_key(project, namespace):
+    """Create the Luntu volume of a fixture with the terminal server's key, which the services mount. Remove it with
+    `down --volumes`."""
+    transfer.ensure_compose_volume(project, namespace, "luntu")
+    command(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+             "--mount", f"type=volume,source={namespace}-luntu,target=/luntu,volume-nocopy",
+             "--entrypoint", "python3", DEFAULT_IMAGES[2], "-c",
+             "from pathlib import Path; import secrets; folder = Path('/luntu/secrets/terminal'); "
+             "folder.mkdir(parents=True, exist_ok=True); key = folder / 'terminal-server-key'; "
+             "key.exists() or key.write_text(secrets.token_urlsafe(32)); key.chmod(0o444)"])
 
 
 # Build the GPU settings the CLI passes to the Docker workflows.

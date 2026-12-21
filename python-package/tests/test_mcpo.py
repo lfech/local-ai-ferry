@@ -762,3 +762,6 @@ with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization':
             self.assertEqual(mcpo.prepare(project, namespace, definition, unreachable_registry, online=False),
                              compose.mcpo_generation)
             start_and_verify(restored=True)
+
+
+# The MCPO version setting: the shipped lock, a re-lock in the settings folder and the refusals (GEN-6).

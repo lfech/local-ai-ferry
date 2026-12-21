@@ -1,9 +1,9 @@
 // The one confirmation of every change: preview the command, show it, send it when it is confirmed.
 import { ApiError } from './api';
-import { commandStarted, fail } from './app.svelte';
+import { app, commandStarted, fail } from './app.svelte';
 import { system, type CommandBody, type Preview } from './system';
 
-export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger'> {
+export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger' | 'restart'> {
 	docker: string[];
 	/** Runs when it is confirmed; throws to show its error in the dialog. */
 	run: () => Promise<unknown>;
@@ -28,7 +28,12 @@ export async function runCommand(body: CommandBody): Promise<boolean> {
 	}
 	return confirmAction({
 		...preview,
-		run: async () => commandStarted(await system.command(body))
+		run: async () => {
+			const started = await system.command(body);
+			// Luntu stops itself: show how to bring it back instead of waiting for it to reconnect.
+			if (preview.stops_luntu) app.stopped = preview.restart ?? 'loaf run';
+			else commandStarted(started);
+		}
 	});
 }
 

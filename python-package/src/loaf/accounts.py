@@ -48,6 +48,7 @@ GROUPS = (
     ("Sensitive", (
         Permission("x.volumes", "Delete volumes", "Chats, models or trainings are lost", "s.view"),
         Permission("x.secrets", "Show and renew secrets", ""),
+        Permission("x.backups", "Back up and restore", "Restoring replaces data", "s.view"),
         Permission("x.users", "Manage users", "Can give only permissions they have"))),
 )
 PERMISSIONS = {permission.id: permission for _, group in GROUPS for permission in group}

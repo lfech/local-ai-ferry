@@ -36,7 +36,7 @@ SESSIONS_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_SESSIONS", "/gate/sessions
 LISTEN_PORT = 7860
 # The app lives below this path so the session cookie, scoped to the same path, is not sent to other services on the
 # local host. Cookies ignore ports, and a path is the only scope the browser offers on one host name.
-BASE_PATH = "/loaf"
+BASE_PATH = "/luntu"
 COOKIE_PATH = BASE_PATH
 # The namespace in the name keeps the gates of separate deployments on one host from signing each other out.
 COOKIE = "loaf_research_ui_" + re.sub(r"[^A-Za-z0-9_-]", "_", os.environ.get("LOAF_RESEARCH_UI_NAMESPACE", "loaf"))
@@ -116,12 +116,12 @@ FAVICON = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><clipPa
 LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>Luntu sign-in</title>
-<link rel="icon" href="/loaf/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/luntu/favicon.svg" type="image/svg+xml">
 <style>%STYLE%</style><script>%SCRIPT%</script></head>
 <body><button id="theme" type="button" hidden></button>
 <main><div class="art">%ART%</div><div class="panel"><h1>Luntu</h1>
 <p class="lead">Sign in with the account that the loaf administrator gave you.</p>%MESSAGE%
-<form method="post" action="/loaf/login"><label>Account <input name="account" autocomplete="username" required
+<form method="post" action="/luntu/login"><label>Account <input name="account" autocomplete="username" required
 autofocus></label><label>Password <input name="password" type="password" autocomplete="current-password" required>
 </label><button class="go" type="submit">Sign in</button></form></div></main></body></html>
 """
@@ -129,12 +129,12 @@ LOGIN_PAGE = LOGIN_PAGE.replace("%STYLE%", LOGIN_STYLE).replace("%SCRIPT%", LOGI
 ERROR_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>%TITLE% · Luntu</title>
-<link rel="icon" href="/loaf/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="/luntu/favicon.svg" type="image/svg+xml">
 <style>%STYLE%</style><script>%SCRIPT%</script></head>
 <body><button id="theme" type="button" hidden></button>
 <main><div class="art">%ART%</div><div class="panel"><div class="muted small">HTTP %STATUS%</div><h1>%TITLE%</h1>
 <p class="lead">%MESSAGE%</p><div class="detail">%DETAIL%</div>
-<a class="go" href="/loaf/">Back to the dock</a></div></main></body></html>
+<a class="go" href="/luntu/">Back to the dock</a></div></main></body></html>
 """
 ERROR_PAGE = ERROR_PAGE.replace("%STYLE%", LOGIN_STYLE).replace("%SCRIPT%", LOGIN_SCRIPT).replace("%ART%", LOGIN_ART)
 
@@ -435,7 +435,7 @@ def application(key: bytes, sessions=None, guard=None):
                         revision = None
                     shown = answer.get("name") if isinstance(answer.get("name"), str) else account
                     print(f"research-ui-gate: {shown} signed in", flush=True)
-                    response = web.Response(status=303, headers={"Location": "/loaf/", "Cache-Control": "no-store"})
+                    response = web.Response(status=303, headers={"Location": "/luntu/", "Cache-Control": "no-store"})
                     response.set_cookie(COOKIE, sessions.create(account_id, revision), max_age=SESSION_SECONDS,
                                         path=COOKIE_PATH, httponly=True, samesite="Strict")
                     return response
@@ -450,7 +450,7 @@ def application(key: bytes, sessions=None, guard=None):
 
     async def sign_out(request):
         sessions.end(request.cookies.get(COOKIE))
-        response = web.Response(status=303, headers={"Location": "/loaf/login", "Cache-Control": "no-store"})
+        response = web.Response(status=303, headers={"Location": "/luntu/login", "Cache-Control": "no-store"})
         response.del_cookie(COOKIE, path=COOKIE_PATH)
         return response
 
@@ -461,6 +461,18 @@ def application(key: bytes, sessions=None, guard=None):
                 return web.Response(status=200 if reply.status < 500 else 503)
         except Exception:
             return web.Response(status=503)
+
+    async def restore_status(request):
+        # CTL-14: the progress of a restore that pauses Luntu. It needs no sign-in, because a restore of the accounts can
+        # end the sessions, and it holds a title and a progress text only.
+        try:
+            status, answer = await guard_client.call("GET", "/auth/restore-status")
+        except GuardUnavailable as exc:
+            return web.json_response({"error": str(exc)}, status=502, headers={"Cache-Control": "no-store"})
+        if status != 200 or not isinstance(answer, dict):
+            return web.json_response({"error": f"the guard answered {status}"}, status=502,
+                                     headers={"Cache-Control": "no-store"})
+        return web.json_response(answer, headers={"Cache-Control": "no-store"})
 
     async def forward(request):
         # Only a path below the app prefix, never an absolute address, may follow Luntu's address.
@@ -494,7 +506,7 @@ def application(key: bytes, sessions=None, guard=None):
                     account = None
         if account is None:
             if request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", ""):
-                raise web.HTTPSeeOther("/loaf/login")
+                raise web.HTTPSeeOther("/luntu/login")
             return web.Response(status=401, headers={"Cache-Control": "no-store"})
         if not same_origin(request.headers, request.scheme, request.host, request.method):
             return web.Response(status=403)
@@ -550,17 +562,18 @@ def application(key: bytes, sessions=None, guard=None):
     guard_client = None
 
     async def root(request):
-        raise web.HTTPSeeOther("/loaf/")
+        raise web.HTTPSeeOther("/luntu/")
 
     app = web.Application(client_max_size=0)
     app.cleanup_ctx.append(start_client)
     app.router.add_route("GET", "/", root)
-    app.router.add_route("GET", "/loaf", root)
-    app.router.add_route("GET", "/loaf/favicon.svg", favicon)
-    app.router.add_route("GET", "/loaf/login", sign_in)
-    app.router.add_route("POST", "/loaf/login", sign_in)
-    app.router.add_route("GET", "/loaf/logout", sign_out)
-    app.router.add_route("GET", "/loaf/health", health)
+    app.router.add_route("GET", "/luntu", root)
+    app.router.add_route("GET", "/luntu/favicon.svg", favicon)
+    app.router.add_route("GET", "/luntu/login", sign_in)
+    app.router.add_route("POST", "/luntu/login", sign_in)
+    app.router.add_route("GET", "/luntu/logout", sign_out)
+    app.router.add_route("GET", "/luntu/health", health)
+    app.router.add_route("GET", "/luntu/api/restore-status", restore_status)
     app.router.add_route("*", "/{tail:.*}", forward)
     return app
 

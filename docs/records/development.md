@@ -9,6 +9,108 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 13:27 CET — Dataprep releases, Activity popup, real leftover sizes and stopping Luntu
+
+Author requests: configurable dataprep versions, Chat's state in General, short Activity entries with the full command
+in a popup, real (deduplicated) leftover sizes with More info, the dataset preview's x at the far right, and Luntu
+stoppable from the Overview with the command that brings it back (GEN-6, CTL-1, CTL-5 amended).
+
+- Dataprep: `[images] dataprep_image`/`_hash` base; `docling_version`, `datajuicer_version`, `gitleaks_version` with
+  online re-locks (`relock-*` Dockerfile stages; gitleaks from its release checksums) into lock files in the settings
+  folder, exported with `config`; MCPO's lock code generalized into `packagelocks.py`. Data-Juicer's lock is one file
+  (emoji, wget included) built into wheels with hashes. Images page: dataprep lists its releases with Lock and rebuild
+  and Shipped per release (`image.pin`/`image.unpin` with `version`).
+- General: the Chat (OpenWebUI) switch reports its service state (`system.SWITCHES`).
+- Activity: description (command title) with the short request; Full command opens a Modal with request, Docker
+  commands, result and output; the `?c=` link still opens it.
+- Images: untagged images and build cache sized by what cleaning frees (layers kept by other images count zero);
+  `GET /api/system/images/leftovers` and a More info popup; clean previews name the freed size.
+- Luntu stop: `service.stop luntu` stops app, gate and runner, then the guard last after its activity entry is done;
+  preview carries `stops_luntu` and the host `restart` command; Luntu then shows a stopped page with that command.
+- Permissions: the guard notes the known permissions; an account that held all of them and manages accounts gets the
+  ones a newer release adds (the default deployment's administrator got `x.backups`).
+- UI: a global `.grow`, so header x buttons sit at the far right (dataset preview and others).
+- Risks: Luntu stop/restart not run live; layer sizes split by image history; build-cache freed size is an estimate;
+  Docling releases needing another torch fail to lock; the developer's dataprep live check pruned the shared build cache.
+
+## 2026-12-21 12:53 CET — Backups in Luntu, /luntu/ path, telemetry and MCPO versions
+
+Author decisions: Luntu lives below `/luntu/`; Luntu backs up, restores and manages exports (new CTL-14) with a part
+checkbox tree for both directions and pauses itself while its own volume is restored; the telemetry collector becomes
+an image setting and MCPO a release that loaf re-locks (GEN-6, CTL-5 amended); the account editor closes with the x
+(CTL-10 amended).
+
+- Path: gate, app, health checks, Svelte base, mock, insight URL, tests and docs use `/luntu/`; the session cookie is
+  scoped to `Path=/luntu`. OpenLIT's own `/loaf/health` check is unchanged.
+- Backups (`backups.py`, guard, commands, gate, app, store, compose): permission `x.backups`; guard view
+  `/system/backups` (listing from `loaf.json`, unreadable folders with their error, create and restore part trees with
+  BAK-5 defaults and `requires`); typed commands `backup.create`, `backup.restore` (replace mode: volumes emptied only
+  after the archive checks; `luntu` replaces the ledger and accounts file, keeps the settings database and secrets) and
+  `backup.delete`; one at a time; services stopped and started again as needed, Luntu never stopped. Pause protocol:
+  guard `/pause` and ack, Luntu drains requests, closes its ledger, answers 503 with the restore state, reopens and
+  re-indexes; the gate serves `/luntu/api/restore-status` without a session. The guard mounts `backup_dir` at its host
+  path; a backup made without an available launcher is marked `no launcher`.
+- UI: System → Backups with the PartTree component (tri-state groups, requires), restore warning about partial failure,
+  red trash cans, full-page restore progress that reloads Luntu afterwards; Images page asks MCPO for a release.
+- Images: `[images] telemetry_image`/`_hash`; `[images] mcpo_version` with an online re-lock (`relock` Dockerfile stage)
+  into `mcpo.lock` in the settings folder, carried by the `config` type; offline without a lock refuses.
+- Guides: `docs/transfer.md` (Backups in Luntu), `docs/research.md`, `docs/configuration.md`, D25/D26 dependency notes.
+- Open risks: no rollback after a failed replace restore (warned in the UI and guide); the guard's settings database stays
+  open during a `luntu` restore; installers and launcher-carrying backups from the guard are untested; re-lock needs
+  BuildKit.
+
+## 2026-12-21 12:13 CET — Luntu sidebar, close buttons and deletable research models
+
+Author requests: name Luntu, fold About, a smaller New project row, x icons for every close, a closeable dataset preview
+and deletable research models on Export → Export.
+
+- "Luntu" stands for Loaf Unified Training UI: `docs/research.md`, the sidebar logo's tooltip and About → Licenses say so.
+- The About section folds like System and starts folded at every start, unless one of its pages is open. The New project
+  row is shorter, with a smaller font and icon.
+- Every close of a panel, card or popup is an x icon at the top right: account panel (each view), activity and volume
+  details, the selected job, the New project and confirmation dialogs, the dataset chips of a training step, and the new
+  close of the dataset preview on Resources → Datasets. The account editor keeps its Close button beside Save (CTL-10).
+- Export → Export shows a red trash can on each research model for accounts that may rename and delete models; it runs
+  the typed `model.delete` command with its confirmation, as System → Models does, and the list follows when it ends.
+
+## 2026-12-21 11:51 CET — Deletable uploaded dataset sources and the New project entry
+
+Author decisions: RUI-20 now names the sidebar entry "New project"; uploaded archive sources can be deleted.
+
+- `DELETE /api/sources/NAME` removes an uploaded source's folder from `uploads/` of the research datasets volume (permission
+  as for the upload). It refuses host folders of `sources_dir` (403) and a source with a queued or running prepare job
+  (409); datasets imported or prepared from it stay. The folder is renamed to a hidden name first, so a failed removal
+  never leaves a half-deleted source.
+- Resources → Datasets and the training Data stage show a red trash can on uploaded sources only, with a confirmation.
+- The fixture server answers the delete; `docs/research.md` describes it.
+
+## 2026-12-19 17:45 CET — Luntu polish, dataset archives on the Datasets page and repaired opt-in suites
+
+Author request: prettier System resources popup and About pages, one icon each for rename and delete, archive uploads on
+Resources → Datasets, and "New project" in the Training section.
+
+- System resources: meters for CPU, memory and each GPU's load and memory, with the job queue, in both themes.
+- About → Licenses shows loaf's full license and an overview of the third parties with links to their licenses; tests
+  keep it equal to `LICENSE.txt` and `THIRD_PARTY_NOTICES.txt`. About → Dataset file support groups the file types by
+  what happens to them; a test keeps it equal to `dataprep/route.py`.
+- Rename buttons are pencils and delete buttons red trash cans on every page.
+- `DatasetUpload.svelte` takes JSONL files and `.tar`, `.tar.gz` and `.tgz` archives on the Datasets page and in a
+  project's Data stage. Luntu deletes an uploaded archive after unpacking; up to 1 GiB per upload stayed behind before.
+- Defects that the opt-in suites found, which had not run since the settings database:
+  - No release or Debian package could be built: both scripts read the removed `config.TERMINAL_SECRET`.
+  - Every export that replaced a chat model left the old GGUF in Ollama's store, since `OLLAMA_NOPRUNE` is set.
+    `register.py` gives the old model the name `loaf/replaced:latest` and deletes that, as `import-models.py` does.
+    Users cannot choose a name with a slash, so no model of theirs is in the way.
+  - `loaf config cli-2-ui` and `ui-2-cli` refused their documented `--yes` and `--save-only`.
+  - `loaf docker ps` and `rm` left out `loaf/swift`, `loaf/dataprep` and the volume of the sign-in gate.
+  - Truncated or corrupt dataset archives answered 500 and left a half-unpacked folder; folders did not count towards the
+    limit of 50,000 entries. Deleting an advanced preset did not ask first.
+  - Two messages named retired `[research.ui]` settings.
+- Docker, terminal, model, Luntu and browser tests follow the settings database: fixtures provide the terminal key in the
+  Luntu volume, the Luntu end-to-end test runs a real command guard, and the browser workflow starts Luntu first.
+- `docs/research.md` describes the current start, accounts and downloads. Other guides still describe the key files, the
+  `manual` startup value and `loaf run research`.
+
 ## 2026-12-19 15:38 CET — Disableable OpenWebUI, group separation and unified names
 
 - Added `[webui] enabled` (default true): Chat (OpenWebUI) can be switched off; Terminal server (Open Terminal), MCP
@@ -761,447 +863,3 @@ Earlier entries use the current names for commands, paths and artifacts.
 - New worker image `loaf/swift` (MS-SWIFT 4.6.2, vLLM 0.34.0, vLLM GGUF plugin 0.0.5, llama.cpp converter
   `f7c9e79`) with `train.py`, `evaluate.py` and `export.py`; `tests/test_docker_swift.py` is opt-in.
   Not yet wired into the CLI.
-
-## 2026-12-10 12:31 CET — Native research deployment accounts
-
-- Removed Rauthy, the published research account endpoint, and the retired image, archive, CLI and reverse-proxy
-  entry points. The existing operator API still uses its loopback listener and research key.
-- Open WebUI uses manually administered accounts and preserves existing account IDs. With vLLM enabled, the
-  WebUI signs requests using the current native account and model grants. Dedicated gateways route Ollama and
-  vLLM, and a separate internal bridge connects vLLM to its gateway.
-- The pinned OpenLIT dashboard checks its one native instance administrator. The initial local credential is
-  installed once and changes in the application's profile persist.
-- Documented recovery using the previous release before cutover, migration of verified existing accounts, and
-  configuration and legacy archive diagnostics. The MS-SWIFT deployment and account checks remain in P2.
-  [Deployment upgrade](../upgrade.md#switch-to-native-application-accounts) ·
-  [Research backlog](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership)
-- Moved older records to the [record archive](archive.tar.gz) at entry boundaries.
-
-## 2026-12-06 22:31 CET — Backend switch in models.ini
-
-- `backend = ollama`, the default, or `backend = vllm` selects the engine of a `models.ini` entry. Both accept the same
-  keys, so the one word moves an entry. vLLM
-- vLLM's model name is put in lower case, and loaf prints the name that vLLM serves. All shipped lists gained
-  `revision_gguf` and, except Stories15M, `tool_call_parser`.
-
-## 2026-12-06 22:25 CET — Author approvals
-
-- The author approved the architecture change to the GPU device reservation alone (D10), now in the
-  [architecture](../architecture.md), and vLLM's GGUF plugin in the vLLM image.
-
-## 2026-12-06 22:17 CET — Tool calls with vLLM
-
-- Open WebUI chats with tools failed on vLLM, which had no tool parser. The vLLM entry in `models.ini` now takes
-  `tool_call_parser`; the shipped Qwen 2.5 entry uses `hermes`. vLLM
-
-## 2026-12-06 22:14 CET — Upstream dependencies and vLLM models from models.ini
-
-- Fixed upstream dependencies: prepared MCPO tools are bound to the image's layers (D1). OpenLIT, Rauthy and the
-  research account port resolve no external names (D2). `loaf setup docker` downloads the host's Docker version (D3).
-  Chat networks and the terminal access network share `[terminal_server] subnet` (D4). Unchanged Modelfiles are not
-  imported again (D8). The research runner fails instead of dropping adapters (D9). Compose uses only the GPU device
-  reservation (D10). Compose gets no input, so it never recreates volumes (D14). OpenLIT runs unpatched behind a gate
-  (D15). An older Ollama refuses a newer store (D18). The provisioner calls Docker API 1.45 (D20). Build inputs are
-  pinned by digest or hash, except Debian's APT packages (D23).
-- The author deferred D5, D6, D7, D11, D16 and D17; only these stay in the
-  [dependency list](../issues/dependencies.md).
-- `models.ini` now selects vLLM's model with `backend = vllm`, as GGUF unless it names only safetensors. Its keys are
-  `model_gguf`, `revision_gguf`, `model_safetensors` and `revision_safetensors`; all shipped lists name their
-  safetensors originals. The vLLM image adds vLLM's GGUF plugin 0.0.5. vLLM
-
-## 2026-12-06 17:22 CET — vLLM health after the manifest change
-
-- The running `loaf/vllm:latest` image predated the `serve` entrypoint and exited after its download check, so
-  Compose restarted it indefinitely. Rebuilt the image from the current `vllm-download.py`.
-- `loaf download vllm` adopted the existing checkpoint by matching the pinned download and wrote
-  `loaf-base.json`; `loaf run online` then started vLLM and its router healthy. The API listed the configured
-  alias. An image rebuild and one download are required after upgrading to the manifest change.
-  Base manifest · [Verification record](verification.md)
-
-## 2026-12-06 17:15 CET — OpenLIT sign-in page
-
-- The OpenLIT browser gate treated published Next.js chunks under route groups such as `(auth)` as protected
-  pages and redirected them to `/login`. The blank sign-in page was the login HTML loaded where the browser
-  expected JavaScript.
-- The static-asset rule now accepts parentheses and their `%28`/`%29` escapes under `/_next/static/`; application
-  pages and APIs keep the session gate. The live research gate checks the login page's route-group chunks.
-  [Insight](../insight.md#openlit) · [Verification record](verification.md)
-
-## 2026-12-06 17:08 CET — Base-checkpoint manifest for vLLM
-
-- `loaf download vllm` now writes `loaf-base.json` beside a staged safetensors base. It records the pinned
-  repository and commit, every file's size and SHA-256 digest, the weight shards, tokenizer files,
-  chat-template digest, quantization settings and one identity digest over them.
-- Later downloads and `vllm serve` verify the checkpoint against the manifest and fail closed. The live vLLM
-  precondition requires it. Base manifest · [Verification record](verification.md)
-
-## 2026-12-06 17:06 CET — Ten-account shared-vLLM qualification
-
-- Exercised ten individual grants on one base with two GPU LoRA slots and four CPU cache slots. Qualified
-  mixed scheduler batches, CPU cache eviction and reload, adapter-specific prefix reuse and the four-client
-  workload. [Verification record](verification.md)
-
-## 2026-12-06 17:00 CET — Per-account grants at the vLLM gateway
-
-- Bound WebUI's current native model grants to the signed vLLM request. The router filters listings by those
-  grants and requires one exact alias on completions. A fingerprint derived from the base and adapter pins
-  identifies the deployment at both hops. The vLLM entrypoint verifies it before startup.
-- Kept a shared internal routing catalogue of the configured aliases so one account's scoped listing cannot
-  displace another account's model. WebUI applies native access grants to the account-facing listings.
-  vLLM access
-
-## 2026-12-06 16:51 CET — Managed catalogue on the direct Ollama connection
-
-- Applied the selected Ollama catalogue to direct WebUI connections while vLLM is enabled. Listings, metadata and
-  completion requests use the same normalized model names as the signed router. Operators prepare or change models
-  through the launcher and Ollama CLI. Placement · [Verification record](verification.md)
-
-## 2026-12-06 16:44 CET — vLLM device placement and duplicate-base selection
-
-- Give vLLM one Docker GPU reservation by index or full UUID. Use the existing Ollama CUDA visibility setting and
-  vLLM memory share to configure simultaneous serving on separate devices or one shared GPU. Placement
-- Check the configured Ollama catalogue before `run` or `restart` selects the same base for vLLM. Recognize the
-  same repository, a matching publisher `-GGUF` repository and a mirror's declared `base_model`. An operator can
-  opt into serving both representations with `allow_duplicate_base`. [Verification record](verification.md)
-
-## 2026-12-06 16:38 CET — Shared vLLM verification
-
-- Qualified per-account adapter grants, concurrent streaming, restart, one-slot cache turnover and static pin
-  rollback in disposable Open WebUI deployments. Verified byte-for-byte transfer of the staged adapter files
-  and recorded a three-mode CUDA benchmark. [Verification record](verification.md)
-- Moved older development and verification entries to the [record archive](archive.tar.gz) at entry boundaries.
-
-## 2026-12-06 16:30 CET — Static vLLM LoRA adapters
-
-- Added `[vllm] adapters` for named Hugging Face commit pins and settings for the per-batch LoRA limit, CPU adapter
-  cache and maximum rank. `loaf download vllm` stages conventional PEFT safetensors against the pinned base and
-  records the adapter configuration and weights' SHA-256 digests. The unprivileged server checks the files again
-  and serves approved local adapter paths from the read-only volume. Static adapters
-- The signed inference router recognizes the configured base and adapter names. Open WebUI uses its existing
-  model grants for each name. The SQL and Banking77 example pins are documented for the two-account demo.
-  vLLM access
-
-## 2026-12-06 16:15 CET — vLLM backups and specification
-
-- With the author's approval, the architecture specification names the `vllm` and `vllm-download` profiles,
-  the `NAMESPACE-vllm` volume, the `loaf/vllm` image, the online WebUI's `inference` network without the login
-  service, the `vllm` archive type and the types that restore into another namespace.
-- Added the `vllm` archive type: the `vllm` volume with checkpoints and later adapters, saved while services are
-  stopped and restorable into another namespace. With `images`, the backup also carries the vLLM image. Backups
-  without types include it when `[vllm] enabled` and the new `[vllm] include_in_backup` are true.
-  [Archive types](../transfer.md#select-archive-types)
-- The author chose pinned Hugging Face PEFT adapters for P1.1's static adapters; the checklist records the plan
-  and two candidate adapters. Implementation follows in the next cycle.
-
-## 2026-12-06 15:35 CET — Optional vLLM backend and research grant schema
-
-- Added the optional `[vllm]` backend of P1.1. `loaf build` builds `loaf/vllm` from the digest-pinned vLLM 0.34.0
-  image, `loaf download vllm` fetches one Hugging Face checkpoint at a full commit into the new `vllm` volume
-  (safetensors, configuration, tokenizer and license only), and both serving profiles start the `vllm` service
-  offline, unprivileged and without runtime adapter changes. The author's reference, Qwen2.5-0.5B-Instruct on the
-  RTX 4070 Ti SUPER, is the default. `--cpu` and ROCm fail before any change while vLLM is enabled.
-  vLLM
-- Open WebUI gets one OpenAI-compatible connection: direct without the login service, and with it through the new
-  `inference-vllm` router. The router takes the WebUI's signed account assertions in a new `openai` mode that
-  passes only the model listing and text completions for the exact configured name. The WebUI patch signs
-  OpenAI requests for that origin. The startup sync keeps loaf's connection current and turns off connections
-  that an inactive OpenAI API had hidden, such as the default `api.openai.com`. vLLM access
-- `loaf status` checks the vLLM image; `loaf docker` lists and removes its image and volume. Backups do not carry
-  them yet, because a new archive type needs the author's approval.
-- Research runs got a reserved grant table keyed by Rauthy group ID with the actions `use`, `submit`, `modify`,
-  `share` and `release`. Nothing reads it while group sharing is disabled. [Account API](../proposals/rejected/login-service.md)
-- New tests: `tests/test_vllm.py` for settings, plans, the router's OpenAI mode, the assertion origin, the
-  connection sync and the download checks; `tests/test_docker_vllm.py` for live serving on the GPU with and
-  without the login service. [Verification](verification.md)
-
-## 2026-12-06 15:25 CET — OpenLIT qualification and chat search privacy
-
-- The CPU research gate passed against OpenLIT alone, which closes OBS.3 and OBS.5 of the checklist. The login
-  tests now also check chat search and that refusals do not disclose a chat's title.
-  [Verification](verification.md)
-
-## 2026-12-06 14:40 CET — Training consent groups
-
-- The login service bootstraps the Rauthy groups `consent-awaiting`, `consent-given` and `consent-denied`.
-  Rauthy administrators assign them; only `consent-given` releases an account's chats as training data.
-  No consumer exists yet, so the export of P2/P3 must read the account's current group.
-  [Login roles](../proposals/rejected/login-service.md)
-- The specification's example of a failed start now names OpenLIT's ClickHouse, with the author's approval.
-
-## 2026-12-06 14:10 CET — Langfuse removed
-
-- The author decided to remove Langfuse without archiving its data. OpenLIT is the only insight dashboard. The
-  collector forwards only to OpenLIT, and the score relay and Langfuse score export are gone. Research spans
-  now carry `loaf.research.item`, `prompt_ids`, `build_info`, `runner`, `reproduces` and `repeatable` instead of
-  Langfuse attributes. Chat spans carry only GenAI and `loaf` attributes. [Insight](../insight.md)
-- Removed `[insight.langfuse]`, the `insight-langfuse` archive type, the Langfuse login client and
-  `LANGFUSE_SECRET`, the Langfuse image directory, its Compose services, volumes and network, and the related
-  notices. No release shipped Langfuse, so there are no compatibility shims: a branch deployment deletes the
-  section and the `LANGFUSE_SECRET` line. The default `loaf` deployment of this checkout was cleaned this way.
-  [Verification](verification.md)
-
-## 2026-12-06 13:32 CET — Repeatable login boundary tests
-
-- Added an opt-in Docker test group for the identity boundary. It covers the research account API and WebUI
-  sign-in, private chats and grant removal against a live login service. [Verification](verification.md)
-- Qualified a cold restore of login data with the standalone executable, which closes the restored-deployment
-  identity check.
-
-## 2026-12-06 12:54 CET — Single Rauthy roles
-
-- The login bootstrap now adds only `researcher`. Rauthy 0.38 already seeds `user` and `admin`, and
-  bootstrapping them again created a second role with each name. The upgrade guide warns against deleting
-  such duplicates in existing deployments: Rauthy then removes the grant from every account.
-  [Upgrade](../upgrade.md)
-
-## 2026-12-06 12:47 CET — Identity contract and legacy roles
-
-- Documented how each Ferry service validates tokens and derives the opaque account ID. The guide also says
-  what happens to sessions, queued runs and running runs when a grant is removed.
-  [Account identity and revocation](../proposals/rejected/login-service.md)
-- Closed the legacy role migration without code changes. No Ferry release provisioned `ferry_`-prefixed roles,
-  and Rauthy reconciles the bootstrap roles on start.
-
-## 2026-12-06 12:44 CET — Private WebUI chats without the login service
-
-- Moved the denial of WebUI administrator chat access and chat export from the Rauthy overlay into the shared
-  WebUI settings. Password accounts now keep the same chat ownership as Rauthy accounts. Documented the upstream
-  sign-up closure after the first administrator. [Accounts and private chats](../open-webui.md#accounts-and-private-chats)
-
-## 2026-12-06 12:39 CET — Remove OpenLIT's default password
-
-- New OpenLIT secret files carry a generated `LOAF_OPENLIT_ADMIN_PASSWORD`. The patched seed replaces the
-  upstream published default password before the dashboard listens. It keeps passwords that were changed in
-  OpenLIT. `loaf setup insight-key` adds the entry to an older secret file without touching its database
-  passwords. `loaf secrets` lists it in place of the default. [Langfuse and OpenLIT](../insight.md#openlit)
-- Reviewed the remaining direct routes and service credentials for the research checklist.
-  [Checklist](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership)
-
-## 2026-12-06 11:51 CET — Route authenticated Ollama requests
-
-- Connected login-enabled WebUI to the bundled Ollama backend through an internal router in both serving
-  profiles. The router uses the WebUI image and a deployment-specific signing key file. It filters model
-  listings and inference to the shared aliases selected in `models.ini` and reserves backend management for
-  the operator. [Ollama access with Rauthy](../proposals/rejected/login-service.md)
-- Reconciled saved WebUI connection state when switching profiles. The CLI stops the corresponding router
-  when it stops or switches serving profiles.
-
-## 2026-12-06 11:41 CET — Inference identity handoff
-
-- Added signed identity assertions to the pinned Open WebUI Ollama request code. The optional handoff uses
-  a separate key and an exact internal origin. An assertion identifies an opaque Ferry account and expires
-  after 30 seconds. It binds to the request method and target. The WebUI drops supplied identity headers
-  and sends its assertion without cookies or redirects. Production routing and alias authorization remain
-  open in the [research checklist](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership).
-
-## 2026-12-06 11:34 CET — Research account execution and downloads
-
-- Limited account experiments to active runners with the staged adapters. Operator runs keep control of
-  runner loading, reloading and shared operation qualifications. Startup drops qualifications that were
-  supplied by earlier private runs and keeps those runs and their measurements.
-- Restricted account downloads to the controller's manifest, recipe, environment and result files, with
-  linked files excluded. Published result JSON atomically so concurrent readers see a complete document.
-  The operator can still export raw responses. [Account API](../proposals/rejected/login-service.md)
-
-## 2026-12-06 11:24 CET — Chat telemetry and migration access
-
-- Limited Open WebUI's packaged chat filter to operational metadata and pseudonymous account IDs.
-  Prompts and answers stay in Open WebUI. [Chat traces](../insight.md#chat-traces)
-- Disabled the shared Langfuse OIDC client and public registration. Its migration deployment uses the
-  local recovery account and the existing archive path. [Migration runbook](../insight.md)
-
-## 2026-12-06 11:12 CET — Additive Open WebUI grants
-
-- Bypassed first-account promotion for Rauthy sign-in. Open WebUI requires `user` and grants native admin
-  privileges only with both `user` and `admin`. Sessions bind to the configured issuer, assigned native
-  role and server-side OAuth session. The app checks current grants on protected requests and caps access at
-  30 minutes per sign-in. Rauthy mode rejects local credentials and API keys. [Open WebUI sign-in](../proposals/rejected/login-service.md)
-- Made the full research reference gate selectable on NVIDIA and added build, runner, model and deviation
-  details to its output. [Research acceptance check](../research.md#acceptance-check)
-
-## 2026-12-06 00:48 CET — Account-scoped research access
-
-- Added an opt-in loopback API for staged experiments. The dedicated Rauthy device client issues access tokens,
-  and the API checks the live `researcher` grant at request time and when a queued run starts. Run ownership is
-  stored with the result and retry keys are scoped to the requester. Historical runs remain under operator
-  access. Account run measurements stay local. [Research account API](../proposals/rejected/login-service.md)
-
-## 2026-12-06 00:30 CET — Research P0 access and telemetry cutover
-
-- Began P0 from `df639c0` without merging `main`. Deferred vLLM cache salting in the future backlog.
-  The Rauthy bootstrap defines `user`, `researcher` and `admin`. Open WebUI links sign-in to the OIDC subject
-  and disables the native administrator chat-access and export switches under Rauthy. The research controller
-  now binds to container loopback and operators reach it through `loaf research`. [Checklist](../proposals/llm-research/todo.md#p0--preserve-live-research-and-enforce-ownership)
-- OpenLIT checks dashboard and API access against an administrator session and revalidates the current Ferry
-  role with Rauthy. The login page follows the configured provider list. Langfuse defaults off after the CPU
-  reference archive restored successfully. An isolated legacy deployment remains available for migration.
-  [Migration runbook](../insight.md) · [Verification](verification.md)
-
-## 2026-12-06 00:00 CET — Research compatibility decision
-
-- The author confirmed that existing experiment API contracts, clients and deployments may be changed or rebuilt.
-  The proposal and checklist now record that decision. [Research implementation to-do](../proposals/llm-research/todo.md#before-implementation)
-
-## 2026-12-05 23:36 CET — Research implementation plan
-
-- Turned the research proposal into a phased checklist for the canonical `user`, `researcher` and `admin` roles,
-  Langfuse retirement, OpenLIT qualification, vLLM serving, MS-SWIFT training and release verification.
-  Implementation awaits the author’s go-ahead. [Research implementation to-do](../proposals/llm-research/todo.md)
-
-## 2026-12-05 23:26 CET — One research and insight summary
-
-- The specification, to-do and report under `docs/proposals/done/llm-insight/` are condensed into one
-  [summary](../proposals/done/llm-insight.md): goal, architecture as built (including the insight split and the
-  login service), the author's decisions, the evidence behind them, gate states and the open items. Open items
-  now include the unapplied specification sections, the missing AGENTS.md map rows and the decision to make
-  Langfuse administrator-only. Links in the README and research guide follow; the login service proposal's links
-  are fixed after its move to `done/`, and the README lists the new [research platform proposal](../proposals/llm-research/platform.md).
-
-## 2026-12-05 18:40 CET — Chat trace filter installed with telemetry
-
-- OpenLIT stayed empty: its ClickHouse held no traces, only scrape metrics, because the chat trace filter was an
-  example to install by hand and no research run had been recorded. While `[insight.telemetry]` is enabled, the
-  Open WebUI startup sync and the sync after `loaf run` now install it as the function `loaf_chat_traces`,
-  active and global, owned by the first administrator; `LOAF_CHAT_TRACES` carries the switch. Later runs only
-  replace changed code, so an administrator's switch stays; with telemetry off the filter is removed. The filter
-  moved into the Open WebUI image (`docker/open-webui/otel_chat_traces.py`); the guides' example is a link to it.
-
-## 2026-12-05 18:32 CET — One administrator address per namespace, OpenLIT's ClickHouse host
-
-- A blank `[login] tls_host`, now the shipped value, is the deployment namespace below `localhost`:
-  `loaf.localhost`, or `loaf-NAME.localhost`, also for a namespace chosen with `--namespace`. Rauthy, Langfuse and
-  OpenLIT share the administrator `admin@[login] tls_host` with or without the login service, through the one
-  Compose variable `LOAF_ADMIN_EMAIL`; `insight@loaf.local`, OpenLIT's `user@openlit.io` and the `admin@localhost`
-  fallbacks are gone. Without the login service, OpenLIT's seed renames its first account to that address.
-- OpenLIT kept the ClickHouse host of its first start, so after the insight rename it looked for
-  `research-openlit-clickhouse`. loaf's OpenLIT image now applies `INIT_DB_*` to the default connection on every
-  start, and the connector follows.
-- Tried and reverted at the author's request: Caddy in the login image, which redirected `localhost:3100` to
-  `login.localhost:3100`. Rauthy accepts one browser address only, so the login service stays at `[login] url`.
-- The ready list indents the account value along with its label.
-
-## 2026-12-05 17:57 CET — Insight rename, build step count, Langfuse on dotless domains, orphan removal
-
-- Langfuse, OpenLIT and the telemetry collector are now "insight", apart from research: `[insight.langfuse]`,
-  `[insight.openlit]` and `[insight.telemetry]` decide alone whether each runs, and `[research] enabled` governs
-  only the research hook, dispatcher and controller. `loaf run|restart|stop insight` replaces `research`; the
-  Compose profile, services, images, build folders, overlay `compose.insight-telemetry.yml`, secret files
-  `config/insight-langfuse.env` and `insight-openlit.env`, and archive types `insight-langfuse` and
-  `insight-openlit` follow. Volume names stay. New setup part `insight-key` creates the dashboards' secrets;
-  `research-key` creates only the research key. New module `insight.py`; `research.py` keeps the research parts.
-  No compatibility names, as the specification prohibits them before v1.0.0; `docs/upgrade.md` lists the renames.
-- The collector runs without research: it then mounts no research key, scrapes no dispatcher and relays no scores.
-  `compose.research.yml` adds the research key and network to it when research is on.
-- `loaf run` and `loaf run insight` pass `--remove-orphans` to `docker compose up`. After the rename, the old
-  `research-*` containers kept running on the same volumes, and the new ClickHouse servers could not lock their
-  data. Every service is defined in `compose.yml`, so only containers of services that no longer exist are removed;
-  services of inactive profiles and one-off containers stay.
-- An image build shows `N/M steps done` behind `[working]` instead of its latest step: BuildKit's `#N [stage x/y]`
-  lines give each stage's size and `#N DONE|CACHED` its finished steps. The log is read incrementally each second.
-  A step that BuildKit shares between images appears under one of them only; the other image's steps count as done
-  when its export finishes.
-- Download progress drops Ollama's `pulling LAYER:` prefix and the space between numbers and byte units.
-- The ready list puts the login account on its own indented line below the login URL.
-- Langfuse is built from `docker/insight-langfuse`: `patch.js` lets zod's email pattern accept a domain without a dot
-  in the server and browser bundles and in zod's package, and fails the build if the pinned upstream pattern is
-  missing. `login.langfuse_admin_email` and its `admin@localhost.localdomain` mapping are gone.
-- Specification: `architecture.md` "Command output" now describes the step line format, its states, the progress
-  text and the failure shape, at the author's request.
-
-## 2026-12-05 17:19 CET — Faster lifecycle and status, dashboard proxy sites, step progress, example adapters
-
-- Lifecycle commands: every healthcheck with a `start_period` also sets `start_interval: 1s` (Engine 25+, within
-  the required 26+), so Compose sees readiness up to a few seconds sooner; Langfuse's databases got a 30 s start
-  period. OpenLIT's ClickHouse drops `system.metric_log` (`insight-openlit/system-logs.xml`): its 60 s collector
-  blocked the first start's temporary server and every stop until Docker killed it. Langfuse's web server waits a
-  hardcoded 110 s on SIGTERM and its worker idles about 30 s after shutting down, so their `stop_grace_period`
-  is 3 s and 5 s. The Open WebUI image compiles its Python bytecode at build time (about 110 MB).
-- `loaf status` runs its read-only Docker queries in a thread pool and prints the results in the old order. One
-  `compose ps` serves both the port check and the research section, and the research container probes run
-  concurrently.
-- The research gate's fixture pins `[research.controller] enabled = manual`, as it now inherits `true` from the
-  checkout's settings.
-- `[insight.langfuse] url` and `[insight.openlit] url` take an https address behind a TLS reverse proxy.
-  Langfuse's and OpenLIT's `NEXTAUTH_URL`, the login service's client redirects, the ready message and `loaf
-  status` use it. OpenLIT gets its `NEXTAUTH_URL` without the login service too. `loaf integration nginx` and
-  `apache2` add a site per enabled dashboard with an https url, and a comment for one without.
-- Image builds and model downloads show their latest output line behind `[working]` on a terminal: Ollama's
-  redrawn pull line without its bar, or BuildKit's latest build step. Control sequences and non-printable
-  characters are removed, and the text is cut to the terminal's width.
-- Staging rejected every llama.cpp adapter that adapts the token embedding: llama.cpp stores that pair flipped,
-  A as [rank, vocabulary] and B as [rank, embedding]. `gguf.check_adapter` now checks it in that order, and the
-  recorded rank follows.
-- New example recipe `qwen2.5-7b-instruct-styles`: Qwen2.5-7B-Instruct Q4_K_M with the `human-like` and `qwerus`
-  adapters from ggml-org, pinned by commit, size and SHA-256. The adapter repositories state no license; the recipe
-  names the licenses of the fine-tunes they come from.
-
-## 2026-12-05 16:18 CET — Progress line during long tests and fixtures
-
-- The ETA stood still while a test ran past its estimate, because the elapsed part of the current test is
-  capped at its estimate, and while a class or module fixture ran, because no test was current. The total
-  line now appends `| test running 1m35s` once a test runs 5 s past its estimate, and `| fixture running 1m35s`
-  once more than 5 s pass between two tests or before a group's first test.
-- The research gate and the terminal server's APT workflow wrote project settings without `[login]`, so they
-  inherited the checkout's `[login] enabled = true` through the packaged defaults link and failed for a missing
-  `login.env`. Both fixtures now set `[login] enabled = false`.
-
-## 2026-12-05 16:11 CET — Test groups by subject and runtime
-
-- `loaf test` runs the standard groups first, each holding one subject and ordered by its runtime on the
-  reference host, shortest first: Acceleration, Login service, Setup and deployment, WebUI/Open Terminal/MCPO
-  unit tests, Configuration and CLI, Archives and resources, Packaging and documentation, Research, then the
-  fallback `Other checkout tests`. The opt-in groups follow strictly after them, shortest first: Model catalog,
-  Docker and Debian package workflows, Open Terminal and MCPO workflows, the new `Research workflow`
-  (`test_docker_research`, capability score 180), then the CPU and GPU model workflows.
-- `test_login` and `test_research` got their own groups instead of the fallback, and `test_testdeps` joined
-  Setup and deployment.
-- The two Docker-only ROCm checks moved from `AccelerationTests` into `AccelerationDockerTests`, which runs in
-  the Docker group, so the standard groups show no opt-in skips.
-- `test_only_core_images_have_local_build_contexts` expected each Ollama service to build the stage of its own
-  name. The downloader service `ollama-download` builds the stage `ollama-online`, as documented, so the test
-  now names the stage of each service.
-- The default report indents the `Total` line two spaces like the `-v` suite lines and drops the
-  `OK [in progress]` line; the runner's closing `Ran … / OK` summary gives the result.
-
-## 2026-12-05 16:25 CET — Compact default test progress
-
-- The default `loaf test` report no longer forces a new total line at every group boundary. It updates one line
-  in place and, on a terminal, adds a second line that stays `OK [in progress]` until the run finishes, then
-  becomes `OK` or `FAILED`. Captured output uses one carriage-return-updated line with the status appended.
-  `-v` keeps the per-suite lines unchanged.
-
-## 2026-12-05 16:15 CET — Aligned test progress counters
-
-- The suite and total progress lines pad the completed/total fields and the outcome counts to the width of the
-  discovered total, so a suite with 11 cases and a total with 531 cases keep the same column positions. The ETA
-  now follows a `|` separator: `... | 0 failed | ETA 2s`.
-
-## 2026-12-05 16:05 CET — Unified failure output and advisory guides
-
-- Test failures now use the status-line shape: `test ... FAIL`, then the traceback and captured streams
-  indented with `    |`, then a shortened `Full output: PATH` in non-verbose runs. Verbose runs keep the live
-  traceback and print no log path.
-- The architecture's Command output section and the testing specification now carry short advisory guides for
-  that indentation, the `  |` output tails and `Full output` path, and the Ctrl-C behavior: clear the progress,
-  print `Interrupted.`, save the timings of finished tests and exit 130 without a traceback.
-
-## 2026-12-05 15:55 CET — Step ETAs, test grouping and interrupt handling
-
-- Long status-line steps now record their successful duration in `<command>.timings.json` next to the command
-  log. After a step has taken at least 15 s once, its line shows a rough bar and ETA; the first run keeps the
-  elapsed-time display. Transfer commands keep their byte-based progress and ETA.
-- `loaf test -v` prefixes the suite progress line with `Suite` and indents it two spaces, so it sits like the
-  wrapped `Total` line. The default report still shows only the total counter.
-- The standardly skipped tests left `Other checkout tests`: `test_acceleration` has its own `Acceleration`
-  group, and `test_docker_research` joined `Docker and Debian package workflows`.
-- `loaf test` catches `KeyboardInterrupt`, saves the timings of the tests that finished, prints `Interrupted.`
-  and exits 130 instead of a traceback. The help-order test now checks the last option rather than the last
-  wrapped line, so it passes at any terminal width.
-
-## 2026-12-05 15:20 CET — Readability comments across the codebase
-
-- Added full-line comments and blank lines across the application modules, container scripts, tests, release
-  scripts, examples, compose and workflow configuration and Debian maintainer scripts. Comments explain intent,
-  invariants and non-obvious trickery; blank lines separate guard, setup, phase and return boundaries.
-- No code was changed. Code token streams for Python and comment-stripped lines for the other languages match
-  the snapshot taken before the pass. Data-only model examples and test fixture INIs were left unchanged.

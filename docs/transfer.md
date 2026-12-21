@@ -17,7 +17,29 @@ and ask `Proceed? [y/N]`. Without a terminal they refuse unless you add
 with the newest earlier export of the namespace in the export directory; an
 import compares it with this host and with the archive.
 
-[Debian import](#debian-import)
+[Backups in Luntu](#backups-in-luntu) · [Debian import](#debian-import)
+
+## Backups in Luntu
+
+Luntu's System → Backups page does the same from the browser for accounts with the permission *Back up and restore*
+(`x.backups`); every account that sees the system sees the list. It lists the export folders of `[transfer] backup_dir`
+with date, size and contents; the command guard mounts that folder at its host path, also when it lies outside the
+project. *New backup* and *Restore* offer the parts as a checkbox tree of project files, image groups, volumes and
+insight: a backup starts from the [default selection](#default-selection), a restore from everything the folder holds
+(images only as a whole), and a part that needs another one, such as `terminals` with `chats`, checks it too. The red
+trash can deletes a folder. Each is a typed command with its plan, shown in Activity, and only one runs at a time.
+
+- Saving or replacing `chats`, `terminals`, `tools`, `telemetry` or the models stops the services that use them and
+  starts again those that ran; Luntu keeps running.
+- Replacing a volume empties it only after the archive checks have passed. A restore that fails after that leaves the
+  volume partly restored, so back up the current state first when you may need it.
+- While a research type or Luntu's own `luntu` volume is saved or restored, Luntu pauses: it finishes the requests in
+  flight, closes its ledger and shows only the restore's progress, then reopens, re-reads the restored volumes and
+  loads the page again. The `luntu` type replaces the ledger and the accounts file; the settings database and the
+  secrets of the running deployment stay.
+- A backup made in Luntu carries the standalone launcher only when the installation has one; otherwise the list marks
+  it *no launcher*, and an installed `loaf` imports it. `source` is not offered, as the guard has no checkout tools.
+
 
 ## Debian export
 

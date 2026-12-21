@@ -320,7 +320,6 @@
 	.field { flex: 1 1 180px; }
 	.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
 	.checkpoint-path { white-space: nowrap; }
-	.icon-btn { padding: 4px 5px; }
 	.actions { white-space: nowrap; }
 	.stack { display: grid; gap: 8px; }
 	.stack h3 { font-size: 13px; color: var(--muted); margin: 0; }

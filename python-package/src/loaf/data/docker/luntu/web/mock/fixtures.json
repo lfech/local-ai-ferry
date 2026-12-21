@@ -854,7 +854,8 @@
         "m.edit",
         "x.volumes",
         "x.secrets",
-        "x.users"
+        "x.users",
+        "x.backups"
       ],
       "blocked": false,
       "created": "2026-12-16T17:20:00Z"
@@ -969,7 +970,8 @@
               "kind": "switch",
               "value": "true",
               "default": "false",
-              "applied": "true"
+              "applied": "true",
+              "group": "Research"
             },
             {
               "key": "research.prepare",
@@ -978,7 +980,8 @@
               "kind": "switch",
               "value": "true",
               "default": "false",
-              "applied": "true"
+              "applied": "true",
+              "group": "Research"
             },
             {
               "key": "insight.enabled",
@@ -987,7 +990,8 @@
               "kind": "switch",
               "value": "true",
               "default": "false",
-              "applied": "true"
+              "applied": "true",
+              "group": "Insight"
             },
             {
               "key": "insight.telemetry",
@@ -996,7 +1000,8 @@
               "kind": "switch",
               "value": "true",
               "default": "false",
-              "applied": "true"
+              "applied": "true",
+              "group": "Insight"
             },
             {
               "key": "general.wait",
@@ -1472,7 +1477,7 @@
         "id": "luntu",
         "group": "Luntu",
         "name": "Luntu and sign-in gate",
-        "info": "http://localhost:3002/loaf/ (reconnects by itself)",
+        "info": "http://localhost:3002/luntu/ (reconnects by itself)",
         "service": "research-ui",
         "image": "luntu",
         "self": true
@@ -1525,7 +1530,7 @@
       [
         "prep",
         "Document preparation",
-        "shipped with loaf",
+        "python:3.12-slim-trixie",
         9910000000,
         "2026-12-19T02:27:00Z"
       ],
@@ -1546,7 +1551,7 @@
       [
         "tel",
         "Telemetry collector",
-        "shipped with loaf",
+        "otel/opentelemetry-collector:0.166.0",
         304000000,
         "2026-12-18T19:07:00Z"
       ],

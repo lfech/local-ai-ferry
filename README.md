@@ -4,12 +4,12 @@
 
 **This is software not production-ready - use for testing only.**
 
-[![CLI baseline · 2026-12-19 11:19 — 1089/1089 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-19-111943-0100--test-badge-run)
-[![GPU/CPU inference · 2026-12-16 22:35 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
-[![Core services · 2026-12-16 22:35 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)<br>
-[![Optional services · 2026-12-16 22:35 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
-[![Research · 2026-12-16 22:35 — 4/4 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
-[![Browser Workflow · 2026-12-16 22:35 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![CLI baseline · 2026-12-19 17:42 — 1056/1056 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-19-174259-0100--test-badge-run)
+[![GPU/CPU inference · 2026-12-19 17:42 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-19-174259-0100--test-badge-run)
+[![Core services · 2026-12-19 17:42 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-19-174259-0100--test-badge-run)<br>
+[![Optional services · 2026-12-19 17:42 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-19-174259-0100--test-badge-run)
+[![Research · 2026-12-19 17:42 — 12/12 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-19-174259-0100--test-badge-run)
+[![Browser Workflow · 2026-12-19 17:42 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-19-174259-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported).

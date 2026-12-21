@@ -496,7 +496,7 @@ class ImageFilesTests(unittest.TestCase):
     """RUI-16: what the image build holds, without building it."""
 
     def test_every_requirement_is_pinned_with_hashes(self):
-        for name in ("requirements-docling.txt", "requirements-datajuicer.txt", "requirements-datajuicer-sdist.txt"):
+        for name in ("requirements-docling.txt", "requirements-datajuicer.txt"):
             text = (DATAPREP / name).read_text(encoding="utf-8")
             pins = [line for line in text.splitlines() if line and line[0].isalpha()]
             self.assertTrue(pins, name)
@@ -504,6 +504,8 @@ class ImageFilesTests(unittest.TestCase):
             self.assertEqual(text.count("--hash=sha256:") > 0, True)
         self.assertIn("docling==2.159.1", (DATAPREP / "requirements-docling.txt").read_text(encoding="utf-8"))
         self.assertIn("py-data-juicer==1.6.4", (DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"))
+        # emoji and wget have no wheels: their sdist hashes are in the lock, which the build turns into wheels.
+        self.assertRegex((DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"), r"(?m)^emoji==[0-9.]+ \\\n")
 
     def test_the_dockerfile_is_offline_pinned_and_non_root(self):
         text = (DATAPREP / "Dockerfile").read_text(encoding="utf-8")
@@ -565,7 +567,9 @@ class DataprepImageCase:
         cls.image = IMAGE_OVERRIDE or f"loaf/dataprep:test-{os.getpid()}"
         cls.built = not IMAGE_OVERRIDE
         if cls.built:
-            docker("build", "-t", cls.image, str(DATAPREP), timeout=3600)
+            # The hash locks come as named build contexts, which Compose provides for loaf's own builds.
+            docker("build", "--build-context", f"docling_lock={DATAPREP}", "--build-context", f"datajuicer_lock={DATAPREP}",
+                   "-t", cls.image, str(DATAPREP), timeout=3600)
         cls.folder = Path(tempfile.mkdtemp(prefix="dataprep-live-"))
         cls.source = sample_folder(cls.folder / "repo")
         minimal_docx(cls.source / "docs" / "timetable.docx")

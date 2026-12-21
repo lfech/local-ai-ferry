@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import tarfile
 import time
+import zlib
 from pathlib import PurePosixPath
 from urllib.parse import quote
 
@@ -27,7 +28,7 @@ from .store import ACTIVE, Store, new_id
 
 LOG = logging.getLogger("luntu.app")
 PORT = 7860
-HEALTH_PATH = "/loaf/health"
+HEALTH_PATH = "/luntu/health"
 MAX_UPLOAD = 1 << 30
 # A source folder with more files is listed with a count that stops here.
 MAX_SOURCE_FILES = 50000
@@ -133,6 +134,10 @@ class Luntu:
     phases: dict = field(default_factory=dict)
     # Failed file counts of running prepare jobs, shown beside the progress bar.
     failures: dict = field(default_factory=dict)
+    # While a backup replaces the volumes, the title and progress that the pause shows; None otherwise (CTL-14).
+    paused: dict | None = None
+    # The requests and monitor rounds in flight, which a pause waits for.
+    busy: int = 0
 
     # --- Paths ---
     def run_folder(self, account: str, project: str, run: str) -> Path:
@@ -875,6 +880,12 @@ def make_app(luntu: Luntu) -> web.Application:
         if account is None:
             return api_error({"error": "sign in again: the account header is missing or invalid"}, 401)
         request["account"] = account
+        # CTL-14: while a backup replaces the volumes, nothing is read or written. The gate answers the status itself.
+        if luntu.paused is not None and request.path.startswith("/api/"):
+            return api_error({"error": "Luntu is paused while a backup is restored.",
+                              "restoring": {"title": luntu.paused.get("title"),
+                                            "progress": luntu.paused.get("progress")}}, 503)
+        luntu.busy += 1
         try:
             if request.path.startswith("/api/") and not control.local_permission_exempt(request.path):
                 status, me = await command_guard.call("GET", "/me", account=account)
@@ -903,6 +914,8 @@ def make_app(luntu: Luntu) -> web.Application:
             if request.path.startswith("/api/"):
                 return web.json_response({"error": exc.reason}, status=exc.status)
             raise
+        finally:
+            luntu.busy -= 1
         response.headers["X-Content-Type-Options"] = "nosniff"
         if request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
@@ -998,11 +1011,13 @@ def make_app(luntu: Luntu) -> web.Application:
     add_proxy("GET", "/api/system/config", "/system/config")
     add_proxy("POST", "/api/system/config/check", "/system/config/check", with_body=True)
     add_proxy("GET", "/api/system/images", "/system/images")
+    add_proxy("GET", "/api/system/images/leftovers", "/system/images/leftovers")
     add_proxy("POST", "/api/system/images/digest", "/system/images/digest", with_body=True)
     add_proxy("GET", "/api/system/volumes", "/system/volumes")
     add_proxy("GET", "/api/system/secrets", "/system/secrets")
     add_proxy("POST", "/api/system/secrets/{id}/show", "/system/secrets/{id}/show", with_body=True)
     add_proxy("GET", "/api/system/models", "/system/models")
+    add_proxy("GET", "/api/system/backups", "/system/backups")
 
     @routes.get("/api/settings")
     async def get_settings(request):
@@ -1591,10 +1606,27 @@ def make_app(luntu: Luntu) -> web.Application:
             await asyncio.to_thread(os.replace, extracted, uploads / name)
             item = next(i for i in await asyncio.to_thread(luntu.source_folders) if i["name"] == name)
             return web.json_response(item, status=201)
-        except BaseException:
+        finally:
+            # The archive itself is never kept, only the folder unpacked from it.
             if incoming is not None:
                 incoming.unlink(missing_ok=True)
-            raise
+
+    # An uploaded source goes with its folder; datasets imported or prepared from it are frozen copies and stay. Host
+    # folders belong to the owner and are never deleted.
+    @routes.delete("/api/sources/{name}")
+    async def delete_source(request):
+        name = request.match_info["name"]
+        folder, storage = await asyncio.to_thread(luntu.source_folder_path, name)
+        if storage != "upload":
+            fail("only uploaded sources can be deleted; a host folder belongs to the owner", 403)
+        # A prepare job is recorded as queued before it is submitted, so the ledger knows every one of them.
+        if any(run["type"] == "prepare" and run["repository"] == name for run in store.active_runs()):
+            fail("this source is being prepared: wait for the job or cancel it", 409)
+        # Rename first, so the source disappears at once and a failed removal leaves only a hidden folder.
+        trash = folder.with_name(f".delete-{new_id('s')}")
+        await asyncio.to_thread(os.replace, folder, trash)
+        await asyncio.to_thread(shutil.rmtree, trash, True)
+        return web.json_response({"deleted": name})
 
     @routes.post("/api/sources/{name}/import")
     async def import_source(request):
@@ -2056,7 +2088,7 @@ def make_app(luntu: Luntu) -> web.Application:
             return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
         if kind == "download":
             if not settings.online:
-                fail("downloads are not enabled ([research.ui] online = false)", 403)
+                fail("downloads are not enabled ([online] enabled = false)", 403)
             arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
             job = {"type": "download", "kind": run.get("kind"), "repository": run.get("repository"),
                    "revision": arguments.get("revision") or "main"}
@@ -2088,6 +2120,8 @@ def make_app(luntu: Luntu) -> web.Application:
         folder = None if run["type"] in NO_FOLDER else luntu.run_folder(run["account"], run["project"], run["id"])
         try:
             while True:
+                if luntu.paused is not None:
+                    break
                 run = store.run(request["account"], run["id"])
                 if run is None:
                     break
@@ -2154,7 +2188,7 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.post("/api/downloads")
     async def download(request):
         if not settings.online:
-            fail("downloads are not enabled ([research.ui] online = false)", 403)
+            fail("downloads are not enabled ([online] enabled = false)", 403)
         data = await body(request)
         job = {"type": "download", "kind": data.get("kind"), "repository": data.get("repository"),
                "revision": data.get("revision") or "main"}
@@ -2299,27 +2333,25 @@ def read_record(path: Path) -> dict | None:
 
 def extract_source_archive(archive: Path, target: Path) -> None:
     """Extract a user archive safely into `target`: only regular files and folders, no links, no absolute paths or ..;
-    the total extracted size is bounded by MAX_UPLOAD and the file count by MAX_SOURCE_FILES."""
+    the total extracted size is bounded by MAX_UPLOAD and the number of files and folders by MAX_SOURCE_FILES."""
     target.mkdir(parents=True, exist_ok=False)
-    total = count = 0
+    total, seen = 0, set()
     try:
         with tarfile.open(archive, mode="r:*") as tar:
             for member in tar:
+                relative = Path(member.name)
+                if relative.is_absolute() or any(part in ("..", "") for part in relative.parts):
+                    raise ValueError("the archive contains an unsafe path")
+                # A deep path creates its parent folders as well, so they count too.
+                seen.update((relative, *relative.parents))
+                if len(seen) > MAX_SOURCE_FILES:
+                    raise ValueError("the archive has too many files and folders")
                 if member.isdir():
-                    relative = Path(member.name)
-                    if relative.is_absolute() or any(part in ("..", "") for part in relative.parts):
-                        raise ValueError("the archive contains an unsafe path")
                     (target / relative).mkdir(parents=True, exist_ok=True)
                     continue
                 if not member.isfile():
                     raise ValueError("the archive may contain only regular files and folders")
-                relative = Path(member.name)
-                if relative.is_absolute() or any(part in ("..", "") for part in relative.parts):
-                    raise ValueError("the archive contains an unsafe path")
-                count += 1
                 total += member.size
-                if count > MAX_SOURCE_FILES:
-                    raise ValueError("the archive has too many files")
                 if total > MAX_UPLOAD:
                     raise ValueError("the archive expands to more than 1 GiB")
                 destination = target / relative
@@ -2329,7 +2361,8 @@ def extract_source_archive(archive: Path, target: Path) -> None:
                     raise ValueError("the archive contains an unreadable file")
                 with source, open(destination, "wb") as out:
                     shutil.copyfileobj(source, out)
-    except (tarfile.TarError, ValueError, OSError) as exc:
+    # A truncated gzip stream ends with EOFError, a corrupt one with zlib.error.
+    except (tarfile.TarError, zlib.error, EOFError, ValueError, OSError) as exc:
         shutil.rmtree(target, ignore_errors=True)
         raise ApiError(f"cannot extract the archive: {exc}") from exc
 
@@ -2475,14 +2508,51 @@ def reindex(luntu: Luntu) -> int:
 async def monitor(luntu: Luntu):
     last = None
     while True:
-        try:
-            await sync_runs(luntu)
-            if last is None or time.monotonic() - last >= REINDEX_SECONDS:
-                last = time.monotonic()
-                reindex(luntu)
-        except Exception:
-            LOG.exception("syncing runs failed")
+        if luntu.paused is None:
+            luntu.busy += 1
+            try:
+                await sync_runs(luntu)
+                if last is None or time.monotonic() - last >= REINDEX_SECONDS:
+                    last = time.monotonic()
+                    reindex(luntu)
+            except Exception:
+                LOG.exception("syncing runs failed")
+            finally:
+                luntu.busy -= 1
         await asyncio.sleep(luntu.settings.poll_seconds)
+
+
+# CTL-14: the pause that the guard asks for while a backup saves or replaces Luntu's volumes. Luntu answers every API
+# request with 503, waits for those in flight, closes its ledger and tells the guard; when the guard ends the pause,
+# Luntu opens the ledger again, indexes what the restored volumes hold and tells the guard.
+async def watch_pause(luntu: Luntu, interval: float = 1.0):
+    closed = False
+    while True:
+        try:
+            status, state = await luntu.guard.call("GET", "/pause", timeout=5)
+            if status == 200 and isinstance(state, dict):
+                if state.get("paused"):
+                    luntu.paused = {**(luntu.paused or {}), "title": state.get("title"),
+                                    "progress": state.get("progress")}
+                    # Requests in flight finish first; the guard gives up the backup when they do not.
+                    if not closed and luntu.busy == 0:
+                        luntu.store.close()
+                        closed = True
+                        await luntu.guard.call("POST", "/pause/ack", body={"paused": True})
+                        LOG.info("paused for a backup")
+                elif luntu.paused is not None:
+                    if closed:
+                        luntu.store.open()
+                        await asyncio.to_thread(reindex, luntu)
+                        closed = False
+                    luntu.paused = None
+                    await luntu.guard.call("POST", "/pause/ack", body={"paused": False})
+                    LOG.info("resumed after a backup")
+        except control.GuardUnavailable:
+            pass
+        except Exception:
+            LOG.exception("the pause check failed")
+        await asyncio.sleep(interval)
 
 
 async def serve(settings: Settings):
@@ -2498,11 +2568,13 @@ async def serve(settings: Settings):
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
     task = asyncio.ensure_future(monitor(luntu))
+    watching = asyncio.ensure_future(watch_pause(luntu))
     LOG.info("luntu listens on %s", PORT)
     try:
         await asyncio.Event().wait()
     finally:
         task.cancel()
+        watching.cancel()
         await runner.cleanup()
         await luntu.runner.close()
         await guard.close()

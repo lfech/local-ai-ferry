@@ -1,6 +1,6 @@
 // Shared application state: account, settings, project list, GPU state and theme.
 import { untrack } from 'svelte';
-import { api, ApiError, type Gpus, type Id, type Project } from './api';
+import { api, ApiError, type Gpus, type Id, type Project, type Restoring } from './api';
 import { system, type Summary } from './system';
 
 export type Theme = 'system' | 'light' | 'dark';
@@ -12,6 +12,8 @@ export const app = $state({
 	loaded: false, // the account and its permissions are known
 	summary: null as Summary | null,
 	reconnecting: false, // loaf recreates Luntu: requests fail for some seconds
+	stopped: null as string | null, // Luntu was stopped from its Overview: the host command that starts it again
+	restoring: null as Restoring | null, // a backup restore pauses Luntu: only its progress is shown
 	failure: null as { title: string; text: string } | null, // the last failed command, until it is dismissed
 	done: 0, // counts finished commands: pages reload their data when it changes
 	online: false,
@@ -26,6 +28,7 @@ export const app = $state({
 
 export function fail(e: unknown) {
 	// While loaf recreates Luntu the API answers 502 or not at all: that is a short wait, not an error.
+	if (pausing(e)) return;
 	if (unreachable(e)) return void (app.reconnecting = true);
 	app.error = e instanceof Error ? e.message : String(e);
 }
@@ -41,6 +44,7 @@ export const systemPages: { id: string; text: string; see: () => boolean }[] = [
 	{ id: 'secrets', text: 'Secrets', see: () => can('s.view') || can('x.secrets') },
 	{ id: 'images', text: 'Images', see: () => can('s.view') },
 	{ id: 'volumes', text: 'Volumes', see: () => can('s.view') },
+	{ id: 'backups', text: 'Backups', see: () => can('s.view') },
 	{ id: 'activity', text: 'Activity', see: () => can('s.view') }
 ];
 export const mayOpen = (id: string) => !!systemPages.find((p) => p.id === id)?.see();
@@ -86,6 +90,13 @@ export async function loadMe() {
 	}
 }
 
+/** A restore pauses Luntu: every request answers 503 with the restore's state, which the app then shows alone. */
+function pausing(e: unknown): boolean {
+	if (!(e instanceof ApiError) || !e.restoring) return false;
+	app.restoring = e.restoring;
+	pollNow();
+	return true;
+}
 const unreachable = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 502);
 
 /** A command left the summary: report a failure, and let the pages reload. */
@@ -108,6 +119,22 @@ export function startApp(): () => void {
 	const poll = async () => {
 		clearTimeout(timer);
 		const before = app.summary?.command;
+		if (app.stopped) return; // nothing answers until Luntu is started again on the host
+		if (app.restoring) {
+			try {
+				const s = await api.restoreStatus();
+				if (s.restoring) app.restoring = { title: s.title, progress: s.progress };
+				else {
+					// The restored volume may hold other accounts, settings and trainings: start again from the server.
+					if (s.result === 'failed') sessionStorage.setItem('luntu-restore-failed', s.error ?? 'The restore failed.');
+					location.reload();
+					return;
+				}
+			} catch { /* Luntu is being recreated: ask again */ }
+			clearTimeout(timer);
+			if (!stopped) timer = setTimeout(poll, 1500);
+			return;
+		}
 		try {
 			app.summary = await system.summary();
 			if (app.reconnecting) {
@@ -118,11 +145,16 @@ export function startApp(): () => void {
 			}
 			if (before && app.summary.command?.id !== before.id) await finished(before.id);
 		} catch (e) {
-			if (unreachable(e)) app.reconnecting = true;
+			if (!pausing(e) && unreachable(e)) app.reconnecting = true;
 		}
 		clearTimeout(timer);
 		if (!stopped) timer = setTimeout(poll, app.summary?.command ? 1500 : 5000);
 	};
+	const failed = sessionStorage.getItem('luntu-restore-failed');
+	if (failed) {
+		sessionStorage.removeItem('luntu-restore-failed');
+		app.failure = { title: 'The restore failed', text: failed };
+	}
 	void loadMe();
 	api.settings().then((s) => ((app.online = !!s.online), (app.prepare = !!s.prepare), (app.sources = !!s.sources))).catch(() => (app.online = false));
 	refreshProjects();

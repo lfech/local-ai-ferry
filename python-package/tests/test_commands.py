@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import cli, commands, luntu, services, store, system
+from loaf import cli, commands, controls, luntu, services, store, system
 
 
 PROJECT_LABEL = "com.docker.compose.project"
@@ -20,6 +20,8 @@ class FakeEngine:
         self.volumes_data = []
         self.dangling_data = []
         self.cache_data = []
+        self.all_images_data = []
+        self.layers_data = {}
         self.digest_value = "sha256:" + "ab" * 32
         self.forgotten = 0
 
@@ -31,6 +33,12 @@ class FakeEngine:
 
     def dangling_images(self, project):
         return list(self.dangling_data)
+
+    def all_images(self):
+        return list(self.all_images_data)
+
+    def layers(self, identifier):
+        return dict(self.layers_data.get(identifier, {}))
 
     def volumes(self):
         return list(self.volumes_data)
@@ -100,6 +108,7 @@ class CommandTests(unittest.TestCase):
             "cache.clean": "s.images", "volume.delete": "x.volumes", "config.save": "s.config",
             "config.apply": "s.config", "secret.renew": "x.secrets", "model.download": "m.download",
             "model.delete": "m.edit", "model.rename": "m.edit", "models.restore": "m.download",
+            "backup.create": "x.backups", "backup.restore": "x.backups", "backup.delete": "x.backups",
         }
         self.assertEqual({kind: command.permission for kind, command in commands.COMMANDS.items()}, expected)
         with self.assertRaises(commands.UnknownCommandError):
@@ -127,13 +136,111 @@ class CommandTests(unittest.TestCase):
         self.assertIn("force-recreate", recreate["docker"][0])
 
     def test_services_validate_against_the_deployment_tables(self):
-        for kind, body in (("service.start", {"service": "nope"}), ("service.stop", {"service": "luntu"}),
+        for kind, body in (("service.start", {"service": "nope"}), ("service.stop", {"service": "nope"}),
                            ("service.recreate", {"service": None})):
             with self.subTest(kind=kind, body=body):
                 with self.assertRaises(commands.CommandError):
                     commands.build_preview(kind, {"type": kind, **body}, self.view)
-        with self.assertRaisesRegex(commands.CommandError, "Luntu keeps running"):
-            commands.build_preview("service.stop", {"type": "service.stop", "service": "luntu"}, self.view)
+
+    def test_stopping_luntu_asks_with_the_command_that_brings_it_back(self):
+        preview = commands.build_preview("service.stop", {"type": "service.stop", "service": "luntu"}, self.view)
+        self.assertEqual((preview["title"], preview["verb"], preview["danger"], preview["reconnects"],
+                          preview["stops_luntu"]), ("Stop Luntu?", "Stop Luntu", True, False, True))
+        self.assertIn("unavailable until Luntu is started again", preview["text"])
+        self.assertEqual(preview["docker"], ["docker compose stop research-ui research-ui-gate luntu-runner",
+                                             "docker compose stop luntu-guard"])
+        self.assertEqual(preview["restart"], f"loaf --project-dir {self.project} --namespace= run luntu")
+        namespaced = ["--project-dir", str(self.project), "--namespace=test"]
+        view = system.View(cli.deployment_scope(namespaced), self.store, self.engine)
+        self.assertEqual(commands.build_preview("service.stop", {"type": "service.stop", "service": "luntu"}, view)["restart"],
+                         f"loaf --project-dir {self.project} --namespace=test run luntu")
+        # Stopping every service still leaves Luntu running; other services do not offer the Luntu fields.
+        self.assertNotIn("stops_luntu", commands.build_preview("service.stop", {"type": "service.stop",
+                                                                                "service": "telemetry"}, self.view))
+        self.assertEqual(commands.build_preview("services.stop", {"type": "services.stop"}, self.view)["docker"],
+                         ["docker compose stop (every service except Luntu)"])
+
+    def test_the_restart_command_of_the_system_deployment(self):
+        scope = mock.Mock(system_mode=True, namespace_name="")
+        self.assertEqual(commands.luntu_restart_command(scope), "loaf --system --namespace= run luntu")
+
+    def test_luntu_stops_its_guard_last_after_the_command_is_final(self):
+        compose = mock.Mock()
+        runtime = commands.Runtime(self.arguments, self.store, self.engine, compose_factory=lambda runtime, scope: compose)
+        recorder = Recorder()
+        with mock.patch.object(cli, "execute_plan") as plan:
+            commands.run("service.stop", {"service": "luntu"}, runtime, recorder)
+        steps = plan.call_args.args[1]
+        self.assertEqual([step.arguments for step in steps], [("stop", "research-ui", "research-ui-gate", "luntu-runner")])
+        # The guard's stop waits until the caller has recorded the entry as done.
+        compose.execute.assert_not_called()
+        self.assertEqual(recorder.docker[-1], "docker compose stop luntu-guard")
+        runtime.run_after()
+        compose.execute.assert_called_once()
+        self.assertEqual(compose.execute.call_args.args[0].arguments, ("stop", "luntu-guard"))
+        runtime.run_after()
+        compose.execute.assert_called_once()
+
+    def test_a_failed_luntu_stop_leaves_the_guard_running(self):
+        compose = mock.Mock()
+        runtime = commands.Runtime(self.arguments, self.store, self.engine, compose_factory=lambda runtime, scope: compose)
+        with mock.patch.object(cli, "execute_plan", side_effect=RuntimeError("docker failed")):
+            with self.assertRaises(RuntimeError):
+                commands.run("service.stop", {"service": "luntu"}, runtime, Recorder())
+        runtime.run_after()
+        compose.execute.assert_not_called()
+
+    # --- Leftovers ---
+    def leftovers_engine(self):
+        engine = self.engine
+        engine.dangling_data = [
+            {"Id": "sha256:old1", "Size": 300, "Created": 1797853788, "Labels": {"com.docker.compose.service": "research-ui"}},
+            {"Id": "sha256:old2", "Size": 250, "Created": 1797853000, "Labels": {}},
+            {"Id": "sha256:used", "Size": 900, "Created": 1797853000, "Labels": {}}]
+        engine.containers_data = [{"ImageID": "sha256:used", "Names": ["/x"], "Labels": {}}]
+        engine.all_images_data = [{"Id": "sha256:keep"}, *engine.dangling_data]
+        engine.layers_data = {
+            "sha256:keep": {"base": 100, "app": 50},
+            "sha256:old1": {"base": 100, "a": 100, "b": 100},
+            "sha256:old2": {"base": 100, "a": 100, "c": 50},
+            "sha256:used": {"u": 900}}
+        engine.cache_data = [
+            {"ID": "c1", "Type": "regular", "Description": "RUN make", "Size": 40, "Shared": False, "InUse": False,
+             "LastUsedAt": "2026-12-19T00:00:00.5Z"},
+            {"ID": "c2", "Type": "regular", "Description": "FROM x", "Size": 70, "Shared": True, "InUse": False},
+            {"ID": "c3", "Type": "regular", "Description": "busy", "Size": 500, "Shared": False, "InUse": True}]
+        return self.make_view()
+
+    def test_leftovers_count_the_layers_that_really_free_up(self):
+        found = self.leftovers_engine().leftovers()
+        # The layer that old1 and old2 share with each other counts once; the base that an image keeps stays.
+        self.assertEqual(found["images_freed"], 100 + 100 + 50)
+        self.assertEqual([entry["id"] for entry in found["images"]], ["sha256:old1", "sha256:old2"])
+        first = found["images"][0]
+        self.assertEqual((first["size"], first["unique"], first["shared"]), (300, 200, 100))
+        self.assertEqual(first["origin"], "Earlier build of the Luntu image")
+        self.assertEqual(found["images"][1]["origin"], "Untagged image of an earlier build")
+        self.assertRegex(first["created"], r"^\d{4}-\d\d-\d\dT")
+        # Only unused records are listed; one that an image shares frees nothing.
+        self.assertEqual([entry["id"] for entry in found["cache"]], ["c2", "c1"])
+        self.assertEqual(found["cache_freed"], 40)
+        self.assertTrue(all(entry["reclaimable"] and not entry["in_use"] for entry in found["cache"]))
+        self.assertEqual(found["cache"][1]["last_used"], "2026-12-19T00:00:00Z")
+
+    def test_the_summary_and_previews_name_the_freed_size(self):
+        view = self.leftovers_engine()
+        images = view.images()
+        self.assertEqual(images["untagged"], {"count": 2, "size": 250})
+        self.assertEqual(images["cache"], {"size": 610, "reclaimable": 40})
+        clean = commands.build_preview("images.clean", {"type": "images.clean"}, view)
+        self.assertIn("2 untagged", clean["text"])
+        self.assertIn("250 B", clean["text"])
+        cache = commands.build_preview("cache.clean", {"type": "cache.clean"}, view)
+        self.assertIn("40 B", cache["text"])
+
+    def test_without_leftovers_nothing_is_listed(self):
+        found = self.make_view().leftovers()
+        self.assertEqual(found, {"images": [], "images_freed": 0, "cache": [], "cache_freed": 0})
 
     def test_services_start_stop_and_mode_previews(self):
         start = commands.build_preview("services.start", {"type": "services.start"}, self.view)
@@ -188,6 +295,48 @@ class CommandTests(unittest.TestCase):
                                            self.view)
         with self.assertRaises(commands.CommandError):
             commands.build_preview("image.unpin", {"type": "image.unpin", "image": "luntu"}, self.view)
+        # The telemetry collector pins like the other bases; MCPO pins by version instead of tag and digest.
+        telemetry = "otel/opentelemetry-collector:0.167.0@sha256:" + "cd" * 32
+        self.assertEqual(commands.build_preview("image.pin", {"type": "image.pin", "image": "telemetry",
+                                                              "reference": telemetry}, self.view)["verb"], "Pin and rebuild")
+        self.assertEqual(controls.pinned_settings(services.IMAGE["telemetry"], self.view.settings, telemetry),
+                         {"images.telemetry_image": "otel/opentelemetry-collector:0.167.0",
+                          "images.telemetry_image_hash": "cd" * 32})
+        self.assertEqual(commands.build_preview("image.pin", {"type": "image.pin", "image": "mcpo", "reference": "0.0.30"},
+                                                self.view)["verb"], "Pin and rebuild")
+        self.assertEqual(controls.pinned_settings(services.IMAGE["mcpo"], self.view.settings, "0.0.30"),
+                         {"images.mcpo_version": "0.0.30"})
+        self.assertEqual(commands.build_preview("image.unpin", {"type": "image.unpin", "image": "mcpo"}, self.view)["verb"],
+                         "Use shipped version")
+        for bad in (telemetry, "0.0.30@sha256:" + "cd" * 32, "latest", "", None):
+            with self.subTest(mcpo=bad), self.assertRaises(commands.CommandError):
+                commands.build_preview("image.pin", {"type": "image.pin", "image": "mcpo", "reference": bad}, self.view)
+
+    def test_the_dataprep_row_lists_its_releases_and_pins_them_by_name(self):
+        row = next(entry for entry in self.view.images()["images"] if entry["id"] == "dataprep")
+        self.assertEqual((row["pinnable"], row["versioned"], row["reference"]),
+                         (True, False, "python:3.12-slim-trixie"))
+        self.assertEqual([(entry["key"], entry["label"], entry["value"], entry["shipped"], entry["changed"])
+                          for entry in row["versions"]],
+                         [("docling", "Docling", "2.159.1", "2.159.1", False),
+                          ("datajuicer", "Data-Juicer", "1.6.4", "1.6.4", False),
+                          ("gitleaks", "gitleaks", "8.30.1", "8.30.1", False)])
+        mcpo = next(entry for entry in self.view.images()["images"] if entry["id"] == "mcpo")
+        self.assertEqual((mcpo["versioned"], mcpo["reference"], [entry["key"] for entry in mcpo["versions"]]),
+                         (True, "0.0.21", ["mcpo"]))
+        pin = {"type": "image.pin", "image": "dataprep", "version": "docling", "reference": "2.160.0"}
+        self.assertEqual(commands.build_preview("image.pin", pin, self.view)["verb"], "Pin and rebuild")
+        base = "python:3.12-slim-trixie@sha256:" + "ab" * 32
+        self.assertEqual(commands.build_preview("image.pin", {**pin, "version": None, "reference": base}, self.view)["verb"],
+                         "Pin and rebuild")
+        for bad in ({**pin, "reference": "latest"}, {**pin, "version": "mcpo"}, {**pin, "version": 3},
+                    {**pin, "version": None, "reference": "2.160.0"}):
+            with self.subTest(bad=bad), self.assertRaises(commands.CommandError):
+                commands.build_preview("image.pin", bad, self.view)
+        self.assertEqual(commands.build_preview("image.unpin", {"type": "image.unpin", "image": "dataprep", "version": "gitleaks"},
+                                                self.view)["verb"], "Use shipped version")
+        with self.assertRaises(commands.CommandError):
+            commands.build_preview("image.unpin", {"type": "image.unpin", "image": "dataprep", "version": "nope"}, self.view)
 
     def test_image_delete_checks_docker_state_and_runs_fixed_tags(self):
         tag = "loaf/open-terminal:latest"

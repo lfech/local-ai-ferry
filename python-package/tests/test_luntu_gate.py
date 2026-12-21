@@ -232,6 +232,15 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         guard_app = web.Application()
         guard_app.router.add_post("/auth/sign-in", guard_sign_in)
         guard_app.router.add_get("/auth/accounts/{id}", guard_account)
+
+        async def guard_restore_status(request):
+            self.guard_seen.append((request.method, request.path, dict(request.headers), None))
+            if request.headers.get("Authorization") != f"Bearer {GUARD_KEY}":
+                return web.json_response({"error": "bad guard key"}, status=401)
+            return web.json_response(self.restore_status)
+        self.restore_status = {"restoring": True, "title": "Restoring x", "progress": "Replacing", "result": None,
+                               "error": None}
+        guard_app.router.add_get("/auth/restore-status", guard_restore_status)
         self.guard_server = TestServer(guard_app)
         await self.guard_server.start_server()
 
@@ -274,12 +283,12 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.backend.close)
 
     async def sign_in(self, account="alice", password="right"):
-        reply = await self.client.post("/loaf/login", data={"account": account, "password": password}, allow_redirects=False)
+        reply = await self.client.post("/luntu/login", data={"account": account, "password": password}, allow_redirects=False)
         self.assertEqual(reply.status, 303)
         return reply.cookies
 
     async def test_the_favicon_is_public_fixed_and_the_same_as_the_apps(self):
-        reply = await self.client.get("/loaf/favicon.svg", allow_redirects=False)  # no session
+        reply = await self.client.get("/luntu/favicon.svg", allow_redirects=False)  # no session
         self.assertEqual((reply.status, reply.content_type), (200, "image/svg+xml"))
         self.assertIn("max-age", reply.headers["Cache-Control"])
         self.assertEqual(reply.headers["X-Content-Type-Options"], "nosniff")
@@ -289,16 +298,16 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.seen, [])  # the gate answers itself; nothing reaches Luntu
         app_icon = LUNTU / "web" / "static" / "favicon.svg"
         self.assertEqual(app_icon.read_text(), self.gate.FAVICON)
-        self.assertIn('<link rel="icon" href="/loaf/favicon.svg"', await (await self.client.get("/loaf/login")).text())
+        self.assertIn('<link rel="icon" href="/luntu/favicon.svg"', await (await self.client.get("/luntu/login")).text())
         # Only that path is public: a POST or another file still needs the session.
-        self.assertEqual((await self.client.post("/loaf/favicon.svg", allow_redirects=False)).status, 401)
-        self.assertEqual((await self.client.get("/loaf/favicon.ico", allow_redirects=False)).status, 401)
+        self.assertEqual((await self.client.post("/luntu/favicon.svg", allow_redirects=False)).status, 401)
+        self.assertEqual((await self.client.get("/luntu/favicon.ico", allow_redirects=False)).status, 401)
 
     async def test_only_signed_in_requests_reach_luntu_and_carry_the_signed_account(self):
-        reply = await self.client.get("/loaf/api/me")
+        reply = await self.client.get("/luntu/api/me")
         self.assertEqual(reply.status, 401)
         self.assertEqual(self.seen, [])
-        bad = await self.client.post("/loaf/login", data={"account": "alice", "password": "wrong"})
+        bad = await self.client.post("/luntu/login", data={"account": "alice", "password": "wrong"})
         self.assertEqual(bad.status, 401)
         self.assertIn("Luntu sign-in", await bad.text())
         self.assertIn("The account or the password is wrong.", await bad.text())
@@ -307,7 +316,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad.headers["Referrer-Policy"], "same-origin")
         cookies = await self.sign_in()
         # The browser's own account headers are replaced by the signed ones of the session's account.
-        reply = await self.client.get("/loaf/api/me", cookies=cookies, headers={
+        reply = await self.client.get("/luntu/api/me", cookies=cookies, headers={
             "X-Loaf-Account": "root", "X-Loaf-Account-Signature": "forged", "X-Loaf-Account-Time": "1"})
         self.assertEqual(reply.status, 200)
         received = {name.lower(): value for name, value in (await reply.json())["headers"].items()}
@@ -323,14 +332,14 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         account_call = next(call for call in self.guard_seen if call[1] == "/auth/accounts/alice")
         self.assertEqual(account_call[2]["Authorization"], f"Bearer {GUARD_KEY}")
         # Signing out ends the session.
-        await self.client.get("/loaf/logout", cookies=cookies, allow_redirects=False)
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+        await self.client.get("/luntu/logout", cookies=cookies, allow_redirects=False)
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 401)
 
     async def test_the_session_is_bound_to_the_account_id_not_its_name(self):
         self.accounts["dana"] = {"id": "acct-dana", "name": "dana", "permissions": ["r.view"], "blocked": False, "revision": 4}
         self.passwords["dana"] = "right"
         cookies = await self.sign_in("dana")
-        reply = await self.client.get("/loaf/api/me", cookies=cookies)
+        reply = await self.client.get("/luntu/api/me", cookies=cookies)
         self.assertEqual(reply.status, 200)
         received = {name.lower(): value for name, value in (await reply.json())["headers"].items()}
         self.assertEqual(received["x-loaf-account"], "acct-dana")
@@ -340,69 +349,69 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_blocked_changed_or_deleted_account_ends_the_session(self):
         cookies = await self.sign_in()
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 200)
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 200)
         self.accounts["alice"]["blocked"] = True
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 401)
         self.accounts["alice"]["blocked"] = False
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)  # the session ended
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 401)  # the session ended
         cookies = await self.sign_in()
         self.accounts["alice"]["revision"] = 2
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 401)
         self.accounts["alice"]["revision"] = 1
         cookies = await self.sign_in()
         del self.accounts["alice"]
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 401)
 
     # A failed sign-in keeps its slot through the pause, so parallel guesses beyond the slots get 429 (RUI-4).
     async def test_a_failed_sign_in_holds_its_slot_through_the_delay(self):
         wrong = {"account": "alice", "password": "wrong"}
         with mock.patch.object(self.gate, "FAILURE_DELAY", 0.5):
-            replies = await asyncio.gather(*(self.client.post("/loaf/login", data=wrong)
+            replies = await asyncio.gather(*(self.client.post("/luntu/login", data=wrong)
                                              for _ in range(self.gate.MAX_SIGN_INS)))
             self.assertEqual({reply.status for reply in replies}, {401})
-            held = [asyncio.ensure_future(self.client.post("/loaf/login", data=wrong))
+            held = [asyncio.ensure_future(self.client.post("/luntu/login", data=wrong))
                     for _ in range(self.gate.MAX_SIGN_INS)]
             await asyncio.sleep(0.2)
-            extra = await self.client.post("/loaf/login", data=wrong)
+            extra = await self.client.post("/luntu/login", data=wrong)
             self.assertEqual(extra.status, 429)
             self.assertEqual({reply.status for reply in await asyncio.gather(*held)}, {401})
 
     # The request handling's refusals: nothing reaches Luntu.
     async def test_refused_requests_never_reach_luntu(self):
         cookies = await self.sign_in()
-        cross = await self.client.post("/loaf/api/job", cookies=cookies, headers={"Origin": "http://evil.example"})
+        cross = await self.client.post("/luntu/api/job", cookies=cookies, headers={"Origin": "http://evil.example"})
         self.assertEqual(cross.status, 403)
-        site = await self.client.get("/loaf/api/me", cookies=cookies, headers={"Sec-Fetch-Site": "cross-site"})
+        site = await self.client.get("/luntu/api/me", cookies=cookies, headers={"Sec-Fetch-Site": "cross-site"})
         self.assertEqual(site.status, 403)
-        forged = await self.client.post("/loaf/login", data={"account": "alice", "password": "right"},
+        forged = await self.client.post("/luntu/login", data={"account": "alice", "password": "right"},
                                         headers={"Origin": "http://evil.example"})
         self.assertEqual(forged.status, 403)
-        large = await self.client.post("/loaf/login", data={"account": "a", "password": "x" * 5000})
+        large = await self.client.post("/luntu/login", data={"account": "a", "password": "x" * 5000})
         self.assertEqual(large.status, 413)
-        upgrade = await self.client.get("/loaf/ws", cookies=cookies, headers={"Upgrade": "websocket", "Connection": "Upgrade"})
+        upgrade = await self.client.get("/luntu/ws", cookies=cookies, headers={"Upgrade": "websocket", "Connection": "Upgrade"})
         self.assertEqual(upgrade.status, 501)
         self.assertEqual(self.seen, [])
 
     async def test_an_unknown_account_and_a_wrong_password_look_alike(self):
-        replies = [await self.client.post("/loaf/login", data={"account": name, "password": "wrong"})
+        replies = [await self.client.post("/luntu/login", data={"account": name, "password": "wrong"})
                    for name in ("alice", "nobody")]
         self.assertEqual([reply.status for reply in replies], [401, 401])
         self.assertEqual(await replies[0].text(), await replies[1].text())
         self.assertNotIn("loaf_research_ui_", "".join(reply.headers.get("Set-Cookie", "") for reply in replies))
 
     async def test_a_browser_without_a_session_is_sent_to_the_sign_in_and_cookies_stay_behind(self):
-        page = await self.client.get("/loaf/", headers={"Accept": "text/html"}, allow_redirects=False)
-        self.assertEqual((page.status, page.headers["Location"]), (303, "/loaf/login"))
-        self.assertEqual((await self.client.get("/loaf/login")).headers["X-Frame-Options"], "DENY")
-        self.assertEqual((await self.client.get("/loaf/login")).headers["Content-Security-Policy"], self.gate.LOGIN_CSP)
+        page = await self.client.get("/luntu/", headers={"Accept": "text/html"}, allow_redirects=False)
+        self.assertEqual((page.status, page.headers["Location"]), (303, "/luntu/login"))
+        self.assertEqual((await self.client.get("/luntu/login")).headers["X-Frame-Options"], "DENY")
+        self.assertEqual((await self.client.get("/luntu/login")).headers["Content-Security-Policy"], self.gate.LOGIN_CSP)
         cookies = await self.sign_in()
         cookie = next(iter(cookies.values()))
         self.assertTrue(cookie["httponly"])
         self.assertEqual(cookie["samesite"], "Strict")
-        self.assertEqual(cookie["path"], "/loaf")
+        self.assertEqual(cookie["path"], "/luntu")
         # The path keeps the session cookie away from other local services; outside the prefix nothing reaches Luntu.
         redirect = await self.client.get("/", allow_redirects=False)
-        self.assertEqual((redirect.status, redirect.headers["Location"]), (303, "/loaf/"))
+        self.assertEqual((redirect.status, redirect.headers["Location"]), (303, "/luntu/"))
         self.assertEqual((await self.client.get("/api/me", cookies=cookies)).status, 404)
         self.assertEqual(self.seen, [])
 
@@ -411,7 +420,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((self.gate.SESSION_SECONDS, self.gate.MAX_SIGN_INS, self.gate.FAILURE_DELAY), (12 * 3600, 4, 1.0))
         out = io.StringIO()
         with mock.patch.object(self.gate, "FAILURE_DELAY", 0), contextlib.redirect_stdout(out):
-            await self.client.post("/loaf/login", data={"account": "alice", "password": "wrong"})
+            await self.client.post("/luntu/login", data={"account": "alice", "password": "wrong"})
             await self.sign_in()
         self.assertIn("failed sign-in for 'alice'", out.getvalue())
         self.assertIn("alice signed in", out.getvalue())
@@ -419,28 +428,49 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
     async def test_an_unreachable_luntu_answers_502(self):
         cookies = await self.sign_in()
         await self.backend.close()
-        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 502)
+        self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 502)
 
     async def test_an_unreachable_guard_answers_502_in_plain_and_html(self):
         cookies = await self.sign_in()
         await self.guard_server.close()
         self.guard_server = None
-        reply = await self.client.get("/loaf/api/me", cookies=cookies)
+        reply = await self.client.get("/luntu/api/me", cookies=cookies)
         self.assertEqual(reply.status, 502)
         self.assertIn("command guard", await reply.text())
-        html = await self.client.get("/loaf/", cookies=cookies, headers={"Accept": "text/html"}, allow_redirects=False)
+        html = await self.client.get("/luntu/", cookies=cookies, headers={"Accept": "text/html"}, allow_redirects=False)
         self.assertEqual(html.status, 502)
         self.assertIn("502 — The ferry lost the mainland", await html.text())
 
+    # CTL-14: the browser asks how a restore goes without a session; the gate asks the guard with its own key.
+    async def test_the_restore_status_needs_no_sign_in_and_is_the_guards_answer(self):
+        reply = await self.client.get("/luntu/api/restore-status")
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(await reply.json(), self.restore_status)
+        self.assertEqual(reply.headers["Cache-Control"], "no-store")
+        call = next(item for item in self.guard_seen if item[1] == "/auth/restore-status")
+        self.assertEqual(call[2]["Authorization"], f"Bearer {GUARD_KEY}")
+        self.assertEqual(self.seen, [])
+        # Another method or path still needs the session.
+        self.assertEqual((await self.client.post("/luntu/api/restore-status")).status, 401)
+        self.assertEqual((await self.client.get("/luntu/api/restore-status/x")).status, 401)
+
+    async def test_the_restore_status_is_a_bad_gateway_when_the_guard_is_gone(self):
+        await self.guard_server.close()
+        self.guard_server = None
+        reply = await self.client.get("/luntu/api/restore-status")
+        self.assertEqual(reply.status, 502)
+        self.assertIn("error", await reply.json())
+        self.assertEqual(self.seen, [])
+
     async def test_health_needs_no_account(self):
-        self.assertEqual((await self.client.get("/loaf/health")).status, 200)
+        self.assertEqual((await self.client.get("/luntu/health")).status, 200)
         await self.backend.close()
-        self.assertEqual((await self.client.get("/loaf/health")).status, 503)
+        self.assertEqual((await self.client.get("/luntu/health")).status, 503)
 
     # Server-sent events arrive in pieces, not after the end of the stream.
     async def test_server_sent_events_stream(self):
         cookies = await self.sign_in()
-        reply = await self.client.get("/loaf/api/events", cookies=cookies)
+        reply = await self.client.get("/luntu/api/events", cookies=cookies)
         self.assertEqual(reply.headers["Content-Type"], "text/event-stream")
         first = await reply.content.readline()
         self.assertEqual(first, b"data: 0\n")

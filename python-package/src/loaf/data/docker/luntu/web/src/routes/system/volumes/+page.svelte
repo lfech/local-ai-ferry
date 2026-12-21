@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
+	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
@@ -38,8 +39,8 @@
 							<td class="nowrap" title={v.reason ?? ''}>{usage(v)}</td>
 							<td><div class="btns">
 								<button class="btn" data-testid="volume-inspect" onclick={() => (looking = looking === v.id ? null : v.id)}>Inspect</button>
-								<button class="btn danger" data-testid="volume-delete" title={v.reason ?? ''} disabled={!v.delete || !can('x.volumes')}
-									onclick={() => runCommand({ type: 'volume.delete', volume: v.id })}>Delete</button>
+								<button class="btn ghost icon-btn danger" data-testid="volume-delete" aria-label="Delete {v.name}" title={v.reason || 'Delete volume'} disabled={!v.delete || !can('x.volumes')}
+									onclick={() => runCommand({ type: 'volume.delete', volume: v.id })}><Icon name="trash" /></button>
 							</div></td>
 						</tr>
 					{/each}
@@ -48,7 +49,7 @@
 		</div>
 		{#if volume}
 			<div class="card detail" data-testid="volume-detail">
-				<div class="row"><h2 class="grow">{volume.volume}</h2><button class="btn" onclick={() => (looking = null)}>Close</button></div>
+				<div class="row"><h2 class="grow">{volume.volume}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close details" onclick={() => (looking = null)}><Icon name="close" /></button></div>
 				<pre class="mono">Size        {sizeText(volume.size) || 'unknown'}
 Holds       {volume.name}
 Driver      {volume.driver}

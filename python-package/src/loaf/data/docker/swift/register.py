@@ -9,6 +9,7 @@ name is new, replaceable through an earlier export, kept, or taken by another mo
 """
 
 import argparse
+import contextlib
 from datetime import datetime, timezone
 import hashlib
 import http.client
@@ -28,6 +29,9 @@ GGUF = "model.gguf"
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,127}(?::[a-z0-9][a-z0-9._-]{0,127})?")
 SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 CHUNK = 1 << 20
+# The second name that a replaced model has until its GGUF is deleted. loaf allows no slash in the names that users
+# choose, so no model of theirs has it.
+REPLACED = "loaf/replaced:latest"
 API_TIMEOUT = 60
 TRANSFER_TIMEOUT = 600
 
@@ -393,7 +397,16 @@ def register(name):
     if not skip:
         if not ollama.blob_exists(sha):
             ollama.upload(sha, pending / GGUF, size)
-        ollama.create(name, sha)
+        # OLLAMA_NOPRUNE keeps the GGUF of a replaced model, but removing its last name deletes it.
+        if exists:
+            ollama.copy(name, REPLACED)
+        try:
+            ollama.create(name, sha)
+        except Failure:
+            if exists:
+                with contextlib.suppress(Failure):
+                    ollama.delete(REPLACED)
+            raise
 
     live_models = ollama.tags()
     if name not in live_models or not isinstance(live_models.get(name), str) or not live_models[name]:
@@ -404,6 +417,9 @@ def register(name):
     record = {"chat": name, "gguf_sha256": sha, "size": size, "ollama_digest": live,
               "imported": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     write_record(pending, record)
+    # After the record, so that a retry resumes here when the deletion fails.
+    if REPLACED in live_models:
+        ollama.delete(REPLACED)
     print(json.dumps({"chat": name, "gguf_sha256": sha, "size": size, "ollama_digest": live}), flush=True)
 
 

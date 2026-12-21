@@ -89,8 +89,22 @@ class Deployment:
     arguments: tuple[str, ...] = ()
     # The system layer of the settings, which the guard reads too.
     system_dir: Path | None = None
+    # The backup folder, which the guard mounts at its own path (CTL-14).
+    backup_dir: Path | None = None
     secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
     facts: Mapping[str, str] = field(default_factory=dict)
+
+    # The folder that exists to be mounted: the configured one, else exports/ of the project, which loaf creates.
+    def backup_folder(self) -> Path:
+        for folder in (self.backup_dir, self.project / "exports"):
+            if folder is None:
+                continue
+            try:
+                folder.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                continue
+            return folder
+        return self.project
 
     # The variables of Luntu's services and of the secrets that services read from their environment.
     def variables(self) -> dict[str, str]:
@@ -98,6 +112,7 @@ class Deployment:
         return {
             "LOAF_PROJECT_DIR": str(self.project),
             "LOAF_CONFIG_DIR": str(self.config_dir if self.config_dir.is_dir() else self.project),
+            "LOAF_BACKUP_DIR": str(self.backup_folder()),
             "LOAF_GUARD_USER": f"{owner.st_uid}:{owner.st_gid}" if owner else f"{USER}:{USER}",
             "LOAF_GUARD_DOCKER_GROUP": self.facts.get("docker_group", "0"),
             ARGUMENTS: json.dumps(list(self.arguments)),

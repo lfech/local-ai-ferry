@@ -111,6 +111,5 @@
 	.run-block { display: grid; gap: 12px; }
 	.headrow { align-items: center; }
 	.checkpoint-path { white-space: nowrap; }
-	.icon-btn { padding: 4px 5px; }
 	.actions { white-space: nowrap; }
 </style>

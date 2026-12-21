@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
 	import { errorText, runCommand } from '../../../lib/command.svelte';
+	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
+	import Modal from '../../../lib/Modal.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
-	import { dateText, sizeText, system, type ImageRow, type Images } from '../../../lib/system';
+	import { dateText, sizeText, system, type ImageRow, type Images, type Leftovers } from '../../../lib/system';
 
 	type Key = 'name' | 'size' | 'time';
 	let data = $state<Images | null>(null);
@@ -27,6 +29,7 @@
 	function openPin(r: ImageRow) {
 		pin = r;
 		reference = r.reference.split('@')[0];
+		releases = Object.fromEntries((r.versions ?? []).map((v) => [v.key, v.value]));
 		resolved = '';
 		error = '';
 	}
@@ -41,14 +44,22 @@
 			looking = false;
 		}
 	}
+	const RELEASE = /^\d+(\.\d+)*$/;
 	async function pinIt() {
 		if (!pin) return;
-		if (await runCommand({ type: 'image.pin', image: pin.id, reference: resolved })) pin = null;
+		const chosen = pin.versioned ? reference.trim() : resolved;
+		if (await runCommand({ type: 'image.pin', image: pin.id, reference: chosen })) pin = null;
 	}
+	// The releases that an image builds from besides its base (dataprep: Docling, Data-Juicer, gitleaks).
+	let releases = $state<Record<string, string>>({});
+	const lockRelease = (key: string) => pin && runCommand({ type: 'image.pin', image: pin.id, version: key, reference: releases[key].trim() }).then((ok) => ok && (pin = null));
+	const resetRelease = (key: string) => pin && runCommand({ type: 'image.unpin', image: pin.id, version: key }).then((ok) => ok && (pin = null));
 	async function unpin() {
 		if (pin && (await runCommand({ type: 'image.unpin', image: pin.id }))) pin = null;
 	}
 	const cleaning = (type: string) => runCommand({ type });
+	let leftovers = $state<Leftovers | null>(null);
+	const showLeftovers = () => system.leftovers().then((l) => (leftovers = l)).catch(fail);
 </script>
 
 <SystemPage id="images" title="Images"
@@ -80,8 +91,8 @@
 								<button class="btn" data-testid="image-build" disabled={!may || !online || r.state === 'building'}
 									onclick={() => runCommand({ type: r.state === 'missing' ? 'image.build' : 'image.rebuild', image: r.id })}>{r.state === 'missing' ? 'Build' : 'Rebuild'}</button>
 								<button class="btn" data-testid="image-pin" disabled={!may || !r.pinnable} onclick={() => openPin(r)}>Version</button>
-								<button class="btn danger" data-testid="image-delete" title={r.reason ?? ''} disabled={!may || !r.delete}
-									onclick={() => runCommand({ type: 'image.delete', image: r.id })}>Delete</button>
+								<button class="btn ghost icon-btn danger" data-testid="image-delete" aria-label="Delete {r.name}" title={r.reason || 'Delete image'} disabled={!may || !r.delete}
+									onclick={() => runCommand({ type: 'image.delete', image: r.id })}><Icon name="trash" /></button>
 							</div></td>
 						</tr>
 					{/each}
@@ -90,34 +101,90 @@
 		</div>
 		{#if pin}
 			<div class="card pin" data-testid="pin-box">
-				<h2>Pin another version of {pin.name}</h2>
-				<div class="row wrap end">
-					<label class="field grow"><span>Base image and tag</span><input class="mono" bind:value={reference} oninput={() => (resolved = '')} autocomplete="off" spellcheck="false" /></label>
-					<button class="btn" data-testid="pin-lookup" disabled={!online || !reference.trim() || looking} onclick={lookup}>{looking ? 'Looking up...' : 'Look up digest'}</button>
-				</div>
-				<p class="mono small muted break" data-testid="pin-digest">{resolved || 'loaf pins the digest too, so the same tag always gives the same image.'}</p>
+				<div class="row"><h2 class="grow">Pin another version of {pin.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="pin-close" onclick={() => (pin = null)}><Icon name="close" /></button></div>
+				{#if pin.versioned}
+					<label class="field"><span>Release (loaf ships {pin.shipped})</span><input class="mono" data-testid="pin-version" bind:value={reference} placeholder="0.0.21" autocomplete="off" spellcheck="false" /></label>
+					<p class="small muted" data-testid="pin-digest">Another release is resolved online with the hashes of every dependency and kept as <span class="mono">mcpo.lock</span> in the settings folder, so offline builds and exports reuse it.</p>
+				{:else}
+					<div class="row wrap end">
+						<label class="field grow"><span>Base image and tag</span><input class="mono" bind:value={reference} oninput={() => (resolved = '')} autocomplete="off" spellcheck="false" /></label>
+						<button class="btn" data-testid="pin-lookup" disabled={!online || !reference.trim() || looking} onclick={lookup}>{looking ? 'Looking up...' : 'Look up digest'}</button>
+					</div>
+					<p class="mono small muted break" data-testid="pin-digest">{resolved || 'loaf pins the digest too, so the same tag always gives the same image.'}</p>
+				{/if}
+				{#if !pin.versioned && pin.versions?.length}
+					<div class="releases" data-testid="pin-releases">
+						<strong>Releases it builds from</strong>
+						<p class="small muted">Another release is resolved online with hashes and kept as a lock in the settings folder, so offline builds and exports reuse it.</p>
+						{#each pin.versions as v (v.key)}
+							<div class="row wrap end" data-testid="release-{v.key}">
+								<label class="field grow"><span>{v.label} (loaf ships {v.shipped})</span><input class="mono" bind:value={releases[v.key]} autocomplete="off" spellcheck="false" /></label>
+								<button class="btn" data-testid="release-lock" disabled={!may || !RELEASE.test((releases[v.key] ?? '').trim()) || releases[v.key].trim() === v.value || (!online && releases[v.key].trim() !== v.shipped)} onclick={() => lockRelease(v.key)}>Lock and rebuild</button>
+								<button class="btn" data-testid="release-reset" disabled={!may || !v.changed} onclick={() => resetRelease(v.key)}>Shipped</button>
+							</div>
+						{/each}
+					</div>
+				{/if}
 				{#if error}<div class="error small" role="alert">{error}</div>{/if}
 				<div class="row wrap">
-					<button class="btn primary" data-testid="pin-save" disabled={!resolved} onclick={pinIt}>Pin and rebuild</button>
+					<button class="btn primary" data-testid="pin-save" disabled={pin.versioned ? !RELEASE.test(reference.trim()) || reference.trim() === pin.reference || (!online && reference.trim() !== pin.shipped) : !resolved} onclick={pinIt}>{pin.versioned ? 'Lock and rebuild' : 'Pin and rebuild'}</button>
 					<button class="btn" disabled={!pin.changed} onclick={unpin}>Use the version loaf ships</button>
-					<button class="btn" onclick={() => (pin = null)}>Cancel</button>
 				</div>
 			</div>
 		{/if}
 		<div class="card row wrap left">
 			<div class="grow"><strong>Leftovers</strong>
-				<div class="muted small">{data.untagged.count} untagged images ({sizeText(data.untagged.size) || '0 B'}) and {sizeText(data.cache.size)} of build cache, of which {sizeText(data.cache.reclaimable)} can go.</div></div>
+				<div class="muted small">{data.untagged.count} untagged images free {sizeText(data.untagged.size) || '0 B'} on disk, and {sizeText(data.cache.reclaimable) || '0 B'} of the {sizeText(data.cache.size) || '0 B'} build cache can go. Layers that other images share stay.</div></div>
+			<button class="btn" data-testid="leftovers-info" onclick={showLeftovers}>More info</button>
 			<button class="btn danger" data-testid="clean-images" disabled={!may || !data.untagged.count} onclick={() => cleaning('images.clean')}>Remove untagged</button>
 			<button class="btn danger" data-testid="clean-cache" disabled={!may || !data.cache.reclaimable} onclick={() => cleaning('cache.clean')}>Clean build cache</button>
 		</div>
 	{:else}<div class="muted">Loading...</div>{/if}
+	{#if leftovers}
+		<Modal label="Leftovers" size={820} onclose={() => (leftovers = null)}>
+			<div class="leftovers" data-testid="leftovers">
+				<div class="row"><h2 class="grow">What cleaning removes</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="leftovers-close" onclick={() => (leftovers = null)}><Icon name="close" /></button></div>
+				<p class="small muted">Sizes are disk space: a layer that an image still in use shares is not counted, because it stays.</p>
+				<h3>Untagged images <span class="muted small" data-testid="leftovers-images-freed">frees {sizeText(leftovers.images_freed) || '0 B'}</span></h3>
+				{#if leftovers.images.length}
+					<div class="scroll"><table class="mid small">
+						<thead><tr><th>Image</th><th>Was</th><th>Created</th><th>Size</th><th>Frees</th></tr></thead>
+						<tbody>
+							{#each leftovers.images as i (i.id)}
+								<tr data-testid="leftover-image"><td class="mono">{i.id.replace('sha256:', '').slice(0, 12)}</td><td>{i.origin}</td><td class="nowrap muted">{dateText(i.created)}</td>
+									<td class="nowrap muted">{sizeText(i.size)}</td><td class="nowrap">{sizeText(i.unique) || '0 B'}{#if i.shared}<span class="muted"> ({sizeText(i.shared)} shared)</span>{/if}</td></tr>
+							{/each}
+						</tbody>
+					</table></div>
+				{:else}<p class="muted small">None.</p>{/if}
+				<h3>Build cache <span class="muted small" data-testid="leftovers-cache-freed">frees {sizeText(leftovers.cache_freed) || '0 B'}</span></h3>
+				{#if leftovers.cache.length}
+					<div class="scroll"><table class="mid small">
+						<thead><tr><th>Entry</th><th>Type</th><th>Last used</th><th>Size</th></tr></thead>
+						<tbody>
+							{#each leftovers.cache as c (c.id)}
+								<tr data-testid="leftover-cache" class:keep={!c.reclaimable}><td><span class="cut" title={c.description}>{c.description || c.id}</span>{#if c.in_use}<span class="pill muted">in use</span>{/if}{#if c.shared}<span class="pill muted">shared</span>{/if}</td>
+									<td class="muted">{c.type}</td><td class="nowrap muted">{dateText(c.last_used)}</td><td class="nowrap">{sizeText(c.size)}</td></tr>
+							{/each}
+						</tbody>
+					</table></div>
+				{:else}<p class="muted small">None.</p>{/if}
+			</div>
+		</Modal>
+	{/if}
 </SystemPage>
 
 <style>
 	table { min-width: 900px; }
 	.ref { overflow-wrap: anywhere; }
+	.leftovers { display: grid; gap: 8px; padding: 18px 20px 20px; }
+	.leftovers h2, .leftovers h3, .leftovers p { margin: 0; }
+	.leftovers .scroll { max-height: 34vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+	.leftovers .cut { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+	.leftovers tr.keep { opacity: 0.6; }
 	.pin { display: grid; gap: 10px; border-color: var(--accent); }
 	.pin p { margin: 0; }
+	.releases { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
 	.grow { flex: 1 1 320px; min-width: 0; }
 	.end { align-items: flex-end; }
 	.break { overflow-wrap: anywhere; }

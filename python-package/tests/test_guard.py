@@ -4,6 +4,7 @@ commands either use config.save (only the store and settings copy) or a patched 
 container is needed."""
 
 import asyncio
+import json
 import importlib.util
 import tempfile
 import threading
@@ -46,6 +47,8 @@ class FakeEngine:
         self.volumes_data = []
         self.dangling_data = []
         self.cache_data = []
+        self.all_images_data = []
+        self.layers_data = {}
         self.digest_value = "sha256:" + "cd" * 32
         self.forgotten = 0
 
@@ -57,6 +60,12 @@ class FakeEngine:
 
     def dangling_images(self, project):
         return list(self.dangling_data)
+
+    def all_images(self):
+        return list(self.all_images_data)
+
+    def layers(self, identifier):
+        return dict(self.layers_data.get(identifier, {}))
 
     def volumes(self):
         return list(self.volumes_data)
@@ -336,6 +345,10 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("online", images)
         denied = await self.call("GET", "/system/images", account="nobody", expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+        leftovers = await self.call("GET", "/system/images/leftovers", account="viewer")
+        self.assertEqual(leftovers, {"images": [], "images_freed": 0, "cache": [], "cache_freed": 0})
+        denied = await self.call("GET", "/system/images/leftovers", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
 
         offline = await self.call("POST", "/system/images/digest", account="operator",
                                   body={"reference": "ollama/ollama:0.80.0"}, expect=409)
@@ -397,16 +410,17 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         malformed = await self.call("POST", "/system/commands/preview", account="operator",
                                     body=[1, 2], expect=400)
         self.assertIn("error", malformed)
-        refused = await self.call("POST", "/system/commands/preview", account="operator",
-                                  body={"type": "service.stop", "service": "luntu"}, expect=409)
-        self.assertEqual(refused["error"], "Luntu keeps running.")
+        stop = await self.call("POST", "/system/commands/preview", account="operator",
+                               body={"type": "service.stop", "service": "luntu"})
+        self.assertEqual((stop["title"], stop["stops_luntu"], stop["danger"]), ("Stop Luntu?", True, True))
+        self.assertIn("run luntu", stop["restart"])
         denied = await self.call("POST", "/system/commands/preview", account="viewer",
                                  body={"type": "service.stop", "service": "telemetry"}, expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.services".')
 
-        refused = await self.call("POST", "/system/commands", account="operator",
-                                  body={"type": "service.stop", "service": "luntu"}, expect=409)
-        self.assertEqual(refused["error"], "Luntu keeps running.")
+        invalid = await self.call("POST", "/system/commands", account="operator",
+                                  body={"type": "service.stop", "service": "nope"}, expect=409)
+        self.assertEqual(invalid["error"], "Unknown service.")
         denied = await self.call("POST", "/system/commands", account="viewer",
                                  body={"type": "service.stop", "service": "telemetry"}, expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.services".')
@@ -417,7 +431,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         validation = next(entry for entry in activity if entry["account"] == "operator")
         self.assertEqual((validation["command"], validation["title"], validation["status"], validation["result"],
                           validation["account"]),
-                         ("service.stop luntu", "service.stop", "refused", "Luntu keeps running.", "operator"))
+                         ("service.stop nope", "service.stop", "refused", "Unknown service.", "operator"))
         permission = next(entry for entry in activity if entry["account"] == "viewer")
         self.assertEqual((permission["command"], permission["title"], permission["status"]),
                          ("service.stop telemetry", "service.stop", "refused"))
@@ -486,6 +500,26 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("no Docker command", entry["log"])
         self.assertEqual(self.store.settings()["webui.port"], "3001")
 
+    async def test_luntu_stops_its_guard_only_after_the_activity_entry_is_done(self):
+        order = []
+        compose = mock.Mock()
+        self.runtime._compose_factory = lambda runtime, scope: compose
+        compose.execute.side_effect = lambda step: order.append(("guard stop", self.store.command(1)["status"]))
+        with mock.patch.object(commands.cli, "execute_plan", lambda *args, **kwargs: order.append(("first stop", None))):
+            started = await self.call("POST", "/system/commands", account="operator",
+                                      body={"type": "service.stop", "service": "luntu"}, expect=202)
+            entry = await self.wait_command(started["id"], account="operator")
+            for _ in range(100):
+                if len(order) == 2:
+                    break
+                await asyncio.sleep(0.02)
+        self.assertEqual(entry["status"], "done")
+        self.assertEqual(entry["docker"], ["docker compose stop luntu-guard"])
+        self.assertEqual(order, [("first stop", None), ("guard stop", "done")])
+        # A restart of the guard leaves no entry that still runs.
+        self.guard._recover()
+        self.assertEqual(self.store.active_commands(), [])
+
     async def test_activity_list_before_detail_and_ownership(self):
         older = self.store.add_command("admin", "service.stop", {"service": "telemetry"},
                                        "Stop Telemetry collector", ["docker compose stop insight-telemetry"], "done",
@@ -518,3 +552,30 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GeneralSwitchTests(unittest.TestCase):
+    def test_every_general_switch_with_a_service_reports_its_state(self):
+        # The Configuration page's General section shows a running indicator for each service switch, Chat included.
+        self.assertEqual(system.SWITCHES["webui.enabled"], ("webui",))
+        for key, names in system.SWITCHES.items():
+            self.assertTrue(all(name in services.SERVICE for name in names), key)
+
+
+class NewPermissionTests(unittest.TestCase):
+    def test_administrators_get_permissions_that_a_newer_release_added(self):
+        with tempfile.TemporaryDirectory(prefix="loaf-guard-") as temp:
+            db = store.Store(str(Path(temp) / "loaf.db"))
+            self.addCleanup(db.close)
+            older = [p for p in accounts.ALL if p != "x.backups"]
+            admin = db.add_account("admin", "x", older)
+            researcher = db.add_account("mira", "x", ["r.view", "r.run"])
+            runtime = commands.Runtime(["--project-dir", temp, "--namespace="], db, None)
+            guard.Guard(runtime)._grant_new_permissions()
+            self.assertEqual(set(db.account(admin["id"])["permissions"]), set(accounts.ALL))
+            self.assertEqual(set(db.account(researcher["id"])["permissions"]), {"r.view", "r.run"})
+            self.assertEqual(json.loads(db.facts()["known_permissions"]), sorted(accounts.ALL))
+            # Once noted, an account that lacks a permission on purpose keeps lacking it.
+            db.change_account(admin["id"], {"permissions": older})
+            guard.Guard(runtime)._grant_new_permissions()
+            self.assertNotIn("x.backups", db.account(admin["id"])["permissions"])

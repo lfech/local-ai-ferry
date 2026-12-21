@@ -216,7 +216,7 @@
 			{#if chosen.length}
 				<div class="tags">
 					{#each chosen as id (id)}
-						<span class="tag" data-testid="dataset-chip">{nameOf(id)}<button type="button" aria-label="Remove dataset {nameOf(id)}" onclick={() => (chosen = chosen.filter((x) => x !== id))}>×</button></span>
+						<span class="tag" data-testid="dataset-chip">{nameOf(id)}<button type="button" aria-label="Remove dataset {nameOf(id)}" onclick={() => (chosen = chosen.filter((x) => x !== id))}><Icon name="close" size={12} /></button></span>
 					{/each}
 				</div>
 			{/if}

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Sequence
 
-from . import statusline, transfer
+from . import statusline, training, transfer
 
 
 KINDS = ("containers", "images", "volumes", "networks")
@@ -24,6 +24,8 @@ COLUMNS = {
 }
 VOLUME_CONTENT = {"models": "Ollama models", "chats": "Open WebUI accounts and chats"}
 TERMINAL_VOLUME_CONTENT = "terminal user folders"
+# The sessions of Luntu's sign-in gate, which no archive carries.
+GATE_VOLUME = "research-ui-gate"
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
 COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
 # Labels that the terminal provisioner sets on its own resources.
@@ -118,10 +120,16 @@ def containers(namespace: str) -> list[Resource]:
     return [resource for *_, resource in sorted(found)]
 
 
+# Every image that loaf builds for this deployment, the research workers included.
+def image_names(namespace: str) -> tuple[str, ...]:
+    return (*transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
+                                  include_insight=True),
+            training.image_name(namespace), training.prepare_image_name(namespace))
+
+
 # List the expected images of this deployment that are present locally.
 def images(namespace: str) -> list[Resource]:
-    expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                    include_insight=True)
+    expected = image_names(namespace)
     listed = {}
 
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
@@ -144,6 +152,7 @@ def volumes(namespace: str) -> list[Resource]:
                 "models-research": "Research models", "research-datasets": "Research datasets",
                 "models-training": "Research training outputs", "luntu": "Luntu state"}.get(
                 kind, f"Insight data ({kind})")
+    expected[f"{namespace}-{GATE_VOLUME}"] = "Luntu sign-ins"
     listed = {}
 
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
@@ -208,10 +217,9 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "networks": "Remove its Compose networks and terminal workspace networks",
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-tools",
-             *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
-        "images": "Remove the images " + ", ".join(
-            transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                 include_insight=True)),
+             *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys),
+             f"{namespace}-{GATE_VOLUME}"]),
+        "images": "Remove the images " + ", ".join(image_names(namespace)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
 

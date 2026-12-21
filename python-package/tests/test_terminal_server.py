@@ -30,8 +30,9 @@ from loaf import cli, config, luntu, transfer
 from loaf.testing import Precondition
 from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
-    DOCKER_COMPOSE, DOCKER_ENGINE_26, PROJECT_IMAGES,
+    DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, FixtureCompose, PROJECT_IMAGES,
     command, compose_command, docker_server_version, local_image_precondition, poll_fixture_health,
+    provide_terminal_key,
 )
 
 try:
@@ -331,6 +332,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertEqual(run.call_args.kwargs["env"]["LOAF_TERMINAL_BUILD_APT_SOURCE"], source.read_text())
 
     # Valid keys are returned without line ending; invalid cases raise a value error in the provisioner.
+    @unittest.skipUnless(ClientSession, "Install aiohttp to load the provisioner.")
     def test_terminal_key_format_preserves_the_file_bytes(self):
         provisioner = load_component("provisioner")
         with TemporaryDirectory() as folder:
@@ -1247,6 +1249,7 @@ class TerminalServerDockerTests(unittest.TestCase):
         poll_fixture_health(services)
         override = project / "terminal-test-health.json"
         override.write_text(json.dumps({"services": services}))
+        provide_terminal_key(project, namespace)
         return cli.Compose(project, files=(DATA / "compose.yml", override), namespace=namespace, settings=settings)
 
     # Remove the chat containers, networks and user volume that the provisioner keeps for later use.
@@ -1511,9 +1514,9 @@ with urlopen(request, timeout=45) as response:
         self.bridge_options()
         name = f"test-apt-restart-{uuid4().hex}"
         namespace = config.namespace(name)
-        _, ollama, webui, image = transfer.image_names(namespace, include_terminal=True)
-        for original, tag in (("loaf/ollama-offline:latest", ollama), ("loaf/open-webui:latest", webui),
-                              (self.image, image)):
+        *images, image = transfer.image_names(namespace, include_terminal=True)
+        for original, tag in (*zip(DEFAULT_IMAGES, images), (self.image, image),
+                              ("loaf/luntu:latest", f"loaf/luntu:{config.namespace_name(namespace)}")):
             command(["docker", "image", "tag", original, tag])
             self.addCleanup(command, ["docker", "image", "rm", tag])
         self.addCleanup(self.remove_terminal_assets, namespace)
@@ -1521,9 +1524,10 @@ with urlopen(request, timeout=45) as response:
             project = Path(folder)
             settings_dir = project / "config"
             settings_dir.mkdir()
-            with closing(sockets.socket()) as listener:
-                listener.bind(("127.0.0.1", 0))
-                port = listener.getsockname()[1]
+            with closing(sockets.socket()) as webui_listener, closing(sockets.socket()) as luntu_listener:
+                for listener in (webui_listener, luntu_listener):
+                    listener.bind(("127.0.0.1", 0))
+                port, luntu_port = (listener.getsockname()[1] for listener in (webui_listener, luntu_listener))
             uri = "file:/run/loaf-apt/repository"
             (project / "first.list").write_text(f"deb [trusted=yes] {uri} ./\n")
             (project / "second.sources").write_text(f"Types: deb\nURIs: {uri}\nSuites: ./\nEnabled: no\n")
@@ -1536,7 +1540,7 @@ with urlopen(request, timeout=45) as response:
             # Write settings that select one source, repository and network mode.
             def configure(source, repository, network):
                 (settings_dir / "config.ini").write_text(
-                    f"[webui]\nport = {port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
+                    f"[webui]\nport = {port}\n[research.ui]\nport = {luntu_port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
                     f"apt_source_file = {source}\napt_repository_dir = {repository}\napt_keep_default_sources = false\n"
                     "[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
                     "[insight.telemetry]\nenabled = false\n[insight.openlit]\nenabled = false\n"
@@ -1571,15 +1575,18 @@ with urlopen(request, timeout=45) as response:
             loaf = [sys.executable, "-m", "loaf", "--project-dir", folder, "--namespace", config.namespace_name(namespace)]
             compose = cli.Compose(project, namespace=namespace)
             try:
-                # The first run uses list format; the restart switches to sources format and local network.
+                # The first start takes the settings of the file into Luntu's database and serves the chat.
                 configure("first.list", "first", "isolated")
-                command([*loaf, "run", "offline", "--cpu", "--wait-timeout", "60"])
+                command([*loaf, "run", "offline", "--cpu", "--wait-timeout", "60"], timeout=300)
+                command([*loaf, "run", "chat", "--cpu", "--wait-timeout", "60"], timeout=300)
                 first = check_chat("first", "first.list", "first")
+                # Saved settings reach the services with the restart: sources format and local network.
                 configure("second.sources", "second", "local")
-                command([*loaf, "restart", "--wait-timeout", "60"])
+                command([*loaf, "config", "cli-2-ui", "--yes", "--save-only"])
+                command([*loaf, "restart", "--wait-timeout", "60"], timeout=300)
                 self.assertNotEqual(check_chat("second", "second.sources", "second"), first)
             finally:
-                compose_command(compose, cli.Step((*cli.PROFILES, "terminal"), ("down", "--volumes", "--timeout", "45")))
+                compose_command(compose, cli.Step(cli.STOP_ALL.profiles, ("down", "--volumes", "--timeout", "45")))
 
     # Runtime APT sources stay read-only and update without replacing the chat container.
     def test_runtime_apt_source_is_read_only_and_updates_without_replacing_the_container(self):
@@ -1795,11 +1802,12 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             fixture = {
                 "services": services,
                 "networks": networks,
-                "volumes": {"chats": {"name": f"{project}-chats"}},
+                "volumes": {name: {"name": f"{project}-{name}"} for name in ("chats", "luntu")},
                 "secrets": original["secrets"],
             }
             path = folder / "compose.json"
-            compose = cli.Compose(folder, project_name=project, files=[path])
+            compose = FixtureCompose(folder, project_name=project, files=[path])
+            provide_terminal_key(folder, project)
 
             # Run a command for this fixture's profiles.
             def invoke(*arguments):

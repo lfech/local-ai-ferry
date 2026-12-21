@@ -68,7 +68,7 @@
 	}
 	async function removeCurrentPreset() {
 		const name = presetName.trim();
-		if (!name || !existingPreset) return;
+		if (!name || !existingPreset || !confirm(`Delete preset "${name}"?`)) return;
 		presetBusy = true;
 		presetError = '';
 		presetMessage = '';
@@ -237,7 +237,7 @@
 					<input bind:value={presetName} placeholder="e.g. long-context" data-testid="preset-name" />
 				</label>
 				<button class="btn" type="button" onclick={saveCurrentPreset} data-testid="preset-save" disabled={presetBusy || !presetName.trim()}>{existingPreset ? 'Update preset' : 'Save preset'}</button>
-				{#if existingPreset}<button class="btn ghost" type="button" onclick={removeCurrentPreset} data-testid="preset-delete" disabled={presetBusy}>Delete</button>{/if}
+				{#if existingPreset}<button class="btn ghost icon-btn danger" type="button" title="Delete preset" aria-label="Delete preset" onclick={removeCurrentPreset} data-testid="preset-delete" disabled={presetBusy}><Icon name="trash" /></button>{/if}
 			</div>
 			{#if presetMessage}<span class="small muted" role="status">{presetMessage}</span>{/if}
 			{#if presetError}<span class="error small" role="alert">{presetError}</span>{/if}

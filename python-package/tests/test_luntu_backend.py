@@ -397,6 +397,9 @@ if HAS_AIOHTTP:
             self.key = key
             self.accounts = {}
             self.requests = []
+            # What GET /pause answers, and the acknowledgements that Luntu posts (CTL-14).
+            self.pause = {"paused": False}
+            self.acks = []
             self.server = None
             self.url = None
             for name in ("alice", "bob"):
@@ -441,6 +444,11 @@ if HAS_AIOHTTP:
             me_id = request.headers.get("X-Loaf-Account")
             me = self.accounts.get(me_id)
             path, method = request.path, request.method
+            if path == "/pause" and method == "GET":
+                return web.json_response(self.pause)
+            if path == "/pause/ack" and method == "POST":
+                self.acks.append(body)
+                return web.json_response({"ok": True})
 
             def deny(permission):
                 return web.json_response({"error": f'This account lacks the permission "{permission}".'}, status=403)
@@ -571,6 +579,9 @@ if HAS_AIOHTTP:
                     if identifier == "missing":
                         return web.json_response({"error": "No such secret."}, status=404)
                     return web.json_response({"value": f"secret-{identifier}"})
+                if path == "/system/backups":
+                    return web.json_response({"dir": "/backups", "writable": True, "launcher": False, "parts": [],
+                                               "backups": [], "running": None})
                 if path == "/system/models":
                     return web.json_response({"chat": [], "research": [], "missing_defaults": [],
                                                "online": False, "error": None})
@@ -775,7 +786,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
 
 class ProtocolTests(ApiTestCase):
     async def test_only_the_health_path_needs_no_signature(self):
-        self.assertEqual((await self.client.get("/loaf/health")).status, 200)
+        self.assertEqual((await self.client.get("/luntu/health")).status, 200)
         for path in ("/", "/api/me", "/api/projects", "/_app/app.js", "/anything"):
             self.assertEqual((await self.client.get(path)).status, 401, path)
         for change in ({signing.SIGNATURE_HEADER: "0" * 64}, {signing.ACCOUNT_HEADER: "bob"},
@@ -816,6 +827,70 @@ class ProtocolTests(ApiTestCase):
             response = await self.client.post("/api/projects", data=body, headers=self.headers())
             self.assertEqual(response.status, 400)
             self.assertIn("error", await response.json())
+
+
+class BackupPauseTests(ApiTestCase):
+    """CTL-14: while the guard replaces Luntu's volumes, Luntu answers 503, closes its ledger and reopens it afterwards."""
+
+    async def until(self, condition, limit=5.0):
+        deadline = time.monotonic() + limit
+        while not condition():
+            if time.monotonic() > deadline:
+                self.fail("the condition did not come true in time")
+            await asyncio.sleep(0.02)
+
+    async def test_the_backups_view_is_proxied_to_the_guard(self):
+        self.assertEqual((await self.get("system/backups"))["dir"], "/backups")
+
+    async def test_a_pause_answers_503_closes_the_ledger_and_reopens_it(self):
+        project = await self.project()
+        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        self.addCleanup(watcher.cancel)
+        self.fake_guard.pause = {"paused": True, "title": "Restoring x", "progress": "Replacing"}
+        await self.until(lambda: {"paused": True} in self.fake_guard.acks)
+        for path in ("projects", "me", "system/backups"):
+            response = await self.api("GET", path)
+            self.assertEqual(response.status, 503, path)
+            self.assertEqual(await response.json(), {
+                "error": "Luntu is paused while a backup is restored.",
+                "restoring": {"title": "Restoring x", "progress": "Replacing"}})
+        self.assertEqual((await self.api("POST", "projects", json_body={"name": "late"})).status, 503)
+        # The page itself is served from the image, not from the volumes.
+        self.assertEqual((await self.client.get("/", headers=self.headers())).status, 200)
+        with self.assertRaises(sqlite3.ProgrammingError):
+            self.luntu.store.projects("alice")
+        self.fake_guard.pause = {"paused": True, "title": "Restoring x", "progress": "Almost"}
+        await self.until(lambda: (self.luntu.paused or {}).get("progress") == "Almost")
+        self.assertEqual(self.fake_guard.acks.count({"paused": True}), 1)
+
+        self.fake_guard.pause = {"paused": False}
+        with mock.patch.object(app_module, "reindex", wraps=app_module.reindex) as reindex:
+            await self.until(lambda: {"paused": False} in self.fake_guard.acks)
+            reindex.assert_called_once()
+        self.assertIsNone(self.luntu.paused)
+        self.assertEqual([entry["id"] for entry in await self.get("projects")], [project["id"]])
+
+    async def test_requests_in_flight_delay_the_acknowledgement(self):
+        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        self.addCleanup(watcher.cancel)
+        self.luntu.busy += 1
+        self.fake_guard.pause = {"paused": True, "title": "t", "progress": None}
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.fake_guard.acks, [])
+        self.assertEqual((await self.api("GET", "projects")).status, 503)
+        self.luntu.busy -= 1
+        await self.until(lambda: {"paused": True} in self.fake_guard.acks)
+
+    async def test_an_ended_pause_that_never_closed_the_ledger_leaves_it_open(self):
+        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        self.addCleanup(watcher.cancel)
+        self.luntu.busy += 1
+        self.fake_guard.pause = {"paused": True, "title": "t", "progress": None}
+        await self.until(lambda: self.luntu.paused is not None)
+        self.fake_guard.pause = {"paused": False}
+        await self.until(lambda: {"paused": False} in self.fake_guard.acks)
+        self.luntu.busy -= 1
+        self.assertEqual(await self.get("projects"), [])
 
 
 class ControlCenterTests(ApiTestCase):
@@ -1386,6 +1461,47 @@ class ArchiveSourceTests(ApiTestCase):
         response = await self.client.post("/api/sources", data=bad, headers=self.headers())
         self.assertEqual(response.status, 400)
         self.assertFalse((self.folder / "datasets" / "uploads" / "unsafe").exists())
+        # Broken archives, and a small one with too many folders, are refused as well.
+        whole, folders = archive({"a.txt": "x" * 200_000}), io.BytesIO()
+        with tarfile.open(fileobj=folders, mode="w:gz") as tar:
+            for number in range(12):
+                info = tarfile.TarInfo(f"d{number}")
+                info.type = tarfile.DIRTYPE
+                tar.addfile(info)
+        corrupt = whole[:30] + bytes(byte ^ 0xFF for byte in whole[30:60]) + whole[60:]
+        for label, data in (("truncated", whole[:len(whole) // 2]), ("corrupt", corrupt), ("folders", folders.getvalue())):
+            with self.subTest(label), mock.patch.object(app_module, "MAX_SOURCE_FILES", 10):
+                broken = FormData()
+                broken.add_field("name", "broken")
+                broken.add_field("file", data, filename="broken.tar.gz", content_type="application/gzip")
+                response = await self.client.post("/api/sources", data=broken, headers=self.headers())
+                self.assertEqual(response.status, 400)
+                self.assertIn("cannot extract the archive", (await response.json())["error"])
+        # No upload leaves its archive or a half-unpacked folder behind.
+        self.assertEqual([path.name for path in (self.folder / "datasets" / "uploads").iterdir()], ["papers"])
+
+
+    # An uploaded source can be deleted, but not while it is prepared; a host folder never.
+    async def test_an_uploaded_source_is_deleted_and_its_datasets_stay(self):
+        uploads, host = self.folder / "datasets" / "uploads" / "papers", Path(self.luntu.settings.sources) / "repo"
+        uploads.mkdir(parents=True)
+        (uploads / "paper.txt").write_text("The sky is blue.", encoding="utf-8")
+        host.mkdir(parents=True, exist_ok=True)
+        (host / "notes.txt").write_text("x", encoding="utf-8")
+        started = await self.post("sources/papers/prepare", {}, expect=201)
+        response = await self.client.delete("/api/sources/papers", headers=self.headers())
+        self.assertEqual(response.status, 409)
+        self.assertTrue(uploads.is_dir())
+        self.luntu.store.update_run(started["id"], status="succeeded")
+        response = await self.client.delete("/api/sources/papers", headers=self.headers())
+        self.assertEqual((response.status, await response.json()), (200, {"deleted": "papers"}))
+        self.assertEqual(list((self.folder / "datasets" / "uploads").iterdir()), [])
+        self.assertEqual([item["name"] for item in await self.get("sources")], ["repo"])
+        response = await self.client.delete("/api/sources/repo", headers=self.headers())
+        self.assertEqual(response.status, 403)
+        self.assertTrue(host.is_dir())
+        response = await self.client.delete("/api/sources/papers", headers=self.headers())
+        self.assertEqual(response.status, 404)
 
 
 class GenerateTests(ApiTestCase):

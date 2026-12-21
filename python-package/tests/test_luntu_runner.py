@@ -2001,7 +2001,7 @@ class LuntuEndToEndCase:
         cls.luntu_image = os.environ.get("LOAF_TEST_LUNTU_IMAGE")
         if not cls.luntu_image:
             cls.luntu_image = f"loaf/luntu:test-{cls.token}"
-            cls.docker("build", "--tag", cls.luntu_image, str(LUNTU), timeout=1800)
+            cls.docker("build", "--build-context", f"loaf={DATA.parent}", "--tag", cls.luntu_image, str(LUNTU), timeout=1800)
             cls.cleanups.append(lambda: cls.docker("image", "rm", cls.luntu_image, check=False))
         worker = overrides[cls.TARGET]
         if not worker:
@@ -2047,7 +2047,8 @@ class LuntuEndToEndCase:
         cls.signing_key = secrets.token_bytes(32)
         (cls.root / "signing").write_bytes(cls.signing_key)
         (cls.root / "runner").write_text(secrets.token_hex(32))
-        for name in ("signing", "runner"):
+        (cls.root / "guard").write_text(secrets.token_hex(32))
+        for name in ("signing", "runner", "guard"):
             (cls.root / name).chmod(0o600)
         common = ["--security-opt", "no-new-privileges:true", "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,noexec,size=64m",
                   "--user", "0:0", "--network", cls.network, "--workdir", "/opt/luntu", "--init"]
@@ -2060,6 +2061,7 @@ class LuntuEndToEndCase:
                    "-e", f"LOAF_LUNTU_DATASETS_VOLUME={cls.datasets_volume}",
                    "-e", f"LOAF_RESEARCH_UI_GPUS={cls.GPUS}", cls.luntu_image, "python3", "-m", "luntu.runner")
         cls.cleanups.append(lambda: cls.docker("rm", "-f", cls.runner_name, check=False))
+        cls.start_guard()
         cls.docker("run", "-d", "--name", cls.app_name, *common, "--cap-add", "DAC_READ_SEARCH", "--cap-add", "SETUID",
                    "--cap-add", "SETGID", "-p", "127.0.0.1::7860",
                    "--mount", f"type=volume,src={cls.models_volume},dst=/models,readonly",
@@ -2068,6 +2070,8 @@ class LuntuEndToEndCase:
                    "--mount", f"type=volume,src={cls.datasets_volume},dst=/datasets",
                    "-v", f"{cls.root / 'runner'}:/run/secrets/luntu-runner-key:ro",
                    "-v", f"{cls.root / 'signing'}:/run/secrets/research-ui-signing:ro",
+                   "-v", f"{cls.root / 'guard'}:/run/secrets/luntu-guard-key:ro",
+                   "-e", f"LOAF_LUNTU_GUARD=http://{cls.namespace}-guard:8091",
                    "-e", f"LOAF_LUNTU_RUNNER=http://{cls.runner_name}:8090", cls.luntu_image, "python3", "-m", "luntu.app")
         cls.cleanups.append(lambda: cls.docker("rm", "-f", cls.app_name, check=False))
         port = cls.docker("port", cls.app_name, "7860/tcp").split(":")[-1].strip()
@@ -2075,12 +2079,34 @@ class LuntuEndToEndCase:
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
             try:
-                if cls.request("GET", "/loaf/health", account=None)[0] == 200:
+                if cls.request("GET", "/luntu/health", account=None)[0] == 200:
                     return
             except OSError:  # the port is published before the app listens
                 pass
             time.sleep(1)
         raise AssertionError("Luntu did not start:\n" + cls.docker("logs", cls.app_name, check=False)[-2000:])
+
+    # Luntu asks the command guard for the account of every request. This one knows two researchers and no deployment.
+    @classmethod
+    def start_guard(cls):
+        from loaf import accounts
+        name, volume = f"{cls.namespace}-guard", f"{cls.namespace}-settings"
+        project = cls.root / "project"
+        project.mkdir()
+        cls.docker("volume", "create", volume)
+        cls.cleanups.append(lambda: cls.docker("volume", "rm", "--force", volume, check=False))
+        people = [{"id": person, "name": person, "hash": accounts.NO_ACCOUNT,
+                   "permissions": ["r.view", "r.run", "r.publish", "m.download"]} for person in ("alice", "bob")]
+        common = ["--mount", f"type=volume,src={volume},dst=/luntu", "-e", "LOAF_STORE=/luntu/settings/loaf.db",
+                  "--workdir", "/opt/loaf", "--network", cls.network]
+        cls.docker("run", "--rm", "-i", *common, "--user", "0:0", "--entrypoint", "sh", cls.luntu_image, "-c",
+                   "mkdir -p /luntu/settings && python3 -m loaf.store",
+                   input=json.dumps({"method": "fill", "options": {}, "arguments": [
+                       {}, {"luntu-guard-key": (cls.root / "guard").read_text()}, people]}))
+        cls.docker("run", "-d", "--name", name, *common, "--user", "0:0", "-v", f"{project}:{project}", "-e",
+                   "LOAF_GUARD_ARGUMENTS=" + json.dumps(["--project-dir", str(project), f"--namespace={cls.namespace}"]),
+                   cls.luntu_image, "python3", "-m", "loaf.guard")
+        cls.cleanups.append(lambda: cls.docker("rm", "-f", name, check=False))
 
     @classmethod
     def tearDownClass(cls):
@@ -2141,7 +2167,8 @@ class LuntuEndToEndCase:
 
     def test_a_researcher_trains_a_model_through_luntu(self):
         self.assertEqual(self.request("GET", "/api/me", account=None)[0], 401)
-        self.assertEqual(self.api("GET", "me"), {"account": "alice"})
+        me = self.api("GET", "me")
+        self.assertEqual((me["account"], me["role"]), ("alice", "Researcher"))
         project = self.api("POST", "projects", body={"name": "pcb", "description": "test"}, expect=201)
         rows = [{"messages": [{"role": "user", "content": f"Question {i}?"}, {"role": "assistant", "content": f"Answer {i}."}]}
                 for i in range(12)]

@@ -1,36 +1,102 @@
+<script lang="ts">
+	import fileTypes from '../../../lib/file-types.json';
+
+	// file-types.json lists what dataprep/route.py accepts; tests/test_package.py keeps both equal.
+	type Types = { title: string; note?: string; types: string[] }[];
+	const prepare: { title: string; note: string; groups: Types }[] = [
+		{ title: 'Documents', note: 'Converted to Markdown by Docling, up to 200 MiB and 1000 pages each.', groups: fileTypes.documents },
+		{ title: 'Text and code', note: 'Taken over as they are, up to 2 MiB each. Names such as Makefile, README and LICENSE work without an extension.', groups: fileTypes.text }
+	];
+	const formats = [
+		{ name: 'Chat', keys: 'messages or conversations', use: ['SFT', 'PT', 'Evaluation'],
+			row: '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}]}' },
+		{ name: 'Question and answer', keys: 'query and response', use: ['SFT', 'Evaluation'],
+			row: '{"query": "What is loaf?", "response": "A ferry for local AI."}',
+			note: 'Also accepted: prompt, input, instruction, question or problem with answer, output, solution or completion.' },
+		{ name: 'Text', keys: 'text', use: ['PT'], row: '{"text": "Plain text for continued pre-training."}' },
+		{ name: 'Preference', keys: 'messages with rejected_response or rejected_messages', use: ['DPO'],
+			row: '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}], "rejected_response": "Go away."}' }
+	];
+	const ways = [
+		{ title: 'JSONL dataset', ends: ['.jsonl'], text: 'Ready for training. Each line is one JSON object, and all lines use the same format.', then: 'Use it in a training step' },
+		{ title: 'Dataset archive', ends: ['.tar', '.tar.gz', '.tgz'], text: 'A folder of unprepared files. It may hold folders and regular files, no links, and up to 1 GiB unpacked.', then: 'Prepare it' },
+		{ title: 'Source folder', ends: ['/sources'], text: 'A subfolder of the host folder for dataset sources. Luntu reads it and never changes it.', then: 'Prepare or import it' }
+	];
+</script>
+
 <div class="page">
-	<h1>Dataset file support</h1>
-	<p class="muted">What Luntu can train on directly and what Prepare turns into training data.</p>
-
-	<div class="card stack">
-		<h2>Uploaded or imported JSONL datasets</h2>
-		<p class="small">Files with the <span class="mono">.jsonl</span> extension (one JSON object per line).</p>
-		<ul class="small">
-			<li><strong>messages</strong> or <strong>conversations</strong>: chat rows with roles; used by SFT, PT and evaluation.</li>
-			<li><strong>query / response</strong>: paired fields with common aliases such as prompt/input/instruction/question/problem and answer/output/solution/completion; used by SFT and evaluation.</li>
-			<li><strong>text</strong>: plain text rows for continued pre-training (PT).</li>
-			<li><strong>Preference</strong>: rejected answers or rejected_messages beside a chosen answer; used by DPO preference tuning.</li>
-		</ul>
-		<p class="small muted">Direct training datasets must use a single format per file. A prepared source becomes a PT text corpus.</p>
+	<div>
+		<h1>Dataset file support</h1>
+		<p class="muted">What Luntu trains on directly, and what Prepare turns into a training text corpus.</p>
 	</div>
 
-	<div class="card stack">
-		<h2>Unprepared dataset archives</h2>
-		<p class="small">Upload a <span class="mono">.tar</span>, <span class="mono">.tar.gz</span> or <span class="mono">.tgz</span> archive of a source folder; it is unpacked into the datasets Docker volume as a source and can then be prepared in the usual workflow. Archives may contain folders and regular files only (no links), and expand to at most 1 GiB.</p>
+	<div class="ways">
+		{#each ways as w}
+			<div class="card way">
+				<h2>{w.title}</h2>
+				<div class="chips">{#each w.ends as e}<span class="chip">{e}</span>{/each}</div>
+				<p class="small">{w.text}</p>
+				<p class="small muted">Next: {w.then}</p>
+			</div>
+		{/each}
 	</div>
 
-	<div class="card stack">
-		<h2>Source folders for Prepare</h2>
-		<p class="small"><strong>Documents (Docling):</strong> PDF (with OCR), Office .doc/.docx/.docm/.xls/.xlsx/.xlsm/.ppt/.pptx/.pptm, OpenDocument .odt/.ods/.odp/.fodt/.fods/.fodp, .rtf, .html/.htm/.xhtml, Markdown .md/.markdown/.mdown/.mkd, AsciiDoc .adoc/.asciidoc, .csv/.tsv, .epub, and images .png/.jpg/.jpeg/.tif/.tiff/.bmp/.webp.</p>
-		<p class="small"><strong>Text and code as-is:</strong> C/C++, Java/Kotlin/Scala, Go, Rust, Swift, Python, Ruby, PHP, Lua, R, Julia, Dart, JavaScript/TypeScript/Vue/Svelte/CSS, SQL, shell and PowerShell, assembly, VHDL/Verilog/SystemVerilog/Tcl/XDC/SDC/UCF/QSF, LaTeX, .txt, .rst, JSON/YAML/TOML/INI/XML/SVG, logs, diffs/patches, subtitles .srt/.vtt/.ass/.ssa, Org/Typst/Quarto/RMarkdown/TeXinfo/man, mail .eml/.mbox, infrastructure files .tf/.tfvars/.hcl/.service/.socket/.timer/.target/.psm1/.psd1, templates, and common extensionless names such as Makefile, Dockerfile, README, LICENSE and CMakeLists.txt.</p>
-		<p class="small"><strong>JSONL pass-through:</strong> .jsonl, .ndjson and .jsonlines rows with a non-empty <span class="mono">text</span> field.</p>
-		<p class="small"><strong>Notebooks:</strong> Jupyter .ipynb Markdown, code and raw cells (outputs, metadata and attachments are omitted).</p>
-		<p class="small muted">Limits: text files up to 2 MiB, documents up to 200 MiB. Excluded: hidden and generated folders (.git, node_modules, vendor, third_party, build, dist, target, virtualenvs), minified/lock files, archives, media/fonts, binaries, symlinks and unknown formats.</p>
-	</div>
+	<section class="stack" data-testid="support-formats">
+		<h2>JSONL row formats</h2>
+		<div class="formats">
+			{#each formats as f}
+				<div class="card format">
+					<div class="row wrap"><h3>{f.name}</h3><span class="spacer"></span>{#each f.use as u}<span class="pill">{u}</span>{/each}</div>
+					<div class="small muted">Fields: {f.keys}</div>
+					<pre>{f.row}</pre>
+					{#if f.note}<div class="small muted">{f.note}</div>{/if}
+				</div>
+			{/each}
+		</div>
+		<p class="small muted">SFT: instruction tuning. PT: continued pre-training. DPO: preference tuning.</p>
+	</section>
+
+	{#each prepare as p}
+		<section class="stack" data-testid="support-files">
+			<div><h2>{p.title} for Prepare</h2><p class="small muted">{p.note}</p></div>
+			<div class="card groups">
+				{#each p.groups as g}
+					<div class="group">
+						<div class="kind">{g.title}{#if g.note}<div class="small muted">{g.note}</div>{/if}</div>
+						<div class="chips">{#each g.types as t}<span class="chip">.{t}</span>{/each}</div>
+					</div>
+				{/each}
+			</div>
+		</section>
+	{/each}
+
+	<section class="stack">
+		<h2>Special cases</h2>
+		<div class="card groups">
+			<div class="group"><div class="kind">Rows taken over</div><div class="small">Files ending in .jsonl, .ndjson or .jsonlines inside a mixed source pass through when their rows have a non-empty <span class="mono">text</span> field.</div></div>
+			<div class="group"><div class="kind">Left out</div><div class="small">Version control, dependency and build folders (such as .git, node_modules, vendor, build, dist, target and virtual environments), lock files and minified files.</div></div>
+			<div class="group"><div class="kind">Not supported</div><div class="small">Archives inside a source, audio, video, fonts, binaries, links and unknown file types. The report of the Prepare job counts them.</div></div>
+		</div>
+	</section>
 </div>
 
 <style>
-	.stack { display: grid; gap: 8px; }
-	h2 { font-size: 15px; margin: 0; }
-	ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
+	p { margin: 4px 0 0; }
+	.stack { display: grid; gap: 10px; }
+	.ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+	.way { display: grid; gap: 8px; align-content: start; grid-template-rows: auto auto 1fr auto; }
+	.way p { margin: 0; }
+	.formats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(380px, 100%), 1fr)); gap: 12px; }
+	.format { display: grid; gap: 8px; align-content: start; min-width: 0; }
+	.format .row { gap: 6px; }
+	h3 { font-size: 14px; }
+	pre { margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-sunk); white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+	.groups { padding: 0 16px; }
+	.group { display: grid; grid-template-columns: 220px 1fr; gap: 6px 18px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+	.group:last-child { border-bottom: 0; }
+	.kind { font-weight: 600; font-size: 13px; }
+	.kind .small { font-weight: 400; }
+	.chips { display: flex; flex-wrap: wrap; gap: 4px; align-content: start; }
+	.chip { font-family: var(--mono); font-size: 11.5px; padding: 1px 7px; border-radius: 6px; background: var(--bg-sunk); border: 1px solid var(--line); }
+	@media (max-width: 800px) { .group { grid-template-columns: 1fr; } }
 </style>

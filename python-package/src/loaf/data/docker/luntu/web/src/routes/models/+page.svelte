@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, ACTIVE, type ExportCheck, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
-	import { can, fail } from '../../lib/app.svelte';
+	import { can, fail, reloadOnCommand } from '../../lib/app.svelte';
+	import { runCommand } from '../../lib/command.svelte';
+	import { system } from '../../lib/system';
 	import { bytes, num } from '../../lib/util';
 	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
@@ -89,7 +91,19 @@
 	async function loadModels() {
 		m = await api.models();
 		const readable = (m.models ?? []).filter((x) => x.readable !== false && x.export_name);
+		if (exportModel && !(m.models ?? []).some((x) => x.path === exportModel)) exportModel = '';
 		if (!exportModel && readable.length) exportModel = readable[0].path;
+	}
+	// A research model is deleted by loaf's typed command, as on System → Models; the list follows when it has ended.
+	reloadOnCommand(() => m !== null && loadModels().catch(fail));
+	async function removeResearchModel(x: { path: string; name: string }) {
+		try {
+			const row = (await system.models()).research.find((r) => (r.path ?? `/models/${r.name}`) === x.path);
+			if (!row) throw new Error(`loaf does not list the research model ${x.name}.`);
+			await runCommand({ type: 'model.delete', kind: 'research', name: row.name });
+		} catch (e) {
+			fail(e);
+		}
 	}
 	async function loadOllama() {
 		try {
@@ -358,14 +372,15 @@
 									{/if}
 								</td>
 								<td>{x.model_type ?? ''}</td><td>{bytes(x.size_bytes)}</td><td class="mono">{x.path}</td>
-								<td class="actions">
+								<td><div class="btns">
 									{#if renamingModel === x.path}
 										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
 										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
 									{:else if can('m.edit')}
 										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
+										<button class="btn ghost icon-btn danger" title="Delete research model" aria-label="Delete {x.name}" data-testid="research-delete" disabled={busy} onclick={() => removeResearchModel(x)}><Icon name="trash" /></button>
 									{/if}
-								</td>
+								</div></td>
 							</tr>
 						{/each}
 					</tbody>
@@ -552,7 +567,7 @@
 								<td>{x.parameter_size ?? ''}</td>
 								<td>{x.quantization_level ?? ''}</td>
 								<td class="mono" title={x.digest ?? ''}>{x.digest ? x.digest.slice(0, 12) : ''}</td>
-								<td class="actions">
+								<td><div class="btns">
 									{#if renaming === x.name}
 										<button class="btn icon-btn" aria-label="Save name" disabled={busy} data-testid="ollama-rename-save" onclick={() => saveRename(x.name)}><Icon name="check" /></button>
 										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="close" /></button>
@@ -560,7 +575,7 @@
 										<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {x.name}" disabled={busy} data-testid="ollama-rename" onclick={() => beginRename(x.name)}><Icon name="pencil" /></button>
 										<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {x.name}" disabled={busy} data-testid="ollama-delete" onclick={() => removeModel(x.name)}><Icon name="trash" /></button>
 									{/if}
-								</td>
+								</div></td>
 							</tr>
 						{/each}
 					</tbody>
@@ -576,8 +591,6 @@
 
 <style>
 	.field { flex: 1 1 200px; }
-	.actions { white-space: nowrap; display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
-	.icon-btn { padding: 4px 6px; }
 	.arrow { display: inline-block; width: 12px; transition: transform .15s; }
 	.checkpoint-group { display: grid; gap: 8px; }
 	.checkpoint-path { white-space: nowrap; }

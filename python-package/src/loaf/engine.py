@@ -91,6 +91,21 @@ class Engine:
         return self.get("/images/json", keep=5, filters={"dangling": ["true"],
                                                          "label": [f"com.docker.compose.project={project}"]})
 
+    def all_images(self) -> list[dict]:
+        return self.get("/images/json", keep=5)
+
+    # The layers of an image, oldest first, with the disk space of each. An image never changes under its identifier.
+    def layers(self, identifier: str) -> dict[str, int]:
+        found = self.get(f"/images/{quote(identifier, safe=':')}/json", keep=3600)
+        digests = (found.get("RootFS") or {}).get("Layers") or []
+        # The history lists the steps newest first; the steps that add no layer are empty.
+        sizes = [step["Size"] for step in reversed(self.get(f"/images/{quote(identifier, safe=':')}/history", keep=3600))
+                 if step.get("Size")]
+        if len(sizes) != len(digests):
+            # Docker does not tell which step made which layer: share the image's size among the layers.
+            sizes = [found.get("Size", 0) // len(digests)] * len(digests) if digests else []
+        return dict(zip(digests, sizes))
+
     def volumes(self) -> list[dict]:
         return self.get("/system/df", keep=20, type="volume")["Volumes"] or []
 

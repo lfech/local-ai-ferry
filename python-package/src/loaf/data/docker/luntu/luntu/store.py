@@ -45,7 +45,11 @@ def new_id(prefix: str) -> str:
 # RUI-8
 class Store:
     def __init__(self, path: str):
-        self.db = sqlite3.connect(path, isolation_level=None)
+        self.path = path
+        self.open()
+
+    def open(self):
+        self.db = sqlite3.connect(self.path, isolation_level=None)
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)

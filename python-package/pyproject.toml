@@ -66,6 +66,7 @@ loaf = [
     "data/docker/swift/requirements*.txt",
     "data/docker/dataprep/*.py",
     "data/docker/dataprep/*.in",
+    "data/docker/dataprep/*.lock",
     "data/docker/dataprep/*.toml",
     "data/docker/dataprep/*.yaml",
     "data/docker/dataprep/requirements*.txt",

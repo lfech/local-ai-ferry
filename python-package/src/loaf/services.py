@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Sequence
 
-from . import config, deployment, insight, mcpo, training, websearch
+from . import config, deployment, insight, mcpo, packagelocks, training, websearch
 from .deployment import Step
 
 CHAT, INSIGHT, RESEARCH, LUNTU = "chat", "insight", "research", "luntu"
@@ -135,12 +135,19 @@ class Image:
     # The fields of Settings with the base image and its digest; None is a base that loaf's recipe names itself.
     base: str | None = None
     needed: Callable[[config.Settings], bool] = lambda settings: True
+    # The fields of Settings with the releases of packages that hash locks fix, beside or instead of a base image.
+    versions: tuple[str, ...] = ()
 
     # The settings that a change of which needs another build.
     @property
     def build_fields(self) -> tuple[str, ...]:
         modes = {"ollama": ("ollama_mode",), "swift": ("swift_mode", "vllm_image", "vllm_image_hash")}.get(self.id, ())
-        return (*((self.base, f"{self.base}_hash") if self.base else ()), *modes)
+        return (*((self.base, f"{self.base}_hash") if self.base else ()), *self.versions, *modes)
+
+    # The locks of the releases, which a build finds or makes first.
+    @property
+    def locks(self) -> tuple[str, ...]:
+        return tuple(lock.id for lock in packagelocks.LOCKS.values() if lock.field in self.versions)
 
     def tags(self, namespace: str) -> tuple[str, ...]:
         tag = config.namespace_name(namespace) or "latest"
@@ -158,18 +165,19 @@ IMAGES = (
     Image("webui", "Open WebUI", ("loaf/open-webui",), ("open-webui",), "offline", "webui_image"),
     Image("terminal", "Open Terminal", ("loaf/open-terminal",), (deployment.TERMINAL_SERVICE,), deployment.TERMINAL_PROFILE,
           "terminal_server_image", lambda settings: settings.terminal_server_enabled),
-    Image("mcpo", "MCPO", ("loaf/mcpo",), (mcpo.SERVICE,), mcpo.PROFILE, None, lambda settings: settings.mcpo_enabled),
+    Image("mcpo", "MCPO", ("loaf/mcpo",), (mcpo.SERVICE,), mcpo.PROFILE, None, lambda settings: settings.mcpo_enabled,
+          ("mcpo_version",)),
     Image("web-search", "SearXNG", ("loaf/searxng",), (websearch.SERVICE,), websearch.PROFILE, "web_search_image",
           lambda settings: settings.web_search_enabled),
     Image("swift", "MS-SWIFT worker", (training.IMAGE,), (training.WORKER_SERVICE,), "research-build", "swift_image",
           training.enabled),
-    Image("dataprep", "Document preparation", (training.PREPARE_IMAGE,), (training.PREPARE_SERVICE,), "research-build", None,
-          insight.prepare_enabled),
+    Image("dataprep", "Document preparation", (training.PREPARE_IMAGE,), (training.PREPARE_SERVICE,), "research-build",
+          "dataprep_image", insight.prepare_enabled, ("docling_version", "datajuicer_version", "gitleaks_version")),
     Image("openlit", "OpenLIT", ("loaf/insight-openlit",), ("insight-openlit",), insight.PROFILE, "openlit_image",
           lambda settings: insight.enabled(settings, "openlit")),
     Image("clickhouse", "ClickHouse", ("loaf/insight-openlit-clickhouse",), ("insight-openlit-clickhouse",), insight.PROFILE,
           "openlit_clickhouse_image", lambda settings: insight.enabled(settings, "openlit")),
-    Image("telemetry", "Telemetry collector", ("loaf/telemetry",), (insight.COLLECTOR,), insight.PROFILE, None,
+    Image("telemetry", "Telemetry collector", ("loaf/telemetry",), (insight.COLLECTOR,), insight.PROFILE, "telemetry_image",
           lambda settings: insight.enabled(settings, "telemetry")),
 )
 IMAGE = {image.id: image for image in IMAGES}

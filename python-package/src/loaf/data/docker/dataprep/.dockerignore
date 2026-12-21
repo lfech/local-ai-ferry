@@ -1,8 +1,10 @@
-# The Dockerfile copies only the glue scripts, the recipe, the gitleaks rules and the pinned requirements.
+# The Dockerfile copies only the glue scripts, the recipe, the gitleaks rules, the pinned requirements and the .in files
+# that loaf's re-lock stages resolve from.
 *
 !Dockerfile
 !*.py
 !recipe.yaml
 !gitleaks.toml
 !requirements*.txt
+!*.in
 **/__pycache__

@@ -90,7 +90,6 @@
 	.link { display: flex; align-items: center; gap: 12px; color: var(--text); flex: 1; min-width: 0; padding: 12px 14px; }
 	.link:hover { background: var(--bg-hover); text-decoration: none; }
 	.act { margin-right: 4px; flex: none; }
-	.icon-btn { padding: 4px 5px; }
 	.num { width: 24px; height: 24px; border-radius: 50%; background: var(--bg-sunk); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
 	.main { display: grid; flex: 1; min-width: 0; }
 	.bar { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--bg-sunk); }

@@ -10,7 +10,7 @@ export default defineConfig({
 		sveltekit({
 			adapter: adapter(),
 			router: { type: 'hash' },
-			paths: { base: '/loaf' }
+			paths: { base: '/luntu' }
 		})
 	],
 	// Development only: `npm run mock` serves fixtures on 8787, `npm run dev` proxies /api to it.

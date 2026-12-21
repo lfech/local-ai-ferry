@@ -247,6 +247,16 @@ Networks (3)
         self.assertIn("Removed 2 Docker resources of deployment loaf.", output)
         self.assertEqual(self.invoke("rm", "volumes", "--force")[1].splitlines()[-1], "Nothing to remove.")
 
+    # The research workers' images and the sessions of the sign-in gate belong to the deployment as well.
+    def test_rm_includes_the_worker_images_and_the_gate_sessions(self):
+        self.docker.containers = {}
+        self.docker.images += ["loaf/swift:latest", "loaf/dataprep:latest", "loaf/swift:v2"]
+        self.docker.volumes += ["loaf-research-ui-gate", "loaf-v2-research-ui-gate"]
+        code, _, errors = self.invoke("rm", "images", "volumes", "--force")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual([name for name in self.docker.images if "swift" in name or "dataprep" in name], ["loaf/swift:v2"])
+        self.assertEqual([name for name in self.docker.volumes if "gate" in name], ["loaf-v2-research-ui-gate"])
+
     # A dry run prints the plan without calling Docker at all.
     def test_dry_run_needs_no_docker(self):
         code, output, _ = self.invoke("rm", "images", "volumes", "--dry-run", "--namespace", "v2")
@@ -257,9 +267,10 @@ Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
   Remove the volumes loaf-v2-models, loaf-v2-chats, loaf-v2-terminals, loaf-v2-tools, \
 loaf-v2-telemetry, loaf-v2-telemetry-dashboard, loaf-v2-models-research, loaf-v2-research-datasets, \
-loaf-v2-models-training, loaf-v2-luntu
+loaf-v2-models-training, loaf-v2-luntu, loaf-v2-research-ui-gate
   Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
-loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/telemetry:v2, loaf/luntu:v2
+loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/telemetry:v2, loaf/luntu:v2, \
+loaf/swift:v2, loaf/dataprep:v2
 """)
 
     # Bad command shapes fail before any Docker call or prompt.

@@ -1,0 +1,27 @@
+{
+	"documents": [
+		{"title": "PDF and e-books", "note": "Scanned PDF pages are read with OCR.", "types": ["pdf", "epub"]},
+		{"title": "Office", "types": ["doc", "docx", "docm", "xls", "xlsx", "xlsm", "ppt", "pptx", "pptm", "rtf"]},
+		{"title": "OpenDocument", "types": ["odt", "ods", "odp", "fodt", "fods", "fodp"]},
+		{"title": "Web and markup", "types": ["html", "htm", "xhtml", "md", "markdown", "mdown", "mkd", "adoc", "asciidoc"]},
+		{"title": "Tables", "types": ["csv", "tsv"]},
+		{"title": "Images", "note": "Text in images is read with OCR.", "types": ["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"]}
+	],
+	"text": [
+		{"title": "C, C++, C# and .NET", "types": ["c", "h", "cc", "cpp", "cxx", "hpp", "hh", "hxx", "cs", "csproj", "sln", "cshtml", "razor", "vb", "fs", "fsx"]},
+		{"title": "Java and JVM", "types": ["java", "kt", "kts", "scala", "groovy", "gradle", "clj"]},
+		{"title": "Python, Ruby, PHP, Perl and Lua", "types": ["py", "pyi", "rb", "erb", "php", "pl", "pm", "lua"]},
+		{"title": "Web", "types": ["js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte", "css", "scss", "sass", "less"]},
+		{"title": "Go, Rust, Swift, Zig and others", "types": ["go", "rs", "swift", "m", "mm", "dart", "zig", "nim", "gd", "pas", "bas", "f90", "f95"]},
+		{"title": "Functional and scientific", "types": ["hs", "ml", "ex", "exs", "erl", "el", "r", "jl", "do"]},
+		{"title": "Shell and scripts", "types": ["sh", "bash", "zsh", "fish", "ps1", "psm1", "psd1", "bat", "cmd", "awk", "sed"]},
+		{"title": "Hardware design", "types": ["vhd", "vhdl", "v", "vh", "sv", "svh", "tcl", "xdc", "sdc", "ucf", "qsf", "kicad_sch", "kicad_pcb", "kicad_pro"]},
+		{"title": "Assembly and firmware", "types": ["asm", "s", "ld", "lds", "dts", "dtsi"]},
+		{"title": "Data and queries", "types": ["sql", "proto", "graphql", "json", "jsonc", "json5", "yaml", "yml", "toml", "xml", "xsd", "xsl", "svg"]},
+		{"title": "Configuration and builds", "types": ["ini", "cfg", "conf", "env", "properties", "cmake", "mk", "make", "dockerfile", "containerfile", "gitignore", "editorconfig", "tf", "tfvars", "hcl", "nix", "service", "socket", "timer", "target"]},
+		{"title": "Documents as text", "types": ["txt", "text", "rst", "tex", "ltx", "sty", "cls", "bib", "org", "typ", "qmd", "rmd", "texi", "man", "roff", "troff"]},
+		{"title": "Notebooks", "note": "Markdown, code and raw cells; outputs are left out.", "types": ["ipynb"]},
+		{"title": "Templates", "types": ["jinja", "j2", "hbs", "mustache"]},
+		{"title": "Mail, logs, patches and subtitles", "types": ["eml", "mbox", "log", "diff", "patch", "srt", "vtt", "ass", "ssa"]}
+	]
+}

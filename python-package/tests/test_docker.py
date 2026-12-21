@@ -22,6 +22,8 @@ from tests.docker_support import (
 
 
 DOCKER_DIR = DATA / "docker"
+# The bearer key of the terminal server, the only secret that it and Open WebUI mount.
+TERMINAL_SECRETS = ("luntu", "/run/secrets", True, "secrets/terminal")
 
 
 class ModelScratchTests(unittest.TestCase):
@@ -211,8 +213,10 @@ class ComposeContractTests(unittest.TestCase):
 
     # Offline WebUI reaches only the healthy backend over the internal network.
     def test_offline_serving_routes_webui_to_the_healthy_internal_backend(self):
-        self.assertEqual(set(self.services["ollama-offline"]["networks"]), {"inference"})
-        self.assertTrue(self.rendered["networks"]["inference"]["internal"])
+        # The measurement workers reach Ollama over a second internal network (RUI-6).
+        self.assertEqual(set(self.services["ollama-offline"]["networks"]), {"inference", "research-llm"})
+        for network in ("inference", "research-llm"):
+            self.assertTrue(self.rendered["networks"][network]["internal"])
         webui = self.services["open-webui"]
         self.assertEqual(set(webui["networks"]), {"inference", "web", "terminal-control", "search-control"})
         self.assertEqual(webui["ports"][0]["host_ip"], "127.0.0.1")
@@ -264,8 +268,7 @@ class ComposeContractTests(unittest.TestCase):
                 "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
                 "subagents_max_background = 2\ncode_execution = false\n"
                 "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
-                "video_timeout = 600\nvideo_poll_interval = 2.5\n"
-                "[online]\nollama_cloud = false\nwebui_downloads = false\n",
+                "video_timeout = 600\nvideo_poll_interval = 2.5\n",
                 encoding="utf-8",
             )
             (project / ".env").write_text(
@@ -317,9 +320,6 @@ class ComposeContractTests(unittest.TestCase):
                 "VIDEO_GENERATION_TIMEOUT": "600", "VIDEO_GENERATION_POLL_INTERVAL": "2.5",
             }
             self.assertEqual({key: environment.get(key) for key in expected}, expected)
-        self.assertEqual(services["ollama-connected"]["environment"]["OLLAMA_NO_CLOUD"], "true")
-        self.assertEqual(services["open-webui-online"]["environment"]["OFFLINE_MODE"], "true")
-        self.assertEqual(services["open-webui-online"]["environment"]["HF_HUB_OFFLINE"], "1")
         self.assertTrue(resolved["networks"]["inference"]["internal"])
 
     # Retired namespace variables must not retarget the deployment.
@@ -340,9 +340,15 @@ class ComposeContractTests(unittest.TestCase):
 class OptionalServiceContractTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE,)
 
+    # The mounts of Luntu's volume and of /run/secrets: a service sees at most its own folder, read-only (CFG-5).
+    @staticmethod
+    def secret_mounts(service):
+        return [(mount["source"], mount["target"], mount.get("read_only"), mount.get("volume", {}).get("subpath"))
+                for mount in service.get("volumes", ()) if mount.get("source") == "luntu" or mount["target"] == "/run/secrets"]
+
     # Web search adds an internal SearXNG with no published ports.
     def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
-        settings = config.Settings(web_search_enabled=True)
+        settings = config.Settings(web_search_enabled=True, online=True)
         rendered = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=settings)
         service = rendered["services"]["searxng"]
         self.assertEqual(service["profiles"], ["web-search"])
@@ -358,6 +364,9 @@ class OptionalServiceContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["ENABLE_WEB_SEARCH"], "true")
         self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")
         self.assertEqual(webui["environment"]["SEARXNG_QUERY_URL"], "http://searxng:8080/search")
+        # Offline, Open WebUI offers no search that could not answer (CTL-4).
+        offline = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=config.Settings(web_search_enabled=True))
+        self.assertEqual(offline["services"]["open-webui"]["environment"]["ENABLE_WEB_SEARCH"], "false")
 
     # The terminal server stays on its private control network with the key secret.
     def test_optional_terminal_uses_the_internal_control_network_and_private_key(self):
@@ -375,10 +384,11 @@ class OptionalServiceContractTests(unittest.TestCase):
         self.assertEqual(webui_data["source"], "chats")
         self.assertEqual(rendered["volumes"]["chats"]["name"], f"{namespace}-chats")
         self.assertTrue(webui_data["read_only"])
-        self.assertEqual({secret["source"] for secret in terminal["secrets"]}, {"terminal-server-key"})
+        self.assertEqual(self.secret_mounts(terminal), [TERMINAL_SECRETS])
         for name, service in services.items():
+            self.assertFalse(service.get("secrets"), name)
             if name != "terminal-server":
-                self.assertFalse(service.get("secrets"), name)
+                self.assertEqual(self.secret_mounts(service), [], name)
         for webui in ("open-webui", "open-webui-online"):
             self.assertIn("terminal-control", services[webui]["networks"])
 
@@ -389,9 +399,9 @@ class OptionalServiceContractTests(unittest.TestCase):
             services = compose_config(profiles=(*cli.PROFILES, "terminal"), settings=settings)["services"]
         for name in ("open-webui", "open-webui-online"):
             with self.subTest(service=name):
-                self.assertEqual([secret["source"] for secret in services[name]["secrets"]], ["terminal-server-key"])
+                self.assertEqual(self.secret_mounts(services[name]), [TERMINAL_SECRETS])
                 self.assertEqual(services[name]["environment"]["LOAF_TERMINAL_WEBUI_ACCESS"], "users")
-        self.assertFalse(services["ollama-offline"].get("secrets"))
+        self.assertEqual(self.secret_mounts(services["ollama-offline"]), [])
 
 
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")

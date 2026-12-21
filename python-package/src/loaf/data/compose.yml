@@ -122,6 +122,11 @@ services:
     pull_policy: never
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/mcpo
+      args:
+        MCPO_LOCK: ${LOAF_MCPO_LOCK_FILE:-requirements.txt}
+      # The folder with the hash lock: the shipped one, or the settings folder's lock of another version.
+      additional_contexts:
+        lock: ${LOAF_MCPO_LOCK_DIR:-${LOAF_DOCKER_DIR:-./docker}/mcpo}
     init: true
     read_only: true
     security_opt: [no-new-privileges:true]
@@ -326,6 +331,8 @@ services:
     pull_policy: never
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/telemetry
+      args:
+        TELEMETRY_IMAGE: ${LOAF_TELEMETRY_BASE_IMAGE:-otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334}
     user: "65534:65534"
     init: true
     read_only: true
@@ -528,6 +535,11 @@ services:
         source: ${LOAF_CONFIG_DIR:-/nonexistent/config}
         target: ${LOAF_CONFIG_DIR:-/nonexistent/config}
         bind: {create_host_path: false}
+      # The backup folder, writable at its own path, even when it lies outside the project (CTL-14).
+      - type: bind
+        source: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
+        target: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
+        bind: {create_host_path: false}
     networks: [luntu-guard]
     dns: [127.0.0.1]
     healthcheck:
@@ -627,7 +639,7 @@ services:
     dns: [127.0.0.1]
     healthcheck:
       <<: *luntu-health
-      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/loaf/health', timeout=4)"]
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/luntu/health', timeout=4)"]
     restart: unless-stopped
   # Builds loaf/swift, the worker image that luntu-runner starts for every job and that loaf research export and
   # measure use. It never runs: loaf build names it, and the profile that nothing enables keeps `up` from starting it.
@@ -653,6 +665,18 @@ services:
     pull_policy: never
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/dataprep
+      args:
+        PYTHON_IMAGE: ${LOAF_INI_DATAPREP_IMAGE:-python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
+        DOCLING_VERSION: ${LOAF_INI_DOCLING_VERSION:-2.159.1}
+        DATAJUICER_VERSION: ${LOAF_INI_DATAJUICER_VERSION:-1.6.4}
+        GITLEAKS_VERSION: ${LOAF_INI_GITLEAKS_VERSION:-8.30.1}
+        GITLEAKS_SHA256: ${LOAF_GITLEAKS_SHA256:-551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb}
+        DOCLING_LOCK: ${LOAF_DOCLING_LOCK_FILE:-requirements-docling.txt}
+        DATAJUICER_LOCK: ${LOAF_DATAJUICER_LOCK_FILE:-requirements-datajuicer.txt}
+      # The folders with the hash locks: the shipped ones, or the settings folder's locks of other releases.
+      additional_contexts:
+        docling_lock: ${LOAF_DOCLING_LOCK_DIR:-${LOAF_DOCKER_DIR:-./docker}/dataprep}
+        datajuicer_lock: ${LOAF_DATAJUICER_LOCK_DIR:-${LOAF_DOCKER_DIR:-./docker}/dataprep}
 
 # APT sources reach the build as secrets, so that they are not part of the image.
 secrets:

@@ -4,7 +4,7 @@
 	import { app } from './app.svelte';
 	import Icon from './Icon.svelte';
 
-	// Hugging Face download. Shown only when `[research.ui] online` is on; otherwise a muted hint.
+	// Hugging Face download. Shown only when `[online] enabled` is on; otherwise a muted hint.
 	let { kind }: { kind: 'model' | 'dataset' } = $props();
 	let repository = $state('');
 	let revision = $state('');

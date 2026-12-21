@@ -109,6 +109,10 @@ class ConfigTests(StockDefaultsTestCase):
             (docker / "searxng/Dockerfile", r"ARG SEARXNG_IMAGE=(\S+)", ref(defaults.web_search_image, defaults.web_search_image_hash)),
             (docker / "insight-openlit-app/Dockerfile", r"ARG OPENLIT_IMAGE=(\S+)",
              ref(defaults.openlit_image, defaults.openlit_image_hash)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_TELEMETRY_BASE_IMAGE:-([^}]+)\}",
+             ref(defaults.telemetry_image, defaults.telemetry_image_hash)),
+            (docker / "telemetry/Dockerfile", r"ARG TELEMETRY_IMAGE=(\S+)",
+             ref(defaults.telemetry_image, defaults.telemetry_image_hash)),
             (docker / "insight-openlit/Dockerfile", r"ARG OPENLIT_CLICKHOUSE_IMAGE=(\S+)",
              ref(defaults.openlit_clickhouse_image, defaults.openlit_clickhouse_image_hash)),
         ):
@@ -750,6 +754,13 @@ class ConfigSyncTests(unittest.TestCase):
             self.assertEqual(cli.config_command(args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 1)
         self.assertIn("Confirm in a terminal, or add --yes", errors.getvalue())
         self.assertFalse((self.config_dir / config.LOCAL_UI_CONFIG_NAME).exists())
+
+    # The command line accepts every option that the help lists for both directions.
+    def test_the_command_line_takes_the_options_of_both_directions(self):
+        for command in (["ui-2-cli", "--yes"], ["cli-2-ui", "--yes", "--save-only", "--wait-timeout", "30"]):
+            with self.subTest(command=command), patch.object(cli, "config_command", return_value=0) as run:
+                self.assertEqual(cli.main(["--project-dir", str(self.project), "config", *command]), 0)
+                self.assertTrue(run.call_args.args[0].yes)
 
 
 # --- CFG-1: config.local.ini beside config.ini in every layer ---

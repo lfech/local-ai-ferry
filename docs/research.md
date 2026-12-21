@@ -14,24 +14,24 @@ command-line tool inside the worker image.
 
 | Step | Where | What to do |
 | --- | --- | --- |
-| Start | Terminal | `loaf run` starts the chat and every service that is `enabled = true`; Luntu only when you enable it |
-| Train | Luntu, `http://localhost:3002/loaf/` | Create a project, add a dataset and start a training step; see [Luntu](#luntu-the-research-web-ui) |
+| Start | Terminal | `loaf run` starts Luntu, which always runs; `loaf run chat` adds Ollama and Open WebUI |
+| Train | Luntu, `http://localhost:3002/luntu/` | Create a project, add a dataset and start a training step; see [Luntu](#luntu-the-research-web-ui) |
 | Export | Luntu or terminal | In Luntu's Release stage enter a model name and press Export, or run `loaf research export --as ferry` for the newest checkpoint |
 | Chat | Open WebUI, `http://localhost:3000` | Choose `ferry:latest` |
 | Update | Luntu or terminal | The same export again |
 | Keep a version | Terminal | `loaf research keep ferry v1` adds `ferry:v1` |
 | Remove a version | Terminal | `loaf model rm ferry:v1` |
 
-The shipped `config.ini` turns every optional service off. Set `[research.training]` and `[research.ui]` to
+The shipped `config.ini` turns every optional service off. Set `[research.training]` to
 `enabled = true` in `config/config.local.ini`, which overrides `config.ini` key by key and stays out of Git
 ([layers](configuration.md#project-configuration); [example](examples/config/config.local.ini) that turns everything on),
-then run `loaf build` and `loaf download models`. The first `loaf run research` creates the account `admin`; `loaf secrets -v`
+then run `loaf build` and `loaf download models`. The first `loaf run` creates the account `admin`; `loaf secrets -v`
 shows the sign-in, and `loaf research ui-account NAME` adds more.
 
 ## Enable research
 
 `[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
-and the llama.cpp converter. `[research.ui] enabled = true` also builds `loaf/luntu`, Luntu's image. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
+and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
 builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
 `swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. Luntu is described [below](#luntu-the-research-web-ui).
 The training volume is the `models-training` export type; the worker image belongs to the `swift` image group.
@@ -86,8 +86,8 @@ A disposable registration worker then joins the internal `research-llm` network.
 writable and the exports history read-only, and registers the GGUF as the chat model `NAME` through the running
 Ollama's HTTP API (`/api/blobs/sha256:...`, `/api/create`) while chat serving keeps running: no service stops or
 restarts. Ollama stores the GGUF in the models volume and verifies its SHA-256; the model persists in the model store
-across restarts. `loaf research export` and Luntu's export job use the same path. Both need a running serving profile
-with `[research.ui]` enabled; otherwise loaf asks you to start one with `loaf run offline` or `online`. `chat-import.json` next to the manifest records the chat name,
+across restarts. `loaf research export` and Luntu's export job use the same path. Both need a running Ollama;
+otherwise loaf asks you to start one with `loaf run ollama` or `loaf run chat`. `chat-import.json` next to the manifest records the chat name,
 the GGUF's SHA-256 and `ollama_digest`, the digest that Ollama's HTTP API (`/api/tags`) lists for the model. While
 Ollama does not run, loaf reads the same manifest digest from the model volume, preferring Ollama's current
 `manifests-v2/` links over the legacy `manifests/` downgrade anchors.
@@ -118,8 +118,9 @@ model again whose saved definition still exists.
 
 ## Luntu, the research web UI
 
-`[research.ui] enabled = true` starts Luntu with the serving profile; `manual` starts it with `loaf run research`, and
-`loaf stop research` stops it. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
+Luntu stands for **Loaf Unified Training UI**.
+
+Luntu runs from the first `loaf run` on. `loaf stop luntu` stops it, and so does Stop on Luntu's row of the Overview, after a confirmation that names the host command that starts it again (`loaf … run luntu`); a running training job ends with it. The Activity page lists each command with a short description and opens its full request, Docker commands and output in a popup; the Images page's More info lists the untagged images and build cache that cleaning removes, with the disk space it frees, shared layers counted once. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
 steps, follow the runs and release a checkpoint. It runs no commands. It has no route out and no Docker socket. Its
 runner, `luntu-runner`, is the only research service with the Docker socket, and it starts only typed jobs from fixed
 templates: a `train-pt` or `train-sft` job for the training workers, a `download` job for a download worker (see
@@ -129,8 +130,8 @@ registration worker on `research-llm` (see [Export a checkpoint](#export-a-check
 
 | Part | Network | Sees |
 | --- | --- | --- |
-| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to Luntu | The accounts file, read-only. No volumes. |
-| `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts file. |
+| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
+| `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts or the settings database. |
 | `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key, the state volume read-only, the GPUs. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
 
 ### Storage
@@ -150,44 +151,41 @@ SHA-256, so every run trains on a frozen copy. Deleting a project never deletes 
 use. Each volume restores alone; Luntu marks a dataset, run or model whose files are missing as `missing`.
 
 The models of `loaf research list` are the research models of the store. Luntu lists them in the model choice of each
-training step, under "Research models". After `loaf download models`, `loaf restart research` adds the new ones.
+training step, under "Research models". After `loaf download models`, `loaf restart luntu` adds the new ones.
 
 ### Accounts
 
-The loaf administrator creates the accounts; nobody can register. When Luntu has none, `loaf run research` creates
-`admin` and prints its password once:
+The loaf administrator creates the accounts; nobody can register. The first `loaf run` creates
+`admin` and prints its password:
 
 ```bash
 loaf research ui-account alice            # creates alice, or gives alice a new password, and prints it once
 loaf research ui-account alice --remove   # deletes alice
-loaf run research                         # creates admin when Luntu has no account
 ```
 
-The accounts live in `[research.ui] accounts_file`, `config/secrets/research-ui-accounts.secret` by default, as one
-`NAME:scrypt-hash` line each with owner-only permissions; loaf generates every password
-and keeps it in plain text in `research-ui-passwords.secret` beside it, readable by the owner only, which
-`loaf secrets -v` shows. No container sees that file. The gate reads the file when
-it starts, so `ui-account` restarts a running gate, which signs every account out, and refuses to remove the last
-account while Luntu runs. A session lasts 12 hours, or until `/loaf/logout`. Exports carry neither file, nor the signing and runner keys (`research-ui-signing.secret`, `research-ui-runner.secret`) that loaf creates beside them;
-create the accounts again after an import.
+The accounts live in the settings database of Luntu's volume with a name, permissions and a scrypt hash. loaf generates
+every password and shows it once; only the first password of `admin` is stored, and `loaf secrets -v` shows it until
+the account changes it. A new password signs the account out. A session lasts 12 hours, or until `/luntu/logout`. Exports
+carry no password or hash; give the accounts new passwords after an import.
 
 Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. Luntu is
-served below `/loaf/` so the gate's session cookie, scoped to that path, is not sent to the other local services; the
+served below `/luntu/` so the gate's session cookie, scoped to that path, is not sent to the other local services; the
 gate forwards no cookies to Luntu, answers no request that scripts of another origin send, and forbids framing Luntu.
 It takes four sign-ins at a time, answers more with 429, waits a second after each failed one and logs every sign-in
 with its account name. The session cookie, `loaf_research_ui_` and the namespace, is `HttpOnly`, `SameSite=Strict` and
-scoped to `/loaf`.
+scoped to `/luntu`.
 
 Each account sees only its own projects, datasets, runs and checkpoints. Reach Luntu from another machine through your own
 SSH tunnel to the port; do not publish it to a network.
 
 ### Projects and the workflow
 
-The sidebar has a Training section with the quick workflows of the account and New training below the last one (Luntu
-formerly called them projects; configuration keys keep `project`), a Resources section with Datasets, Models
+The sidebar has a Training section with the quick workflows of the account and New project below the last one, which
+adds a training (configuration keys keep `project`), a Resources section with Datasets, Models
 (pointing to the same page as System → Models), Checkpoints and Jobs, and an Export section with Evaluation and Export
 (the research models/checkpoints export page). The button beside the Luntu logo hides the
-sidebar and the menu button brings it back; a window of 800 px or less hides it by itself and opens it over the page.
+sidebar and the menu button brings it back; the About section starts folded at every start, unless one of its pages
+is open; a window of 800 px or less hides it by itself and opens it over the page.
 Training names can be renamed in the title or from each sidebar training's menu, which can also
 delete it (the icon-only training menu closes on an outside click); the sidebar resizes with the mouse. A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; every stage
 can be done individually and every finished, failed or cancelled step can be repeated. Drag a planned training step by
@@ -197,7 +195,8 @@ visible until the next try runs, and rerunning a stage clears the output shown b
 generated resources. Deleting a training removes only its record; its datasets, run folders, checkpoints, exports and
 models stay; a deleted training or run is remembered so the volume re-index does not restore it. Jobs shows each job's type (Training, Prepare, Download, Research model or Export) and can filter and sort by type, name,
 training and status; training jobs show an ETA beside the progress bar. Models shows, in order: Download from
-Hugging Face; Research models (Luntu) with pencil rename actions and a form to create a new research model from a
+Hugging Face; Research models (Luntu) with pencil rename and red trash-can delete actions (the delete runs loaf's typed command,
+as System → Models does, and needs the permission to rename and delete models) and a form to create a new research model from a
 training checkpoint; Checkpoints grouped under a collapsed row per training (linking to the training, with an expand
 arrow for its checkpoints); Export to OpenWebUI (select a training and then its checkpoint, or a research model); and
 Chat models (OpenWebUI) with their family, parameters, quantization and digest. The Models page can rename research
@@ -216,14 +215,25 @@ the worker. The evaluation worker converts and registers temporary Ollama models
 records each score and the difference, and removes the temporary models. The training's own Evaluate stage keeps the
 simple training-time view with its checkpoint table. The Repeat button re-runs the source training step. Unknown pages and gate failures show
 a funny HTML error page in the Luntu style. The Models page shows skeleton placeholders while Ollama models load, and
-the footer shows GPU utilization and host CPU usage. The account menu closes on an outside click. The theme is
-System, Light or Dark.
+the footer shows GPU utilization and host CPU usage. A click on it opens System resources with the CPU, the host memory,
+the utilization and memory of each GPU, and the running and queued jobs. A pencil renames and a red trash can deletes on
+every page. The account menu closes on an outside click. The theme is System, Light or Dark.
+
+The About section of the sidebar has two pages. Dataset file support lists the JSONL row formats with an example each and
+every file type that Prepare reads. Licenses shows the full license of loaf and an overview of the third-party components
+with a link to each license; [`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt) is the full inventory.
 
 ### Datasets
 
-Luntu reads four kinds of dataset:
+Luntu reads these kinds of dataset:
 
-- uploads of the account, which the Data stage takes as JSON Lines (`.jsonl`) and validates before the upload is used;
+- uploads of the account, which the Datasets page and the Data stage take as JSON Lines (`.jsonl`) and validate before the
+  upload is used;
+- uploaded archives (`.tar`, `.tar.gz` or `.tgz`, up to 1 GiB packed and unpacked) of files that are not prepared yet: the
+  same form unpacks them into `uploads/` of the `research-datasets` volume as a dataset source, which every account that may
+  open Research can then import or prepare. Links and paths outside the archive are refused, and the archive is not kept.
+  The red trash can of such a source deletes its folder (not while it is being prepared); datasets already imported or
+  prepared from it stay, and folders of `sources_dir` are never deleted;
 - the sample files of the settings layers' `research/datasets/`, which loaf copies into `samples/` of the
   `research-datasets` volume before each start, read-only for the accounts;
 - the subfolders of `[research.ui] sources_dir`, listed read-only from `/sources` as dataset sources: one folder of JSONL
@@ -233,14 +243,14 @@ Luntu reads four kinds of dataset:
 
 Each subfolder of `sources_dir` is one dataset source. The default is `data/datasets` below the project (below
 `/var/lib/loaf` as `datasets` in the system deployment); loaf creates it when Luntu starts. Put a folder per dataset into
-it, or point `sources_dir` elsewhere in `config/config.local.ini` and start Luntu again with `loaf run research`:
+it, or point `sources_dir` elsewhere in `config/config.local.ini` and apply it with `loaf config cli-2-ui`:
 
 ```ini
 [research.ui]
 sources_dir = /path/to/my-sources
 ```
 
-A blank `sources_dir` turns the folder off, and Luntu then takes only uploaded JSONL files. New folders and files appear
+A blank `sources_dir` turns the folder off, and Luntu then takes only uploaded files. New folders and files appear
 at once. Changing `sources_dir` recreates Luntu, which stops a running training. User 1000 of the container must be able
 to read the files (the default folder is created readable for it). Symbolic links are never followed, and a folder name
 may use letters, digits, spaces, dots, hyphens and underscores.
@@ -385,8 +395,8 @@ shows the new model to its administrator, who grants access to users (REL-1).
 
 ### Downloads
 
-With `[research.ui] online = true` (shipped `false`), Luntu's Downloads box starts a download of a Hugging Face repository by its
-`OWNER/NAME`, optionally at a revision (`main` by default). With `online = false`, the box says "Downloads are off" and
+With `[online] enabled = true` (shipped `false`), Luntu's Downloads box starts a download of a Hugging Face repository by its
+`OWNER/NAME`, optionally at a revision (`main` by default). With `enabled = false`, the box says "Downloads are off" and
 Luntu refuses the request with 403. Changing the setting recreates Luntu.
 
 | Download | Location |
@@ -434,7 +444,7 @@ questions and answers, accuracy for multiple choice; the worker image carries NL
 
 Transfer settings and images with the research data for disconnected use. The `models-research`,
 `research-datasets` and `models-training` types carry the safetensors models, the datasets, and Luntu's runs with the
-exports; the `luntu` type carries its ledger and belongs to its deployment ([Storage](#storage)). The worker image is in the `swift`
+exports; the `luntu` type carries its ledger and belongs to its deployment ([Storage](#storage)). Luntu's System → Backups page creates, restores and deletes such exports and pauses Luntu while its own data is restored ([Backups in Luntu](transfer.md#backups-in-luntu)). The worker image is in the `swift`
 group of `images`, which the default selection leaves out. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
 
 Archives of the removed live research controller, with its `research` and `research-runs` types, are imported with the

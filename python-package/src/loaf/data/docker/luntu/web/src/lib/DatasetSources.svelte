@@ -3,6 +3,7 @@
 	import { ACTIVE, api, type Dataset, type Id, type Source, type Upload } from './api';
 	import { app, can } from './app.svelte';
 	import { bytes } from './util';
+	import Icon from './Icon.svelte';
 
 	// The subfolders of the dataset sources (`[research.ui] sources_dir`, /sources, read-only). A folder with only JSONL
 	// files is imported (validated, concatenated, SHA-256); any other folder is prepared into a pt corpus by a job that
@@ -72,6 +73,13 @@
 		});
 	const types = (s: Source) => Object.entries(s.types).map(([k, v]) => `${k} ${v}`).join(', ');
 	const running = (s: Source) => !!s.prepared && ACTIVE.includes(s.prepared.status);
+	function remove(s: Source) {
+		if (!confirm(`Delete the uploaded source "${s.name}"? Datasets imported or prepared from it stay.`)) return;
+		void act(s.name, s.name, async () => {
+			await api.deleteSource(s.name);
+			await load();
+		});
+	}
 </script>
 
 <div class="card host" data-testid="dataset-sources">
@@ -110,6 +118,9 @@
 								<button class="btn" disabled={busy !== ''} onclick={() => importSource(s)}>{busy === s.name ? 'Importing...' : 'Import'}</button>
 							{:else if can('r.run')}
 								<button class="btn" disabled={busy !== '' || running(s) || !app.prepare} title={app.prepare ? '' : 'Data preparation is off: the administrator can set [research.ui] prepare = true.'} onclick={() => prepare(s)}>{busy === s.name ? 'Starting...' : running(s) ? 'Preparing...' : 'Prepare'}</button>
+							{/if}
+							{#if s.storage === 'Docker volume' && can('r.run')}
+								<button class="btn ghost icon-btn danger" title={running(s) ? 'Wait until the preparation ends' : 'Delete uploaded source'} aria-label="Delete {s.name}" data-testid="source-delete" disabled={busy !== '' || running(s)} onclick={() => remove(s)}><Icon name="trash" /></button>
 							{/if}
 						</td>
 					</tr>

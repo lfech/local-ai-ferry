@@ -180,5 +180,4 @@
 	.field { flex: 1 1 140px; }
 	.field.search { flex: 2 1 220px; }
 	.actions { white-space: nowrap; text-align: right; }
-	.icon-btn { padding: 4px 6px; }
 </style>

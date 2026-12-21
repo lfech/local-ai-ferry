@@ -28,7 +28,7 @@ from typing import Mapping
 
 from aiohttp import web
 
-from . import accounts, cli, commands, config, luntu, store as storage
+from . import accounts, backups, cli, commands, config, luntu, store as storage
 from .accounts import AccountError
 from .engine import Engine, EngineError
 
@@ -100,6 +100,7 @@ class Guard:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._recover()
+            self._grant_new_permissions()
             self._stop.clear()
             self._thread = threading.Thread(target=self._work, name="loaf-guard-commands", daemon=True)
             self._thread.start()
@@ -118,6 +119,20 @@ class Guard:
             for row in active:
                 self.store.update_command(row["id"], status="failed", result="interrupted by a guard restart",
                                           finished=storage.now(), progress=None)
+
+    def _grant_new_permissions(self) -> None:
+        """An account that held every permission loaf knew at its last start and manages accounts is an Administrator: it gets
+        the ones that a newer release added. Before loaf noted them, the permissions that any account holds stand for that set."""
+        with self.lock:
+            rows = self.store.accounts()
+            noted = self.store.facts().get("known_permissions")
+            known = set(json.loads(noted)) if noted else {p for row in rows for p in row["permissions"]}
+            added = set(accounts.ALL) - known
+            if added and known:
+                for row in rows:
+                    if "x.users" in row["permissions"] and known <= set(row["permissions"]):
+                        self.store.change_account(row["id"], {"permissions": sorted({*row["permissions"], *added})})
+            self.store.set_facts({"known_permissions": json.dumps(sorted(accounts.ALL))})
 
     def _work(self) -> None:
         while not self._stop.is_set():
@@ -187,6 +202,11 @@ class Guard:
                     forget()
                 except Exception:
                     LOG.debug("Docker answers could not be forgotten", exc_info=True)
+            # The guard's own stop, which ends this process, follows the final activity entry.
+            try:
+                self.runtime.run_after()
+            except Exception:
+                LOG.exception("the commands that follow %s failed", kind)
 
     # --- Activity helpers ---
     def _add_command(self, account: str, kind: str, arguments: Mapping, title: str, docker: list[str], status: str,
@@ -216,6 +236,11 @@ class Guard:
         if request.path == "/health":
             return
         token = _bearer(request)
+        if request.path in ("/pause", "/pause/ack"):
+            # Luntu's own check of the pause: its key alone, because the pause needs no account.
+            if not _matches(token, self._secret(GUARD_KEY)):
+                raise ApiError("The guard key is missing or invalid.", 401)
+            return
         if request.path.startswith("/auth/"):
             if not _matches(token, self._secret(GATE_KEY)):
                 raise ApiError("The gate key is missing or invalid.", 401)
@@ -507,6 +532,10 @@ class Guard:
         return web.json_response(await self._view_call(
             lambda view: view.images(building=self.runtime.building())))
 
+    async def image_leftovers(self, request):
+        self._require(request["account"], "s.view")
+        return web.json_response(await self._view_call(lambda view: view.leftovers()))
+
     async def image_digest(self, request):
         account = request["account"]
         self._require(account, "s.view")
@@ -551,6 +580,33 @@ class Guard:
     async def models(self, request):
         self._require(request["account"], "s.view", "m.edit", "m.download")
         return web.json_response(await self._view_call(lambda view: view.models()))
+
+    async def backups(self, request):
+        self._require(request["account"], "s.view")
+
+        def work():
+            with self.lock:
+                active = [row for row in self.store.active_commands() if row["type"].startswith("backup.")]
+            running = None
+            if active:
+                shown = next((row for row in active if row["status"] == "running"), active[0])
+                running = {"id": str(shown["id"]), "type": shown["type"], "title": shown["title"],
+                           "progress": shown.get("progress")}
+            return backups.listing(self.runtime.scope(), running)
+        return web.json_response(await asyncio.to_thread(work))
+
+    # --- Luntu's pause during a backup that saves or replaces its volumes ---
+    async def pause_state(self, request):
+        return web.json_response(self.runtime.pause.poll())
+
+    async def pause_ack(self, request):
+        body = await _json_body(request)
+        self.runtime.pause.acknowledge(body.get("paused") is True)
+        return web.json_response({"ok": True})
+
+    async def restore_status(self, request):
+        """What the sign-in gate shows while a restore runs: the title and progress, and nothing else."""
+        return web.json_response(self.runtime.pause.status())
 
     # --- Typed commands and activity ---
     async def preview_command(self, request):
@@ -602,6 +658,10 @@ class Guard:
             title = title[:-1]
         self.start()
         with self.lock:
+            # One backup command at a time: a second one waits for the page to show the first one's end.
+            if kind.startswith("backup.") and any(row["type"].startswith("backup.") for row in self.store.active_commands()):
+                self._refused(account, kind, body, "Another backup command is running.")
+                raise ApiError("Another backup command is running.", 409)
             row = self.store.add_command(account["name"], kind, normalized, title, preview["docker"], "queued")
         self._queue.put(row["id"])
         return web.json_response({"id": str(row["id"]), "title": title, "status": "queued"}, status=202)
@@ -683,11 +743,16 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/system/config", guard.configuration)
     app.router.add_post("/system/config/check", guard.config_check)
     app.router.add_get("/system/images", guard.images)
+    app.router.add_get("/system/images/leftovers", guard.image_leftovers)
     app.router.add_post("/system/images/digest", guard.image_digest)
     app.router.add_get("/system/volumes", guard.volumes)
     app.router.add_get("/system/secrets", guard.secrets)
     app.router.add_post("/system/secrets/{id}/show", guard.show_secret)
     app.router.add_get("/system/models", guard.models)
+    app.router.add_get("/system/backups", guard.backups)
+    app.router.add_get("/pause", guard.pause_state)
+    app.router.add_post("/pause/ack", guard.pause_ack)
+    app.router.add_get("/auth/restore-status", guard.restore_status)
     app.router.add_post("/system/commands/preview", guard.preview_command)
     app.router.add_post("/system/commands", guard.start_command)
     app.router.add_get("/system/commands", guard.list_commands)

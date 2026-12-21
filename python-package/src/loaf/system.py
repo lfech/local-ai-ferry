@@ -15,7 +15,7 @@ import socket
 import subprocess
 from typing import Sequence
 
-from . import accounts, assets, config, controls, insight, luntu, models, services, training, transfer
+from . import accounts, assets, config, controls, insight, luntu, models, packagelocks, services, training, transfer
 from .engine import Engine, EngineError
 from .store import RemoteStore, Store
 
@@ -40,7 +40,7 @@ VOLUMES = {
     "research-ui-gate": ("Sign-ins", "the sign-ins to Luntu that are open now"),
 }
 # The services behind each switch of the General section, and the image that it needs besides theirs.
-SWITCHES = {"terminal_server.enabled": ("terminal",), "mcpo.enabled": ("mcpo",), "web_search.enabled": ("web-search",),
+SWITCHES = {"webui.enabled": ("webui",), "terminal_server.enabled": ("terminal",), "mcpo.enabled": ("mcpo",), "web_search.enabled": ("web-search",),
             "research.training.enabled": ("runner",), "research.ui.prepare": (), "insight.openlit.enabled": ("openlit", "clickhouse"),
             "insight.telemetry.enabled": ("telemetry",)}
 SWITCH_IMAGES = {"research.training.enabled": "swift", "research.ui.prepare": "dataprep"}
@@ -59,6 +59,15 @@ def utc(stamp: str | int | None) -> str | None:
     else:
         moment = datetime.fromtimestamp(stamp, timezone.utc)
     return moment.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+# What an image without a tag was: the image of the service that Compose built it for.
+def image_origin(entry: dict) -> str:
+    service = (entry.get("Labels") or {}).get("com.docker.compose.service")
+    image = next((image for image in services.IMAGES if service in image.builders), None)
+    if image is None and service in services.BY_NAME:
+        image = services.IMAGE[services.BY_NAME[service].image]
+    return f"Earlier build of the {image.name} image" if image else "Untagged image of an earlier build"
 
 
 def size_text(number: float) -> str:
@@ -132,11 +141,11 @@ class View:
             state, reason = self.state(service)
             if service.id == "web-search" and not self.settings.online and state not in ("off", "missing"):
                 reason = "Local network only"
-            up, own = state in UP, service.group == services.LUNTU
+            up = state in UP
             groups.setdefault(service.group, []).append({
                 "id": service.id, "name": service.display_name, "info": services.IMAGE[service.image].images[0], "url": self.url(service),
                 "service": service.compose(self.settings.online), "state": state, "label": LABELS[state], "reason": reason,
-                "start": state == "stopped", "stop": up and not own, "recreate": up})
+                "start": state == "stopped", "stop": up, "recreate": up})
         every = [entry for group in groups.values() for entry in group]
         wanted = [entry for entry in every if entry["state"] not in ("off", "paused")]
         sizes = [entry["size"] or 0 for entry in self.images()["images"]]
@@ -255,24 +264,58 @@ class View:
             ready = all(found)
             base = services.base_field(image, self.settings)
             shipped = services.base_field(image, defaults) if base else None
+            # An image without a base (MCPO) is pinned by its one release; another one lists its releases beside the base.
+            versioned = base is None and bool(image.versions)
+            versions = [{"key": lock.id, "label": lock.label, "value": getattr(self.settings, lock.field),
+                         "shipped": getattr(defaults, lock.field),
+                         "changed": getattr(self.settings, lock.field) != getattr(defaults, lock.field)}
+                        for lock in (packagelocks.LOCKS[name] for name in image.locks)]
             keeper = self.image_user(image, [entry["Id"] for entry in found if entry])
             times = [(entry.get("Metadata") or {}).get("LastTagTime") or entry["Created"] for entry in found if entry]
             entries.append({
-                "id": image.id, "name": image.name, "reference": getattr(self.settings, base) if base else image.images[0],
-                "digest": f"sha256:{getattr(self.settings, f'{base}_hash')}" if base else None, "pinnable": base is not None,
-                "changed": base is not None and any(getattr(self.settings, name) != getattr(defaults, name)
-                                                    for name in (base, f"{base}_hash")),
-                "shipped": getattr(defaults, shipped) if shipped else None,
+                "id": image.id, "name": image.name, "reference": versions[0]["value"] if versioned else getattr(self.settings, base) if base else image.images[0],
+                "digest": f"sha256:{getattr(self.settings, f'{base}_hash')}" if base else None,
+"pinnable": base is not None or bool(versions), "versioned": versioned, "versions": versions,
+                "changed": any(entry["changed"] for entry in versions) or base is not None
+                and any(getattr(self.settings, name) != getattr(defaults, name) for name in (base, f"{base}_hash")),
+                "shipped": versions[0]["shipped"] if versioned else getattr(defaults, shipped) if shipped else None,
                 # The images of one family share their layers: the largest is close to what the family takes.
                 "size": max((entry["Size"] for entry in found if entry), default=None), "time": max(map(utc, times), default=None),
                 "state": "building" if image.id in building else "ready" if ready else "missing",
                 "needed": image.needed(self.settings), "delete": any(found) and keeper is None, "reason": keeper})
-        untagged = self.engine.dangling_images(self.namespace)
+        leftovers = self.leftovers()
         cache = self.engine.build_cache()
-        return {"images": entries, "untagged": {"count": len(untagged), "size": sum(entry["Size"] for entry in untagged)},
-                "cache": {"size": sum(entry["Size"] for entry in cache),
-                          "reclaimable": sum(entry["Size"] for entry in cache if not entry["InUse"])},
+        return {"images": entries, "untagged": {"count": len(leftovers["images"]), "size": leftovers["images_freed"]},
+                "cache": {"size": sum(entry["Size"] for entry in cache), "reclaimable": leftovers["cache_freed"]},
                 "online": self.settings.online}
+
+    # What `images.clean` and `cache.clean` remove, with the disk space that they really free: a layer that another
+    # image or a build cache record of an image still uses stays.
+    def leftovers(self) -> dict:
+        dangling = self.engine.dangling_images(self.namespace)
+        # Docker keeps the image of a container, also a stopped one.
+        used = {entry["ImageID"] for entry in self.engine.containers()}
+        removed = [entry for entry in dangling if entry["Id"] not in used]
+        gone = {entry["Id"] for entry in removed}
+        kept = set()
+        for entry in self.engine.all_images() if removed else ():
+            if entry["Id"] not in gone:
+                kept.update(self.engine.layers(entry["Id"]))
+        images, freed = [], {}
+        for entry in removed:
+            layers = self.engine.layers(entry["Id"])
+            shared = min(entry["Size"], sum(size for digest, size in layers.items() if digest in kept))
+            freed.update({digest: size for digest, size in layers.items() if digest not in kept})
+            images.append({"id": entry["Id"], "created": utc(entry.get("Created")), "size": entry["Size"],
+                           "unique": entry["Size"] - shared, "shared": shared, "origin": image_origin(entry)})
+        cache = [{"id": entry["ID"], "type": entry.get("Type", ""), "description": entry.get("Description", ""),
+                  "size": entry["Size"], "shared": bool(entry.get("Shared")), "in_use": bool(entry["InUse"]),
+                  "last_used": utc(entry.get("LastUsedAt")), "reclaimable": True}
+                 for entry in self.engine.build_cache() if not entry["InUse"]]
+        # A record that shares its data with an image frees nothing while the image stays.
+        return {"images": sorted(images, key=lambda entry: -entry["unique"]), "images_freed": sum(freed.values()),
+                "cache": sorted(cache, key=lambda entry: -entry["size"]),
+                "cache_freed": sum(entry["size"] for entry in cache if not entry["shared"])}
 
     # Why an image cannot be deleted: Luntu needs its own, and Docker keeps one that a container uses.
     def image_user(self, image: services.Image, identifiers: Sequence[str]) -> str | None:

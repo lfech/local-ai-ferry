@@ -20,7 +20,8 @@ const GROUPS = [
 	['Sensitive', [
 		['x.volumes', 'Delete volumes', 'Chats, models or trainings are lost', 's.view'],
 		['x.secrets', 'Show and renew secrets', '', null],
-		['x.users', 'Manage accounts', 'Can give only permissions they have', 's.view']]]];
+		['x.users', 'Manage accounts', 'Can give only permissions they have', 's.view'],
+		['x.backups', 'Back up and restore', 'Restoring replaces data', 's.view']]]];
 const ITEMS = GROUPS.flatMap(([, items]) => items);
 const ALL = ITEMS.map((i) => i[0]);
 const ROLES = [
@@ -53,16 +54,51 @@ export function createSystem(getFx, later) {
 		queue = [];
 		current = null;
 		downUntil = 0;
+		pause = null;
 		seq = 4;
 		if (process.env.MOCK_WORKER === '0') sys().missing = ['swift'];
 	};
 	const isDown = () => Date.now() < downUntil;
+	// A restore of Luntu's own volume pauses Luntu (CTL-14): its API answers 503 until the restore has ended.
+	let pause = null;
+	const restoreStatus = () => {
+		if (!pause) return { restoring: false, title: null, progress: null, result: null, error: null };
+		const left = pause.until - Date.now();
+		return left > 0
+			? { restoring: true, title: pause.title, progress: left > 1500 ? 'Import luntu.tar' : 'Reopen the settings database', result: null, error: null }
+			: { restoring: false, title: pause.title, progress: null, result: 'done', error: null };
+	};
+	const paused = () => (pause && pause.until > Date.now() ? { title: pause.title, progress: restoreStatus().progress } : null);
+	// The parts of a backup, as a tree; a backup lists only what it holds.
+	const PART_TREE = [
+		['project', 'Project files', [['config', 'Settings and configuration', 120000, true], ['installers', 'Cached installers', 850000000, false], ['source', 'Source checkout', 42000000, false]]],
+		['images', 'Images', [['image:ollama', 'Ollama', 5100000000, true], ['image:open-webui', 'Open WebUI', 610000000, true], ['image:luntu', 'Luntu', 380000000, true], ['image:research', 'Research workers', 9800000000, false]]],
+		['volumes', 'Volumes', [['models', 'Chat models', 4100000000, true], ['models-research', 'Research models', 988000000, true], ['research-datasets', 'Research datasets', 31000000, true], ['chats', 'Chats', 52000000, true], ['terminals', 'Terminal home folders', 8000000, false, ['chats']], ['tools', 'MCPO tools', 1000000, false], ['models-training', 'Training runs and checkpoints', 2300000000, false], ['luntu', "Luntu's settings, accounts and ledger", 2000000, true]]],
+		['insight', 'Insight', [['telemetry', 'Traces and metrics', null, false]]]];
+	const node = ([id, label, size, def, requires]) => ({ id, label, size, default: def, available: true, ...(requires ? { requires } : {}) });
+	const createParts = () => PART_TREE.map(([id, label, kids]) => ({ id, label, children: kids.map((k) => (k[0] === 'telemetry' ? { ...node(k), available: false, reason: 'Insight is off' } : node(k))) }));
+	const holding = (ids) => PART_TREE.map(([id, label, kids]) => ({ id, label, children: kids.filter((k) => ids.includes(k[0])).map((k) => ({ ...node(k), default: true })) })).filter((g) => g.children.length);
+	const backups = () => {
+		sys().backups ??= [
+			{ name: '20261220-1830_local-ai-ferry', created: '2026-12-20T18:30:00Z', namespace: 'loaf', launcher: true, ids: ['config', 'image:ollama', 'image:open-webui', 'image:luntu', 'models', 'chats', 'luntu'] },
+			{ name: '20261212-0915_local-ai-ferry', created: '2026-12-12T09:15:00Z', namespace: 'loaf', launcher: false, ids: ['config', 'chats', 'terminals'] },
+			{ name: 'broken-copy', created: null, namespace: '', launcher: false, ids: [], error: 'loaf.json is missing' }];
+		const size = (ids) => PART_TREE.flatMap(([, , kids]) => kids).filter((k) => ids.includes(k[0])).reduce((n, k) => n + (k[2] ?? 0), 0);
+		const running = sys().commands.find((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running'));
+		return {
+			dir: '/srv/ferry/exports', writable: true, launcher: true, parts: createParts(),
+			backups: sys().backups.map((b) => ({ name: b.name, created: b.created, size: b.error ? null : size(b.ids), namespace: b.namespace, launcher: b.launcher, parts: holding(b.ids), error: b.error ?? null })),
+			running: running ? { id: running.id, type: running.type, title: running.title, progress: running.progress ?? null } : null
+		};
+	};
+	const backupBusy = () => (sys().commands.some((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running')) ? 'A backup command runs already.' : null);
+	const backupOf = (b) => backups().backups.find((x) => x.name === b.name);
 	const find = (name) => accounts().find((a) => a.name === name);
 	const actor = (req, url) => {
 		const cookie = /mock-as=([\w.-]+)/.exec(req.headers.cookie ?? '')?.[1];
 		const asked = url.searchParams.get('as');
 		const name = asked ?? cookie ?? process.env.MOCK_ACCOUNT ?? fx().account;
-		return { account: find(name) ?? accounts()[0], cookie: asked ? `mock-as=${asked}; Path=/loaf` : null };
+		return { account: find(name) ?? accounts()[0], cookie: asked ? `mock-as=${asked}; Path=/luntu` : null };
 	};
 	const can = (a, id) => a.permissions.includes(id);
 	const lastAdmin = (a) => same(a.permissions, ALL) && !a.blocked && accounts().filter((x) => same(x.permissions, ALL) && !x.blocked).length === 1;
@@ -151,14 +187,19 @@ export function createSystem(getFx, later) {
 		}
 		return { errors, recreates: [...recreates], builds: [...builds] };
 	};
+	// The releases that an image builds from besides its base, which loaf locks online.
+	const RELEASES = { prep: [['docling', 'Docling', '2.159.1'], ['datajuicer', 'Data-Juicer', '1.6.4'], ['gitleaks', 'gitleaks', '8.30.1']] };
 	const images = () => ({
 		images: sys().images.map(([id, name, ref, size, time]) => {
 			const state = imageState(id);
 			const users = sys().services.filter((s) => s.image === id && !s.needsImage && serviceState(s)[0] === 'running');
 			const needed = users.length > 0 || id === 'luntu';
 			const pin = sys().pins?.[id];
+			// MCPO is a package release that loaf locks online, not a base image.
+			if (id === 'mcpo') ref = '0.0.21';
 			return {
-				id, name, reference: pin ?? ref, digest: pin ? `sha256:${'ab12'.repeat(16)}` : null, pinnable: ref !== 'shipped with loaf', changed: !!pin, shipped: ref,
+				id, name, reference: pin ?? ref, digest: pin && id !== 'mcpo' ? `sha256:${'ab12'.repeat(16)}` : null, pinnable: ref !== 'shipped with loaf', versioned: id === 'mcpo', changed: !!pin || Object.keys(sys().releases?.[id] ?? {}).length > 0, shipped: ref,
+				...(RELEASES[id] ? { versions: RELEASES[id].map(([key, label, shipped]) => { const value = sys().releases?.[id]?.[key] ?? shipped; return { key, label, value, shipped, changed: value !== shipped }; }) } : {}),
 				size: state === 'ready' ? size : null, time: state === 'ready' ? (sys().built?.[id] ?? time) : null, state, needed,
 				delete: state === 'ready' && !needed, reason: needed ? `${users[0]?.name ?? 'Luntu'} runs` : state === 'ready' ? null : 'Not built'
 			};
@@ -187,7 +228,7 @@ export function createSystem(getFx, later) {
 			if (svc.id === 'web-search' && !fx().online && state !== 'off' && state !== 'missing') reason = 'Local network only';
 			(groups[svc.group] ??= []).push({
 				id: svc.id, name: svc.name, info: svc.info, url: svc.url ?? null, service: fx().online && svc.onlineService ? svc.onlineService : svc.service,
-				state, label, reason, start: state === 'stopped', stop: state === 'running' && !svc.self, recreate: state === 'running'
+				state, label, reason, start: state === 'stopped', stop: state === 'running', recreate: state === 'running'
 			});
 		}
 		const running = sys().services.filter((s) => serviceState(s)[0] === 'running').length;
@@ -217,9 +258,12 @@ export function createSystem(getFx, later) {
 		'service.start': { perm: 's.services', check: (b) => (service(b.service) ? null : 'Unknown service.'),
 			preview: (b) => ({ title: `Start ${service(b.service).name}?`, text: 'loaf starts it and waits until it is healthy.', docker: [`docker compose up -d --no-build --pull never --wait ${dockerName(service(b.service))}`], verb: 'Start' }),
 			run: (b) => { sys().stopped = sys().stopped.filter((x) => x !== b.service); } },
-		'service.stop': { perm: 's.services', check: (b) => (!service(b.service) ? 'Unknown service.' : service(b.service).self ? 'Luntu keeps running.' : null),
-			preview: (b) => ({ title: `Stop ${service(b.service).name}?`, text: 'Its data stays. You can start it again here.', docker: [`docker compose stop ${dockerName(service(b.service))}`], verb: 'Stop', danger: true }),
-			run: (b) => { sys().stopped.push(b.service); } },
+		'service.stop': { perm: 's.services', check: (b) => (!service(b.service) ? 'Unknown service.' : null),
+			preview: (b) => service(b.service).self
+				? { title: 'Stop Luntu?', text: 'This page and the sign-in become unavailable until Luntu is started again on the host. Running jobs keep running in their workers; queued ones wait.', docker: ['docker compose stop research-ui-gate research-ui luntu-runner luntu-guard'], verb: 'Stop Luntu', danger: true, reconnects: false, stops_luntu: true, restart: 'loaf --project-dir /srv/ferry run' }
+				: { title: `Stop ${service(b.service).name}?`, text: 'Its data stays. You can start it again here.', docker: [`docker compose stop ${dockerName(service(b.service))}`], verb: 'Stop', danger: true },
+			// The fixture server keeps serving: the walk reloads the page to go on.
+			run: (b) => { if (!service(b.service).self) sys().stopped.push(b.service); } },
 		'service.recreate': { perm: 's.services', check: (b) => (service(b.service) ? null : 'Unknown service.'),
 			preview: (b) => { const s = service(b.service); return { title: `Recreate ${s.name}?`, text: s.self ? 'Luntu restarts. This page reconnects after a few seconds.' : 'loaf replaces the container with a fresh one. Its data stays.', docker: [`docker compose up -d --force-recreate --no-build --pull never --wait ${dockerName(s)}`], verb: 'Recreate', reconnects: !!s.self }; },
 			run: (b) => { if (service(b.service).self) downUntil = Date.now() + 3500; } },
@@ -240,11 +284,11 @@ export function createSystem(getFx, later) {
 		'images.build': { perm: 's.images', preview: () => ({ title: 'Build all missing images?', text: 'Only images that enabled services need.', docker: ['docker compose build (missing images)'], verb: 'Build' }),
 			run: () => { for (const id of sys().missing ?? []) buildImage(id); }, seconds: 2 },
 		'images.upgrade': { perm: 's.images', preview: () => ({ title: 'Upgrade all images?', text: 'loaf pulls the pinned bases again and rebuilds every image.', docker: ['docker compose build --pull'], verb: 'Upgrade all' }), run: () => {}, seconds: 2 },
-		'image.pin': { perm: 's.images', check: (b) => imgCheck(b) ?? (/^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
+		'image.pin': { perm: 's.images', check: (b) => imgCheck(b) ?? (b.version ? (RELEASES[b.image]?.some(([k]) => k === b.version) && /^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 2.159.1.') : b.image === 'mcpo' ? (/^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 0.0.21.') : /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
 			preview: (b) => ({ title: 'Pin this version and rebuild?', text: 'A version that loaf did not test may not start. You can go back to the shipped one at any time.', docker: [`docker compose build --pull ${b.image}`], verb: 'Pin and rebuild' }),
-			run: (b) => { (sys().pins ??= {})[b.image] = b.reference.split('@')[0]; buildImage(b.image); }, seconds: 2 },
+			run: (b) => { if (b.version) ((sys().releases ??= {})[b.image] ??= {})[b.version] = b.reference; else (sys().pins ??= {})[b.image] = b.reference.split('@')[0]; buildImage(b.image); }, seconds: 2 },
 		'image.unpin': { perm: 's.images', check: imgCheck, preview: (b) => ({ title: 'Use the shipped version?', text: 'The image is rebuilt from the base that loaf ships.', docker: [`docker compose build ${b.image}`], verb: 'Use shipped version' }),
-			run: (b) => { delete sys().pins?.[b.image]; buildImage(b.image); }, seconds: 2 },
+			run: (b) => { if (b.version) delete sys().releases?.[b.image]?.[b.version]; else { delete sys().pins?.[b.image]; delete sys().releases?.[b.image]; } buildImage(b.image); }, seconds: 2 },
 		'images.clean': { perm: 's.images', preview: () => ({ title: 'Remove untagged images?', text: 'Deletes untagged loaf images from earlier builds.', docker: ['docker image prune'], verb: 'Remove', danger: true }), run: () => { sys().untagged = { count: 0, size: 0 }; } },
 		'cache.clean': { perm: 's.images', preview: () => ({ title: 'Clean the build cache?', text: 'The next build takes longer.', docker: ['docker builder prune'], verb: 'Clean up', danger: true }), run: () => { sys().cache = { size: 1000000000, reclaimable: 0 }; } },
 		'volume.delete': { perm: 'x.volumes', check: (b) => { const v = volumes().find((x) => x.id === b.volume); return !v ? 'This is not a volume of this deployment.' : v.delete ? null : `In use: ${v.reason}.`; },
@@ -263,9 +307,18 @@ export function createSystem(getFx, later) {
 				if (b.model.includes('fail')) throw new Error(`Hugging Face has no GGUF files for ${b.model}.`);
 				sys().models.chat.push([b.model.split('/').pop().toLowerCase(), 'Downloaded from Hugging Face', 400000000, iso(), false]);
 			}, seconds: 2 },
+		'backup.create': { perm: 'x.backups', check: (b) => backupBusy() ?? (Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
+			preview: (b) => ({ title: 'Create a backup?', text: `loaf exports ${b.parts.join(', ')} to /srv/ferry/exports.${b.parts.some((p) => ['chats', 'terminals', 'tools'].includes(p)) ? ' Chat stops for the export and starts again afterwards.' : ''}`, docker: ['loaf export --yes (the chosen parts)'], verb: 'Create backup' }),
+			run: (b) => { backups(); sys().backups.unshift({ name: '20261221-1200_local-ai-ferry', created: iso(), namespace: 'loaf', launcher: true, ids: b.parts }); }, seconds: 2 },
+		'backup.restore': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such backup.' : Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
+			preview: (b) => ({ title: `Restore ${b.name}?`, text: `The restored parts replace this deployment's: ${b.parts.join(', ')}.${b.parts.includes('luntu') ? ' Luntu pauses while its own data is restored.' : ''}`, docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: true }),
+			run: (b) => { if (b.parts.includes('luntu')) pause = { title: `Restoring ${b.name}`, until: Date.now() + 3000 }; }, seconds: 1 },
+		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such backup.' : null),
+			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'The export folder with its archive and launcher is deleted. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
+			run: (b) => { sys().backups = sys().backups.filter((x) => x.name !== b.name); }, seconds: 1 },
 		'model.delete': { perm: 'm.edit', check: (b) => (modelRow(b) ? null : 'No such model.'),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: modelRow(b)[4] ? 'This is a default model. loaf does not download it again unless you restore it.' : 'Chats or trainings that used it need another model.', docker: [], verb: 'Delete', danger: true }),
-			run: (b) => { const row = modelRow(b); if (row[4]) (sys().models.missingDefaults ??= []).push(b.name); sys().models[b.kind] = sys().models[b.kind].filter((m) => m !== row); } },
+			run: (b) => { const row = modelRow(b); if (row[4]) (sys().models.missingDefaults ??= []).push(b.name); sys().models[b.kind] = sys().models[b.kind].filter((m) => m !== row); if (b.kind === 'research') fx().models = fx().models.filter((m) => m.path !== `/models/${b.name}`); } },
 		'model.rename': { perm: 'm.edit', check: (b) => (!modelRow(b) ? 'No such model.' : /^[\w.:-]+$/.test(b.new ?? '') ? null : 'Use letters, digits, dot, hyphen and colon.'),
 			preview: (b) => ({ title: `Rename ${b.name}?`, text: `The new name is ${b.new}.`, docker: [], verb: 'Rename' }), run: (b) => { modelRow(b)[0] = b.new; } },
 		'models.restore': { perm: 'm.download', check: () => (!fx().online ? 'loaf is offline: downloads need the internet.' : (sys().models.missingDefaults ?? []).length ? null : 'No default model is missing.'),
@@ -394,13 +447,26 @@ export function createSystem(getFx, later) {
 		if (b === 'overview') return [200, overview()];
 		if (b === 'config' && c === 'check') return can(me, 's.config') ? [200, checkConfig(body.changes ?? {})] : deny('s.config');
 		if (b === 'config') return [200, config()];
+		if (b === 'images' && c === 'leftovers') {
+			if (!can(me, 's.view')) return deny('s.view');
+			const images = [
+				{ id: 'sha256:9f2c1e0a7b3d', created: '2026-12-18T21:40:00Z', size: 5100000000, unique: 3900000000, shared: 1200000000, origin: 'former loaf/ollama:latest' },
+				{ id: 'sha256:41aa7c9e0d12', created: '2026-12-17T10:02:00Z', size: 610000000, unique: 0, shared: 610000000, origin: 'former loaf/open-webui:latest' },
+				{ id: 'sha256:c07d55b1e9f3', created: '2026-12-16T08:15:00Z', size: 380000000, unique: 380000000, shared: 0, origin: 'build stage of loaf/luntu' }];
+			const cache = [
+				{ id: 'k1', type: 'regular', description: 'pip install --require-hashes -r /tmp/requirements-docling.txt', size: 2400000000, shared: false, in_use: false, last_used: '2026-12-19T11:00:00Z', reclaimable: true },
+				{ id: 'k2', type: 'source.local', description: 'local source for context loaf', size: 12000000, shared: false, in_use: false, last_used: '2026-12-21T09:00:00Z', reclaimable: true },
+				{ id: 'k3', type: 'regular', description: 'apt-get install ... (used by loaf/swift)', size: 900000000, shared: true, in_use: true, last_used: '2026-12-21T09:30:00Z', reclaimable: false }];
+			return [200, { images, images_freed: images.reduce((n, i) => n + i.unique, 0), cache, cache_freed: cache.filter((c) => c.reclaimable).reduce((n, c) => n + c.size, 0) }];
+		}
 		if (b === 'images' && c === 'digest') {
 			if (!can(me, 's.images')) return deny('s.images');
 			return fx().online ? [200, { reference: `${trim(body.reference)}@sha256:${'cd34'.repeat(16)}` }] : [409, { error: 'loaf is offline: looking up a version needs the internet.' }];
 		}
 		if (b === 'images') return [200, images()];
 		if (b === 'volumes') return [200, volumes()];
+		if (b === 'backups') return can(me, 's.view') ? [200, backups()] : deny('s.view');
 		return [404, { error: 'Not found.' }];
 	}
-	return { handle, actor, view, reset, isDown };
+	return { handle, actor, view, reset, isDown, paused, restoreStatus };
 }

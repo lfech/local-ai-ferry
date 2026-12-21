@@ -1,58 +1,77 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import Icon from './Icon.svelte';
+	import Meter from './Meter.svelte';
 	import Modal from './Modal.svelte';
 	import { app, refreshGpus } from './app.svelte';
 
+	// The figures behind the sidebar's GPU field; the app refreshes them every five seconds.
 	let { onclose }: { onclose: () => void } = $props();
 	onMount(() => { void refreshGpus(); });
-	const pct = (v?: number | null) => (typeof v === 'number' ? `${Math.round(v)} %` : '—');
-	const gib = (mib?: number) => `${((mib ?? 0) / 1024).toFixed(1)} GiB`;
+	const gib = (mib: number) => (mib / 1024).toFixed(1);
+	const used = (usedMib: number, totalMib: number) => `${gib(usedMib)} of ${gib(totalMib)} GiB`;
+	const g = $derived(app.gpus);
+	const memory = $derived(g?.memory_total_mib && typeof g.memory_used_percent === 'number'
+		? used(g.memory_total_mib * g.memory_used_percent / 100, g.memory_total_mib) : '');
 </script>
 
-<Modal label="System resources" size={560} {onclose}>
+<Modal label="System resources" size={600} {onclose}>
 	<div class="res" data-testid="resource-popup">
-		<div class="row"><h2>System resources</h2><span class="spacer"></span><button class="btn ghost" aria-label="Close" onclick={onclose}>Close</button></div>
-		{#if !app.gpus}
+		<div class="row">
+			<span class="badge"><Icon name="chip" size={18} /></span>
+			<div><h2>System resources</h2><div class="muted small">Updated every 5 seconds</div></div>
+			<span class="spacer"></span>
+			<button class="btn ghost icon-btn" title="Close" aria-label="Close" onclick={onclose}><Icon name="close" /></button>
+		</div>
+		{#if !g}
 			<p class="muted">Reading system usage…</p>
 		{:else}
-			<div class="card stat">
-				<strong>CPU</strong>
-				<div class="value">{pct(app.gpus.cpu)}</div>
-				<div class="bar"><i style="width:{Math.min(100, Math.max(0, app.gpus.cpu ?? 0))}%"></i></div>
-			</div>
-			{#if typeof app.gpus.memory_used_percent === 'number'}
-				<div class="card stat">
-					<strong>Memory</strong>
-					<div class="value">{pct(app.gpus.memory_used_percent)} <span class="muted small">of {gib(app.gpus.memory_total_mib ?? 0)}</span></div>
-					<div class="bar"><i style="width:{Math.min(100, Math.max(0, app.gpus.memory_used_percent))}%"></i></div>
+			{#if g.error}<div class="error small" role="alert">{g.error}</div>{/if}
+			<section aria-label="Host">
+				<h3>Host</h3>
+				<div class="card grid">
+					<Meter label="CPU" percent={g.cpu} high={101} />
+					<Meter label="Memory" percent={g.memory_used_percent} detail={memory} />
 				</div>
-			{/if}
-			<div class="card stat">
-				<strong>Jobs</strong>
-				<div class="value">{app.gpus.running} running <span class="muted">·</span> {app.gpus.queued} queued</div>
-			</div>
-			{#if app.gpus.error}<div class="error small" role="alert">{app.gpus.error}</div>{/if}
-			{#each app.gpus.gpus as g (g.index)}
-				{@const used = g.total_mib - g.free_mib}
-				{@const usedPercent = g.total_mib ? (100 * used / g.total_mib) : 0}
-				<div class="card stat" data-testid="resource-gpu">
-					<div class="row"><strong>GPU {g.index} · {g.name}</strong><span class="spacer"></span><span class="value">{g.utilization != null ? `${g.utilization} %` : '—'}</span></div>
-					<div class="bar"><i style="width:{g.utilization ?? 0}%"></i></div>
-					<div class="small muted">Memory {gib(used)} of {gib(g.total_mib)} used ({Math.round(usedPercent)} %)</div>
-					<div class="bar"><i style="width:{usedPercent}%"></i></div>
+			</section>
+			<section aria-label="Graphics cards">
+				<h3>{g.gpus.length === 1 ? 'Graphics card' : 'Graphics cards'}</h3>
+				{#each g.gpus as card (card.index)}
+					<div class="card gpu" data-testid="resource-gpu">
+						<div class="row"><strong class="name">{card.name}</strong><span class="spacer"></span><span class="pill">GPU {card.index}</span></div>
+						<div class="grid">
+							<Meter label="Utilization" percent={card.utilization} high={101} />
+							<Meter label="Memory" percent={card.total_mib ? 100 * (card.total_mib - card.free_mib) / card.total_mib : null}
+								detail={used(card.total_mib - card.free_mib, card.total_mib)} />
+						</div>
+					</div>
+				{:else}
+					<div class="card muted small">No GPU is visible; jobs use the CPU.</div>
+				{/each}
+			</section>
+			<section aria-label="Jobs">
+				<h3>Jobs</h3>
+				<div class="card jobs">
+					<div><span class="count" class:on={g.running > 0}>{g.running}</span> <span class="muted">running</span></div>
+					<div><span class="count">{g.queued}</span> <span class="muted">queued</span></div>
+					<span class="spacer"></span>
+					<a href="#/jobs" onclick={onclose}>Open jobs</a>
 				</div>
-			{/each}
-			{#if !app.gpus.gpus.length}<p class="muted">No GPU is visible; jobs use the CPU.</p>{/if}
+			</section>
 		{/if}
 	</div>
 </Modal>
 
 <style>
-	.res { display: grid; gap: 12px; padding: 18px; }
-	.res h2 { margin: 0; font-size: 16px; }
-	.stat { display: grid; gap: 5px; padding: 12px; }
-	.value { font-weight: 600; }
-	.bar { height: 5px; border-radius: 3px; background: var(--bg-sunk); overflow: hidden; }
-	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.25s; }
-	.spacer { flex: 1; }
+	.res { display: grid; gap: 16px; padding: 18px 20px 20px; }
+	.res h2 { font-size: 16px; }
+	.badge { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+	section { display: grid; gap: 8px; }
+	h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+	.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px 24px; align-items: start; }
+	.gpu { display: grid; gap: 12px; }
+	.name { min-width: 0; overflow-wrap: anywhere; }
+	.jobs { display: flex; align-items: baseline; gap: 22px; }
+	.count { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+	.count.on { color: var(--accent); }
 </style>

@@ -24,7 +24,7 @@ CONFIG = Path("/ollama/config")
 MODELS = Path("/ollama/models")
 MANIFEST = "loaf-model.json"
 CHUNK = 1024 * 1024
-REPLACED = "loaf-replaced:latest"
+REPLACED = "loaf/replaced:latest"
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 OLLAMA = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_MODELS": "/ollama/models",
           "OLLAMA_NO_CLOUD": "1", "OLLAMA_NOPRUNE": "true"}

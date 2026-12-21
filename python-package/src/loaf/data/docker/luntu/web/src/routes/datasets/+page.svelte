@@ -6,6 +6,7 @@
 	import { app, can, fail, projectName } from '../../lib/app.svelte';
 	import { bytes } from '../../lib/util';
 	import DownloadBox from '../../lib/DownloadBox.svelte';
+	import DatasetUpload from '../../lib/DatasetUpload.svelte';
 	import DatasetGeneration from '../../lib/DatasetGeneration.svelte';
 	import PrepareSummary from '../../lib/PrepareSummary.svelte';
 	import Icon from '../../lib/Icon.svelte';
@@ -47,6 +48,15 @@
 	const location = (d: Dataset) => (d.importable || d.source === 'sources' ? 'Host folder' : 'Docker volume');
 	const types = (s: Source) => Object.entries(s.types).map(([k, v]) => `${k} ${v}`).join(', ');
 	const running = (s: Source) => !!s.prepared && ACTIVE.includes(s.prepared.status);
+	const removable = (s: Source) => s.storage === 'Docker volume' && can('r.run');
+
+	function removeSource(s: Source) {
+		if (!confirm(`Delete the uploaded source "${s.name}"? Datasets imported or prepared from it stay.`)) return;
+		void act(s.name, async () => {
+			await api.deleteSource(s.name);
+			await loadSources();
+		});
+	}
 
 	async function act(key: string, work: () => Promise<void>) {
 		acting = key;
@@ -104,8 +114,9 @@
 
 <div class="page">
 	<h1>Datasets</h1>
-	<p class="muted">Download, generate or manage datasets. Host folder files are imported into the Docker volume before training.</p>
+	<p class="muted">Download, upload, generate or manage datasets. Host folder files are imported into the Docker volume before training.</p>
 	{#if can('m.download')}<DownloadBox kind="dataset" />{/if}
+	<DatasetUpload onuploaded={() => Promise.all([load(), loadSources()])} />
 	{#if can('r.run')}
 		<DatasetGeneration datasets={datasets ?? []} projects={app.projects} onchanged={load} />
 	{/if}
@@ -116,7 +127,7 @@
 		<p class="muted">No datasets yet.</p>
 	{:else}
 		<div class="card table-card" style="padding:0;overflow-x:auto" data-testid="datasets-table">
-			<table>
+			<table class="mid">
 				<thead><tr><th>Name</th><th>Training</th><th>Rows</th><th>Format</th><th>Source</th><th></th></tr></thead>
 				<tbody>
 					{#each datasets as d (String(d.id))}
@@ -141,8 +152,8 @@
 								{/if}
 							</td>
 							<td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td>
-							<td><span class="pill">{location(d)}</span></td>
-							<td class="actions">
+							<td class="nowrap"><span class="pill">{location(d)}</span></td>
+							<td><div class="btns">
 								{#if editing === String(d.id)}
 									<button class="btn ghost icon-btn" aria-label="Save name" data-testid="dataset-rename-save" disabled={busy} onclick={() => saveRename(d)}><Icon name="check" /></button>
 									<button class="btn ghost icon-btn" aria-label="Cancel" data-testid="dataset-rename-cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
@@ -155,7 +166,7 @@
 										<button class="btn ghost icon-btn danger" title="Delete dataset" aria-label="Delete {d.name}" data-testid="dataset-delete" disabled={busy} onclick={() => removeDataset(d)}><Icon name="trash" /></button>
 									{/if}
 								{/if}
-							</td>
+							</div></td>
 						</tr>
 					{/each}
 					{#each sources as s (s.name)}
@@ -177,8 +188,8 @@
 								{/if}
 							</td>
 							<td>{s.files}</td><td>{s.mode === 'import' ? 'JSONL' : 'text'}</td>
-							<td><span class="pill">{s.storage ?? 'Host folder'}</span></td>
-							<td class="actions">
+							<td class="nowrap"><span class="pill">{s.storage ?? 'Host folder'}</span></td>
+							<td><div class="btns">
 								{#if s.prepared}
 									<a href="#/jobs/{s.prepared.run}" class="pill {s.prepared.status}">{s.prepared.status}{#if running(s) && s.prepared.progress !== undefined}{' '}{Math.round(s.prepared.progress * 100)} %{/if}</a>
 								{/if}
@@ -187,7 +198,10 @@
 								{:else if can('r.run')}
 									<button class="btn" disabled={acting !== '' || running(s) || !app.prepare} title={app.prepare ? '' : 'Data preparation is off: the administrator can enable it in Configuration, General.'} onclick={() => prepare(s)}>{acting === s.name ? 'Starting...' : running(s) ? 'Preparing...' : 'Prepare'}</button>
 								{/if}
-							</td>
+								{#if removable(s)}
+									<button class="btn ghost icon-btn danger" title={running(s) ? 'Wait until the preparation ends' : 'Delete uploaded source'} aria-label="Delete {s.name}" data-testid="source-delete" disabled={acting !== '' || running(s)} onclick={() => removeSource(s)}><Icon name="trash" /></button>
+								{/if}
+							</div></td>
 						</tr>
 					{/each}
 				</tbody>
@@ -204,7 +218,7 @@
 		</div>
 	{/if}
 	{#if preview}
-		<div class="card"><strong>{preview.name}</strong>
+		<div class="card" data-testid="dataset-preview"><div class="row"><strong class="grow">{preview.name}</strong><button class="btn ghost icon-btn" title="Close" aria-label="Close preview" data-testid="preview-close" onclick={() => (preview = null)}><Icon name="close" /></button></div>
 			{#if preview.report}<PrepareSummary report={preview.report} />{/if}
 			{#if preview.errors?.length}<ul class="error small">{#each preview.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
 			<pre class="mono" style="white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto">{(preview.sample ?? []).slice(0, 20).map((s) => JSON.stringify(s)).join('\n')}</pre></div>
@@ -212,8 +226,6 @@
 </div>
 
 <style>
-	.actions { white-space: nowrap; display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
-	.icon-btn { padding: 4px 6px; }
 	.prep { display: grid; gap: 2px; margin-top: 4px; min-width: 120px; }
 	.bar { height: 4px; border-radius: 2px; background: var(--bg-sunk); overflow: hidden; }
 	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }

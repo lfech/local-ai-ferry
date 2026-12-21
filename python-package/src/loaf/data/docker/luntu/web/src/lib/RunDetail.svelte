@@ -5,6 +5,7 @@
 	import { app, can, fail, projectName } from './app.svelte';
 	import { etaText, evalLabel, num, payload, runTitle } from './util';
 	import Chart from './Chart.svelte';
+	import Icon from './Icon.svelte';
 
 	let { runId, embedded = false, onchanged, onclose }: {
 		runId: string; embedded?: boolean; onchanged?: () => void; onclose?: () => void;
@@ -239,8 +240,8 @@
 			<span class="spacer"></span>
 			{#if active}<button class="btn danger" disabled={cancelling} data-testid="run-cancel" onclick={cancel}>Cancel run</button>{/if}
 			{#if repeatable}<button class="btn" data-testid="run-repeat" disabled={repeating} onclick={repeat}>{repeating ? 'Repeating...' : 'Repeat'}</button>{/if}
-			{#if deletable}<button class="btn ghost" data-testid="run-delete" disabled={deleting} onclick={remove}>{deleting ? 'Deleting...' : 'Delete'}</button>{/if}
-			{#if embedded && onclose}<button class="btn ghost" aria-label="Close details" onclick={onclose}>Close</button>{/if}
+			{#if deletable}<button class="btn ghost icon-btn danger" title="Delete job" aria-label="Delete job" data-testid="run-delete" disabled={deleting} onclick={remove}><Icon name="trash" /></button>{/if}
+			{#if embedded && onclose}<button class="btn ghost icon-btn" title="Close" aria-label="Close details" onclick={onclose}><Icon name="close" /></button>{/if}
 		</div>
 
 		{#if pct !== null && active}<div class="bar" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100" aria-label={phase || 'Progress'}><i style="width:{pct}%"></i></div>{#if phase || etaText(etaValue) || failed}<div class="small muted" data-testid="run-phase">{#if phase}{phase}, {/if}{pct} %{#if failed} · <span data-testid="prepare-failed">{failed} failed ({failedPercent ?? 0} % now, {failedTotalPercent ?? 0} % total)</span>{/if}{#if etaText(etaValue)} · <span data-testid="run-eta">ETA {etaText(etaValue)}</span>{/if}</div>{/if}{/if}
@@ -292,7 +293,7 @@
 							<tr>
 								<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss ?? undefined)}</td>
 								<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
-								<td>{#if may}<button class="btn ghost" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}>{deletingCheckpoint === c.path ? 'Deleting...' : 'Delete'}</button>{/if}</td>
+								<td>{#if may}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td>
 							</tr>
 						{/each}
 					</tbody>

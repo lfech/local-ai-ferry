@@ -1,4 +1,5 @@
 <script lang="ts">
+	import Icon from './Icon.svelte';
 	import { ask, errorText } from './command.svelte';
 	import Modal from './Modal.svelte';
 
@@ -30,8 +31,12 @@
 {#if q}
 	<Modal label={q.title} onclose={() => close()}>
 		<div class="box" data-testid="confirm">
-			<h2>{q.title}</h2>
+			<div class="row"><h2 class="grow">{q.title}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="confirm-close" onclick={() => close()}><Icon name="close" /></button></div>
 			<p>{q.text}</p>
+			{#if q.restart}
+				<div class="small muted">Start it again on the host with</div>
+				<pre class="mono" data-testid="confirm-restart">{q.restart}</pre>
+			{/if}
 			{#if q.docker.length}
 				<details>
 					<summary class="small muted">Docker {q.docker.length === 1 ? 'command' : 'commands'}</summary>

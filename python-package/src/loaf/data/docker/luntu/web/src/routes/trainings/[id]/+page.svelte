@@ -2,7 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api, ACTIVE, STAGES, type Checkpoint, type Dataset, type DatasetDetail, type ExportCheck, type ExportInfo, type Models, type Project, type Recipe, type Run, type Stage, type Upload } from '../../../lib/api';
+	import { api, ACTIVE, STAGES, type Checkpoint, type Dataset, type DatasetDetail, type ExportCheck, type ExportInfo, type Models, type Project, type Recipe, type Run, type Stage } from '../../../lib/api';
 	import { can, fail, refreshProjects } from '../../../lib/app.svelte';
 	import { evalLabel, num } from '../../../lib/util';
 	import { Reorder } from '../../../lib/reorder.svelte';
@@ -11,6 +11,7 @@
 	import RunCard from '../../../lib/RunCard.svelte';
 	import RunDetail from '../../../lib/RunDetail.svelte';
 	import Icon from '../../../lib/Icon.svelte';
+	import DatasetUpload from '../../../lib/DatasetUpload.svelte';
 	import DatasetSources from '../../../lib/DatasetSources.svelte';
 	import DatasetGeneration from '../../../lib/DatasetGeneration.svelte';
 	import PrepareSummary from '../../../lib/PrepareSummary.svelte';
@@ -80,7 +81,7 @@
 				selectedRun = null;
 				drafts = [];
 				editingKey = null;
-				upload = preview = null;
+				preview = null;
 				const [r, m, d] = await Promise.all([api.recipes(), api.models(), api.datasets()]);
 				recipes = r;
 				models = m;
@@ -146,38 +147,10 @@
 	const defaultDatasets = $derived(lastRun?.datasets?.map((d) => String(d.id)) ?? (project?.datasets[0] ? [String(project.datasets[0].id)] : []));
 
 	// ---- data ----
-	let upload = $state<Upload | null>(null);
-	let uploadedSource = $state<string | null>(null);
 	let preview = $state<DatasetDetail | null>(null);
-	let upName = $state('');
-	let upFile = $state<File | null>(null);
-	let uploading = $state(false);
-	let upError = $state('');
-
-	async function doUpload(e: SubmitEvent) {
-		e.preventDefault();
-		if (!upFile) return;
-		uploading = true;
-		upError = '';
-		upload = null;
-		uploadedSource = null;
-		try {
-			const archive = /\.(tar|tar\.gz|tgz)$/i.test(upFile.name);
-			if (archive) {
-				const source = await api.uploadSource(upName.trim() || upFile.name.replace(/\.(tar\.gz|tgz|tar)$/i, ''), upFile);
-				uploadedSource = source.name;
-			} else {
-				upload = await api.upload(upName.trim() || upFile.name.replace(/\.jsonl?$/, ''), id, upFile);
-			}
-			upName = '';
-			upFile = null;
-			await load();
-			allDatasets = await api.datasets();
-		} catch (x) {
-			upError = x instanceof Error ? x.message : String(x);
-		} finally {
-			uploading = false;
-		}
+	async function uploaded() {
+		await load();
+		allDatasets = await api.datasets();
 	}
 	const show = (d: Dataset) => api.dataset(d.id).then((x) => (preview = x)).catch(fail);
 
@@ -354,7 +327,7 @@
 				{#if project.description}<div class="muted">{project.description}</div>{/if}
 			</div>
 			<span class="spacer"></span>
-			{#if !ro}<button class="btn ghost" onclick={remove}>Delete</button>{/if}
+			{#if !ro}<button class="btn ghost icon-btn danger" title="Delete training" aria-label="Delete training" data-testid="training-page-delete" onclick={remove}><Icon name="trash" /></button>{/if}
 		</div>
 
 		<Stepper current={project.stage} {view} onselect={selectStage} />
@@ -385,25 +358,7 @@
 				{/if}
 
 				{#if !ro}
-				<form class="card up" onsubmit={doUpload}>
-					<strong>Upload a JSONL dataset or an unprepared dataset archive</strong>
-					<div class="row wrap">
-						<label class="field grow"><span>Name</span><input bind:value={upName} placeholder="pcb-qa v2" /></label>
-						<label class="field grow"><span>File</span><input type="file" accept=".jsonl,.json,.tar,.tar.gz,.tgz,application/json,application/gzip,application/x-tar" required onchange={(e) => (upFile = e.currentTarget.files?.[0] ?? null)} /></label>
-						<button class="btn primary" disabled={!upFile || uploading}>{uploading ? 'Uploading...' : 'Upload'}</button>
-					</div>
-					<p class="muted small">Archives (.tar, .tar.gz, .tgz) are uploaded as unprepared dataset sources; use Dataset sources below to Prepare them.</p>
-					{#if upError}<div class="error" role="alert">{upError}</div>{/if}
-					{#if uploadedSource}<div role="status" class="small">Uploaded source <strong>{uploadedSource}</strong>. Use Dataset sources below to Prepare it.</div>{/if}
-					{#if upload}
-						<div role="status">
-							<span class="pill {upload.errors.length ? 'failed' : 'succeeded'}">{upload.errors.length ? 'Needs fixes' : 'Valid'}</span>
-							{upload.rows} rows, format {upload.format}
-						</div>
-						{#if upload.errors.length}<ul class="error small">{#each upload.errors.slice(0, 20) as er}<li>{er}</li>{/each}</ul>{/if}
-						{#if upload.sample.length}<pre class="sample">{upload.sample.slice(0, 3).map((s) => JSON.stringify(s, null, 1)).join('\n')}</pre>{/if}
-					{/if}
-				</form>
+				{#key project.id}<DatasetUpload projectId={project.id} onuploaded={uploaded} />{/key}
 
 				<DatasetSources files={hostFiles} projectId={project.id} onchanged={refreshDatasets} />
 				{/if}
@@ -562,7 +517,6 @@
 	@media (prefers-reduced-motion: reduce) { .sorting .slot, .sorting .slot.lifted.settling, .slot > :global(.step) { transition: none; } }
 	.next { background: var(--bg-sunk); }
 	.flush { padding: 0; overflow-x: auto; }
-	.up { display: grid; gap: 10px; }
 	.grow { flex: 1; min-width: 160px; }
 	.sample { background: var(--bg-sunk); border-radius: 8px; padding: 10px; overflow-x: auto; max-height: 260px; margin: 8px 0 0; white-space: pre-wrap; word-break: break-word; }
 	.add { justify-self: start; border-style: dashed; }
@@ -577,7 +531,6 @@
 	.job { display: grid; gap: 4px; }
 	.job-error { padding: 0 4px; }
 	.stack h3 { font-size: 13px; color: var(--muted); margin: 0; }
-	ul { margin: 6px 0 0; padding-left: 18px; }
 	.selected-run { display: grid; gap: 8px; }
 	.title-input { font: inherit; font-size: 24px; font-weight: 700; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 6px; padding: 2px 6px; margin-left: -6px; max-width: 100%; }
 	.title-input:hover, .title-input:focus { border-color: var(--line); background: var(--bg-card); outline: none; }

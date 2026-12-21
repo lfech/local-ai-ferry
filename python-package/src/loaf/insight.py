@@ -141,10 +141,10 @@ def web_url(address: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-# Luntu is served below /loaf/ so its gate session cookie, scoped to that path, is not sent to the other local
+# Luntu is served below /luntu/ so its gate session cookie, scoped to that path, is not sent to the other local
 # services that share the loopback host name on their own ports.
 def research_url(port: int) -> str:
-    return f"{web_url('127.0.0.1', port)}/loaf/"
+    return f"{web_url('127.0.0.1', port)}/luntu/"
 
 
 # The address that browsers use for a dashboard: its https url behind a reverse proxy, else its published port.

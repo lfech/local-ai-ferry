@@ -11,8 +11,9 @@
 
 	let { onnew, onnavigate, onhide, width: sideWidth = $bindable(248) }:
 		{ onnew: () => void; onnavigate: () => void; onhide: () => void; width?: number } = $props();
-	// Research and System fold; the choice is kept per browser.
-	let fold = $state({ research: true, system: true });
+	// Research and System fold; the choice is kept per browser. About starts folded at every start, unless one of its
+	// pages is open.
+	let fold = $state({ research: true, system: true, about: false });
 	let trainingMenu = $state<string | null>(null);
 	let editing = $state<string | null>(null);
 	let editName = $state('');
@@ -23,12 +24,13 @@
 	onMount(() => {
 		try {
 			const saved = Number(localStorage.getItem('luntu-sidebar-width'));
-			if (Number.isFinite(saved)) sideWidth = Math.min(560, Math.max(180, saved));
+			if (saved > 0) sideWidth = Math.min(560, Math.max(180, saved));
 			for (const k of ['research', 'system'] as const) fold[k] = localStorage.getItem(`luntu-fold-${k}`) !== '0';
 		} catch { /* private mode */ }
 	});
-	function toggle(k: 'research' | 'system') {
+	function toggle(k: 'research' | 'system' | 'about') {
 		fold[k] = !fold[k];
+		if (k === 'about') return;
 		try { localStorage.setItem(`luntu-fold-${k}`, fold[k] ? '1' : '0'); } catch { /* private mode */ }
 	}
 	function startResize(event: PointerEvent) {
@@ -139,7 +141,7 @@
 
 <nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main">
 	<div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" onpointerdown={startResize}></div>
-	<div class="brand"><span class="logo"><LuntuLogo size={30} /></span><span>Luntu</span>
+	<div class="brand" title="Luntu: Loaf Unified Training UI"><span class="logo"><LuntuLogo size={30} /></span><span>Luntu</span>
 		<button class="btn ghost hide" aria-label="Hide sidebar" title="Hide sidebar" data-testid="sidebar-hide" onclick={onhide}><Icon name="sidebar" size={18} /></button></div>
 
 	<div class="scroll">
@@ -176,8 +178,8 @@
 					<div class="train-edit">
 						<input bind:value={editName} aria-label="Training name" data-testid="training-rename-input" disabled={busy}
 							onkeydown={(e) => { if (e.key === 'Enter') saveRename(String(p.id), p.name); if (e.key === 'Escape') editing = null; }} />
-						<button class="btn ghost" data-testid="training-rename-save" disabled={busy} onclick={() => saveRename(String(p.id), p.name)}>Save</button>
-						<button class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+						<button class="btn ghost icon-btn" title="Save name" aria-label="Save name" data-testid="training-rename-save" disabled={busy} onclick={() => saveRename(String(p.id), p.name)}><Icon name="check" /></button>
+						<button class="btn ghost icon-btn" title="Cancel" aria-label="Cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
 					</div>
 				{:else}
 					<div class="train-row">
@@ -201,7 +203,7 @@
 				<div class="muted small pad">No trainings yet.</div>
 			{/each}
 			{#if can('r.view')}
-				<button class="item new" data-testid="new-project" onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" size={14} /> New training</button>
+				<button class="item new" data-testid="new-project" onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" size={12} /> New project</button>
 			{/if}
 
 			<div class="head">Resources</div>
@@ -232,9 +234,13 @@
 			</div></div>
 		{/if}
 
-		<div class="head">About</div>
-		<a class="item" class:on={here('/about/dataset-file-support')} data-testid="side-dataset-support" href="#/about/dataset-file-support" onclick={onnavigate}><Icon name="data" /> Dataset file support</a>
-		<a class="item" class:on={here('/about/licenses')} data-testid="side-licenses" href="#/about/licenses" onclick={onnavigate}><Icon name="check" /> Licenses</a>
+		<button class="item top" data-testid="side-about" aria-expanded={fold.about || here('/about')} aria-controls="fold-about" onclick={() => toggle('about')}>
+			<span class="grow">About</span><span class="chev" class:open={fold.about || here('/about')}><Icon name="chevron" /></span>
+		</button>
+		<div class="fold" class:open={fold.about || here('/about')} inert={!(fold.about || here('/about'))} id="fold-about"><div class="tree">
+			<a class="item" class:on={here('/about/dataset-file-support')} data-testid="side-dataset-support" href="#/about/dataset-file-support" onclick={onnavigate}><Icon name="data" /> Dataset file support</a>
+			<a class="item" class:on={here('/about/licenses')} data-testid="side-licenses" href="#/about/licenses" onclick={onnavigate}><Icon name="check" /> Licenses</a>
+		</div></div>
 	</div>
 
 	<div class="foot">
@@ -269,7 +275,7 @@
 	.item:hover { background: var(--bg-hover); text-decoration: none; }
 	.item.on { background: var(--bg-hover); font-weight: 600; }
 	.item.top.on { font-weight: 600; }
-	.item.new { gap: 10px; padding-left: 9px; font-size: 12px; color: var(--muted); }
+	.item.new { gap: 8px; padding: 2px 8px 2px 10px; font-size: 11px; line-height: 1.3; color: var(--muted); }
 	.item.new:hover { color: var(--text); }
 	@media (prefers-reduced-motion: reduce) { .fold, .chev { transition: none; } }
 	.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -293,14 +299,15 @@
 	.fold { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 0.22s ease, visibility 0s 0.22s; }
 	.fold.open { grid-template-rows: 1fr; visibility: visible; transition-delay: 0s; }
 	.fold > div { min-height: 0; overflow: hidden; }
-	.tree { display: grid; gap: 1px; margin-left: 10px; padding-left: 8px; border-left: 1px solid var(--line); }
+	.tree { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; margin-left: 10px; padding-left: 8px; border-left: 1px solid var(--line); }
 	.train-row { position: relative; display: flex; align-items: center; gap: 2px; }
 	.train-row { border-radius: 8px; }
 	.train-row .item:not(.more) { flex: 1; min-width: 0; }
 	.more { flex: 0 0 auto; width: auto; padding: 4px 5px; color: var(--muted); background: transparent; border: 0; }
 	.more:hover, .more:focus-visible { background: transparent; color: var(--text); text-decoration: none; }
 	.tmenu { position: absolute; right: 0; top: 100%; display: flex; gap: 2px; width: max-content; z-index: 30; padding: 4px; box-shadow: var(--shadow); }
+	.tmenu .item.danger { color: var(--bad); }
 	.tmenu .item { width: 28px; height: 28px; padding: 5px; justify-content: center; }
-	.train-edit { display: grid; gap: 4px; padding: 4px; }
-	.train-edit .btn { justify-content: flex-start; }
+	.train-edit { display: flex; align-items: center; gap: 2px; padding: 2px 0; }
+	.train-edit input { flex: 1; }
 </style>

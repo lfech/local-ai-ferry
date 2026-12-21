@@ -159,7 +159,7 @@ SECTIONS = (
 ROWS = {row.key: row for section in SECTIONS for row in section.rows}
 # Settings that another page changes: the Images page the versions, the Overview the mode.
 ELSEWHERE = {"online.enabled", *(f"images.{image.base}{part}" for image in services.IMAGES if image.base for part in ("", "_hash")),
-             "images.vllm_image", "images.vllm_image_hash"}
+             "images.vllm_image", "images.vllm_image_hash", *(f"images.{field}" for image in services.IMAGES for field in image.versions)}
 
 
 # The section whose services a setting recreates. A switch in General belongs to the section that it turns on.
@@ -183,7 +183,7 @@ def recreated(changes: Sequence[str]) -> list[str]:
         chosen.update(SWITCHED.get(key, section.services if section else ()))
         if key in ELSEWHERE and key != "online.enabled":
             chosen.update(service.id for service in services.SERVICES for image in services.IMAGES
-                          if service.image == image.id and key.startswith(f"images.{image.base}"))
+                          if service.image == image.id and (key.startswith(f"images.{image.base}") or key in (f"images.{field}" for field in image.versions)))
     return [service.name for service in services.SERVICES if service.id in chosen]
 
 
@@ -251,8 +251,23 @@ def differences(before: config.Settings, after: config.Settings) -> set[str]:
 PINNED = re.compile(r"(?P<image>[a-z0-9]+(?:[._/:-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@sha256:(?P<digest>[0-9a-f]{64})")
 
 
-def pinned_settings(image: services.Image, settings: config.Settings, reference: str) -> dict[str, str]:
-    """The settings that pin an image's base to another version of the same repository."""
+def version_field(image: services.Image, key: str) -> str:
+    """The setting of one release of an image: the lock's name such as docling for docling_version."""
+    field = f"{key}_version"
+    if field not in image.versions:
+        raise config.ConfigError(f"{image.name} has no release {key!r}.")
+    return field
+
+
+def pinned_settings(image: services.Image, settings: config.Settings, reference: str, version: str | None = None) -> dict[str, str]:
+    """The settings that pin an image's base, or one of its releases, to another version."""
+    # An image without a base (MCPO) has one release, which a pin without a name means.
+    if version is None and services.base_field(image, settings) is None and len(image.versions) == 1:
+        version = image.versions[0].removesuffix("_version")
+    if version is not None:
+        field = version_field(image, version)
+        config.convert("images", field, reference)
+        return {f"images.{field}": reference}
     base = services.base_field(image, settings)
     if base is None:
         raise config.ConfigError(f"loaf's recipe for {image.name} names its base image itself.")
@@ -263,9 +278,12 @@ def pinned_settings(image: services.Image, settings: config.Settings, reference:
     return {f"images.{base}": match["image"], f"images.{base}_hash": match["digest"]}
 
 
-def shipped_settings(image: services.Image, settings: config.Settings, defaults: Mapping[str, str]) -> dict[str, str]:
-    """The settings that return an image's base to the version that this release ships."""
+def shipped_settings(image: services.Image, settings: config.Settings, defaults: Mapping[str, str],
+                     version: str | None = None) -> dict[str, str]:
+    """The settings that return an image's base and releases, or one release, to what this release ships."""
+    if version is not None:
+        name = f"images.{version_field(image, version)}"
+        return {name: defaults[name]}
     base = services.base_field(image, settings)
-    if base is None:
-        return {}
-    return {name: defaults[name] for name in (f"images.{base}", f"images.{base}_hash")}
+    names = [*((f"images.{base}", f"images.{base}_hash") if base else ()), *(f"images.{field}" for field in image.versions)]
+    return {name: defaults[name] for name in names}

@@ -305,10 +305,22 @@ class FakeOllama:
                     with owner.lock:
                         owner.models[payload["model"]] = owner.create_digest
                     self.answer(owner.create_status, {"status": "success"})
+                elif path == "/api/copy":
+                    payload = json.loads(body)
+                    with owner.lock:
+                        owner.models[payload["destination"]] = owner.models[payload["source"]]
+                    self.answer(200)
                 elif path == "/api/show":
                     self.answer(200, {"modelfile": "FROM /gguf/model.gguf\n"})
                 else:
                     self.answer(404, {"error": "not found"})
+
+            def do_DELETE(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.record(body)
+                with owner.lock:
+                    found = owner.models.pop(json.loads(body)["model"], None)
+                self.answer(200 if found else 404)
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -496,7 +508,15 @@ class RegisterScriptTests(unittest.TestCase):
         self.write_export()
         result = self.run_register()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(len([r for r in self.ollama.requests if r["path"] == "/api/create"]), 1)
+        # The replaced model gets a second name before the new one is created. Removing that name deletes its GGUF,
+        # which Ollama keeps otherwise (OLLAMA_NOPRUNE).
+        changes = [(r["method"], r["path"], json.loads(r["body"])) for r in self.ollama.requests
+                   if r["path"] in ("/api/copy", "/api/create", "/api/delete")]
+        self.assertEqual([change[:2] for change in changes],
+                         [("POST", "/api/copy"), ("POST", "/api/create"), ("DELETE", "/api/delete")])
+        self.assertEqual(changes[0][2], {"source": "tuned:latest", "destination": "loaf/replaced:latest"})
+        self.assertEqual(changes[2][2], {"model": "loaf/replaced:latest"})
+        self.assertEqual(self.ollama.models, {"tuned:latest": self.live})
         # A pending record that already matches the live model and manifest GGUF skips upload and create.
         self.write_record("tuned", self.record_for(ollama_digest="e" * 64))
         (self.pending / "chat-import.json").write_text(json.dumps(
@@ -508,6 +528,17 @@ class RegisterScriptTests(unittest.TestCase):
                          [("GET", "/api/tags"), ("GET", "/api/tags"), ("GET", "/api/show")])
         self.assertEqual(json.loads((self.pending / "chat-import.json").read_text(encoding="utf-8"))["gguf_sha256"],
                          self.sha)
+
+    # A refused creation leaves the earlier export under its own name only.
+    def test_a_failed_replacement_keeps_the_earlier_export(self):
+        self.ollama.models["tuned:latest"] = self.live
+        self.write_record("tuned", self.record_for())
+        self.write_export()
+        self.ollama.create_status, self.ollama.create_error = 500, "no space left"
+        result = self.run_register()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no space left", result.stderr)
+        self.assertEqual(self.ollama.models, {"tuned:latest": self.live})
 
     def test_registration_refuses_a_kept_version_and_another_model(self):
         self.ollama.models["tuned:latest"] = self.live

@@ -38,7 +38,11 @@ export interface Summary {
 	guard: boolean;
 }
 export type CommandBody = { type: string } & Record<string, unknown>;
-export interface Preview { title: string; text: string; docker: string[]; verb: string; danger: boolean; reconnects: boolean }
+export interface Preview {
+	title: string; text: string; docker: string[]; verb: string; danger: boolean; reconnects: boolean;
+	stops_luntu?: boolean; // the command stops Luntu itself: the page stays unavailable until restart runs on the host
+	restart?: string;
+}
 export interface CommandEntry {
 	id: string;
 	time: string;
@@ -102,6 +106,8 @@ export interface ImageRow {
 	reference: string;
 	digest: string | null;
 	pinnable: boolean;
+	versioned?: boolean; // MCPO: a package release instead of a base image; loaf locks it online
+	versions?: { key: string; label: string; value: string; shipped: string; changed: boolean }[]; // releases it builds from
 	changed: boolean;
 	shipped: string;
 	size: number | null;
@@ -116,6 +122,13 @@ export interface Images {
 	untagged: { count: number; size: number };
 	cache: { size: number; reclaimable: number };
 	online: boolean;
+}
+/** What the clean commands of the Images page remove, with the disk space that deleting frees (shared layers stay). */
+export interface Leftovers {
+	images: { id: string; created: string | null; size: number; unique: number; shared: number; origin: string }[];
+	images_freed: number;
+	cache: { id: string; type: string; description: string; size: number; shared: boolean; in_use: boolean; last_used: string | null; reclaimable: boolean }[];
+	cache_freed: number;
 }
 export interface VolumeRow {
 	id: string;
@@ -139,6 +152,28 @@ export interface SystemModels {
 	error: string | null;
 }
 
+/** A part of a backup (CTL-14): a group with children, or a part to check. */
+export interface BackupNode {
+	id: string;
+	label: string;
+	note?: string;
+	children?: BackupNode[];
+	available?: boolean;
+	reason?: string | null;
+	default?: boolean;
+	size?: number | null;
+	requires?: string[];
+}
+export interface Backup { name: string; created: string | null; size: number | null; namespace: string; launcher: boolean; parts: BackupNode[]; error: string | null }
+export interface Backups {
+	dir: string;
+	writable: boolean;
+	launcher: boolean;
+	parts: BackupNode[];
+	backups: Backup[];
+	running: null | { id: string; type: string; title: string; progress: string | null };
+}
+
 export const system = {
 	me: () => get<Me>('me'),
 	changePassword: (current: string, next: string) => post<{ ok: boolean }>('me/password', { current, new: next }),
@@ -159,11 +194,13 @@ export const system = {
 	config: () => get<Config>('system/config'),
 	checkConfig: (changes: Record<string, string>) => post<ConfigCheck>('system/config/check', { changes }),
 	images: () => get<Images>('system/images'),
+	leftovers: () => get<Leftovers>('system/images/leftovers'),
 	digest: (reference: string) => post<{ reference: string }>('system/images/digest', { reference }),
 	volumes: () => get<VolumeRow[]>('system/volumes'),
 	secrets: () => get<SecretRow[]>('system/secrets'),
 	showSecret: (id: string) => post<{ value: string }>(`system/secrets/${q(id)}/show`),
-	models: () => get<SystemModels>('system/models')
+	models: () => get<SystemModels>('system/models'),
+	backups: () => get<Backups>('system/backups')
 };
 
 /** Permissions and their dependencies of the account panel: the closure that a selection needs. */

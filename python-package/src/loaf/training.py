@@ -739,10 +739,9 @@ def measure_command(namespace: str, export: str, dataset: Path, kind: str | None
 
 # Check that the Ollama container is on the research-llm network that the measurement worker joins (RUI-6).
 def require_llm_network(project: Path, namespace: str, container: str | None) -> None:
-    hint = ("Enable [research.ui] (enabled = true or manual) and start the deployment with loaf run so that Ollama "
-            f"joins the {LLM_NETWORK} network.")
+    hint = f"Ollama joins the {LLM_NETWORK} network when 'loaf run ollama' or 'loaf run chat' starts it."
     if container is None:
-        raise TrainingError(f"No serving Ollama runs. Start one with loaf run offline or online. {hint}")
+        raise TrainingError(f"No serving Ollama runs. {hint}")
     network = f"{namespace}_{LLM_NETWORK}"
     result = subprocess.run(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
                             cwd=project, capture_output=True, text=True, check=False)

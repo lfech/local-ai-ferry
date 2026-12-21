@@ -180,7 +180,6 @@ values = {
     ("launcher", "system_config"): None,
     ("launcher", "models_file"): "",
     ("mcpo", "config_file"): mcpo.DEFINITION,
-    ("terminal_server", "secret_file"): config.TERMINAL_SECRET.as_posix(),
 }
 target = defaults / config.CONFIG_NAME
 target.unlink(missing_ok=True)

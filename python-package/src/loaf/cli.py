@@ -22,7 +22,7 @@ from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
 from . import (accounts, acceleration, apt, assets, cleanup, completion, config, controls, deployment, docs, insight, integrations,
-               luntu, mcpo, models, readiness, resources, services, setup, statusline, store, testdeps, training, transfer,
+               luntu, mcpo, models, packagelocks, readiness, resources, services, setup, statusline, store, testdeps, training, transfer,
                websearch)
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
@@ -230,6 +230,8 @@ class Compose:
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
+        # The folder and file of the hash lock of each release for a build, by lock id; unset builds the shipped one.
+        self.locks: dict[str, tuple[Path, str]] = {}
         # The settings database's secrets and what selects this deployment; None for commands that start no service.
         self.deployment: luntu.Deployment | None = None
 
@@ -274,6 +276,12 @@ class Compose:
         variables = {"LOAF_NAMESPACE": config.namespace_name(self.namespace), **self.settings.compose_variables()}
         if self.settings.mcpo_enabled:
             variables["LOAF_MCPO_GENERATION"] = self.mcpo_generation
+
+        for name, (folder, file) in self.locks.items():
+            if name == "gitleaks":
+                variables["LOAF_GITLEAKS_SHA256"] = packagelocks.gitleaks_sha256(folder / file)
+            else:
+                variables[f"LOAF_{name.upper()}_LOCK_DIR"], variables[f"LOAF_{name.upper()}_LOCK_FILE"] = str(folder), file
 
         compose_dir = self.files[0].parent
         if compose_dir != self.project_dir:
@@ -826,7 +834,9 @@ COMMAND_HELP = {
     ),
     "upgrade": CommandHelp(
         "Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--no-cache", "--with-apt-repos"),
-        "Takes the same images as build."),
+        "Takes the same images as build. Another [images] mcpo_version, docling_version, datajuicer_version or\n"
+        "gitleaks_version than the shipped one is locked with hashes first (online; the lock is kept in the settings\n"
+        "folder) and the MCPO or dataprep image builds from that lock."),
     "download": CommandHelp(
         "Download the pinned Hugging Face models and prepare enabled MCPO tools.",
         (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
@@ -1836,13 +1846,18 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     print(transfer.export_review(scope.project_dir, scope.namespace, selected, images, previous=previous,
                                  config_dir=scope.config_dir, mcpo_definition=mcpo_path), flush=True)
 
-    if stops_services:
+    guarded = luntu.in_guard()
+    if stops_services and guarded:
+        # The guard cannot stop itself or the Luntu that serves the page: Luntu pauses instead.
+        steps += services.stop_steps([services.SERVICE[name] for name in services.expand(["all"])],
+                                     remove_containers=False)
+    elif stops_services:
         steps.append(STOP_ALL)
     elif "models" in selected:
         # A model snapshot tolerates the serving backend, not the downloader.
         # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
         steps.append(Step(PROFILES, STOP_DOWNLOADER.arguments, STOP_DOWNLOADER.description))
-    if stops_luntu and not stops_services:
+    if stops_luntu and not stops_services and not guarded:
         steps += services.stop_steps([services.SERVICE["luntu"], services.SERVICE["runner"]], remove_containers=False)
     # The services that stop are part of what the user confirms. A training job never stops here (BAK-6).
     print("\nPlanned service stops", flush=True)
@@ -1851,8 +1866,14 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     if not steps:
         print("  None")
     # A checkout builds the executable that the folder carries; other installations need one.
-    script = None if scope.system_mode else package_script(scope.project_dir)
-    executable = None if script is not None else transfer.release_executable(scope.project_dir)
+    # The guard builds nothing: it carries the launcher of the installation, and none when there is none.
+    script = None if scope.system_mode or guarded else package_script(scope.project_dir)
+    try:
+        executable = None if script is not None else transfer.release_executable(scope.project_dir)
+    except transfer.TransferError:
+        if not guarded:
+            raise
+        executable = None
     # Name the namespace in follow-up commands only when the project's settings select another one.
     followup_name = None if scope.namespace_name == scope.settings.namespace_name else scope.namespace_name
 
@@ -1896,7 +1917,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
 
         hashes = transfer.backup_bundle(
             scope.project_dir, destination, prepare_services, types=selected,
-            namespace_name=scope.namespace_name, executable=executable,
+            namespace_name=scope.namespace_name, executable=executable, launcherless=executable is None,
             compression_level=scope.settings.compression_level,
             skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
             skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images, mcpo_definition=mcpo_path,
@@ -1910,7 +1931,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
         print("\nHandle the export folder securely\n  It contains the accounts' chats and data, and no secret of loaf. "
               "Restrict access and use an encrypted channel when transferring it.", flush=True)
 
-        if stops_services or stops_luntu:
+        if (stops_services or stops_luntu) and not guarded:
             resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run",
                                   *(("all",) if stops_services else ()), system=scope.system_mode)
             print(f"\nResume serving\n  The export stopped {'every service' if stops_services else 'Luntu'}.\n  {resume}",
@@ -2370,7 +2391,9 @@ def apply_settings(args, scope: Scope, compose: Compose, *, timeout: int) -> Non
                if any(getattr(before, name) != getattr(settings, name) for name in image.build_fields)]
     missing = missing_images(compose, [image for image in services.needed_images(settings) if image not in changed])
     if changed or missing:
-        compose.execute(services.build_step([image for image in services.IMAGES if image in (*changed, *missing)]))
+        chosen = [image for image in services.IMAGES if image in (*changed, *missing)]
+        prepare_locks(scope, compose, chosen)
+        compose.execute(services.build_step(chosen))
 
     wanted = {name for name in running if services.blocked(services.SERVICE[name], settings) is None}
     # A service that was switched on starts with the services it belongs to; Insight starts on its own.
@@ -2429,7 +2452,8 @@ def connect(compose: Compose, scope: Scope) -> None:
 # The folders and options that Luntu's command guard gets. The system layer lies below a project's own settings.
 def guarded_deployment(scope: Scope) -> luntu.Deployment:
     system = next((folder for folder in scope.layer_dirs[1:-1] if folder.is_dir()), None)
-    return luntu.Deployment(scope.project_dir, scope.config_dir, scope.namespace, deployment_arguments(scope), system)
+    return luntu.Deployment(scope.project_dir, scope.config_dir, scope.namespace, deployment_arguments(scope), system,
+                            (scope.project_dir / scope.settings.backup_dir).resolve())
 
 
 # Prepare Luntu's volumes and database, then start its services. Returns the scope with the settings of the database.
@@ -2667,6 +2691,22 @@ def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
     return 0
 
 
+# Find or make the hash locks of the releases that the chosen images build from; offline without a lock this refuses (GEN-6).
+def prepare_locks(scope: Scope, compose: Compose, images: Sequence[services.Image]) -> None:
+    compose.locks = {}
+    try:
+        for image in images:
+            for name in image.locks:
+                lock = packagelocks.LOCKS[name]
+                # The re-lock resolves on the Python base that the image builds on.
+                base = config.image_reference(scope.settings.dataprep_image, scope.settings.dataprep_image_hash) \
+                    if image.id == "dataprep" else None
+                compose.locks[name] = packagelocks.ensure_lock(lock, getattr(scope.settings, lock.field), scope.layer_dirs,
+                                                               scope.config_dir, online=scope.settings.online, base=base)
+    except packagelocks.LockError as exc:
+        raise config.ConfigError(str(exc)) from None
+
+
 # loaf build and loaf upgrade: the named images, or those that the enabled services need.
 def build_command(args, scope: Scope, compose: Compose, names: Sequence[str]) -> int:
     settings = scope.settings
@@ -2681,6 +2721,7 @@ def build_command(args, scope: Scope, compose: Compose, names: Sequence[str]) ->
                                                    or settings.terminal_server_apt_repository_dir):
         print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
               "it with the [terminal_server] APT settings.", flush=True)
+    prepare_locks(scope, compose, chosen)
     execute_plan(compose, [services.build_step(chosen, pull=args.mode == "upgrade", no_cache=args.no_cache)],
                  lock_path=scope.project_dir / PROJECT_LOCK, dry_run=args.dry_run)
     if not args.dry_run:
@@ -3117,14 +3158,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--yes is only supported by export and import. Setup replaces files with --force.")
     if args.research and model_command not in ("rename", "rm"):
         parser.error("--research is only supported by model rename and model rm.")
-    if args.save_only and config_operands[:1] != ["set"]:
-        parser.error("--save-only is only supported by config set.")
+    if args.save_only and config_operands[:1] not in (["set"], ["cli-2-ui"]):
+        parser.error("--save-only is only supported by config set and config cli-2-ui.")
     if args.no_cache and args.mode not in ("build", "upgrade"):
         parser.error("--no-cache is only supported by build and upgrade.")
     if args.mode == "secrets" and args.dry_run:
         parser.error("secrets has no preview. Omit --dry-run.")
-    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm" and not args.remove:
-        parser.error("--yes is only supported by export, import, model rm and research ui-account --remove.")
+    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm" and not args.remove \
+            and config_operands[:1] not in (["ui-2-cli"], ["cli-2-ui"]):
+        parser.error("--yes is only supported by export, import, model rm, research ui-account --remove, config ui-2-cli "
+                     "and config cli-2-ui.")
 
     if args.remove and research_command != "ui-account":
         parser.error("--remove is only supported by research ui-account.")

@@ -8,7 +8,7 @@ command will do, and runs only fixed argv or the existing loaf planners. Each co
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 import re
@@ -17,7 +17,7 @@ import threading
 from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
-from . import cli, config, controls, luntu, models, services, store as storage, system, training
+from . import backups, cli, config, controls, deployment, luntu, models, services, store as storage, system, training, transfer
 from .engine import Engine
 
 
@@ -57,6 +57,10 @@ class Runtime:
         self._compose_factory = compose_factory
         self._building: set[str] = set()
         self._building_lock = threading.Lock()
+        # What Luntu is told while a backup saves or replaces the volumes that it uses.
+        self.pause = backups.Pause()
+        # What runs after the activity entry of a command is final: the guard's own stop, which ends this process.
+        self.after: list[Callable[[], None]] = []
 
     # The options select the deployment; the settings database overrides its files.
     def scope(self):
@@ -99,6 +103,11 @@ class Runtime:
                 os.environ.pop(storage.ENVIRONMENT, None)
             else:
                 os.environ[storage.ENVIRONMENT] = previous
+
+    def run_after(self) -> None:
+        actions, self.after = self.after, []
+        for action in actions:
+            action()
 
     def building(self) -> set[str]:
         with self._building_lock:
@@ -260,8 +269,35 @@ def _preview_service_start(body: dict, view) -> dict:
                        f"{service.compose(view.settings.online)}"], "verb": "Start"}
 
 
+# The host command that starts Luntu again for this deployment, with the launcher that is on the host's path.
+def luntu_restart_command(scope) -> str:
+    return cli.display_command(["loaf", *cli.deployment_arguments(scope), "run", services.LUNTU])
+
+
+# Luntu's own services in the order they stop: the page, the sign-in and the runner first, the guard last (CTL-1).
+def _luntu_stops() -> tuple[deployment.Step, deployment.Step]:
+    first = deployment.Step((deployment.LUNTU_PROFILE,), ("stop", deployment.UI_SERVICE, deployment.GATE_SERVICE,
+                                                          deployment.RUNNER_SERVICE), "Stop Luntu")
+    last = deployment.Step((deployment.LUNTU_PROFILE,), ("stop", deployment.GUARD_SERVICE), "Stop the guard")
+    return first, last
+
+
+def _preview_luntu_stop(body: dict, view) -> dict:
+    first, last = _luntu_stops()
+    return {"title": "Stop Luntu?",
+            "text": "This web page and the sign-in become unavailable until Luntu is started again on the host. "
+                    "A running training job and the commands that wait in the queue end, and a command that runs "
+                    "now is the last that Luntu records. Chat, insight and your data stay.",
+            "docker": [f"docker compose stop {' '.join(first.arguments[1:])}",
+                       f"docker compose stop {last.arguments[1]}"],
+            "verb": "Stop Luntu", "danger": True, "reconnects": False, "stops_luntu": True,
+            "restart": luntu_restart_command(view.scope)}
+
+
 def _preview_service_stop(body: dict, view) -> dict:
     service = services.SERVICE[body["service"]]
+    if service.group == services.LUNTU:
+        return _preview_luntu_stop(body, view)
     return {"title": f"Stop {service.name}?", "text": "Its data stays. You can start it again here.",
             "docker": [f"docker compose stop {service.compose(view.settings.online)}"], "verb": "Stop", "danger": True}
 
@@ -295,7 +331,20 @@ def _run_service_start(body: dict, runtime: Runtime, reporter: Reporter) -> None
                       timeout=scope.settings.wait_timeout)
 
 
+def _run_luntu_stop(runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    compose = runtime.compose(scope)
+    first, last = _luntu_stops()
+    reporter.set_progress("Stopping Luntu")
+    cli.execute_plan(compose, [first], lock_path=scope.project_dir / cli.PROJECT_LOCK)
+    reporter.add_docker(f"docker compose stop {last.arguments[1]}")
+    # The guard stops itself last: the request that ends this process goes out after the activity entry is final.
+    runtime.after.append(lambda: compose.execute(last))
+
+
 def _run_service_stop(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    if services.SERVICE[body["service"]].group == services.LUNTU:
+        return _run_luntu_stop(runtime, reporter)
     scope = runtime.scope()
     reporter.set_progress(f"Stopping {services.SERVICE[body['service']].name}")
     cli.stop_command(_args(mode="stop"), scope, runtime.compose(scope), [body["service"]], remove_containers=False)
@@ -387,32 +436,52 @@ def _preview_image_delete(body: dict, view) -> dict:
 def _check_image_pin(body: Mapping, view) -> dict:
     normalized = _image_id(body)
     image = services.IMAGE[normalized["image"]]
-    reference = body.get("reference")
-    if not isinstance(reference, str) or not controls.PINNED.fullmatch(reference):
+    reference, version = body.get("reference"), _version_key(body)
+    # An image without a base (MCPO) has one release, which a pin without a version means.
+    if version is not None or services.base_field(image, view.settings) is None:
+        if not isinstance(reference, str):
+            raise CommandError(f"The reference is a {image.name} release such as "
+                               f"{getattr(config.Settings(), image.versions[0]) if image.versions else '1.0.0'}.")
+    elif not isinstance(reference, str) or not controls.PINNED.fullmatch(reference):
         raise CommandError("The reference needs a tag and a digest.")
     try:
-        controls.pinned_settings(image, view.settings, reference)
+        controls.pinned_settings(image, view.settings, reference, version)
     except (config.ConfigError, ValueError) as exc:
         raise CommandError(str(exc)) from None
-    return {"image": image.id, "reference": reference}
+    return {"image": image.id, "reference": reference, **({"version": version} if version else {})}
+
+
+# The optional release of an image that a pin or unpin names, such as docling.
+def _version_key(body: Mapping) -> str | None:
+    version = body.get("version")
+    if version is not None and not isinstance(version, str):
+        raise CommandError("version names a release such as docling.")
+    return version
 
 
 def _check_image_unpin(body: Mapping, view) -> dict:
     normalized = _image_id(body)
     image = services.IMAGE[normalized["image"]]
-    if services.base_field(image, view.settings) is None:
+    version = _version_key(body)
+    if services.base_field(image, view.settings) is None and not image.versions:
         raise CommandError(f"loaf's recipe for {image.name} names its base image itself.")
-    return normalized
+    try:
+        controls.shipped_settings(image, view.settings, view.defaults(), version)
+    except config.ConfigError as exc:
+        raise CommandError(str(exc)) from None
+    return {**normalized, **({"version": version} if version else {})}
 
 
 def _preview_image_pin(body: dict, view) -> dict:
+    locked = bool(services.IMAGE[body["image"]].versions)
     return {"title": "Pin this version and rebuild?",
-            "text": "A version that loaf did not test may not start. You can go back to the shipped one at any time.",
+            "text": "A version that loaf did not test may not start. You can go back to the shipped one at any time."
+                    + (" Online, loaf locks a release with hashes first and keeps the lock in the settings folder." if locked else ""),
             "docker": [f"docker compose build --pull {body['image']}"], "verb": "Pin and rebuild"}
 
 
 def _preview_image_unpin(body: dict, view) -> dict:
-    return {"title": "Use the shipped version?", "text": "The image is rebuilt from the base that loaf ships.",
+    return {"title": "Use the shipped version?", "text": "The image is rebuilt from the version that loaf ships.",
             "docker": [f"docker compose build {body['image']}"], "verb": "Use shipped version"}
 
 
@@ -427,13 +496,23 @@ def _preview_images_upgrade(body: dict, view) -> dict:
             "docker": ["docker compose build --pull"], "verb": "Upgrade all"}
 
 
+def _freed(number: int) -> str:
+    return f"About {system.size_text(number)} of disk space is freed."
+
+
 def _preview_images_clean(body: dict, view) -> dict:
-    return {"title": "Remove untagged images?", "text": "Deletes untagged loaf images from earlier builds.",
+    found = view.leftovers()
+    return {"title": "Remove untagged images?",
+            "text": f"Deletes {len(found['images'])} untagged loaf images from earlier builds. {_freed(found['images_freed'])} "
+                    "Layers that another image uses stay.",
             "docker": ["docker image prune"], "verb": "Remove", "danger": True}
 
 
 def _preview_cache_clean(body: dict, view) -> dict:
-    return {"title": "Clean the build cache?", "text": "The next build takes longer.",
+    found = view.leftovers()
+    return {"title": "Clean the build cache?",
+            "text": f"The next build takes longer. {_freed(found['cache_freed'])} Records that an image shares stay on disk "
+                    "while the image exists.",
             "docker": ["docker builder prune"], "verb": "Clean up", "danger": True}
 
 
@@ -489,7 +568,7 @@ def _run_image_pin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     view = runtime.view()
     image = services.IMAGE[body["image"]]
-    changes = controls.pinned_settings(image, view.settings, body["reference"])
+    changes = controls.pinned_settings(image, view.settings, body["reference"], body.get("version"))
     _apply_image_changes(runtime, reporter, scope, view, image, changes, pull=True)
 
 
@@ -497,7 +576,7 @@ def _run_image_unpin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     view = runtime.view()
     image = services.IMAGE[body["image"]]
-    changes = controls.shipped_settings(image, view.settings, view.defaults())
+    changes = controls.shipped_settings(image, view.settings, view.defaults(), body.get("version"))
     if not changes:
         raise CommandError(f"loaf's recipe for {image.name} names its base image itself.")
     _apply_image_changes(runtime, reporter, scope, view, image, changes, pull=False)
@@ -708,15 +787,169 @@ def _run_models_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     cli.models_command(_args(mode="download"), scope, runtime.compose(scope), subset, models_file, download=True)
 
 
-def _raise(message: str):
-    raise CommandError(message)
+# --- Backups (CTL-14) ---
+# The Compose services of Luntu: they keep their volumes mounted while the transfer runs, and Luntu pauses instead.
+LUNTU_SERVICES = (deployment.UI_SERVICE, deployment.GUARD_SERVICE, deployment.GATE_SERVICE, deployment.RUNNER_SERVICE)
+
+
+def _scope_of(view):
+    return view.scope
+
+
+def _check_backup_create(body: Mapping, view) -> dict:
+    scope = _scope_of(view)
+    try:
+        kinds, groups = backups.create_selection(scope, body.get("parts"))
+    except backups.BackupError as exc:
+        raise CommandError(str(exc)) from None
+    directory = backups.backup_dir(scope)
+    if not backups.writable(directory):
+        raise CommandError(f"Luntu cannot write to {directory}. Choose a backup folder it can write.")
+    names = [*(name for name in kinds if name != "images"), *(backups.IMAGE_PREFIX + name for name in groups)]
+    return {"parts": names}
+
+
+def _check_backup_restore(body: Mapping, view) -> dict:
+    scope = _scope_of(view)
+    try:
+        folder = backups.folder_of(scope, body.get("name"))
+        archive = backups.archive_of(folder, scope.settings.archive_version_min)
+        kinds = backups.restore_selection(archive.manifest, body.get("parts"))
+    except (backups.BackupError, transfer.TransferError, OSError) as exc:
+        raise CommandError(str(exc)) from None
+    if archive.namespace_name != scope.namespace_name and not set(kinds) <= set(transfer.PORTABLE_TYPES):
+        raise CommandError(f"The backup is of namespace {config.namespace(archive.namespace_name)}, this deployment is "
+                           f"{scope.namespace}. Restore only {', '.join(transfer.PORTABLE_TYPES)} from it.")
+    return {"name": folder.name, "parts": list(kinds)}
+
+
+def _check_backup_delete(body: Mapping, view) -> dict:
+    try:
+        return {"name": backups.folder_of(_scope_of(view), body.get("name")).name}
+    except backups.BackupError as exc:
+        raise CommandError(str(exc)) from None
+
+
+def _running_chat(view) -> list[services.Service]:
+    return [service for service in services.SERVICES if service.group != services.LUNTU and view.running(service)]
+
+
+def _plan_text(kinds, view, *, restore: bool) -> tuple[str, list[str]]:
+    """The sentence about the services that stop and Luntu's pause, and the Docker commands behind it."""
+    docker, text = [], []
+    if backups.stops_services(kinds, restore=restore) or (not restore and "models" in kinds):
+        running = _running_chat(view)
+        if running:
+            text.append(f"It stops {', '.join(service.name for service in running)} and starts them again afterwards.")
+            docker.append("docker compose stop " + " ".join(service.compose(view.settings.online) for service in running))
+        else:
+            text.append("No service needs to stop.")
+    else:
+        text.append("No service needs to stop.")
+    if backups.pauses_luntu(kinds):
+        text.append("Luntu pauses its pages while it works, and reloads them afterwards.")
+    return " ".join(text), docker
+
+
+def _preview_backup_create(body: dict, view) -> dict:
+    scope = _scope_of(view)
+    kinds, groups = backups.create_selection(scope, body["parts"])
+    plan, docker = _plan_text(kinds, view, restore=False)
+    carries = "It carries the standalone launcher." if backups.launcher_available(scope) else \
+        "This installation has no standalone launcher, so the folder has none."
+    return {"title": "Create a backup?",
+            "text": f"loaf saves {backups.labels(kinds, groups)} in a new folder of {backups.backup_dir(scope)}. "
+                    f"{plan} {carries}",
+            "docker": [*docker, "docker run --rm (tar of each saved volume, read only)"], "verb": "Create backup"}
+
+
+def _preview_backup_restore(body: dict, view) -> dict:
+    kinds = tuple(body["parts"])
+    plan, docker = _plan_text(kinds, view, restore=True)
+    return {"title": f"Restore {body['name']}?",
+            "text": f"This replaces {backups.labels(kinds)} with the backup's data. The current data is lost. {plan}",
+            "docker": [*docker, "docker run --rm (replace each restored volume)"], "verb": "Restore", "danger": True}
+
+
+def _preview_backup_delete(body: dict, view) -> dict:
+    return {"title": f"Delete {body['name']}?", "text": "This deletes the backup folder with its archive. It cannot be undone.",
+            "docker": [], "verb": "Delete", "danger": True}
+
+
+# Stop the services that run, remembering which, and start those again afterwards.
+@contextmanager
+def _services_stopped(runtime: Runtime, reporter: Reporter, scope, compose, stop: bool):
+    running = []
+    if stop:
+        running = [name for name in services.expand(["all"]) if name in cli.running_services(compose)]
+    try:
+        if running:
+            reporter.set_progress("Stopping services")
+            cli.stop_command(_args(mode="stop"), scope, compose, running, remove_containers=False)
+        yield running
+    finally:
+        if running:
+            reporter.set_progress("Starting services again")
+            cli.start_command(_args(mode="run"), scope, compose, running, timeout=scope.settings.wait_timeout)
+
+
+def _note(runtime: Runtime, reporter: Reporter, text: str) -> None:
+    reporter.set_progress(text)
+    runtime.pause.progress(text)
+
+
+def _run_backup_create(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    kinds, groups = backups.create_selection(scope, body["parts"])
+    compose = runtime.compose(scope)
+    args = _args(mode="export", backup_dir=backups.backup_dir(scope), no_mcpo=False, no_terminal_server=False,
+                 no_web_search=False)
+    mcpo_path = config.select_file(scope.layer_dirs, scope.settings.mcpo_config_file)
+    with ExitStack() as stack:
+        if backups.pauses_luntu(kinds):
+            stack.enter_context(runtime.pause.hold("Creating a backup"))
+        stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
+        # The export stops the services itself, and the stop and start around it are the guard's: the stop of Luntu is not.
+        stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
+                                              backups.stops_services(kinds, restore=False)))
+        _note(runtime, reporter, "Saving " + backups.labels(kinds, groups))
+        if cli.export_command(args, scope, compose=compose, selected=kinds, steps=[], mcpo_path=mcpo_path,
+                              groups=groups):
+            raise CommandError("The backup failed.")
+
+
+def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    folder = backups.folder_of(scope, body["name"])
+    archive = backups.archive_of(folder, scope.settings.archive_version_min)
+    kinds = backups.restore_selection(archive.manifest, body["parts"])
+    compose = runtime.compose(scope)
+    with ExitStack() as stack:
+        if backups.pauses_luntu(kinds):
+            stack.enter_context(runtime.pause.hold(f"Restoring {folder.name}"))
+        stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
+        stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
+                                              backups.stops_services(kinds, restore=True)))
+        _note(runtime, reporter, "Restoring " + backups.labels(kinds))
+        with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+            transfer.restore(scope.project_dir, archive, kinds, namespace=scope.namespace, settings=scope.settings,
+                             configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name),
+                             replace=True, system=scope.system_mode)
+
+
+def _run_backup_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    reporter.set_progress(f"Deleting {body['name']}")
+    try:
+        backups.delete_folder(scope, body["name"])
+    except backups.BackupError as exc:
+        raise CommandError(str(exc)) from None
 
 
 _COMMANDS: tuple[Command, ...] = (
     Command("service.start", "s.services", _service_id, _preview_service_start, _run_service_start),
     Command("service.stop", "s.services",
-            lambda body, view: _service_id(body) if _service(body.get("service")).group != services.LUNTU
-            else _raise("Luntu keeps running."),
+            _service_id,
             _preview_service_stop, _run_service_stop),
     Command("service.recreate", "s.services", _service_id, _preview_service_recreate, _run_service_recreate),
     Command("services.start", "s.services", lambda body, view: {}, _preview_services_start, _run_services_start),
@@ -741,6 +974,9 @@ _COMMANDS: tuple[Command, ...] = (
     Command("model.delete", "m.edit", _check_model_delete, _preview_model_delete, _run_model_delete),
     Command("model.rename", "m.edit", _check_model_rename, _preview_model_rename, _run_model_rename),
     Command("models.restore", "m.download", _check_restore, _preview_models_restore, _run_models_restore),
+    Command("backup.create", "x.backups", _check_backup_create, _preview_backup_create, _run_backup_create),
+    Command("backup.restore", "x.backups", _check_backup_restore, _preview_backup_restore, _run_backup_restore),
+    Command("backup.delete", "x.backups", _check_backup_delete, _preview_backup_delete, _run_backup_delete),
 )
 COMMANDS: dict[str, Command] = {command.type: command for command in _COMMANDS}
 

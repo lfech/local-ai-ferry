@@ -121,13 +121,55 @@ def hide_sidebar(page, out: pathlib.Path, theme: str, failures: list[str]) -> No
     check(page, left() == 0 and main()["x"] == wide, "a wide window brings the sidebar back", failures)
 
 
+def is_red_trash(page, testid: str) -> bool:
+    """The first button of this test id shows an icon without text, in the theme's red."""
+    return page.get_by_test_id(testid).first.evaluate("""(b) => {
+        const probe = document.body.appendChild(document.createElement('i'));
+        probe.style.color = 'var(--bad)';
+        const red = getComputedStyle(probe).color;
+        probe.remove();
+        return b.querySelector('svg') !== null && b.textContent.trim() === '' && !!b.getAttribute('aria-label') && getComputedStyle(b).color === red;
+    }""")
+
+
+def resources_and_about(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The popup of the sidebar's GPU field and the pages of the About section."""
+    page.get_by_test_id("gpu-open").click()
+    popup = page.get_by_test_id("resource-popup")
+    popup.get_by_test_id("resource-gpu").wait_for()
+    shown = {m.get_attribute("aria-label") + " " + m.get_attribute("aria-valuenow") for m in popup.get_by_role("meter").all()}
+    check(page, shown == {"CPU 14", "Memory 42", "Utilization 93", "Memory 71"}, f"the resource popup shows its four meters (got {sorted(shown)})", failures)
+    page.screenshot(path=str(out / f"{theme}-resources.png"))
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    check(page, popup.count() == 0, "Escape closes the resource popup", failures)
+    check(page, page.get_by_test_id("side-about").get_attribute("aria-expanded") == "false"
+          and not page.get_by_test_id("side-licenses").is_visible(), "the About section starts folded", failures)
+    page.get_by_test_id("side-about").click()
+    page.get_by_test_id("side-dataset-support").click()
+    page.get_by_test_id("support-formats").wait_for()
+    check(page, page.get_by_test_id("support-files").count() == 2 and page.get_by_text(".docx", exact=True).count() == 1 and no_overflow(page),
+          "Dataset file support lists formats and file types", failures)
+    page.screenshot(path=str(out / f"{theme}-file-support.png"))
+    page.get_by_test_id("side-licenses").click()
+    page.get_by_test_id("license-own").wait_for()
+    rows = page.get_by_test_id("license-row")
+    links = [a.get_attribute("href") for a in rows.get_by_role("link").all()]
+    check(page, "Redistribution and use in source" in page.get_by_test_id("license-own").inner_text()
+          and rows.count() > 30 and len(links) == rows.count() and all(h.startswith("https://") for h in links) and no_overflow(page),
+          "Licenses shows loaf's full text and a link for every component", failures)
+    page.screenshot(path=str(out / f"{theme}-licenses.png"))
+    page.get_by_role("searchbox", name="Filter components").fill("AGPL")
+    check(page, rows.count() == 1 and "SearXNG" in rows.first.inner_text(), "the component filter finds a license", failures)
+
+
 def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failures: list[str]) -> str:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
     page = context.new_page()
     problems: list[str] = []
     origin = url.split("/", 3)[0] + "//" + url.split("/", 3)[2]
-    page.on("console", lambda m: m.type == "error" and problems.append("console: " + m.text))
+    page.on("console", lambda m: m.type == "error" and problems.append(f"console: {m.text} {(m.location or {}).get('url', '')}"))
     page.on("pageerror", lambda e: problems.append("pageerror: " + str(e)))
     page.on("request", lambda r: not r.url.startswith((origin, "data:")) and problems.append("external: " + r.url))
     page.on("dialog", lambda d: d.accept())
@@ -135,6 +177,8 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.request.post(url + "api/mock/reset")  # the fixture server forgets what the previous pass changed (Luntu itself: 404, ignored)
     page.goto(url)
     # A new training opens the step-kind picker directly and offers no default step card.
+    check(page, page.get_by_test_id("new-project").inner_text().strip() == "New project"
+          and page.locator("nav.side .head").first.text_content() == "Training", "the Training section offers New project", failures)
     page.get_by_test_id("new-project").click()
     page.get_by_test_id("project-name").fill("fresh")
     page.get_by_test_id("project-create").click()
@@ -149,9 +193,10 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.wait_for_selector("[data-testid=selected-run] [data-testid=run-log]")
     check(page, "#/trainings/p1" in page.url and page.get_by_test_id("run-log").count() == 1,
           "selecting a previous training step stays on the training and shows its detail inline", failures)
-    check(page, page.get_by_test_id("selected-run").locator("button", has_text="Close").count() == 1,
-          "the selected training job has one close button", failures)
-    page.get_by_test_id("selected-run").locator("button", has_text="Close").first.click()
+    close = page.get_by_test_id("selected-run").get_by_role("button", name="Close details")
+    check(page, close.count() == 1 and close.locator("svg").count() == 1,
+          "the selected training job has one x close button", failures)
+    close.click()
     page.screenshot(path=str(out / f"{theme}-project.png"))
     check(page, page.evaluate("document.documentElement.dataset.theme") == theme, f"{theme}: theme applied before paint", failures)
 
@@ -423,13 +468,19 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
           and "Converting documents" in bar.inner_text() and "2 failed (10.5 % now, 5 % total)" in bar.inner_text(),
           "a source being prepared shows its progress bar, phase and failed-file percentage", failures)
     page.screenshot(path=str(out / f"{theme}-datasets.png"))
+    page.get_by_test_id("datasets-table").get_by_role("button", name="Preview").first.click()
+    page.get_by_test_id("dataset-preview").wait_for()
+    card, x = page.get_by_test_id("dataset-preview").bounding_box(), page.get_by_test_id("preview-close").bounding_box()
+    check(page, card["x"] + card["width"] - (x["x"] + x["width"]) < 40, "the x of the dataset preview sits at its far right", failures)
+    page.get_by_test_id("preview-close").click()
+    check(page, page.get_by_test_id("dataset-preview").count() == 0, "the dataset preview closes with its x", failures)
 
     # An error belongs to the page where it happened
     seen = len(problems)
     page.goto(url + "#/trainings/does-not-exist")
     page.wait_for_selector("[role=alert]")
     page.goto(url + "#/datasets")
-    page.wait_for_selector("text=Dataset sources")
+    page.get_by_test_id("datasets-table").wait_for()
     page.wait_for_timeout(300)
     check(page, page.locator("[role=alert]").count() == 0, "an error banner does not follow to the next page", failures)
     del problems[seen:]  # the refused request of this check is expected
@@ -525,8 +576,38 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     check(page, page.get_by_test_id("dataset-rename").count() >= 1
           and page.get_by_test_id("dataset-delete").count() >= 1,
           "user datasets offer pencil and trash actions", failures)
+    check(page, is_red_trash(page, "dataset-delete"), "a delete button is a red trash can", failures)
+    form = page.get_by_test_id("dataset-upload")
+    form.locator("input[type=file]").set_input_files(files=[{"name": "manuals.tar.gz", "mimeType": "application/gzip", "buffer": b"archive"}])
+    form.get_by_role("button", name="Upload").click()
+    page.get_by_test_id("source-uploaded").wait_for()
+    uploaded = page.get_by_test_id("source-row").filter(has_text="manuals")
+    check(page, uploaded.count() == 1 and "Docker volume" in uploaded.inner_text()
+          and uploaded.get_by_role("button", name="Prepare").is_enabled(),
+          "the Datasets page uploads an archive as a source that Prepare accepts", failures)
+    page.screenshot(path=str(out / f"{theme}-datasets-upload.png"))
+    seen = len(problems)
+    form.locator("input[type=file]").set_input_files(files=[{"name": "manuals.tar", "mimeType": "application/x-tar", "buffer": b"archive"}])
+    form.get_by_role("button", name="Upload").click()
+    form.get_by_role("alert").wait_for()
+    check(page, "exists already" in form.get_by_role("alert").inner_text(), "a second source of the same name is refused", failures)
+    del problems[seen:]  # the refused request of this check is expected
+    hosted = page.get_by_test_id("source-row").filter(has_not_text="manuals")
+    check(page, uploaded.get_by_test_id("source-delete").count() == 1 and is_red_trash(page, "source-delete")
+          and hosted.get_by_test_id("source-delete").count() == 0,
+          "an uploaded source has a red trash can, a host folder none", failures)
+    uploaded.get_by_test_id("source-delete").click()
+    uploaded.wait_for(state="detached")
+    check(page, page.get_by_test_id("source-row").filter(has_text="manuals").count() == 0,
+          "deleting an uploaded source removes it from the list", failures)
+    resources_and_about(page, url, theme, out, failures)
+    page.goto(url + "#/datasets")
+    page.wait_for_selector("text=pcb-qa v2")
     more = page.get_by_test_id("training-menu").first.bounding_box()
     check(page, more is not None and more["width"] <= 36, "the training action button uses only its own small width", failures)
+    side = page.locator("nav.side").bounding_box()
+    check(page, side["width"] == 248 and more["x"] + more["width"] <= side["width"],
+          "the sidebar starts at its default width and does not cut off the training actions", failures)
     page.get_by_test_id("training-menu").first.click()
     page.wait_for_selector(".tmenu")
     menu_box = page.locator(".tmenu").bounding_box()
@@ -535,6 +616,18 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.locator("main").click(position={"x": 20, "y": 80})
     page.wait_for_timeout(100)
     check(page, page.locator(".tmenu").count() == 0, "the training actions dropdown closes on an outside click", failures)
+
+    # Export → Export deletes a research model through loaf's typed command, as System → Models does.
+    page.goto(url + "#/models")
+    research = page.get_by_test_id("research-models")
+    research.wait_for()
+    row = research.get_by_role("row").filter(has_text="qwen2.5-0.5b-instruct")
+    check(page, is_red_trash(page, "research-delete"), "research models have a red trash can on the Export page", failures)
+    row.get_by_test_id("research-delete").click()
+    page.get_by_test_id("confirm-yes").click()
+    row.wait_for(state="detached", timeout=15000)
+    check(page, research.get_by_role("row").filter(has_text="qwen2.5-0.5b-instruct").count() == 0,
+          "a deleted research model leaves the Export page", failures)
 
     check(page, not problems, f"{theme}: no console errors or external requests {problems[:3]}", failures)
     background = page.evaluate("getComputedStyle(document.body).backgroundColor")
@@ -568,7 +661,7 @@ def confirm(page, verb: str | None = None) -> None:
 def changing_buttons(page) -> list[str]:
     """Enabled buttons of the page that change something: not the sorting, sections, inspection and kind choices."""
     return page.evaluate("""() => [...document.querySelectorAll('main button:not(:disabled)')]
-        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|volume-inspect|model-kind)/.test(b.dataset.testid ?? ''))
+        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|volume-inspect|model-kind|leftovers-info)/.test(b.dataset.testid ?? ''))
         .map((b) => b.textContent.trim() || b.getAttribute('aria-label') || b.dataset.testid)""")
 
 
@@ -588,8 +681,8 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     system = page.get_by_test_id("side-system")
     check(page, system.get_attribute("aria-expanded") == "true" and system.inner_text().strip() == "System"
           and page.get_by_role("link", name="Configuration").is_visible(), "System is unfolded and its button has no hide text", failures)
-    check(page, [t for t in names(page, "#fold-system a")] == ["Configuration", "Models", "Secrets", "Images", "Volumes", "Activity"],
-          "System holds Configuration, Models, Secrets, Images, Volumes and Activity", failures)
+    check(page, [t for t in names(page, "#fold-system a")] == ["Configuration", "Models", "Secrets", "Images", "Volumes", "Backups", "Activity"],
+          "System holds Configuration, Models, Secrets, Images, Volumes, Backups and Activity", failures)
     system.click()
     settle(page)
     check(page, system.get_attribute("aria-expanded") == "false" and not page.get_by_role("link", name="Configuration").is_visible(),
@@ -608,7 +701,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     check(page, page.get_by_test_id("new-project").is_visible(), "Research unfolds again", failures)
     check(page, page.locator("nav.side .scroll .item").nth(5).get_attribute("data-testid") != "new-project"
           and page.get_by_test_id("new-project").bounding_box()["y"] > page.get_by_test_id("project-link").last.bounding_box()["y"],
-          "New training stays below the last training", failures)
+          "New project stays below the last training", failures)
 
     # The confirmation dialog: preview, collapsible Docker command, Escape and a click outside cancel.
     row = lambda sid: page.locator(f"[data-service={sid}]")
@@ -653,10 +746,16 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     rows = names(page, "[data-testid=activity-row]")
     check(page, any("service.stop telemetry" in r and "docker compose stop insight-telemetry" in r for r in rows)
           and any("refused" in r for r in rows), "Activity lists commands with their Docker command, refused ones included", failures)
-    page.get_by_role("link", name="service.stop telemetry").first.click()
-    page.wait_for_selector("[data-testid=command-detail]")
-    check(page, "docker compose stop" in page.get_by_test_id("command-detail").inner_text(), "a command opens its log", failures)
+    first = page.locator("[data-testid=activity-row]", has_text="service.stop telemetry").first
+    check(page, first.get_by_test_id("activity-title").inner_text().startswith("Stop"), "an Activity entry has a short description", failures)
+    first.get_by_test_id("activity-open").click()
+    page.wait_for_selector("dialog[open] [data-testid=command-detail]")
+    check(page, "docker compose stop insight-telemetry" in page.get_by_test_id("command-docker").inner_text()
+          and "service.stop telemetry" in page.get_by_test_id("command-request").inner_text(), "the full command opens in a popup", failures)
     page.screenshot(path=str(out / f"{theme}-activity.png"))
+    page.get_by_role("button", name="Close details").click()
+    page.wait_for_timeout(200)
+    check(page, page.locator("dialog[open]").count() == 0 and "?c=" not in page.url, "the command popup closes with its x", failures)
 
 
 def sorting(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
@@ -785,7 +884,7 @@ def configuration(page, url: str, theme: str, out: pathlib.Path, failures: list[
           "General groups its services as Chats, Research and Insight", failures)
     check(page, page.get_by_test_id("section-term").is_enabled(), "the section of a service that is on can be opened", failures)
     terminal = page.locator("[data-key='terminal_server.enabled']")
-    terminal.get_by_role("button", name="Off").click()
+    terminal.get_by_role("button", name="Off", exact=True).click()
     check(page, page.get_by_test_id("section-term").is_disabled() and "Stops when you apply" in terminal.inner_text(),
           "switching a service off greys its section and says what happens", failures)
     page.screenshot(path=str(out / f"{theme}-config-general.png"))
@@ -883,10 +982,10 @@ def account_panel(page, url: str, theme: str, out: pathlib.Path, failures: list[
     check(page, pressed() == "Custom" and box("s.view").is_checked(), "an own selection is Custom and a permission brings what it needs", failures)
     box("s.view").uncheck()
     check(page, not box("x.volumes").is_checked(), "taking a permission away drops what needs it", failures)
-    page.get_by_role("button", name="Administrator").click()
+    page.get_by_role("button", name="Administrator", exact=True).click()
     check(page, pressed() == "Administrator" and all(c.is_checked() for c in page.locator("dialog[open] input[type=checkbox]").all()), "the Administrator role has every permission", failures)
     page.screenshot(path=str(out / f"{theme}-account-edit.png"))
-    page.get_by_role("button", name="Close", exact=True).click()
+    page.get_by_role("button", name="Close the panel").click()
     check(page, page.locator("dialog[open]").count() == 0, "Close leaves without saving", failures)
     page.get_by_test_id("account-open").click()
     page.get_by_test_id("tab-accounts").click()
@@ -938,8 +1037,8 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
 
     ctx, page = visit("lea")
     check(page, "#/system/overview" in page.url, "a Viewer starts at the Overview", failures)
-    check(page, page.get_by_test_id("new-project").count() == 0, "a Viewer has no New training entry", failures)
-    for name in ("overview", "config", "models", "secrets", "images", "volumes", "activity"):
+    check(page, page.get_by_test_id("new-project").count() == 0, "a Viewer has no New project entry", failures)
+    for name in ("overview", "config", "models", "secrets", "images", "volumes", "backups", "activity"):
         open_page(page, url, name)
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         check(page, changing_buttons(page) == [], f"a Viewer has no changing button on {name}: {changing_buttons(page)}", failures)
@@ -975,8 +1074,8 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
     check(page, "may not open" in page.get_by_test_id("no-access").inner_text(), "a System page of a Researcher says that it may not be opened", failures)
     page.goto(url + "#/models")
     page.get_by_test_id("promote-model-form").wait_for()
-    check(page, page.get_by_test_id("research-rename").count() == 0 and page.get_by_test_id("model-export-form").count() == 1,
-          "a Researcher publishes but cannot rename models", failures)
+    check(page, page.get_by_test_id("research-rename").count() == 0 and page.get_by_test_id("model-export-form").count() == 1
+          and page.get_by_test_id("research-delete").count() == 0, "a Researcher publishes but cannot rename or delete models", failures)
     ctx.close()
 
     ctx, page = visit("tom")
@@ -986,6 +1085,10 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
     open_page(page, url, "volumes")
     page.get_by_test_id("volume-row").first.wait_for()
     check(page, page.locator("[data-testid=volume-delete]:not(:disabled)").count() == 0, "an Operator cannot delete volumes", failures)
+    open_page(page, url, "backups")
+    page.get_by_test_id("backup-row").first.wait_for()
+    check(page, page.get_by_test_id("backup-new").is_disabled() and page.locator("[data-testid=backup-delete]:not(:disabled)").count() == 0,
+          "an Operator sees the backups but cannot change them", failures)
     ctx.close()
 
 
@@ -995,7 +1098,7 @@ def narrow(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]
     page = ctx.new_page()
     page.goto(url)
     page.wait_for_selector("[data-testid=sidebar-show]")
-    for name in ("overview", "config", "models", "secrets", "images", "volumes", "activity"):
+    for name in ("overview", "config", "models", "secrets", "images", "volumes", "backups", "activity"):
         open_page(page, url, name)
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         check(page, no_overflow(page), f"{theme}: {name} fits a narrow window", failures)
@@ -1012,7 +1115,7 @@ def narrow(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]
     page.screenshot(path=str(out / f"{theme}-narrow-account.png"))
     page.keyboard.press("Escape")
     open_page(page, url, "volumes")
-    page.locator("[data-volume=datasets]").get_by_test_id("volume-delete").click()
+    page.locator("[data-volume=tools]").get_by_test_id("volume-delete").click()
     page.wait_for_selector("[data-testid=confirm]")
     box = page.locator("dialog[open]").bounding_box()
     check(page, box["x"] >= 0 and box["x"] + box["width"] <= 420, "the confirmation dialog fits a narrow window", failures)
@@ -1021,18 +1124,125 @@ def narrow(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]
     ctx.close()
 
 
+def image_versions(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """Images: a base image is pinned by tag and digest, MCPO by its release, which loaf locks online."""
+    open_page(page, url, "images")
+    page.locator("[data-image=mcpo]").get_by_test_id("image-pin").click()
+    box = page.get_by_test_id("pin-box")
+    box.wait_for()
+    check(page, box.get_by_test_id("pin-version").input_value() == "0.0.21" and box.get_by_test_id("pin-lookup").count() == 0
+          and box.get_by_test_id("pin-save").is_disabled(), "MCPO is pinned by its release, not by a digest", failures)
+    box.get_by_test_id("pin-version").fill("0.0.20")
+    check(page, box.get_by_test_id("pin-save").is_enabled() and "Lock" in box.get_by_test_id("pin-save").inner_text(),
+          "another MCPO release can be locked and built", failures)
+    page.screenshot(path=str(out / f"{theme}-image-mcpo.png"))
+    box.get_by_test_id("pin-close").click()
+    check(page, page.get_by_test_id("pin-box").count() == 0, "the version box closes with its x", failures)
+    page.locator("[data-image=prep]").get_by_test_id("image-pin").click()
+    box.wait_for()
+    check(page, box.get_by_test_id("pin-releases").locator("[data-testid^=release-]").filter(has=page.locator("input")).count() == 3
+          and box.get_by_test_id("pin-lookup").count() == 1, "dataprep pins its base and lists the releases it builds from", failures)
+    box.get_by_test_id("release-docling").locator("input").fill("2.160.0")
+    box.get_by_test_id("release-docling").get_by_test_id("release-lock").click()
+    confirm(page)
+    page.locator("[data-image=prep]").get_by_test_id("image-pin").click()
+    box.wait_for()
+    check(page, box.get_by_test_id("release-docling").locator("input").input_value() == "2.160.0"
+          and box.get_by_test_id("release-docling").get_by_test_id("release-reset").is_enabled()
+          and box.get_by_test_id("release-gitleaks").get_by_test_id("release-reset").is_disabled(),
+          "a locked Docling release is kept and can go back to the shipped one", failures)
+    page.screenshot(path=str(out / f"{theme}-image-dataprep.png"))
+    box.get_by_test_id("pin-close").click()
+    page.get_by_test_id("leftovers-info").click()
+    info = page.get_by_test_id("leftovers")
+    info.wait_for()
+    check(page, info.get_by_test_id("leftover-image").count() == 3 and info.get_by_test_id("leftover-cache").count() == 3
+          and "4.28 GB" in info.get_by_test_id("leftovers-images-freed").inner_text(),
+          "More info lists the leftovers with the disk space that cleaning frees", failures)
+    page.screenshot(path=str(out / f"{theme}-leftovers.png"))
+    info.get_by_test_id("leftovers-close").click()
+    page.wait_for_timeout(200)
+    check(page, page.locator("dialog[open]").count() == 0, "the leftovers popup closes with its x", failures)
+
+
+def stop_luntu(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """Overview: Luntu can be stopped after a warning that names the command that starts it again."""
+    open_page(page, url, "overview")
+    luntu = page.locator("[data-service=luntu]")
+    luntu.get_by_test_id("service-toggle").click()
+    page.wait_for_selector("[data-testid=confirm]")
+    check(page, "unavailable" in page.get_by_test_id("confirm").inner_text() and "run" in page.get_by_test_id("confirm-restart").inner_text(),
+          "stopping Luntu warns that the page goes away and names the command that brings it back", failures)
+    page.get_by_test_id("confirm-yes").click()
+    page.get_by_test_id("luntu-stopped").wait_for()
+    check(page, "loaf --project-dir /srv/ferry run" in page.get_by_test_id("luntu-restart").inner_text(),
+          "a stopped Luntu shows the command that starts it again", failures)
+    page.screenshot(path=str(out / f"{theme}-luntu-stopped.png"))
+    page.goto(url + "?as=anna&again=1#/system/overview")
+    page.wait_for_selector("main h1")
+
+
+def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """System → Backups: create with a part tree, restore with a pause of Luntu, delete with the trash can (CTL-14)."""
+    open_page(page, url, "backups")
+    page.get_by_test_id("backups-table").wait_for()
+    rows = page.get_by_test_id("backup-row")
+    check(page, rows.count() == 3 and "Unreadable" in rows.nth(2).inner_text() and rows.nth(2).get_by_test_id("backup-restore-open").is_disabled()
+          and "no launcher" in rows.nth(1).inner_text(), "Backups lists the export folders, an unreadable one and one without launcher", failures)
+    page.get_by_test_id("backup-new").click()
+    form = page.get_by_test_id("backup-create")
+    form.wait_for()
+    part = lambda key: form.get_by_test_id(f"create-part-{key}")
+    check(page, part("config").is_checked() and not part("installers").is_checked()
+          and part("project").evaluate("b => b.indeterminate") and part("telemetry").is_disabled(),
+          "the new backup starts with the default parts, a group shows a partial choice and an unavailable part is off", failures)
+    part("terminals").check()
+    part("chats").uncheck()
+    check(page, not part("terminals").is_checked(), "clearing a part clears the parts that need it", failures)
+    part("terminals").check()
+    check(page, part("chats").is_checked(), "a part checks the part that it needs", failures)
+    part("images").click()
+    check(page, part("image:research").is_checked() and part("images").is_checked(), "a partly chosen group checks all its parts", failures)
+    part("images").click()
+    check(page, not part("image:ollama").is_checked() and not part("image:luntu").is_checked(), "a group clears all its parts", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-create.png"))
+    page.get_by_test_id("backup-create-go").click()
+    page.get_by_test_id("confirm-yes").click()
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 4", timeout=15000)
+    check(page, page.get_by_test_id("backup-create").count() == 0, "a created backup appears first and the form closes", failures)
+    page.locator("[data-backup='20261212-0915_local-ai-ferry']").get_by_test_id("backup-delete").click()
+    page.get_by_test_id("confirm-yes").click()
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 3", timeout=15000)
+    check(page, page.locator("[data-backup='20261212-0915_local-ai-ferry']").count() == 0 and is_red_trash(page, "backup-delete"),
+          "a backup is deleted with its red trash can", failures)
+    page.locator("[data-backup='20261220-1830_local-ai-ferry']").get_by_test_id("backup-restore-open").click()
+    restore = page.get_by_test_id("backup-restore")
+    restore.wait_for()
+    check(page, restore.get_by_test_id("restore-part-luntu").is_checked() and restore.get_by_test_id("restore-part-installers").count() == 0,
+          "restoring offers every part that the backup holds, checked", failures)
+    page.get_by_test_id("backup-restore-go").click()
+    page.get_by_test_id("confirm-yes").click()
+    page.get_by_test_id("restoring").wait_for(timeout=15000)
+    check(page, page.locator("main [data-testid=backups-table]").count() == 0
+          and "Restoring" in page.get_by_test_id("restoring").inner_text(), "a restore of Luntu's volume shows only its progress", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-restoring.png"))
+    page.get_by_test_id("restoring").wait_for(state="detached", timeout=20000)
+    page.get_by_test_id("backups-table").wait_for(timeout=20000)
+    check(page, page.get_by_test_id("restoring").count() == 0, "Luntu loads again after the restore", failures)
+
+
 def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
     page = context.new_page()
     problems: list[str] = []
     origin = url.split("/", 3)[0] + "//" + url.split("/", 3)[2]
-    page.on("console", lambda m: m.type == "error" and problems.append("console: " + m.text))
+    page.on("console", lambda m: m.type == "error" and problems.append(f"console: {m.text} {(m.location or {}).get('url', '')}"))
     page.on("pageerror", lambda e: problems.append("pageerror: " + str(e)))
     page.on("request", lambda r: not r.url.startswith((origin, "data:")) and problems.append("external: " + r.url))
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
-    for step in (sidebar_and_dialogs, sorting, locked_research, configuration, secrets, account_panel):
+    for step in (sidebar_and_dialogs, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups, stop_luntu):
         try:
             step(page, url, theme, out, failures)
         except Exception as error:  # a step that cannot go on: report it, keep a screenshot, run the next step
@@ -1040,11 +1250,14 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
             page.screenshot(path=str(out / f"{theme}-failed-{step.__name__}.png"))
             page.keyboard.press("Escape")
             page.goto(url + "#/system/overview")
-    for name in ("overview", "config", "models", "volumes"):
+    for name in ("overview", "config", "models", "volumes", "backups"):
         open_page(page, url, name)
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         page.screenshot(path=str(out / f"{theme}-{name}.png"))
-    check(page, not [p for p in problems if "502" not in p], f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
+    # Luntu is recreated during the walk (502), and a wrong password and an invalid account name are refused on purpose.
+    # A restore pauses Luntu, which then answers 503.
+    problems = [p for p in problems if "502" not in p and "503" not in p and not ("400" in p and p.endswith(("/api/me/password", "/api/accounts")))]
+    check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
     context.close()
     page = None
     if theme == "light":
@@ -1081,7 +1294,7 @@ def main() -> int:
         page.get_by_role("radio", name="Light").click()
         check(page, page.evaluate("getComputedStyle(document.body).backgroundColor") == colors["light"], "the account panel switches to light", failures)
         check(page, page.evaluate("localStorage.getItem('luntu-theme')") == "light", "the choice is stored", failures)
-        check(page, page.get_by_role("link", name="Sign out").get_attribute("href") == "/loaf/logout", "sign out links to the gate", failures)
+        check(page, page.get_by_role("link", name="Sign out").get_attribute("href") == "/luntu/logout", "sign out links to the gate", failures)
         page.keyboard.press("Escape")
         page.wait_for_timeout(100)
         check(page, page.locator("dialog[open]").count() == 0, "Escape closes the account panel", failures)

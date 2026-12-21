@@ -272,6 +272,15 @@ Pull updated upstream base images and rebuild the same local images as
 `build`. Restart the serving profile to use them. Takes the same options as
 [`build`](#build), including `--with-apt-repos`.
 
+An `[images] mcpo_version`, `docling_version`, `datajuicer_version` or
+`gitleaks_version` other than the shipped one needs a lock for the MCPO or
+dataprep image. `build` and `upgrade` make it online in a disposable build
+(`uv pip compile --generate-hashes`; for gitleaks the SHA-256 of the release's
+checksums file) and keep it as `mcpo.lock`, `docling.lock`, `datajuicer.lock`
+or `gitleaks.lock` in the settings folder, where exports and offline builds
+reuse it. Offline without the lock they refuse and name `loaf upgrade mcpo` or
+`loaf upgrade dataprep`.
+
 ### download
 
 Omit parts to download the selected chat and research models and prepare tools
@@ -446,7 +455,7 @@ with the deployment namespace, `loaf` or `loaf-NAME`. Both commands use
 | Type | Names in the default deployment |
 | --- | --- |
 | Containers | Compose services such as `loaf-open-webui-1`, and the terminal server's chat containers `loaf-terminal-KEY`. |
-| Images | `loaf/ollama-online`, `loaf/ollama-offline`, `loaf/open-webui` and `loaf/open-terminal`, tagged `latest` or the namespace name. |
+| Images | Every image that loaf builds, such as `loaf/ollama-offline`, `loaf/open-webui`, `loaf/luntu` and `loaf/swift`, tagged `latest` or the namespace name. |
 | Volumes | `loaf-models` holds the chat models, `loaf-chats` the Open WebUI accounts and chats, and `loaf-terminals` the terminal user folders. Others such as `loaf-models-research` and `loaf-tools` follow the same pattern. |
 | Networks | Compose networks such as `loaf_inference`, and the terminal server's chat networks `loaf-terminal-KEY`. |
 
@@ -688,8 +697,9 @@ settings database, created on Luntu's first start.
 - `apply` brings the running services to the saved settings.
 
 `config ui-2-cli` copies Luntu's settings database into the local `config.local.ui` file (without secrets or accounts);
-`config cli-2-ui` copies the local config-file settings (without `config.local.ui`) into Luntu's database. Both show
-every changed setting first and ask before writing. `--yes` confirms without a terminal; `--dry-run` only shows changes.
+`config cli-2-ui` copies the local config-file settings (without `config.local.ui`) into Luntu's database and brings the
+running services to them, unless `--save-only` is given. Both show every changed setting first and ask before writing.
+`--yes` confirms without a terminal; `--dry-run` only shows changes.
 
 Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 

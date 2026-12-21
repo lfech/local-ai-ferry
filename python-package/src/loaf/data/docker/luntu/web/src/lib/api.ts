@@ -255,11 +255,17 @@ export interface ExportCheck {
 	reason: ExportCheckReason;
 }
 
+/** What Luntu shows while a backup restore pauses it (CTL-14). */
+export interface Restoring { title: string | null; progress: string | null }
+export interface RestoreStatus extends Restoring { restoring: boolean; result: null | 'done' | 'failed'; error: string | null }
+
 export class ApiError extends Error {
 	status: number;
-	constructor(message: string, status: number) {
+	restoring: Restoring | null;
+	constructor(message: string, status: number, restoring: Restoring | null = null) {
 		super(message);
 		this.status = status;
+		this.restoring = restoring;
 	}
 }
 
@@ -282,7 +288,7 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 	} catch {
 		/* empty or non-JSON body */
 	}
-	if (!res.ok) throw new ApiError(data?.error ?? `Request failed (${res.status})`, res.status);
+	if (!res.ok) throw new ApiError(data?.error ?? `Request failed (${res.status})`, res.status, data?.restoring ?? null);
 	return data as T;
 }
 
@@ -292,6 +298,7 @@ export const q = (id: Id) => encodeURIComponent(String(id));
 
 export const api = {
 	
+	restoreStatus: () => get<RestoreStatus>('restore-status'),
 	settings: () => get<{ online: boolean; prepare: boolean; sources: boolean }>('settings'),
 	gpus: () => get<Gpus>('gpus'),
 	projects: () => get<Project[]>('projects'),
@@ -305,10 +312,10 @@ export const api = {
 	renameDataset: (id: Id, name: string) => post<Dataset>(`datasets/${q(id)}/rename`, { name }),
 	renameResearchModel: (model: string, name: string) => post<ModelInfo>('models/rename', { model, name }),
 	deleteDataset: (id: Id) => call<{ deleted: Id }>('DELETE', `datasets/${q(id)}`),
-	upload: (name: string, project: Id, file: File) => {
+	upload: (name: string, file: File, project?: Id) => {
 		const f = new FormData();
 		f.append('name', name);
-		f.append('project', String(project));
+		if (project !== undefined) f.append('project', String(project));
 		f.append('file', file);
 		return post<Upload>('datasets', f);
 	},
@@ -323,6 +330,8 @@ export const api = {
 		f.append('file', file);
 		return post<Source>('sources', f);
 	},
+	/** Deletes an uploaded source; datasets imported or prepared from it stay. */
+	deleteSource: (name: string) => call<{ deleted: string }>('DELETE', `sources/${q(name)}`),
 	/** Validates and concatenates the JSONL files of a source folder into one dataset. */
 	importSource: (name: string, project?: Id) => post<Upload>(`sources/${q(name)}/import`, project === undefined ? {} : { project }),
 	/** Queues a prepare job that turns the folder into a pt corpus; follow it as a run. */
