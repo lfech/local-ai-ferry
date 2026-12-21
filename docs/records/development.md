@@ -9,6 +9,30 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 18:55 CET — Browser coverage, audit and optional suite stabilisation
+
+Author request: add browser end-to-end and other tests where needed, remove tests of deprecated functionality, audit
+the recent work (fixing non-design issues), report decisions in issues, run optional suites part by part, then the full
+suite with badges.
+
+- Browser checks added in `tests/luntu_browser.py`: the persistent Luntu brand and hidden/narrow layout, Exports /
+  Backups and Publish / Publish to Chat sidebar labels, folded New export sections with nothing preselected, `all`/`none`
+  meta actions, part sizes, Info popup and restore parts selector, final reminder separating restored parts from the
+  warning, secret copy without showing and two-second check mark, Activity two-line result clipping with `[...]` and the
+  full Result block in the command popup. Mock fixtures gained a multiline result command (`c0`, avoiding collision with
+  generated command IDs), part notes and restore pause timing; control-only run passed 293 checks and the full
+  light/dark mock walk passed.
+- Unit coverage added: restore stage progress with a probe ETA, CLI manifest `client` and version, sized export parts;
+  installed-package launcher/version tests made deterministic with patched package data/launcher resolution.
+- Flake handling: terminal cold-restart test retries the provisioner's documented transient 503 workspace responses and
+  includes terminal-server logs on failure; browser workflow train waits for the run's final status and reports it
+  instead of waiting ten minutes on a failed run.
+- Audit: test expectation `changed buttons` now excludes the read-only Info button; outdated backup/export labels,
+  default-selection, copy-disabled and no-launcher assumptions updated to current behaviour; no deprecated test module
+  remained once the old assumptions were corrected.
+- Decision reported in `docs/issues/issues.md` as Issue 31: restored archived accounts whose IDs match no live admin
+  are added blocked with no password and can lock out Luntu; options await the author.
+
 ## 2026-12-21 14:17 CET — Backup info popup and richer backup list
 
 - From the first-member manifest, each backup listing entry now carries `details`: loaf/format version, deployment,

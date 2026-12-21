@@ -667,7 +667,7 @@ def confirm(page, verb: str | None = None) -> None:
 def changing_buttons(page) -> list[str]:
     """Enabled buttons of the page that change something: not the sorting, sections, inspection and kind choices."""
     return page.evaluate("""() => [...document.querySelectorAll('main button:not(:disabled)')]
-        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|volume-inspect|model-kind|leftovers-info)/.test(b.dataset.testid ?? ''))
+        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
         .map((b) => b.textContent.trim() || b.getAttribute('aria-label') || b.dataset.testid)""")
 
 
@@ -1295,6 +1295,7 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
           and "Luntu's settings, accounts and ledger" not in warning and "moved aside" in warning
           and not page.get_by_test_id("confirm-yes").evaluate("b => b.classList.contains('danger')"),
           "the final restore reminder separates the parts to restore from the warning and uses the normal blue button", failures)
+    page.get_by_test_id("confirm-yes").click()
     page.get_by_test_id("restoring").wait_for(timeout=15000)
     check(page, page.locator("main [data-testid=backups-table]").count() == 0
           and "Restoring" in page.get_by_test_id("restoring").inner_text(), "a restore of Luntu's volume shows only its progress", failures)
@@ -1356,35 +1357,40 @@ def main() -> int:
         for theme in () if args.offline else ("light", "dark"):
             control_center(browser, base, theme, out, failures)
         browser.new_context().new_page().request.post(base + "api/mock/reset")
-        # System theme (the default) follows the browser's color scheme; the account menu switches it.
-        context = browser.new_context(color_scheme="dark")
-        page = context.new_page()
-        page.goto(args.url)
-        page.wait_for_selector("text=Training")
-        system = page.evaluate("getComputedStyle(document.body).backgroundColor")
-        check(page, system == colors["dark"], "system theme follows prefers-color-scheme: dark", failures)
-        page.get_by_role("button", name="anna").click()
-        page.get_by_role("radio", name="Light").click()
-        check(page, page.evaluate("getComputedStyle(document.body).backgroundColor") == colors["light"], "the account panel switches to light", failures)
-        check(page, page.evaluate("localStorage.getItem('luntu-theme')") == "light", "the choice is stored", failures)
-        check(page, page.get_by_role("link", name="Sign out").get_attribute("href") == "/luntu/logout", "sign out links to the gate", failures)
-        page.keyboard.press("Escape")
-        page.wait_for_timeout(100)
-        check(page, page.locator("dialog[open]").count() == 0, "Escape closes the account panel", failures)
-        side = page.locator("nav.side")
-        before = side.bounding_box()
-        resizer = page.locator(".resizer")
+        if not args.control_only:
+            # System theme (the default) follows the browser's color scheme; the account menu switches it.
+            context = browser.new_context(color_scheme="dark")
+            page = context.new_page()
+            page.goto(args.url)
+            page.wait_for_selector("text=Training")
+            system = page.evaluate("getComputedStyle(document.body).backgroundColor")
+            check(page, system == colors["dark"], "system theme follows prefers-color-scheme: dark", failures)
+            page.get_by_role("button", name="anna").click()
+            page.get_by_role("radio", name="Light").click()
+            check(page, page.evaluate("getComputedStyle(document.body).backgroundColor") == colors["light"], "the account panel switches to light", failures)
+            check(page, page.evaluate("localStorage.getItem('luntu-theme')") == "light", "the choice is stored", failures)
+            check(page, page.get_by_role("link", name="Sign out").get_attribute("href") == "/luntu/logout", "sign out links to the gate", failures)
+            page.keyboard.press("Escape")
+            page.wait_for_timeout(100)
+            check(page, page.locator("dialog[open]").count() == 0, "Escape closes the account panel", failures)
+            context.close()
+        side = browser.new_page()
+        side.goto(base)
+        side.wait_for_selector("nav.side")
+        before = side.locator("nav.side").bounding_box()
+        resizer = side.locator(".resizer")
         rb = resizer.bounding_box()
-        page.mouse.move(rb["x"] + 3, rb["y"] + 80)
-        page.mouse.down()
-        page.mouse.move(rb["x"] + 63, rb["y"] + 80)
-        page.mouse.up()
-        after = side.bounding_box()
-        check(page, before and after and after["width"] >= before["width"] + 50,
+        side.mouse.move(rb["x"] + 3, rb["y"] + 80)
+        side.mouse.down()
+        side.mouse.move(rb["x"] + 63, rb["y"] + 80)
+        side.mouse.up()
+        after = side.locator("nav.side").bounding_box()
+        check(side, before and after and after["width"] >= before["width"] + 50,
               "the left sidebar can be resized with the mouse", failures)
-        context.close()
+        side.close()
         browser.close()
-    check(None, colors["light"] != colors["dark"], f"themes differ: {colors}", failures)
+    if colors:
+        check(None, colors["light"] != colors["dark"], f"themes differ: {colors}", failures)
     return 1 if failures else 0
 
 

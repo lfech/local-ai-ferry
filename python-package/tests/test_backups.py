@@ -132,7 +132,8 @@ class ListingTests(BackupFixture):
         self.assertEqual(backups.listing(self.scope, None)["backups"], [])
 
     def test_the_launcher_is_honest(self):
-        self.assertFalse(backups.launcher_available(self.scope))
+        with mock.patch("loaf.transfer.release_executable", side_effect=transfer.TransferError("none")):
+            self.assertFalse(backups.launcher_available(self.scope))
         with mock.patch("loaf.transfer.release_executable", return_value=Path("/x/loaf")):
             self.assertTrue(backups.launcher_available(self.scope))
 
@@ -259,7 +260,8 @@ class CommandTests(BackupFixture):
         body = {"type": "backup.create", "parts": ["luntu", "config", "image:ollama"]}
         normalized = commands.normalize("backup.create", body, self.view)
         self.assertEqual(normalized, {"parts": ["config", "luntu", "image:ollama"]})
-        preview = commands.preview_result("backup.create", normalized, self.view)
+        with mock.patch("loaf.transfer.release_executable", side_effect=transfer.TransferError("none")):
+            preview = commands.preview_result("backup.create", normalized, self.view)
         self.assertEqual(preview["title"], "Export?")
         self.assertEqual(preview["verb"], "Export")
         self.assertFalse(preview["danger"])
@@ -731,19 +733,23 @@ class LauncherContextTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder) / "project"
             project.mkdir()
+            package = Path(folder) / "package"
+            (package / "data").mkdir(parents=True)
+            (package / "data" / "marker").write_text("x", encoding="utf-8")
             launcher = project / "data" / "dist" / "loaf"
             launcher.parent.mkdir(parents=True)
             payload = transfer.EXECUTABLE_HEADER + transfer.PAYLOAD_MARKER + b"fixture"
             launcher.write_bytes(payload)
             launcher.chmod(0o755)
-            with mock.patch.object(transfer, "release_executable", return_value=launcher):
+            with mock.patch.object(assets, "DATA_DIR", package / "data"), \
+                    mock.patch.object(assets, "release_version", return_value="9.9.9"), \
+                    mock.patch.object(transfer, "release_executable", return_value=launcher):
                 context = luntu.package_context(project)
             copied = context / "data" / "standalone" / "loaf"
             self.assertEqual(copied.read_bytes(), payload)
             self.assertTrue(transfer.standalone_executable(copied))
             self.assertTrue(os.access(copied, os.X_OK))
-            self.assertEqual((context / "data" / "version").read_text(encoding="utf-8").strip(),
-                             assets.release_version())
+            self.assertEqual((context / "data" / "version").read_text(encoding="utf-8").strip(), "9.9.9")
 
     def test_release_version_reads_the_image_version_file_when_metadata_is_absent(self):
         with tempfile.TemporaryDirectory() as folder, \

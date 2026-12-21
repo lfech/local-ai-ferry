@@ -283,7 +283,7 @@
       "description": "Let a model read your documents (plain text rows) with small adapter layers.",
       "stats": [
         "Example: first in cycle",
-        "Example: long · light"
+        "Example: long \u00b7 light"
       ],
       "essentials": [
         {
@@ -329,7 +329,7 @@
       "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
       "stats": [
         "Example: first in cycle",
-        "Example: long · lightest"
+        "Example: long \u00b7 lightest"
       ],
       "essentials": [
         {
@@ -379,7 +379,7 @@
       "description": "Continue training every weight on your documents. Needs the most memory.",
       "stats": [
         "Example: first in cycle",
-        "Example: long · heavy"
+        "Example: long \u00b7 heavy"
       ],
       "essentials": [
         {
@@ -421,7 +421,7 @@
       "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
       "stats": [
         "Example: after PT",
-        "Example: quick · light"
+        "Example: quick \u00b7 light"
       ],
       "essentials": [
         {
@@ -467,7 +467,7 @@
       "description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
       "stats": [
         "Example: after PT",
-        "Example: quick · lightest"
+        "Example: quick \u00b7 lightest"
       ],
       "essentials": [
         {
@@ -517,7 +517,7 @@
       "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
       "stats": [
         "Example: after PT",
-        "Example: quick · heavy"
+        "Example: quick \u00b7 heavy"
       ],
       "essentials": [
         {
@@ -559,7 +559,7 @@
       "description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
       "stats": [
         "Example: last in cycle",
-        "Example: slow · light"
+        "Example: slow \u00b7 light"
       ],
       "essentials": [
         {
@@ -607,7 +607,7 @@
       "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
       "stats": [
         "Example: last in cycle",
-        "Example: slow · heavy"
+        "Example: slow \u00b7 heavy"
       ],
       "essentials": [
         {
@@ -1739,7 +1739,7 @@
     },
     "commands": [
       {
-        "id": "c4",
+        "id": "c0",
         "time": "2026-12-19T10:40:00Z",
         "account": "anna",
         "command": "backup.create",

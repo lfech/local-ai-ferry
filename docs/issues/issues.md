@@ -2,7 +2,16 @@
 
 ### Problems to resolve (do not remove header)
 
-No open problems. Issues 27–30 were fixed on 2026-12-18.
+### Issue 31: Restored accounts can lock out a deployment when archived IDs differ (2026-12-21)
+
+Restoring `luntu` applies the archived passwordless accounts list to the live settings database. Accounts whose ID
+matches keep their stored password hash; archived IDs that do not exist yet are added blocked with the no-password
+hash (they need a new password through the host). Restoring an archive whose administrator IDs match no live
+administrator therefore leaves every restored administrator blocked with no usable password, and deleting the
+previous accounts locks the deployment out of Luntu. Options: keep the current administrator until a new password is
+set, generate and display a password, or leave the current behaviour. Needs an author decision.
+
+Issues 27–30 were fixed on 2026-12-18.
 
 ### Deferred items
 

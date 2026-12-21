@@ -174,6 +174,8 @@ class BrowserWorkflowTests(unittest.TestCase):
         result = self.browser("train", ui=self.ui, account="tester", password=password, model=f"/models/{RESEARCH}",
                               dataset=dataset, arguments=arguments, project="ferry")
         self.assertEqual(result["errors"], [])
+        if result["status"] != "succeeded":
+            self.fail(f"The training step ended {result['status']}: {result['text'][-2000:]}")
         for _ in range(60):
             if self.loaf("research", "list").count("/checkpoint-") > before:
                 return

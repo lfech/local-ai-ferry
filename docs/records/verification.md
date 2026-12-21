@@ -9,6 +9,18 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 18:55 CET — Audit, browser coverage and optional suites
+
+- Quick suite first: `loaf test -v` — 1137 passed, 88 skipped (optional groups disabled).
+- Optional suites part by part: Model catalog 1/1; Docker and Debian package workflows 41/41 (after fixing
+  installed-package launcher assumptions); MCPO workflow 1/1; Open Terminal workflows 7/7; CPU workflow 6/6; GPU
+  workflow 6/6; Research worker workflow 12/12; Browser workflow 6/6 (with terminal/server retry and run-status wait).
+- Mock browser UI: `luntu_browser.py --control-only` passed 293 checks; full light/dark walk passed.
+- Final full run: `loaf test --badges -v` with `RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1
+  RUN_CATALOG_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_MCPO_TESTS=1 RUN_BROWSER_TESTS=1` — 1239 tests, OK (3 skipped),
+  1673 s; README and all six SVG badges updated. `docs/records/testing.md` retains the two earlier failed full-run
+  records for the terminal flake and browser training wait before those fixes.
+
 ## 2026-12-21 14:17 CET — Backup info popup and richer backup list
 
 - Unit: `ListingTests` checks the new `details` summary, item list and image tags without hashing; relevant Python

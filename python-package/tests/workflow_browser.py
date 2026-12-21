@@ -75,10 +75,12 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     run = page.get_by_test_id("run-card").last
     run.wait_for(timeout=60000)
     expect(run).to_have_attribute("data-status", re.compile("running|retrying|succeeded|failed"), timeout=120000)
+    expect(run).to_have_attribute("data-status", re.compile("succeeded|failed"), timeout=300000)
     errors = [text for text in page.locator("[role=alert]").all_inner_texts() if text.strip()]
     if run.get_attribute("data-status") == "failed":
         errors.append("The run failed.")
-    return {"errors": errors, "run": run.get_attribute("href")}
+    return {"errors": errors, "run": run.get_attribute("href"), "status": run.get_attribute("data-status"),
+            "text": run.inner_text()}
 
 
 # Wait for Open WebUI's main page; a fresh browser occasionally stalls before its first API call.

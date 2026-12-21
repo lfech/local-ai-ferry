@@ -74,7 +74,8 @@ export function createSystem(getFx, later) {
 		['project', 'Project files', [['config', 'Settings and configuration', 120000, true], ['installers', 'Cached installers', 850000000, false], ['source', 'Source checkout', 42000000, false]]],
 		['images', 'Images', [['image:ollama', 'Ollama', 5100000000, true], ['image:open-webui', 'Open WebUI', 610000000, true], ['image:luntu', 'Luntu', 380000000, true], ['image:research', 'Research workers', 9800000000, false]]],
 		['volumes', 'Volumes', [['models', 'Chat models', 4100000000, true], ['models-research', 'Research models', 988000000, true], ['research-datasets', 'Research datasets', 31000000, true], ['chats', 'Chats', 52000000, true], ['terminals', 'Terminal home folders', 8000000, false, ['chats']], ['tools', 'MCPO tools', 1000000, false], ['models-training', 'Training runs and checkpoints', 2300000000, false], ['luntu', "Luntu's settings, accounts and ledger", 2000000, true], ['telemetry', 'Traces and metrics', null, false]]]];
-	const node = ([id, label, size, def, requires]) => ({ id, label, size, default: def, available: true, ...(requires ? { requires } : {}) });
+	const PART_NOTES = { config: 'Configuration files and the settings of the database', installers: 'The cached installers for an offline setup', source: 'The loaf checkout', terminals: 'Needs the chats that own the accounts', luntu: 'Projects, runs and account names, no passwords', telemetry: 'Insight telemetry and dashboard data' };
+	const node = ([id, label, size, def, requires]) => ({ id, label, size, default: def, available: true, ...(requires ? { requires } : {}), ...(PART_NOTES[id] ? { note: PART_NOTES[id] } : {}) });
 	const partLabel = (id) => {
 		for (const [gid, glabel, kids] of PART_TREE) {
 			if (id === gid) return glabel;
@@ -349,7 +350,7 @@ export function createSystem(getFx, later) {
 				});
 				return { title: `Restore ${b.name}?`, text: `Restoring ${b.name} replaces the current data of the selected parts. The current data is moved aside once the archive has been checked and put back if the restore fails.${b.parts.includes('luntu') ? ' The secrets of this deployment stay. Luntu pauses while its own data is restored.' : ''}`, replaces, docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: false };
 			},
-			run: (b) => { if (b.parts.includes('luntu')) pause = { title: `Restoring ${b.name}`, until: Date.now() + 3000 }; }, seconds: 1 },
+			run: (b) => { if (b.parts.includes('luntu')) pause = { title: `Restoring ${b.name}`, until: Date.now() + 5000 }; }, seconds: 1 },
 		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : null),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'The export folder with its archive and launcher is deleted. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { sys().backups = sys().backups.filter((x) => x.name !== b.name); }, seconds: 1 },

@@ -1239,8 +1239,13 @@ class TerminalServerDockerTests(unittest.TestCase):
     # Run a Python script inside the terminal-server control container.
     @staticmethod
     def run_control_client(project, script, *args, timeout=180):
-        return command(["docker", "exec", "-i", f"{project}-terminal-server-1", "/usr/bin/python3", "-", *args],
-                       input=script, timeout=timeout)
+        try:
+            return command(["docker", "exec", "-i", f"{project}-terminal-server-1", "/usr/bin/python3", "-", *args],
+                           input=script, timeout=timeout)
+        except AssertionError as error:
+            logs = subprocess.run(["docker", "logs", f"{project}-terminal-server-1"], capture_output=True,
+                                  text=True, timeout=30, errors="replace")
+            raise AssertionError(f"{error}\n--- terminal-server logs ---\n{logs.stdout}\n{logs.stderr}") from None
 
     # Compose fixture with a fast health check retry count for the test server.
     @staticmethod

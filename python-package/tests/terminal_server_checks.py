@@ -82,18 +82,24 @@ class WebUI:
         self.session = session
         self.url = url
 
-    # Issue a request, add the bearer token, and enforce the expected status.
+    # Issue a request, add the bearer token, and enforce the expected status. A provisioner that is briefly busy
+    # after a cold start may answer with its documented 503; retry that case a couple of times.
     async def request(self, method, path, account=None, *, status=200, raw=False, headers=None, **kwargs):
         headers = dict(headers or {})
         if account:
             headers["Authorization"] = f"Bearer {account['token']}"
-        async with self.session.request(method, self.url + path, headers=headers, **kwargs) as response:
-            if response.status != status:
+        for attempt in range(3):
+            async with self.session.request(method, self.url + path, headers=headers, **kwargs) as response:
+                if response.status == status:
+                    if status != 200:
+                        return None
+                    return await (response.read() if raw else response.json())
                 body = (await response.text())[:512]
+                if (status == 200 and response.status == 503
+                        and "Tool workspace is unavailable" in body and attempt < 2):
+                    await asyncio.sleep(0.75 * (attempt + 1))
+                    continue
                 raise AssertionError(f"{method} {path}: expected {status}, got {response.status}\n{body}")
-            if status != 200:
-                return None
-            return await (response.read() if raw else response.json())
 
     # Execute a workspace command and check its terminal status and exit code.
     async def run(self, account, command, *, exit_code=0, wait=55, chat=None):
