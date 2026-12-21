@@ -7,6 +7,7 @@
 	import { bytes, num } from '../../lib/util';
 	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
+	import Offer from '../../lib/Offer.svelte';
 
 	let m = $state<Models | null>(null);
 	let ollama = $state<OllamaModel[] | null>(null);
@@ -514,6 +515,7 @@
 			{#if checkLine()}
 				<div class="small {blocked || exportError ? 'error' : 'muted'}" data-testid="model-export-check"
 					data-reason={exportError ? 'error' : exportCheck?.reason ?? ''}>{checkLine()}</div>
+				<Offer text={exportError} onchanged={() => (exportError = '')} />
 			{/if}
 		</div>
 		{/if}
@@ -546,8 +548,9 @@
 			</div>
 		{:else if ollamaLoadError}
 			<p class="muted">Ollama models unavailable: {ollamaLoadError}</p>
+			<Offer text={ollamaLoadError} onchanged={() => { ollamaError = ''; loadModels().catch(fail); loadOllama(); }} />
 		{:else if ollama.length}
-			{#if ollamaError}<div class="error small" role="alert">{ollamaError}</div>{/if}
+			{#if ollamaError}<div class="error small" role="alert">{ollamaError}</div><Offer text={ollamaError} onchanged={() => { ollamaError = ''; loadModels().catch(fail); loadOllama(); }} />{/if}
 			<div class="card" data-testid="ollama-models" style="padding:0;overflow-x:auto">
 				<table>
 					<thead><tr><th>Name</th><th>Size</th><th>Family</th><th>Parameters</th><th>Quantization</th><th>Digest</th><th></th></tr></thead>

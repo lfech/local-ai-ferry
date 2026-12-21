@@ -6,8 +6,9 @@ GitHub and Gitea create a draft release when you push a version tag.
 Each draft gets the `loaf` executable for Linux amd64, a separate
 `loaf-v<version>-source.tar.gz` of the tagged repository, an optional Python
 wheel, the `loaf_<version>_all.deb` Debian package, the standalone
-`LICENSE.txt`, and `SHA256SUMS`. The wheel and the Debian package carry the
-same standalone executable, which exports from them include.
+`LICENSE.txt`, the release's `loaf-signing-key.pem`, and `SHA256SUMS`. The
+wheel and the Debian package carry the same standalone executable, which
+exports from them include.
 
 [GitHub releases](https://docs.github.com/en/repositories/releasing-projects-on-github)
 
@@ -56,12 +57,13 @@ the first push.
 ## Release signatures
 
 The build signs a manifest of the standalone runtime and a manifest of the
-Debian program files with Ed25519. It uses OpenSSL and generates a temporary
-signing key. Set `LOAF_SIGNING_KEY_FILE` to an absolute path to use an existing
-Ed25519 private key. The built files contain the manifest, signature and public
-key. The launchers verify these files offline with OpenSSL 3 on each run.
-Verification uses the release's program files and leaves deployment settings
-editable.
+Debian program files with Ed25519. It uses OpenSSL and generates a fresh
+signing key for each release build; the key signs only that release, and the
+build destroys the private key after packaging. Set `LOAF_SIGNING_KEY_FILE` to
+an absolute path to use an existing Ed25519 private key in a local build. The
+built files contain the manifest, signature and public key. The launchers
+verify these files offline with OpenSSL 3 on each run. Verification uses the
+release's program files and leaves deployment settings editable.
 
 | Item | Format |
 | --- | --- |
@@ -70,24 +72,27 @@ editable.
 | Signature | Raw Ed25519 signature of `manifest.json`, which lists the SHA-256 of every program file and the target of every link |
 | Key fingerprint | SHA-256 of the public key file, as `sha256sum loaf-signing-key.pem` prints it |
 
-A temporary key proves only that the files are unchanged since the build,
-the integrity check. To let users authenticate releases, keep one key for
-every release:
+Every release tag build publishes its public key as `loaf-signing-key.pem`,
+also listed in `SHA256SUMS`. Because each release has its own key, the
+default `[package] code_signature_key_url` names the running release
+explicitly, such as
+`https://github.com/lfech/local-ai-ferry/releases/download/v0.12.0/loaf-signing-key.pem`.
+An installation therefore authenticates against the key of its own release,
+not a later one.
 
-1. Create it once and keep it offline:
-   `(umask 077; openssl genpkey -algorithm ED25519 -out loaf-signing-key.private.pem)`.
-2. Store the PEM text as the GitHub Actions secret `LOAF_SIGNING_KEY`. The
-   release workflow then signs with it and publishes the public key as
-   `loaf-signing-key.pem`, also listed in `SHA256SUMS`. A local build with
-   `LOAF_SIGNING_KEY_FILE` writes it beside the other assets.
-3. Publish the key's fingerprint on a second channel, such as a web page of
-   your own or the release notes, and optionally the public key file on your
+The key proves that the files are unchanged since the build, the integrity
+check. To let users also authenticate the release's origin:
+
+1. Download `loaf-signing-key.pem` from the release and read its fingerprint
+   with `sha256sum loaf-signing-key.pem`.
+2. Publish the fingerprint on a second channel, such as a web page of your
+   own or the release notes, and optionally the public key file on your
    own web server.
 
 Users then run `loaf setup signature-key` once, compare the printed
-fingerprint, and from then on run only installations signed with that key.
-Whoever builds and redistributes loaf with a key of their own sets
-`[package] code_signature_key_url` to its location.
+fingerprint, and from then on run only installations signed with their
+release's key. Whoever builds and redistributes loaf with a key of their own
+sets `[package] code_signature_key_url` to its location.
 [Code signature checks](configuration.md#code-signature-checks) ·
 [OpenSSL signature verification](https://docs.openssl.org/3.3/man1/openssl-pkeyutl/)
 
@@ -186,7 +191,7 @@ Berkeley DB license.
    `origin gitea`. Use `-F release-notes.md` for longer notes, or omit both
    notes options to write them in your Git editor.
 3. Open **Actions → Release** and check the run. Open **Releases**, review the
-   draft and its five attachments, and publish it.
+   draft and its attachments, and publish it.
 
 Add `--dry-run` to preview the tag, commit, and destinations. Omit the remotes
 to create the tag locally. If a push fails, run the helper again with the

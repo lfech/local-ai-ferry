@@ -39,11 +39,19 @@ local project. `loaf` validates every layer before Docker starts.
 `loaf setup` creates the project's settings when they are missing and keeps
 an existing file. `loaf setup config --force` replaces the files and prints
 the paths to the previous copies in private system temporary directories.
-The copies are named `config.ini.old` and `models.ini.old`. System temporary
-file cleanup can remove them. Setup writes a
-`config.ini` with every key commented out, so system settings and later packaged defaults stay in effect, and a copy
-of the model list in effect, from `/etc/loaf` or else the packaged one. With
-`--config-dir PATH`, setup writes both into that directory. A copied
+The copies are named `config.ini.old`, `config.local.ini.old`,
+`models.ini.old` and `models.local.ini.old`. System temporary file cleanup can
+remove them. Setup writes a `config.ini` with every key commented out, so system settings and later packaged defaults stay in effect, a copy
+of the model list in effect, from `/etc/loaf` or else the packaged one, and
+empty `config.local.ini` and `models.local.ini` files whose comments explain
+that this deployment's own settings and models go there. Luntu's first start
+fills a new settings database from `config.ini`, `config.local.ini` and the
+system layer. `loaf config` names its source: the Luntu settings database
+while Luntu's containers run, otherwise the local configuration files; while
+Luntu does not run, `loaf config set` writes `config.local.ini`. With running
+Luntu, edit the database in Luntu or with `loaf config`, or copy
+`config.local.ini` changes with `loaf config cli-2-ui`. With
+`--config-dir PATH`, setup writes the files into that directory. A copied
 `models.ini` keeps its selection when `/etc/loaf/models.ini` changes later. When
 `/etc/loaf` has settings and the project uses the same namespace, both
 operate the same Docker containers and volumes, which lets several
@@ -401,7 +409,7 @@ describe what a setting does. Change a value in the system or project
 | `[package] code_signature_fail_allow` | `false` | A changed or damaged installation does not run. |
 | `[package] code_signature` | `integrity` | Works with every build, also one signed with a temporary key. `loaf setup signature-key` switches to `authentication`. |
 | `[package] code_signature_key_sha256` | blank | `loaf setup signature-key` pins it. |
-| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem` | GitHub releases publish their public signing key there. |
+| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/download/v0.12.0/loaf-signing-key.pem` | Each GitHub release publishes the public signing key of its own release there. |
 
 [Code signature checks](#code-signature-checks) ·
 [Terminal server network access](terminal-server.md#network-access) ·

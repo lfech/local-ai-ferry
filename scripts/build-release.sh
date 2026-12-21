@@ -544,10 +544,13 @@ PY
 # Record the launcher hash before signing the bundle.
 sha256sum "$stage/launcher.in" | cut -d ' ' -f 1 > "$bundle/.loaf-launcher.sha256"
 echo "Sign the standalone runtime…"
-# Use a caller-supplied signing key or generate a throwaway one for this build.
+# Use a caller-supplied signing key or generate one for this build. A release build gets its own key, which is
+# destroyed after packaging and whose public half is published with the release assets.
 signing_key=${LOAF_SIGNING_KEY_FILE:-"$stage/signing-key.pem"}
+generated_signing_key=0
 if [[ -z ${LOAF_SIGNING_KEY_FILE:-} ]]; then
     (umask 077; openssl genpkey -algorithm ED25519 -out "$signing_key")
+    generated_signing_key=1
 fi
 signing_key=$(readlink -f -- "$signing_key")
 "$host_python" -BI - "$source/python-package/src" "$bundle" "$signing_key" <<'PY'
@@ -640,6 +643,14 @@ fi
 # Build the Debian package with the same signing key and interpreter.
 run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" LOAF_SIGNING_KEY_FILE="$signing_key" \
     bash "$deb_script" "$dist/"*.whl "$dist"
+
+# Publish the public half of the key. A generated key signed this one build only, so destroy its private half after
+# both the standalone executable and the Debian package used it.
+openssl pkey -in "$signing_key" -pubout -out "$dist/loaf-signing-key.pem"
+if (( generated_signing_key )); then
+    rm -f -- "$signing_key"
+fi
+
 if (( working_files )); then
     package=$(basename -- "$dist/"*.deb)
     pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
@@ -659,22 +670,14 @@ if (( working_files )); then
     exit 0
 fi
 
-# Publish the public key only when a lasting signing key was supplied.
-public_key=()
-if [[ -n ${LOAF_SIGNING_KEY_FILE:-} ]]; then
-    # A lasting key: publish its public half, which loaf setup signature-key pins.
-    openssl pkey -in "$signing_key" -pubout -out "$dist/loaf-signing-key.pem"
-    public_key=("$dist/loaf-signing-key.pem")
-fi
-
 # Write checksums for every release asset.
 (
     cd "$dist"
 
-    sha256sum -- loaf LICENSE.txt *.whl *.deb *.tar.gz ${public_key[@]+"${public_key[@]##*/}"} > SHA256SUMS
+    sha256sum -- loaf LICENSE.txt *.whl *.deb *.tar.gz loaf-signing-key.pem > SHA256SUMS
 )
 
 # Copy the complete asset set to the output directory.
-cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$source_archive" "$dist/SHA256SUMS" \
-    ${public_key[@]+"${public_key[@]}"} "$output/"
+cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$source_archive" "$dist/loaf-signing-key.pem" \
+    "$dist/SHA256SUMS" "$output/"
 printf 'Release assets ready at %s\n' "$output"

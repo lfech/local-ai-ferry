@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { app, can } from './app.svelte';
 	import Icon from './Icon.svelte';
+	import Offer from './Offer.svelte';
 	import { progressPercent } from './util';
 
 	// The running command and the last failure, on every page.
@@ -27,6 +28,7 @@
 					<button class="btn ghost" aria-label="Dismiss" onclick={() => (app.failure = null)}><Icon name="close" /></button>
 				</div>
 				<div class="small">{app.failure.text}</div>
+				<Offer text={app.failure.text} onchanged={() => (app.failure = null)} />
 			</div>
 		{/if}
 		{#if cmd}

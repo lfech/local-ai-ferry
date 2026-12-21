@@ -1547,6 +1547,17 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("setup part terminal-server-key is gone", self.progress.getvalue())
         self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
+    # loaf backup is loaf export and loaf restore is loaf import, with the same behavior.
+    def test_backup_and_restore_aliases_export_and_import(self):
+        self.assertEqual(self.invoke("backup", "config", "--yes"), 0, self.progress.getvalue())
+        self.assertTrue(self.archive.is_file())
+        self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), "--yes", custom=False,
+                                     project=self.destination), 0, self.progress.getvalue())
+        self.assertTrue((self.destination / "config/config.ini").is_file())
+        self.assertEqual(self.invoke("inspect", str(self.bundle), custom=False, project=None), 0, self.progress.getvalue())
+        self.assertIn("Export inspection", self.output.getvalue())
+        self.assertIn("Archive", self.output.getvalue())
+
     # Verify lists archive types and dry runs print previews without creating anything.
     def test_verify_lists_types_and_dry_runs_change_nothing(self):
         self.assertEqual(self.invoke("export", "--dry-run"), 0)

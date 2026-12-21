@@ -6,6 +6,7 @@
 	import { etaText, evalLabel, num, payload, runTitle } from './util';
 	import Chart from './Chart.svelte';
 	import Icon from './Icon.svelte';
+	import Offer from './Offer.svelte';
 
 	let { runId, embedded = false, onchanged, onclose }: {
 		runId: string; embedded?: boolean; onchanged?: () => void; onclose?: () => void;
@@ -228,7 +229,15 @@
 	{#if !run}
 		<div class="muted">Loading...</div>
 	{:else}
-		<div class="row wrap">
+		<div class="row wrap head" role={embedded && onclose ? 'button' : undefined}
+			tabindex={embedded && onclose ? 0 : undefined}
+			title={embedded && onclose ? 'Click to fold details' : undefined}
+			onclick={(e) => {
+				if (embedded && onclose && !(e.target as Element | null)?.closest('button, a, input, select, textarea')) onclose();
+			}}
+			onkeydown={(e) => {
+				if (embedded && onclose && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onclose(); }
+			}}>
 			<div>
 				<div class="small muted">
 					{#if run.project !== undefined}<a href="#/trainings/{run.project}">{projectName(run.project) || 'Training'}</a> /{/if} Run {run.id}{#if run.owner} <span class="muted small">of {run.owner.name}</span>{/if}
@@ -253,7 +262,7 @@
 			{#if isExport && run.name}<span>Model <span class="mono" data-testid="run-export-name">{run.name}</span></span>{/if}
 			{#if isExport && run.checkpoint}<span>Checkpoint <span class="mono" data-testid="run-export-checkpoint">{run.checkpoint}</span></span>{/if}
 			{#if run.datasets?.length && !isDownload}<span>{run.datasets.length > 1 ? 'Datasets' : 'Dataset'} {run.datasets.map((d) => d.name).join(', ')}</span>{/if}
-			{#if (run.attempts ?? 1) > 1}<span class="warn">Attempt {run.attempts}: batch halved after out-of-memory</span>{/if}
+			{#if (run.attempts ?? 1) > 1}<span class="warn">Attempt {run.attempts}: batch halved after out-of-memory or GPU memory limit</span>{/if}
 			{#if ab}<span title={ab.reason ?? ''}>batch {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
 		</div>
 
@@ -282,7 +291,7 @@
 			<pre class="log mono" bind:this={logEl} {onscroll} aria-live="off" data-testid="run-log">{lines.length ? lines.slice(-SHOWN).join('\n') : active ? 'Waiting for output...' : status ? 'Log is not available.' : 'Loading...'}</pre>
 		</div>
 
-		{#if run.error}<div class="card error" role="alert">{run.error}</div>{/if}
+		{#if run.error}<div class="card error" role="alert">{run.error}</div><Offer text={run.error} />{/if}
 
 		{#if !isExport && run.checkpoints?.length}
 			<div class="card" style="padding:0;overflow-x:auto" data-testid="run-checkpoints">
@@ -312,5 +321,6 @@
 	.empty { margin-top: 10px; padding: 36px 0; text-align: center; background: var(--bg-sunk); border-radius: 8px; }
 	h1, .facts > span, .card.error { overflow-wrap: anywhere; }
 	.page.embedded { width: 100%; padding: 0; max-width: none; }
+	.page.embedded .head { cursor: pointer; }
 	.log { background: var(--bg-sunk); border-radius: 8px; padding: 10px; margin: 8px 0 0; height: 280px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

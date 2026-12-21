@@ -60,6 +60,12 @@ class ConfigTests(StockDefaultsTestCase):
                 else:
                     self.assertEqual(bundled.read_bytes(), source.read_bytes())
 
+    # The default signing key URL names the running release explicitly, since each release has its own key.
+    def test_signing_key_url_names_the_current_release(self):
+        version = assets.release_version().partition("+")[0]
+        self.assertEqual(config.SIGNING_KEY_URL,
+                         f"https://github.com/lfech/local-ai-ferry/releases/download/v{version}/loaf-signing-key.pem")
+
     # Compose and Dockerfile fallbacks must equal the built-in image defaults.
     def test_compose_and_dockerfile_fallbacks_match_built_in_defaults(self):
         defaults = config.Settings()
@@ -720,6 +726,7 @@ class ConfigSyncTests(unittest.TestCase):
         db["webui.port"] = "3100"
         with (patch.object(cli.luntu, "has_store", return_value=True),
               patch.object(cli.luntu, "open_store", return_value=SimpleNamespace(settings=lambda: db)),
+              patch.object(cli, "running_services", return_value={"luntu"}),
               patch.object(cli, "require_luntu"), redirect_stdout(io.StringIO()) as output):
             self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 0)
         self.assertIn("webui.port: 3000 -> 3100", output.getvalue())
@@ -734,6 +741,7 @@ class ConfigSyncTests(unittest.TestCase):
         saved = {}
         with (patch.object(cli.luntu, "has_store", return_value=True),
               patch.object(cli.luntu, "open_store", return_value=self.make_store()),
+              patch.object(cli, "running_services", return_value={"luntu"}),
               patch.object(cli, "require_luntu"),
               redirect_stdout(io.StringIO()) as output):
             def capture(project, namespace, changes, **kw):
@@ -749,6 +757,7 @@ class ConfigSyncTests(unittest.TestCase):
         args = SimpleNamespace(dry_run=False, yes=False, save_only=True, wait_timeout=300)
         with (patch.object(cli.luntu, "has_store", return_value=True),
               patch.object(cli.luntu, "open_store", return_value=SimpleNamespace(settings=lambda: db)),
+              patch.object(cli, "running_services", return_value={"luntu"}),
               patch.object(cli, "require_luntu"), patch("sys.stdin.isatty", return_value=False),
               redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
             self.assertEqual(cli.config_command(args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 1)
@@ -761,6 +770,56 @@ class ConfigSyncTests(unittest.TestCase):
             with self.subTest(command=command), patch.object(cli, "config_command", return_value=0) as run:
                 self.assertEqual(cli.main(["--project-dir", str(self.project), "config", *command]), 0)
                 self.assertTrue(run.call_args.args[0].yes)
+
+    def test_list_names_the_local_files_when_luntu_is_not_running_and_ignores_a_stale_copy(self):
+        self.config_dir.joinpath("config.local.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
+        cli.luntu.write_copy(self.project, "loaf", {"webui.port": "3400"})
+        with patch.object(cli, "running_services", return_value=set()), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["list"], timeout=300), 0)
+        text = output.getvalue()
+        lines = text.splitlines()
+        self.assertEqual(lines[0], cli.runtime_environment())
+        self.assertTrue(lines[0].startswith(f"loaf {assets.release_version()}"))
+        self.assertIn("source checkout", lines[0])
+        indent = " " * len("Settings source: ")
+        self.assertEqual(lines[1], "Settings source: packaged defaults")
+        self.assertIn(indent + str(self.config_dir / "config.ini"), lines)
+        self.assertIn(indent + str(self.config_dir / "config.local.ini"), lines)
+        blank = lines.index("")
+        self.assertGreater(blank, 3)
+        self.assertIn(" = ", lines[blank + 1])
+        self.assertIn("webui.port = 3300", text)
+        self.assertNotIn("webui.port = 3400", text)
+
+    def test_list_names_the_database_while_luntu_is_running(self):
+        self.config_dir.joinpath("config.local.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
+        cli.luntu.write_copy(self.project, "loaf", {"webui.port": "3400"})
+        with patch.object(cli, "running_services", return_value={"luntu"}), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["list"], timeout=300), 0)
+        text = output.getvalue()
+        lines = text.splitlines()
+        self.assertEqual(lines[1], "Settings source: the Luntu settings database (volume loaf-luntu)")
+        self.assertEqual(lines[2], "")
+        self.assertIn("webui.port = 3400", text)
+
+    def test_set_before_luntu_started_writes_the_local_override_and_names_its_source(self):
+        args = SimpleNamespace(dry_run=False, yes=True, save_only=False, wait_timeout=300)
+        with patch.object(cli, "running_services", return_value=set()), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.config_command(args, self.scope, self.compose, ["set", "webui.port=3300"],
+                                                timeout=300), 0)
+        text = output.getvalue()
+        self.assertIn("Settings source: packaged defaults\n", text)
+        local = self.config_dir / config.LOCAL_CONFIG_NAME
+        self.assertIn("port = 3300", local.read_text(encoding="utf-8"))
+        self.assertEqual(config.load(*self.layers).port, 3300)
+
+    def test_set_dry_run_before_luntu_started_names_the_local_file_without_writing(self):
+        args = SimpleNamespace(dry_run=True, yes=False, save_only=False, wait_timeout=300)
+        with patch.object(cli, "running_services", return_value=set()), redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.config_command(args, self.scope, self.compose, ["set", "webui.port=3300"],
+                                                timeout=300), 0)
+        self.assertIn("Save in " + str(self.config_dir / config.LOCAL_CONFIG_NAME), output.getvalue())
+        self.assertFalse((self.config_dir / config.LOCAL_CONFIG_NAME).exists())
 
 
 # --- CFG-1: config.local.ini beside config.ini in every layer ---

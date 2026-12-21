@@ -20,7 +20,11 @@ import io
 import json
 import logging
 import os
+from pathlib import Path
 import queue
+import secrets
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -28,7 +32,7 @@ from typing import Mapping
 
 from aiohttp import web
 
-from . import accounts, backups, cli, commands, config, luntu, store as storage
+from . import accounts, backups, cli, commands, config, luntu, store as storage, transfer
 from .accounts import AccountError
 from .engine import Engine, EngineError
 
@@ -607,6 +611,98 @@ class Guard:
 
         return web.json_response(await asyncio.to_thread(parts))
 
+    async def backup_inspect(self, request):
+        self._require(request["account"], "s.view")
+        raw = request.query.get("path", "")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ApiError("path is required.", 400)
+        path = Path(raw)
+        if not path.is_absolute():
+            raise ApiError("path must be an absolute host path.", 400)
+
+        def work():
+            scope = self.runtime.scope()
+            return backups.inspect_host_path(path, scope.settings.archive_version_min, namespace=scope.namespace)
+
+        try:
+            info = await asyncio.to_thread(work)
+        except backups.BackupError as exc:
+            raise ApiError(str(exc), 404 if str(exc).startswith("No such ") else 409) from None
+        except (transfer.TransferError, OSError, ValueError) as exc:
+            raise ApiError(str(exc), 409) from None
+        return web.json_response(info)
+
+    async def host_file(self, request):
+        """Stage a host file into Luntu's state volume read-only from the guard; Luntu copies and removes it."""
+        self._require(request["account"], "r.run", "r.all")
+        body = await _json_body(request)
+        raw = body.get("path")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ApiError("path is required.", 400)
+        path = Path(raw)
+        if not path.is_absolute():
+            raise ApiError("path must be an absolute host path.", 400)
+        token = secrets.token_hex(16)
+        database = Path(self.store.path())
+        # Luntu's /state is the ledger subfolder of the volume mounted at /luntu in the guard.
+        state_root = database.parent.parent / "ledger" if database.parent.name == "settings" else database.parent
+        relative = f"host-uploads/{token}"
+        staged = state_root / relative
+
+        def work():
+            staged.parent.mkdir(parents=True, exist_ok=True)
+            if path.exists():
+                if not path.is_file():
+                    raise ApiError("path must name a file.", 400)
+                if path.stat().st_size > 1 << 30:
+                    raise ApiError("the file is larger than 1 GiB.", 413)
+                shutil.copyfile(path, staged)
+                staged.chmod(0o644)
+                return {"key": relative, "name": path.name, "size": staged.stat().st_size, "source_path": str(path)}
+            if not luntu.in_guard():
+                raise ApiError("no such host path.", 404)
+            scope = self.runtime.scope()
+            image = luntu.image_name(scope.namespace or config.DEPLOYMENT)
+            volume = luntu.volume_name(scope.namespace or config.DEPLOYMENT)
+            script = (
+                "import os, shutil, sys\n"
+                "source = sys.argv[1]\n"
+                "if not os.path.isfile(source):\n"
+                "    raise SystemExit('path must name a regular file')\n"
+                "os.makedirs('/luntu/ledger/host-uploads', exist_ok=True)\n"
+                "target = '/luntu/ledger/' + sys.argv[2]\n"
+                "shutil.copyfile(source, target)\n"
+                "os.chmod(target, 0o644)\n"
+                "print(os.path.getsize(target))\n"
+            )
+            command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+                       "--user", f"{os.getuid()}:{os.getgid()}",
+                       "--mount", f"type=bind,source={path},target=/host-file,readonly",
+                       "--mount", f"type=volume,source={volume},target=/luntu",
+                       "--entrypoint", "python3", image, "-c", script, "/host-file", relative]
+            try:
+                result = subprocess.run(command, capture_output=True, text=True)
+            except OSError as exc:
+                raise ApiError(f"cannot read the host path: {exc}", 502) from None
+            if result.returncode:
+                lines = (result.stderr or result.stdout or "").strip().splitlines()
+                detail = lines[-1] if lines else "cannot read the host path"
+                raise ApiError(detail, 404 if "No such" in detail or "not found" in detail else 400)
+            if not staged.is_file():
+                raise ApiError("the host file was not staged.", 500)
+            return {"key": relative, "name": path.name, "size": int(result.stdout.strip() or 0),
+                    "source_path": str(path)}
+
+        try:
+            answer = await asyncio.to_thread(work)
+        except ApiError:
+            staged.unlink(missing_ok=True)
+            raise
+        except OSError as exc:
+            staged.unlink(missing_ok=True)
+            raise ApiError(f"cannot read the host path: {exc}", 400) from None
+        return web.json_response(answer)
+
     # --- Luntu's pause during a backup that saves or replaces its volumes ---
     async def pause_state(self, request):
         return web.json_response(self.runtime.pause.poll())
@@ -763,6 +859,8 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/system/models", guard.models)
     app.router.add_get("/system/backups", guard.backups)
     app.router.add_get("/system/backups/parts", guard.backup_parts)
+    app.router.add_get("/system/backups/inspect", guard.backup_inspect)
+    app.router.add_post("/host/file", guard.host_file)
     app.router.add_get("/pause", guard.pause_state)
     app.router.add_post("/pause/ack", guard.pause_ack)
     app.router.add_get("/auth/restore-status", guard.restore_status)

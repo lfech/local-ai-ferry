@@ -5,6 +5,7 @@
 	import { can, fail } from '../../lib/app.svelte';
 	import { num, runTitle, when } from '../../lib/util';
 	import Icon from '../../lib/Icon.svelte';
+	import Offer from '../../lib/Offer.svelte';
 
 	let m = $state<Models | null>(null);
 	let runs = $state<Run[]>([]);
@@ -182,7 +183,7 @@
 			{/if}
 			<div class="row wrap">
 				<button class="btn primary" type="submit" data-testid="model-evaluation-start" disabled={modelBusy || !readableModels.length}>{modelBusy ? 'Starting...' : 'Run evaluation'}</button>
-				{#if modelError}<span class="error" role="alert">{modelError}</span>{/if}
+				{#if modelError}<span class="error" role="alert">{modelError}</span><Offer text={modelError} onchanged={() => (modelError = '')} />{/if}
 			</div>
 		</form>
 		{/if}
@@ -234,7 +235,7 @@
 						{/if}
 						<div class="row wrap">
 							<button class="btn primary" type="submit" data-testid="evaluation-start" disabled={evalBusy}>{evalBusy ? 'Starting...' : 'Run evaluation'}</button>
-							{#if evalError}<span class="error" role="alert">{evalError}</span>{/if}
+							{#if evalError}<span class="error" role="alert">{evalError}</span><Offer text={evalError} onchanged={() => (evalError = '')} />{/if}
 						</div>
 					</form>
 				{/if}

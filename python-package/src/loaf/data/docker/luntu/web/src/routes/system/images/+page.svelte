@@ -6,6 +6,7 @@
 	import { Sort } from '../../../lib/sort.svelte';
 	import Modal from '../../../lib/Modal.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
+	import Offer from '../../../lib/Offer.svelte';
 	import { dateText, sizeText, system, type ImageRow, type Images, type Leftovers } from '../../../lib/system';
 
 	type Key = 'name' | 'size' | 'time';
@@ -70,6 +71,7 @@
 	{/snippet}
 
 	{#if data}
+		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={() => system.images().then((d) => (data = d)).catch(fail)} />{/if}
 		<div class="card flush">
 			<table class="mid" data-testid="images-table">
 				<thead>

@@ -77,6 +77,8 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertEqual((project / "config/models.ini").read_bytes(),
                              (cli.assets.config_dir() / "models.ini").read_bytes())
+            self.assertTrue((project / "config/config.local.ini").is_file())
+            self.assertTrue((project / "config/models.local.ini").is_file())
             self.assertIn("source .venv/bin/activate", output.getvalue().replace(str(project) + "/", ""))
             run.assert_not_called()
             compose.assert_not_called()
@@ -210,6 +212,8 @@ class SetupTests(StockDefaultsTestCase):
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())
+            self.assertTrue((project / "config/config.local.ini").is_file())
+            self.assertTrue((project / "config/models.local.ini").is_file())
             self.assertTrue((project / "docs/README.md").is_file())
             self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertFalse((project / "docker-project").exists())
@@ -637,6 +641,8 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertIn("Create the settings: [ok]\n", log.getvalue())
                 self.assertTrue((settings / "config.ini").is_file())
                 self.assertEqual((settings / "models.ini").read_text(), (system / "models.ini").read_text())
+                self.assertTrue((settings / "config.local.ini").is_file())
+                self.assertTrue((settings / "models.local.ini").is_file())
                 self.assertFalse((project / "config").exists())
 
                 (settings / "models.ini").write_text("# local selection\n")
@@ -645,6 +651,25 @@ class SetupTests(StockDefaultsTestCase):
 
             self.assertEqual((settings / "models.ini").read_text(), "# local selection\n")
             self.assertEqual((settings / "config.ini").read_text(), "# local settings\n")
+
+    # Setup creates empty commented local override files; their entries reach Luntu's first start.
+    def test_setup_creates_empty_local_override_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            settings = Path(directory)
+            setup.prepare_configuration(settings, (cli.assets.config_dir(),))
+            local_config = settings / "config.local.ini"
+            local_models = settings / "models.local.ini"
+            for path in (local_config, local_models):
+                self.assertTrue(path.is_file())
+                self.assertTrue(all(not line.strip() or line.startswith("#")
+                                    for line in path.read_text(encoding="utf-8").splitlines()))
+            self.assertEqual(cli.config.load(settings), cli.config.Settings())
+            self.assertIn("granite", [model.section for model in cli.models.read(settings / "models.ini").chat])
+
+            local_config.write_text(local_config.read_text(encoding="utf-8") + "\n[webui]\nport = 3300\n",
+                                    encoding="utf-8")
+            self.assertEqual(cli.config.load(settings).port, 3300)
+            self.assertEqual(cli.config.layer_texts(settings)["webui.port"], "3300")
 
     # The template comments every setting and marks packaged defaults.
     def test_template_comments_every_setting_and_marks_the_default_among_alternatives(self):

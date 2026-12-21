@@ -310,11 +310,18 @@ class Runner:
             max_length=int(arguments.get("max_length") or 2048),
             checkpointing=bool(arguments.get("gradient_checkpointing", True)), global_batch=request["global_batch"],
             gpus=available, lora_rank=int(arguments.get("lora_rank") or 8), overrides=overrides,
-            row_tokens=request.get("row_tokens"))
+            row_tokens=request.get("row_tokens"), quant_bits=autobatch.quantization_bits(arguments),
+            packing=bool(arguments.get("packing")))
 
     async def run_container(self, job: Job, name: str, body: dict, *, follow_log: bool = False,
-                            respect_cancel: bool = True) -> tuple[int, str, bool]:
-        """Create, start and wait for one worker; the exit code, its last log lines and whether Docker OOM-killed it."""
+                            respect_cancel: bool = True, memory_guard_mib: float | None = None,
+                            guard: dict | None = None) -> tuple[int, str, bool]:
+        """Create, start and wait for one worker; the exit code, its last log lines and whether Docker OOM-killed it.
+
+        With `memory_guard_mib`, the logs are polled while the worker runs and a logged peak reserved memory above it
+        stops the worker before the driver spills into system memory; `guard` receives `peak_mib`, `limit_mib` and
+        `tripped`.
+        """
         if respect_cancel and job.cancelled:
             raise Cancelled()
         container = await self.docker.create(name, body)
@@ -328,11 +335,28 @@ class Runner:
             if respect_cancel and job.cancelled:
                 await self.docker.stop(container, STOP_SECONDS)
             waiting = asyncio.ensure_future(self.docker.wait(container))
+            stopped_for_guard = False
             while not waiting.done():
                 await asyncio.wait({waiting}, timeout=2)
-                if follow_log:
+                if follow_log or memory_guard_mib is not None:
                     out, err = await self.docker.logs(container, tail=MAX_LOG_LINES)
-                    job.lines = (out + err).splitlines()[-MAX_LOG_LINES:]
+                    lines = (out + err).splitlines()[-MAX_LOG_LINES:]
+                    if follow_log:
+                        job.lines = lines
+                    if memory_guard_mib is not None:
+                        peak = 0.0
+                        for line in lines:
+                            metric = metrics.parse_metric(line)
+                            if metric and "memory_gib" in metric:
+                                peak = max(peak, metric["memory_gib"] * 1024)
+                        if guard is not None and peak:
+                            guard["peak_mib"] = max(guard.get("peak_mib", 0.0), peak)
+                        if peak > memory_guard_mib and not stopped_for_guard:
+                            stopped_for_guard = True
+                            if guard is not None:
+                                guard["tripped"] = True
+                                guard["limit_mib"] = memory_guard_mib
+                            await self.docker.stop(container, STOP_SECONDS)
             code = waiting.result()
             out, err = await self.docker.logs(container, tail=MAX_LOG_LINES)
             text = out + err
@@ -354,25 +378,45 @@ class Runner:
         if not self.config.cpu_mode and not gpus["gpus"]:
             return self.finish(job, "failed", f"no GPU available: {gpus.get('error') or 'the probe found none'}"[:300])
         batch = self.batch_for(job, gpus)
+        limits = autobatch.memory_limits(gpus["gpus"], batch.get("gpus") or [])
+        if limits:
+            batch = {**batch, "memory_limits": limits}
+        by_index = {gpu["index"]: gpu for gpu in gpus["gpus"]}
+        chosen = [by_index[index] for index in (batch.get("gpus") or []) if index in by_index]
+        frees = [gpu["free_mib"] for gpu in chosen if isinstance(gpu.get("free_mib"), (int, float))]
+        totals = [gpu["total_mib"] for gpu in chosen if isinstance(gpu.get("total_mib"), (int, float))]
+        guard_limit = min(frees) * autobatch.BUDGET if frees else None
+        if totals:
+            guard_limit = min(guard_limit, min(totals) * 0.98) if guard_limit else min(totals) * 0.98
         job.autobatch = batch
         for attempt in range(1, autobatch.MAX_OOM_RETRIES + 2):
             if job.cancelled:
                 return self.finish(job, "cancelled")
             job.status = "running"
             body = train_body(self.config, spec, batch, attempt, job.attempts, image_id)
-            code, text, killed = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-{attempt}", body)
+            guard = {}
+            code, text, killed = await self.run_container(
+                job, f"{self.config.namespace}-luntu-{job.id}-{attempt}", body,
+                memory_guard_mib=guard_limit, guard=guard)
             oom = autobatch.is_oom(text)
+            guarded = bool(guard.get("tripped"))
             job.attempts.append({"attempt": attempt, "per_device_batch": batch["per_device_batch"],
-                                 "grad_accum": batch["grad_accum"], "exit_code": code, "oom": oom})
+                                 "grad_accum": batch["grad_accum"], "exit_code": code, "oom": oom,
+                                 **({"memory_guard": True, "peak_mib": round(guard.get("peak_mib", 0.0))}
+                                    if guarded else {})})
             job.exit_code = code
             if job.cancelled:
                 return self.finish(job, "cancelled")
-            if code == 0:
+            if code == 0 and not guarded:
                 return self.finish(job, "succeeded")
-            retry = autobatch.after_oom(batch) if oom and not killed and attempt <= autobatch.MAX_OOM_RETRIES else None
+            cause = (f"GPU memory guard: reserved {guard.get('peak_mib', 0):.0f} MiB above limit "
+                     f"{guard.get('limit_mib', guard_limit or 0):.0f} MiB") if guarded else "out of memory"
+            retry = (autobatch.after_oom(batch, cause=cause)
+                     if (oom or guarded) and not killed and attempt <= autobatch.MAX_OOM_RETRIES else None)
             if not retry:
                 tail = [line for line in text.splitlines() if line.strip()][-1:] or ["no output"]
-                return self.finish(job, "failed", "host memory ran out" if killed else tail[0][:300])
+                return self.finish(job, "failed", "host memory ran out" if killed else
+                                   (cause[:300] if guarded else tail[0][:300]))
             job.status = "retrying"
             batch = job.autobatch = retry
 

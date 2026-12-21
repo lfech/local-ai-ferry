@@ -9,6 +9,211 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 23:10 CET — GPU probe uses NVML memory figures
+
+- On WSL, `torch.cuda.mem_get_info` in the short-lived probe container ignored VRAM used by other processes (the training
+  worker), so Luntu's System resources page showed only the probe's own ~1.3 GB as used (~8 %). `workers/gpu_probe.py`
+  now reads total/used memory and utilization from `nvidia-smi` by GPU UUID, falling back to torch only when nvidia-smi
+  is unavailable; the resource page then reflects the real card usage.
+
+
+## 2026-12-21 23:00 CET — Cancel controls for jobs and dataset preparation
+
+- The Jobs list shows a Cancel button for every active job (training, export, prepare, generate, download, evaluate,
+  promote) when the account has permission.
+- Dataset source rows in the shared DatasetsPanel show a Cancel button while their preparation run is active, so it is
+  available in Research → Resources → Datasets and the training project Data page; the active generation status line
+  also offers Cancel there.
+
+
+## 2026-12-21 22:55 CET — Center status pills in dataset tables
+
+- `.pill` is now inline-flex centered with a tight line-height and no wrap, and `.btns` centers its items so a status
+  pill link next to Prepare/Delete buttons no longer stretches to button height with its text stuck at the top.
+
+
+## 2026-12-21 22:50 CET — Generation runs appear in the training Data section
+
+- `generate` and `prepare` runs are excluded from the training project's Train steps list.
+- The Data section passes the project's runs into the shared DatasetsPanel/DatasetGeneration component, which now shows
+  the latest project generation job persistently with its status, progress, phase, failure counts, Job link and error —
+  the same status line used in Research → Resources → Datasets. The local queued state remains for generation started
+  from a page without project runs.
+
+
+## 2026-12-21 22:40 CET — Fix host upload staging path into Luntu's /state subpath
+
+- Luntu mounts the `ledger` subpath of the `loaf-luntu` volume at `/state`; the guard now stages host uploads under
+  `/luntu/ledger/host-uploads` (the state root derived from `LOAF_STORE` plus `ledger`) so Luntu finds
+  `/state/host-uploads/<token>`. The helper container writes there too.
+
+
+## 2026-12-21 22:35 CET — Host-path uploads in the dataset Upload section
+
+- Extended the Luntu Upload card (training Data stage and Research → Resources → Datasets) with an optional Host path
+  field. A JSONL path posts `{path, name?, project?}` to `/api/datasets`; a `.tar/.tar.gz/.tgz` path posts it to
+  `/api/sources`, and the server copies it into the account's dataset or source storage exactly like a browser upload.
+- Luntu asks the guard (`POST /host/file`) to stage the host file into the shared state volume; the guard copies visible
+  paths directly and otherwise bind-mounts the host path read-only into a disposable helper container writing to the
+  `loaf-luntu` volume. Luntu removes the staged copy after the upload finishes.
+
+
+## 2026-12-21 22:25 CET — Expanded step replaces its card with the dashboard
+
+- An unfolded training step (or release job) now renders only the full run dashboard in place of the summary card, so
+  the title/status information is shown once. Clicking the dashboard title/heading area (outside its links and
+  buttons), the close x or pressing Escape folds it back to the normal step card.
+
+
+## 2026-12-21 22:20 CET — Training steps expand inline to the run dashboard
+
+- Clicking a training step (or a release export job) now expands its full run dashboard inline directly under that
+  card instead of always above the stage. Clicking the expanded card's title row again, the close x, or Escape folds
+  it back to the normal card height.
+
+
+## 2026-12-21 22:10 CET — Batch status field alignment
+
+- The Batch field in the training step form now uses the same grid label-over-control layout as the other fields, so
+  its status chip sits at the same height and fills its column instead of floating above the row.
+
+
+## 2026-12-21 22:05 CET — Running symbol and no halo on outcome boxes
+
+- The current-stage halo ring was removed so a green check mark looks like the other round outcome boxes.
+- Running stages use an accent-colored round box with an ellipsis/working symbol and the moving progress stripes instead
+  of the yellow warning `!`; warning marks remain for warning states such as VRAM spill warnings.
+
+
+## 2026-12-21 22:00 CET — Stage outcome icons and animated active progress
+
+- Training guide line titles are no longer colored; their round boxes show a green check, a yellow `!` or a red `×` for
+  ok, warning and failed outcomes, with the selected-view underline and current ring unchanged.
+- The progress segment of a running stage gets the moving diagonal-stripe animation of a file-copy progress bar
+  (disabled under reduced motion).
+
+
+## 2026-12-21 21:45 CET — Switching training stages closes the selected run
+
+- `selectStage` clears `selectedRun` as well as the info field, and the embedded run detail only renders on Train and
+  Release. Clicking Data, Train, Evaluate or Release while a training is running now replaces the page instead of
+  stacking the new stage below the old run detail.
+
+
+## 2026-12-21 21:10 CET — Adaptive GPU memory guard and improved auto-batch estimate
+
+- `autobatch.plan` now also consumes `quant_bits`/`quant_method` (bitsandbytes quantized frozen base lowers static
+  weights conservatively while keeping embeddings and adapter in the model dtype) and `packing` (packed samples fill
+  `max_length` instead of the shorter longest-row bound); both are passed from Luntu's plan endpoint and runner.
+- The runner derives per-GPU memory fractions with `autobatch.memory_limits` from the same free-memory budget and passes
+  them to the training worker. `workers/train.py` installs a temporary `sitecustomize` that calls
+  `torch.cuda.set_per_process_memory_fraction` in each swift/torchrun process, so an oversized allocation raises CUDA
+  OOM instead of letting the WSL driver spill into system RAM.
+- While a training attempt runs, the runner polls the log's `memory(GiB)` metric; if it exceeds the GPU budget it
+  stops the worker, records the attempt's memory guard and halves the batch/doubles accumulation through
+  `after_oom(cause=...)`. This adapts between attempts; changing batch size inside a running MS-SWIFT process is not
+  possible without restarting it.
+- The run detail labels a retry as out-of-memory or GPU memory limit.
+
+
+## 2026-12-21 20:55 CET — Training project navigation, title edit and shared datasets page
+
+- Training page title keeps the inline input and adds a pencil button next to it that focuses and selects the title.
+- Extracted the Research → Datasets content into `lib/DatasetsPanel.svelte`; `/datasets` wraps it and the training
+  project Data stage renders the same panel (with uploads, sources, generation and imports attached to the project).
+- Replaced the old `Next:` line below the stage guide with a per-stage status card. Each stage title carries an "i"
+  info trigger that shows the card with the short info and verbose details; the "i" or the card's close x hides the
+  whole card again. Titles are colored green, yellow or red only when work has run or something is ready; idle stages
+  stay uncolored. Each stage now has a guide-line progress bar section from its title to the next (Data→Train,
+  Train→Evaluate, Evaluate→Release). Zero progress shows no color, active jobs fill grey, finished outcomes fill
+  green/yellow/red, and deleting steps, checkpoints or datasets resets the affected progress and later stages. The
+  per-step progress bars on the cards remain.
+- New projects whose project stage is Data start at Train when a usable dataset already exists; the
+  selected stage is still remembered per project in localStorage and the stepper stays clickable.
+- Added Back and Next stage buttons below the stage content, with Back disabled on Data and Next disabled on Release.
+
+
+## 2026-12-21 20:47 CET — Generalized Luntu offers across pages
+
+- Added `Offer.svelte` and expanded `offers.ts`: service starts (Ollama, job runner, Open WebUI, OpenLIT), going online
+  for offline downloads (`mode.set online=true`), building missing images (`images.build`), and opening Configuration
+  for disabled research/prepare states. `refreshSettings()` keeps `app.online`, `prepare` and `sources` current after
+  commands finish.
+- Wired the offer into the command failure popup, the page error banner, the research-locked and offline states,
+  DownloadBox, System Models/Images, Models, Datasets (page, sources, generation), Evaluation, training steps/release
+  errors and job details. The offer only renders when the user has the needed permission or shows where to ask.
+- Updated records and kept the existing Ollama failure offer through the generic component.
+
+
+## 2026-12-21 20:40 CET — Friendly failure offer to start Ollama
+
+- Command failures keep their command type in `app.failure`. `offers.ts` maps failure messages naming a stopped service
+  to that service id (`No serving Ollama runs` → `ollama`).
+- New `ServiceStartOffer.svelte` checks the service state through `system.overview()` and offers `service.start` when the
+  service is stopped and the account may start services; if it runs it says so, otherwise it shows the state's reason.
+  The CommandBar failure popup renders it (clearing the failure after the start is queued), and the Models page uses it
+  under inline Ollama errors.
+- Backend extension points remain the typed command validators and previews in `commands.py` (they receive the System
+  `View` with service state) for pre-checks, while page-level remediation belongs in reusable offer components fed by
+  the action's error text.
+
+
+## 2026-12-21 20:32 CET — Export/backup inspection and command aliases
+
+- Added `backups.inspect_path(selection, minimum)` for any host export folder or archive file: returns parts
+  (restore tree), details (items, files, bytes, image tags, archive size, launcher metadata), created/modified/archive
+  times, namespace and `loaf` version without hashing. `report_inspection()` renders the CLI report.
+- Added `loaf inspect PATH` as a projectless CLI command; `loaf backup` aliases `loaf export` and `loaf restore`
+  aliases `loaf import` through one canonicalization in `main()`.
+- Added guard endpoint `GET /system/backups/inspect?path=...` requiring `s.view` and an absolute host path; it reads
+  visible paths directly and otherwise mounts the host path read-only into a disposable Luntu helper container.
+  Luntu proxies `/api/system/backups/inspect` and the TS client exports `system.inspectBackup(path)`.
+- Updated `docs/cli-help.md`, `docs/transfer.md` and tests for inspection, guard API, CLI, and aliases.
+
+
+## 2026-12-21 20:21 CET — `loaf config` running check and compact environment header
+
+- `loaf config` now reads the Luntu settings database only while Luntu's containers run (`running_services` contains
+  the Luntu service or the guard itself runs); with no container up it reads the local configuration files even when
+  `.loaf-settings.ini` and the Docker volume remain.
+- Its header now prints `loaf <version> · Python <version> · <source checkout|standalone|Debian package>` above
+  `Settings source: packaged defaults`, with the local file paths aligned below it and an empty line before the
+  settings or action output.
+- Updated CLI help, `docs/cli-help.md`, `docs/configuration.md` and tests for the running check and header layout.
+
+## 2026-12-21 20:17 CET — `loaf config` names its source and sets local files before Luntu's start
+
+- `loaf config list` and the other `loaf config` actions now print `Settings source:` first. With a Luntu settings
+  database the database supplies the settings (with the local files for file-only settings); without one the local
+  configuration files supply them, ignoring a stale `.loaf-settings.ini` copy.
+- Before Luntu's settings database exists, `loaf config set KEY=VALUE` validates the values and edits
+  `config/config.local.ini` (keeping comments and other lines) instead of refusing, so `loaf config` remains the route
+  for users to change settings; `--dry-run` names the target without writing. With the database it keeps saving there
+  and applying to running services; `loaf config cli-2-ui` remains for applying later `config.local.ini` edits.
+- Updated CLI help, `docs/cli-help.md`, `docs/configuration.md`, setup's local-file comment and tests for source
+  reporting and local writes.
+
+## 2026-12-21 19:47 CET — Setup creates local config and model override files
+
+- `loaf setup config` now creates empty `config/config.local.ini` and `config/models.local.ini` files beside the
+  settings and model list, with comments explaining that this deployment's own settings and model entries go there.
+  Existing files stay unless `--force` is given. Luntu's first start already fills a new settings database from the
+  settings layers including `config.local.ini`; the setup comment and configuration guide point to
+  `loaf config cli-2-ui` for applying later file edits.
+- Clarified that `.loaf-settings.ini` (ignored by Git) is the host-side copy of the settings database, not a source
+  settings file.
+
+## 2026-12-21 19:40 CET — Per-release signing key asset and version-pinned key URL
+
+- Release tag builds always generate an Ed25519 key for that one release, sign both the standalone executable and
+  Debian package with it, publish the public half as `loaf-signing-key.pem` in the release assets and `SHA256SUMS`,
+  then destroy the generated private key. The GitHub workflow no longer reads a lasting `LOAF_SIGNING_KEY` secret,
+  and the Gitea release helper uploads the public key too.
+- `[package] code_signature_key_url` now names the running release explicitly
+  (`releases/download/v<version>/loaf-signing-key.pem`) instead of `releases/latest`, both in the built-in default and
+  in the shipped `config.ini`, with a test pinning the versioned URL. `docs/releases.md` and the configuration table
+  describe the per-release key process.
+
 ## 2026-12-21 18:55 CET — Browser coverage, audit and optional suite stabilisation
 
 Author request: add browser end-to-end and other tests where needed, remove tests of deprecated functionality, audit

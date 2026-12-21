@@ -15,6 +15,25 @@ from importlib.metadata import PackageNotFoundError, version
 
 OUT = "/out"
 EVAL_FOLDER = "/tmp/loaf-eval"
+GUARD_FOLDER = "/tmp/loaf-guard"
+SITE_GUARD = """import json, os
+raw = os.environ.get("LOAF_GPU_MEMORY_LIMITS")
+if raw:
+    try:
+        limits = json.loads(raw)
+        if isinstance(limits, list) and limits:
+            import torch
+            if torch.cuda.is_available():
+                rank = os.environ.get("LOCAL_RANK")
+                index = int(rank) if rank is not None else 0
+                if 0 <= index < len(limits):
+                    torch.cuda.set_device(index)
+                    fraction = limits[index]
+                    if isinstance(fraction, (int, float)) and 0 < fraction <= 1:
+                        torch.cuda.set_per_process_memory_fraction(float(fraction), index)
+    except Exception:
+        pass
+"""
 SAMPLE_SUFFIX = re.compile(r"#\d+$")
 METRIC_DICT = re.compile(r"\{[^{}]*'global_step/max_steps'[^{}]*\}")
 
@@ -102,6 +121,29 @@ def manifest(job, exit_code, started):
             "exit_code": exit_code}
 
 
+def guard_environment():
+    """Environment for swift and its torchrun ranks that caps each process's CUDA allocator at its GPU memory limit."""
+    raw = os.environ.get("LOAF_GPU_MEMORY_LIMITS")
+    if not raw:
+        return None
+    try:
+        limits = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(limits, list) or not limits:
+        return None
+    try:
+        os.makedirs(GUARD_FOLDER, exist_ok=True)
+        with open(f"{GUARD_FOLDER}/sitecustomize.py", "w", encoding="utf-8") as stream:
+            stream.write(SITE_GUARD)
+    except OSError:
+        return None
+    env = dict(os.environ)
+    existing = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = GUARD_FOLDER + (os.pathsep + existing if existing else "")
+    return env
+
+
 def main():
     job = json.loads(os.environ["LOAF_LUNTU_JOB"])
     started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -112,7 +154,7 @@ def main():
     # swift starts torchrun and its ranks as children and does not forward a signal: its own process group lets
     # `docker stop` reach all of them at once instead of waiting for the kill after the grace period.
     child = subprocess.Popen(["swift", job["command"], *job["argv"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                             start_new_session=True)
+                             start_new_session=True, env=guard_environment())
 
     def stop_group(*_):
         try:

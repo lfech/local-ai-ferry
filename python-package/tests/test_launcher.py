@@ -314,6 +314,15 @@ class HelpTests(unittest.TestCase):
                      "--check-deps"):
                     self.assertEqual(flag in options, flag in expected, flag)
 
+    # The backup and restore aliases name themselves in their help and share the export/import options.
+    def test_transfer_aliases_run_and_document_the_same_commands(self):
+        for alias, canonical in (("backup", "export"), ("restore", "import")):
+            with self.subTest(alias=alias):
+                output = self.read_help(alias, "--help")
+                self.assertTrue(output.startswith(f"usage: loaf {alias} [OPTIONS] [TYPE ...]"))
+                self.assertEqual(cli.TRANSFER_ALIASES[alias], canonical)
+                self.assertIn(f"Alias: loaf {alias}", output)
+
     # Help lists arguments, then command options, then global options.
     def test_help_lists_arguments_then_command_options_then_global_options(self):
         run = self.read_help("run", "--help")

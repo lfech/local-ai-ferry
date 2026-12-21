@@ -4,7 +4,7 @@
 
 **This is software not production-ready - use for testing only.**
 
-[![CLI baseline · 2026-12-21 18:52 — 1137/1137 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
+[![CLI baseline · 2026-12-21 23:01 — 1161/1161 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-21-230120-0100--test-badge-run)
 [![GPU/CPU inference · 2026-12-21 18:52 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
 [![Core services · 2026-12-21 18:52 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)<br>
 [![Optional services · 2026-12-21 18:52 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
@@ -205,6 +205,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [Release Record](docs/records/releases.md) | Release records with explanations |
 | [Verification record](docs/records/verification.md) | Verification scope, findings and follow-up checks |
 | [Problems](docs/issues/issues.md) | Active issues |
+| [CLI and UI feature parity](docs/issues/cli-ui-feature-parity.md) | Comparison of loaf CLI and Luntu UI workflows and their gaps |
 | [Upstream dependencies](docs/issues/dependencies.md) | Docker and image behavior that can break, with likelihood and impact |
 | [Assessment of Quality](docs/records/quality-assurance.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |

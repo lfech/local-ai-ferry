@@ -1,16 +1,21 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { ACTIVE, api, type Dataset, type Id, type ModelInfo, type OllamaModel } from './api';
+	import { ACTIVE, api, type Dataset, type Id, type ModelInfo, type OllamaModel, type Run } from './api';
+	import { can } from './app.svelte';
+	import Icon from './Icon.svelte';
+	import Offer from './Offer.svelte';
 
 	let {
 		datasets,
 		projects,
 		projectId,
+		runs,
 		onchanged
 	}: {
 		datasets: Dataset[];
 		projects?: { id: Id; name: string }[];
 		projectId?: Id;
+		runs?: Run[];
 		onchanged: () => void;
 	} = $props();
 
@@ -23,12 +28,25 @@
 	let chat = $state<OllamaModel[]>([]);
 	let chatError = $state('');
 	let busy = $state(false);
+	let cancelling = $state(false);
 	let error = $state('');
-	let queued = $state<{ run: Id; dataset: Id; status: string; error?: string | null; done?: boolean } | null>(null);
+	let queued = $state<{
+		run: Id; dataset: Id; status: string; error?: string | null; done?: boolean;
+		progress?: number | null; phase?: string | null; failed?: number | null;
+		failed_percent?: number | null; failed_total_percent?: number | null;
+	} | null>(null);
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	const sources = $derived(datasets.filter((d) => d.format === 'text' && d.status === 'ok' && !d.importable && !d.missing));
 	const options = $derived(engine === 'ollama' ? chat.map((m) => m.name) : research.map((m) => m.path));
+	const latestProjectRun = $derived((runs ?? []).filter((r) => r.type === 'generate').at(-1) ?? null);
+	const shown = $derived(latestProjectRun ? {
+		run: latestProjectRun.id, status: latestProjectRun.status, error: latestProjectRun.error,
+		progress: latestProjectRun.progress ?? null, phase: latestProjectRun.phase ?? null,
+		failed: latestProjectRun.failed ?? null, failed_percent: latestProjectRun.failed_percent ?? null,
+		failed_total_percent: latestProjectRun.failed_total_percent ?? null,
+	} : queued);
+	const shownPct = $derived(shown?.progress != null ? Math.round(shown.progress * 100) : null);
 
 	onMount(() => {
 		Promise.all([
@@ -61,13 +79,31 @@
 		try {
 			const run = await api.run(current.run);
 			if (!queued || queued.run !== current.run) return;
-			queued = { ...queued, status: run.status, error: run.error };
+			queued = { ...queued, status: run.status, error: run.error, progress: run.progress ?? null,
+				phase: run.phase ?? null, failed: run.failed ?? null,
+				failed_percent: run.failed_percent ?? null, failed_total_percent: run.failed_total_percent ?? null };
 			if (!ACTIVE.includes(run.status)) {
 				queued.done = true;
-				if (run.status === 'succeeded') onchanged();
+				onchanged();
 			}
 		} catch {
 			/* the next tick retries */
+		}
+	}
+
+	async function cancelGeneration() {
+		const target = shown;
+		if (!target || cancelling) return;
+		cancelling = true;
+		error = '';
+		try {
+			await api.cancel(target.run);
+			queued = null;
+			onchanged();
+		} catch (e) {
+			error = e instanceof Error ? e.message : String(e);
+		} finally {
+			cancelling = false;
 		}
 	}
 
@@ -84,6 +120,7 @@
 				engine, model, ...(project === undefined ? {} : { project }), ...(name.trim() ? { name: name.trim() } : {})
 			});
 			queued = { run: answer.id, dataset: answer.dataset, status: 'queued' };
+			onchanged();
 			name = '';
 		} catch (e) {
 			error = e instanceof Error ? e.message : String(e);
@@ -117,12 +154,20 @@
 			<button class="btn primary" disabled={busy || !model} onclick={generate} data-testid="generate-start">{busy ? 'Starting...' : 'Generate'}</button>
 		{/if}
 	</div>
-	{#if engine === 'ollama' && chatError && sources.length}<div class="error small">{chatError}</div>{/if}
-	{#if error}<div class="error" role="alert">{error}</div>{/if}
-	{#if queued}
+	{#if engine === 'ollama' && chatError && sources.length}<div class="error small">{chatError}</div><Offer text={chatError} />{/if}
+	{#if error}<div class="error" role="alert">{error}</div><Offer text={error} onchanged={() => (error = '')} />{/if}
+	{#if shown}
 		<div class="small" role="status" data-testid="generate-status">
-			Generation <span class="pill {queued.status}">{queued.status}</span> · <a href="#/jobs/{queued.run}">Job</a>
-			{#if queued.error} · <span class="error">{queued.error}</span>{/if}
+			Generation <span class="pill {shown.status}">{shown.status}</span>
+			{#if shown.status === 'running' && shownPct !== null}{' '}{shownPct} %{/if}
+			{#if shown.phase} · {shown.phase}{/if}
+			{#if shown.status === 'running' && shown.failed} · {shown.failed} failed ({shown.failed_percent ?? 0} % now, {shown.failed_total_percent ?? 0} % total){/if}
+			· <a href="#/jobs/{shown.run}">Job</a>
+			{#if ACTIVE.includes(shown.status) && can('r.run')}
+				<button class="btn ghost icon-btn" title="Cancel generation" aria-label="Cancel generation"
+					data-testid="generate-cancel" disabled={cancelling} onclick={cancelGeneration}><Icon name="stop" /></button>
+			{/if}
+			{#if shown.error} · <span class="error">{shown.error}</span>{/if}
 		</div>
 	{/if}
 </div>

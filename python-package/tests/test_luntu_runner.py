@@ -499,6 +499,13 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(spec["argv"][spec["argv"].index("--output_dir") + 1], "/out")
         self.assertEqual(spec["inputs"], ["/datasets/accounts/d0123456789ab/data.jsonl"])
 
+    def test_gpu_memory_limits_reach_the_worker_environment(self):
+        body = self.body(batch={**self.batch, "memory_limits": [0.675, 0.5]})
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual(json.loads(env["LOAF_GPU_MEMORY_LIMITS"]), [0.675, 0.5])
+        self.assertNotIn("LOAF_GPU_MEMORY_LIMITS", dict(
+            item.split("=", 1) for item in self.body()["Env"]))
+
     def test_only_the_jobs_inputs_are_mounted(self):
         mounts = {m["Target"]: m for m in self.body()["HostConfig"]["Mounts"]}
         self.assertEqual(set(mounts), {"/models", "/out", "/datasets/accounts/d0123456789ab"})
@@ -1364,6 +1371,29 @@ class FakeDocker:
         return [self.kind(body) for _, _, body in self.created]
 
 
+class SpillingDocker(FakeDocker):
+    """A Docker whose first training attempt logs reserved GPU memory above the card limit."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.first_train = None
+
+    async def create(self, name, body):
+        identifier = await super().create(name, body)
+        if self.kind(body) == "train":
+            if self.first_train is None:
+                self.first_train = identifier
+            else:
+                self.release[identifier].set()
+        return identifier
+
+    async def logs(self, identifier, tail=400):
+        if self.kind(self.body(identifier)) == "train" and identifier == self.first_train:
+            return ("Train:  12%|█▎        | 1/8 [00:00<00:01,  3.67it/s]"
+                    "{'global_step/max_steps': '1/8', 'memory(GiB)': '80.0'}\n", "")
+        return await super().logs(identifier, tail)
+
+
 OOM = (1, "RuntimeError: CUDA out of memory. Tried to allocate 20.00 MiB\n")
 
 
@@ -1451,6 +1481,21 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a["oom"] for a in job.attempts], [True, True, False])
         self.assertEqual([a["attempt"] for a in job.attempts], [1, 2, 3])
         self.assertIn("out of memory", job.autobatch["reason"])
+
+    # RUI-11: a training attempt whose logged memory exceeds the GPU limit is stopped and retried with a smaller batch.
+    async def test_a_memory_guard_stops_a_spilling_attempt_and_halves_the_batch(self):
+        gpus = [{"index": 0, "name": "t", "total_mib": 80 * 1024, "free_mib": 80 * 1024}]
+        docker = SpillingDocker(hold=True, gpus=gpus)
+        await self.start(docker, gpus="all")
+        job = await self.settled(await self.submit(autobatch={"auto": True, "global_batch": 4, "model": MODEL_INFO}))
+        self.assertEqual(job.status, "succeeded")
+        self.assertEqual(len(job.attempts), 2)
+        self.assertTrue(job.attempts[0].get("memory_guard"))
+        self.assertEqual((job.attempts[0]["per_device_batch"], job.attempts[1]["per_device_batch"]),
+                         (job.attempts[1]["per_device_batch"] * 2, job.attempts[1]["per_device_batch"]))
+        self.assertIn("GPU memory guard", job.autobatch["reason"])
+        env = dict(item.split("=", 1) for item in docker.trainings()[0][1]["Env"])
+        self.assertEqual(len(json.loads(env["LOAF_GPU_MEMORY_LIMITS"])), 1)
 
     # F2: a cancel that finds no container id yet must still stop the job.
     async def test_a_cancel_during_the_container_creation_starts_no_worker(self):

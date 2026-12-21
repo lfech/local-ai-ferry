@@ -21,9 +21,9 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
-from . import (accounts, acceleration, apt, assets, cleanup, completion, config, controls, deployment, docs, insight, integrations,
-               luntu, mcpo, models, packagelocks, readiness, resources, services, setup, statusline, store, testdeps, training, transfer,
-               websearch)
+from . import (accounts, acceleration, apt, assets, backups, cleanup, completion, config, controls, deployment, docs, insight,
+               integrations, luntu, mcpo, models, packagelocks, readiness, resources, services, setup, statusline, store, testdeps,
+               training, transfer, websearch)
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -37,6 +37,8 @@ MODES = (*SERVING, "status", "stop")
 # The commands that run Compose; run selects a serving profile, the plan's mode.
 COMPOSE_COMMANDS = ("build", "upgrade", "run", "restart", "status", "stop")
 TRANSFER_MODES = ("export", "import")
+# `loaf backup` is `loaf export` and `loaf restore` is `loaf import`; both aliases run the same code.
+TRANSFER_ALIASES = {"backup": "export", "restore": "import"}
 INSTALL_MODES = ("setup", "install")
 # The checkout's release builder writes both package targets to dist/.
 DIST_DIR = setup.RELEASE_DIR
@@ -718,7 +720,7 @@ class CommandHelp:
 
 
 GLOBAL_OPTIONS = ("--help", "--project-dir", "--system", "--verbose", "--allow-root")
-PROJECTLESS_COMMANDS = ("version", "docs", "completion")
+PROJECTLESS_COMMANDS = ("version", "docs", "completion", "inspect")
 DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
@@ -799,7 +801,8 @@ SETUP_NOTES = (
     "part that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
     "a failed part also shows the end of its output. --verbose shows the full output instead.\n"
-    "The config part copies the model selection in effect. To skip inherited system settings,\n"
+    "The config part copies the model selection in effect and creates empty config.local.ini and\n"
+    "models.local.ini files for this deployment's own settings and models. To skip inherited system settings,\n"
     "add the line 'system_config =' under [launcher] in the project's config.ini.\n"
     "'setup apt-repository' names the guide that explains the repository's settings.\n"
     "'setup signature-key' pins the release signing key of the Debian package or executable.\n"
@@ -871,7 +874,7 @@ COMMAND_HELP = {
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, keep versions, and manage the Luntu accounts."),
     "export": CommandHelp(
-        "Save the deployment in a portable export folder.",
+        "Save the deployment in a portable export folder. Alias: loaf backup.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--yes"),
         "Types are source, config, installers, images, models, models-research, research-datasets, chats,\n"
         "terminals, tools, models-training, luntu and telemetry. project means config and installers; volumes groups the\n"
@@ -884,7 +887,7 @@ COMMAND_HELP = {
         "Models are saved as they are stored; 'loaf model export' writes one model for another host.",
     ),
     "import": CommandHelp(
-        "Import selected types from an export. Local model files use 'loaf model import'.",
+        "Import selected types from an export. Alias: loaf restore. Local model files use 'loaf model import'.",
         (*TRANSFER_OPTIONS, "--sha256", "--with-project", "--delete", "--yes"),
         "Types are those of export. Omit them to import everything in the archive.\n"
         "models merge into the model store; add --delete to mirror them. chats and\n"
@@ -894,6 +897,13 @@ COMMAND_HELP = {
         "the archive nor this host has the Ollama or Open WebUI image. It starts no service; 'loaf run offline'\n"
         "replays the saved model definitions.\n"
         + ADOPT_NOTE.rstrip("\n"),
+    ),
+    "inspect": CommandHelp(
+        "Inspect an export folder or archive file and show its parts, sizes and creation date.",
+        (),
+        "PATH is any host path to an export folder or its .tar.gz archive. Only loaf.json and filesystem metadata are\n"
+        "read; nothing is verified, changed or hashed. The parts, their files and sizes, archive time and launcher\n"
+        "presence come from the manifest and the files. In Luntu the guard inspects the host path read-only.",
     ),
     "model": CommandHelp("Download, import, export, rename or remove one model."),
     "integration": CommandHelp("Print a host integration."),
@@ -1020,7 +1030,10 @@ MODEL_HELP["rm"] = CommandHelp(
 )
 MODEL_OPERANDS = {"download": "SOURCE", "import": "PATH", "export": "NAME", "rename": "NAME NEW", "rm": "NAME"}
 CONFIG_HELP = {
-    "list": CommandHelp("Print every setting with its value.", ("--config-dir", "--namespace")),
+    "list": CommandHelp(
+        "Print every setting with its value and where the settings come from.", ("--config-dir", "--namespace"),
+        "While Luntu's containers run, the settings database supplies the settings; otherwise the local\n"
+        "configuration files do. The header names the loaf version, Python, installation channel and source."),
     "ui-2-cli": CommandHelp(
         "Copy Luntu's settings database into the local config.local.ui file.",
         (*DEPLOYMENT_OPTIONS, "--yes"),
@@ -1034,7 +1047,8 @@ CONFIG_HELP = {
     "set": CommandHelp(
         "Change settings and bring the services that run to them.", (*DEPLOYMENT_OPTIONS, "--save-only", "--wait-timeout"),
         "SETTING=VALUE names a setting as 'loaf config list' shows it, such as ollama.context_length=8192. loaf checks\n"
-        "the values, builds images that they need and recreates only the services that they change.\n"
+        "the values, builds images that they need and recreates only the services that they change. Before Luntu's\n"
+        "settings database exists, it writes the values into config.local.ini instead.\n"
         "--save-only leaves the services as they are until 'loaf config apply'."),
     "apply": CommandHelp("Bring the services that run to the saved settings.", (*DEPLOYMENT_OPTIONS, "--wait-timeout")),
 }
@@ -1155,6 +1169,8 @@ def help_listing(heading: str, commands: dict[str, CommandHelp]) -> str:
 # Show the operands a command or subcommand accepts in its usage line.
 def command_arguments(command: str, subcommand: str | None = None) -> str:
     """The arguments that a command or a subcommand takes after its name, for its usage line."""
+    if command == "inspect":
+        return "PATH [OPTIONS]"
     if command in TRANSFER_MODES:
         return "[OPTIONS] [TYPE ...]"
     if command in (*INSTALL_MODES, "download"):
@@ -1190,20 +1206,21 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
 
 # Print generated help for one command or subcommand.
 def show_help(command: str | None, subcommand: str | None) -> None:
+    canonical = TRANSFER_ALIASES.get(command, command)
     prog = " ".join(part for part in ("loaf", command, subcommand) if part)
-    usage = CLI_USAGE if command is None else f"%(prog)s {command_arguments(command, subcommand)}"
+    usage = CLI_USAGE if command is None else f"%(prog)s {command_arguments(canonical, subcommand)}"
     options = ()
     if command is None:
         description = f"{__doc__}\n\n{help_listing('Commands', COMMAND_HELP)}"
         notes = "Run 'loaf COMMAND --help' for command options.\nSee docs/cli-help.md for the full reference."
-    elif command == "integration" and subcommand is None:
-        description = f"{COMMAND_HELP[command].summary}\n\n{help_listing('Integrations', INTEGRATION_HELP)}"
+    elif canonical == "integration" and subcommand is None:
+        description = f"{COMMAND_HELP[canonical].summary}\n\n{help_listing('Integrations', INTEGRATION_HELP)}"
         notes = "Run 'loaf integration INTEGRATION --help' for integration options."
-    elif command in SUBCOMMAND_HELP and subcommand is None:
-        description = f"{COMMAND_HELP[command].summary}\n\n{help_listing('Commands', SUBCOMMAND_HELP[command])}"
-        notes = f"Run 'loaf {command} COMMAND --help' for command options."
+    elif canonical in SUBCOMMAND_HELP and subcommand is None:
+        description = f"{COMMAND_HELP[canonical].summary}\n\n{help_listing('Commands', SUBCOMMAND_HELP[canonical])}"
+        notes = f"Run 'loaf {canonical} COMMAND --help' for command options."
     else:
-        details = COMMAND_HELP[command] if subcommand is None else SUBCOMMAND_HELP[command][subcommand]
+        details = COMMAND_HELP[canonical] if subcommand is None else SUBCOMMAND_HELP[canonical][subcommand]
         options = details.options
         # The arguments come before the options: profiles, types or parts first, then options, then global options.
         arguments = details.notes
@@ -1451,13 +1468,18 @@ def version_report(project: Path | None = None, *, system: bool = False) -> str:
     return f"loaf {assets.release_version()}\n{details}\n"
 
 
-# List the settings files active for this deployment.
-def report_settings(layers: Sequence[Path], env_file: Path | None) -> None:
-    """List the settings files in effect; env_file is the project's .env when docker_env_enable lets Compose read it."""
+# The settings files of the layers that exist, packaged defaults first.
+def settings_files(layers: Sequence[Path]) -> list[str]:
     # The packaged config.ini is named as such; every layer may add its config.local.ini.
     names = [(directory, name) for position, directory in enumerate(layers)
              for name in (config.CONFIG_NAME, config.LOCAL_CONFIG_NAME) if position or name == config.LOCAL_CONFIG_NAME]
-    files = [str(directory / name) for directory, name in names if (directory / name).is_file()]
+    return [str(directory / name) for directory, name in names if (directory / name).is_file()]
+
+
+# List the settings files active for this deployment.
+def report_settings(layers: Sequence[Path], env_file: Path | None) -> None:
+    """List the settings files in effect; env_file is the project's .env when docker_env_enable lets Compose read it."""
+    files = settings_files(layers)
     if env_file is not None and env_file.is_file():
         files.append(str(env_file))
 
@@ -1608,7 +1630,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             "editable": f"Install the checkout's launcher into {venv} in editable mode from the cached wheels.",
             "test-packages": (f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.\n" if system else "")
                              + f"Cache the test package wheels in {wheels} and install them into {test_target}.",
-            "config": f"Create {config_dir / config.CONFIG_NAME} and the model list in effect"
+            "config": f"Create {config_dir / config.CONFIG_NAME}, the model list in effect and the local override files"
                       + (f", replacing existing files and saving NAME{setup.PREVIOUS_SUFFIX} in a private temporary directory."
                          if force else " if missing."),
             "docs": f"Write the guides for loaf {assets.release_version()} to {project / docs.EXPORT_DIR}"
@@ -1704,10 +1726,18 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
 
 # Dispatch version, docs and completion without loading a project.
 def projectless_command(args, parser, *, completion_command: str | None, docs_name: str | None,
-                        unexpected: bool) -> int:
-    """Run version, docs or completion, which need no project."""
-    if unexpected or args.dry_run or args.project_dir is not None:
+                        inspect_path: Path | None = None, unexpected: bool) -> int:
+    """Run version, docs, completion or inspect, which need no project."""
+    if unexpected or args.dry_run or (args.project_dir is not None and args.mode != "inspect"):
         parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
+
+    if args.mode == "inspect":
+        try:
+            print(backups.report_inspection(backups.inspect_host_path(inspect_path, config.ARCHIVE_VERSION_MIN)))
+        except (backups.BackupError, transfer.TransferError, OSError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
 
     if args.mode == "completion":
         try:
@@ -2024,7 +2054,8 @@ def import_preview(args, scope: Scope, *, archive: transfer.Archive, selected: S
     if archive.skip_mcpo:
         actions.append("Disable MCPO in imported settings and remove its managed WebUI connections when selected")
     if not scope.system_mode and "config" not in selected and not project_ready(scope.project_dir, scope.config_dir):
-        actions.append(f"Create {scope.config_dir / config.CONFIG_NAME} and the model list in effect")
+            actions.append(f"Create {scope.config_dir / config.CONFIG_NAME} and the model list in effect")
+
 
     print("\nPlanned actions")
     for action in actions:
@@ -2257,6 +2288,64 @@ def setting_texts(scope: Scope) -> dict[str, str]:
             **(luntu.stored_settings(scope.project_dir, scope.namespace) or {})}
 
 
+# The database settings and their source while Luntu's containers run, else the local files.
+def settings_source(scope: Scope, compose: Compose) -> tuple[dict[str, str] | None, list[str]]:
+    try:
+        running = luntu.in_guard() or "luntu" in running_services(compose)
+    except (DockerQueryError, OSError):
+        running = False
+    if running:
+        stored = luntu.stored_settings(scope.project_dir, scope.namespace)
+        if stored is None:
+            stored = luntu.open_store(scope.project_dir, scope.namespace).settings()
+        return stored, [f"the Luntu settings database (volume {luntu.volume_name(scope.namespace)})"]
+    return None, ["packaged defaults", *settings_files(scope.layer_dirs)]
+
+
+# A short line naming the loaf version, Python and the installation channel.
+def runtime_environment() -> str:
+    installation = assets.installation()
+    channel = ("Debian package" if installation == "Debian package"
+               else "source checkout" if installation.startswith("source checkout")
+               else "standalone" if installation.startswith(("standalone", "Python package")) else installation)
+    return f"loaf {assets.release_version()} · Python {sys.version.split()[0]} · {channel}"
+
+
+# Validate changes against the local files, before Luntu's first start creates the database.
+def local_setting_changes(assignments: Mapping[str, str], scope: Scope, texts: Mapping[str, str]) -> dict[str, str]:
+    known = {f"{section}.{key}" for section, keys in config.SECTIONS.items() for key in keys}
+    errors = {}
+    for name, value in assignments.items():
+        if name not in known:
+            errors[name] = "there is no such setting"
+            continue
+        section, _, key = name.rpartition(".")
+        try:
+            config.convert(section, key, value)
+        except ValueError as exc:
+            errors[name] = str(exc).rstrip(".")
+    if errors:
+        raise controls.SettingError(errors)
+    changed = {name: value for name, value in assignments.items() if value != texts.get(name)}
+    scope.load({**texts, **changed})
+    return changed
+
+
+# Write local settings into config.local.ini, keeping its comments and other lines.
+def write_local_settings(scope: Scope, changes: Mapping[str, str]) -> Path:
+    target = scope.config_dir / config.LOCAL_CONFIG_NAME
+    current = target.read_text(encoding="utf-8-sig") if target.is_file() else setup.LOCAL_OVERRIDE_HEADER
+    edits = {tuple(name.rsplit(".", 1)): value for name, value in changes.items()}
+    pending = target.with_name(f"{target.name}.{os.getpid()}.new")
+    try:
+        pending.write_text(config.edit_text(current, edits), encoding="utf-8")
+        pending.chmod((target.stat().st_mode & 0o777) if target.is_file() else 0o600)
+        pending.replace(target)
+    finally:
+        pending.unlink(missing_ok=True)
+    return target
+
+
 # Print changes between two setting maps, then ask before a synchronization writes anything.
 def sync_changes(action: str, changes: list[tuple[str, str | None, str]], destination: str, *, yes: bool,
                  dry_run: bool) -> bool:
@@ -2346,10 +2435,17 @@ def config_sync(args, scope: Scope, compose: Compose, action: str, *, timeout: i
     return 0
 
 
-# Show or change the settings of the database; a change is applied to the running services unless --save-only is given.
+# Show or change the settings from the database while Luntu runs, else from the local files; the source is always named.
 def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str], *, timeout: int) -> int:
-    texts = setting_texts(scope)
     action, *assignments = operands or ("list",)
+    stored, source = settings_source(scope, compose)
+    texts = {**config.layer_texts(*scope.layer_dirs, system=scope.system_mode), **(stored or {})}
+    print(runtime_environment(), flush=True)
+    prefix = "Settings source: "
+    print(prefix + source[0], flush=True)
+    for entry in source[1:]:
+        print(" " * len(prefix) + entry, flush=True)
+    print(flush=True)
     if action == "list":
         for name, value in sorted(texts.items()):
             print(f"{name} = {value}".rstrip(), flush=True)
@@ -2357,7 +2453,21 @@ def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str]
     if action in ("ui-2-cli", "cli-2-ui"):
         return config_sync(args, scope, compose, action, timeout=timeout)
 
-    changes = controls.check_changes(dict(assignment.partition("=")[::2] for assignment in assignments), scope.load, texts)
+    assignment_map = dict(assignment.partition("=")[::2] for assignment in assignments)
+    if stored is None and action == "set":
+        changes = local_setting_changes(assignment_map, scope, texts)
+        target = scope.config_dir / config.LOCAL_CONFIG_NAME
+        if args.dry_run:
+            for name, value in changes.items():
+                print(f"Set {name} = {value}")
+            print(f"Save in {target}.")
+            return 0
+        with project_lock(scope.project_dir / PROJECT_LOCK):
+            write_local_settings(scope, changes)
+        print(f"Saved {len(changes)} change(s) in {target}. Luntu's first start uses them.", flush=True)
+        return 0
+
+    changes = controls.check_changes(assignment_map, scope.load, texts)
     if args.dry_run:
         for name, value in changes.items():
             print(f"Set {name} = {value}")
@@ -2978,6 +3088,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     parser.add_argument("arguments", nargs="*")
     add_options(parser)
     args = parser.parse_intermixed_args(argv)
+    requested_mode = args.mode
+    if args.mode in TRANSFER_ALIASES:
+        args.mode = TRANSFER_ALIASES[args.mode]
 
     # Package builds use a source checkout. Restore can explicitly adopt the current directory.
     system_mode = args.system or (
@@ -3019,6 +3132,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     targets = ()
     components = None
     setup_selection = None
+    inspect_path = None
 
     # Resolve a part selection and turn validation errors into parser errors.
     def selection(words, parts, label, aliases=()):
@@ -3120,13 +3234,18 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         download_selection = selection(args.arguments, DOWNLOAD_PARTS, "download part")
         if "models" not in download_selection.resolve(DOWNLOAD_PARTS) and args.models_file is not None:
             parser.error("--models-file requires the models part of download.")
+    elif args.mode == "inspect":
+        if len(args.arguments) > 1 or (not args.help and len(args.arguments) != 1):
+            parser.error("inspect takes PATH. See 'loaf inspect --help'.")
+        inspect_path = Path(args.arguments[0]) if args.arguments else None
     elif components is None and args.arguments and args.mode not in INSTALL_MODES and docs_name is None:
         if args.arguments[0] in INTEGRATION_HELP:
             parser.error("Use the integration name with loaf integration.")
         parser.error(f"Unexpected arguments for {args.mode}. See 'loaf {args.mode} --help'.")
 
     if args.help:
-        show_help(args.mode, integration or docker_command or completion_command or research_command
+        show_help(requested_mode if requested_mode in TRANSFER_ALIASES else args.mode,
+                  integration or docker_command or completion_command or research_command
                   or model_command or (config_operands[0] if config_operands else None))
     if args.version:
         if args.mode is not None:
@@ -3265,7 +3384,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.mode in PROJECTLESS_COMMANDS:
         return projectless_command(args, parser, completion_command=completion_command, docs_name=docs_name,
-                                   unexpected=unexpected)
+                                   inspect_path=inspect_path, unexpected=unexpected)
 
     if args.mode == "test":
         if args.dry_run or args.namespace_name is not None:

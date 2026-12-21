@@ -4,6 +4,7 @@
 	import { app, can } from './app.svelte';
 	import { bytes } from './util';
 	import Icon from './Icon.svelte';
+	import Offer from './Offer.svelte';
 
 	// The subfolders of the dataset sources (`[research.ui] sources_dir`, /sources, read-only). A folder with only JSONL
 	// files is imported (validated, concatenated, SHA-256); any other folder is prepared into a pt corpus by a job that
@@ -145,7 +146,7 @@
 	{:else}
 		<p class="muted small">{app.sources ? 'No subfolders found: put each dataset in its own folder below the sources folder.' : 'The sources folder is off ([research.ui] sources_dir is blank): upload JSONL files instead.'}</p>
 	{/if}
-	{#if error}<div class="error small" role="alert">{error}</div>{/if}
+	{#if error}<div class="error small" role="alert">{error}</div><Offer text={error} onchanged={() => (error = '')} />{/if}
 	{#if queued}<div class="small" role="status">Preparing {queued.name}. Follow it in <a href="#/jobs/{queued.run}">Jobs</a>; the dataset appears here when it is done.</div>{/if}
 	{#if result}
 		<div class="small" role="status">

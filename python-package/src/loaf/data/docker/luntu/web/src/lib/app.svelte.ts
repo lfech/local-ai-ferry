@@ -14,7 +14,7 @@ export const app = $state({
 	reconnecting: false, // loaf recreates Luntu: requests fail for some seconds
 	stopped: null as string | null, // Luntu was stopped from its Overview: the host command that starts it again
 	restoring: null as Restoring | null, // a backup restore pauses Luntu: only its progress is shown
-	failure: null as { title: string; text: string } | null, // the last failed command, until it is dismissed
+	failure: null as { title: string; text: string; command?: string } | null, // the last failed command, until it is dismissed
 	done: 0, // counts finished commands: pages reload their data when it changes
 	online: false,
 	prepare: false,
@@ -70,6 +70,15 @@ export async function refreshProjects() {
 	}
 }
 
+export async function refreshSettings() {
+	try {
+		const s = await api.settings();
+		app.online = !!s.online;
+		app.prepare = !!s.prepare;
+		app.sources = !!s.sources;
+	} catch { /* keep the last state */ }
+}
+
 export async function refreshGpus() {
 	try {
 		app.gpus = await api.gpus();
@@ -104,9 +113,10 @@ async function finished(id: string) {
 	try {
 		const c = await system.commandDetail(id);
 		if (['queued', 'running'].includes(c.status)) return; // not started yet: the summary will list it
-		if (['failed', 'refused', 'interrupted'].includes(c.status)) app.failure = { title: c.title, text: c.result ?? c.status };
+		if (['failed', 'refused', 'interrupted'].includes(c.status)) app.failure = { title: c.title, text: c.result ?? c.status, command: c.command };
 	} catch { /* Luntu is being recreated: nothing to report */ }
 	app.done++;
+	void refreshSettings();
 }
 
 let timer: ReturnType<typeof setTimeout>;
@@ -162,7 +172,7 @@ export function startApp(): () => void {
 		app.failure = { title: 'The restore failed', text: failed };
 	}
 	void loadMe();
-	api.settings().then((s) => ((app.online = !!s.online), (app.prepare = !!s.prepare), (app.sources = !!s.sources))).catch(() => (app.online = false));
+	void refreshSettings();
 	refreshProjects();
 	refreshGpus();
 	pollNow = poll;

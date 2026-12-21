@@ -18,6 +18,14 @@
 
 	const load = () => api.runs().then((r) => (runs = r)).catch(fail);
 	let deleting = $state<string | null>(null);
+	let cancelling = $state<string | null>(null);
+	async function cancelRun(r: Run) {
+		cancelling = String(r.id);
+		try {
+			await api.cancel(r.id);
+			await load();
+		} catch (e) { fail(e); } finally { cancelling = null; }
+	}
 	async function removeRun(r: Run) {
 		if (!confirm(`Delete job ${r.id}?`)) return;
 		deleting = String(r.id);
@@ -162,9 +170,16 @@
 								</td>
 								<td class="muted">{when(r.created)}</td>
 								<td class="actions">
-									{#if !r.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title={ACTIVE.includes(r.status) ? 'Cancel the job before deleting it' : 'Delete job'}
-										aria-label="Delete job {r.id}" data-testid="job-delete" disabled={ACTIVE.includes(r.status) || deleting === String(r.id)}
-										onclick={() => removeRun(r)}><Icon name="trash" /></button>{/if}
+									{#if !r.read_only && can('r.run')}
+										{#if ACTIVE.includes(r.status)}
+											<button class="btn ghost icon-btn" title="Cancel job" aria-label="Cancel job {r.id}"
+												data-testid="job-cancel" disabled={cancelling === String(r.id)}
+												onclick={() => cancelRun(r)}><Icon name="stop" /></button>
+										{/if}
+										<button class="btn ghost icon-btn danger" title={ACTIVE.includes(r.status) ? 'Cancel the job before deleting it' : 'Delete job'}
+											aria-label="Delete job {r.id}" data-testid="job-delete" disabled={ACTIVE.includes(r.status) || deleting === String(r.id)}
+											onclick={() => removeRun(r)}><Icon name="trash" /></button>
+									{/if}
 								</td>
 							</tr>
 						{/each}

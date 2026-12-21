@@ -3,7 +3,7 @@ import { ApiError } from './api';
 import { app, commandStarted, fail } from './app.svelte';
 import { system, type CommandBody, type Preview } from './system';
 
-export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger' | 'restart'> {
+export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger' | 'restart' | 'replaces'> {
 	docker: string[];
 	/** Runs when it is confirmed; throws to show its error in the dialog. */
 	run: () => Promise<unknown>;

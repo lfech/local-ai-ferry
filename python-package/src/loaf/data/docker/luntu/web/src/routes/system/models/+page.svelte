@@ -6,6 +6,7 @@
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
+	import Offer from '../../../lib/Offer.svelte';
 	import { dateText, sizeText, system, type ModelRow, type SystemModels } from '../../../lib/system';
 
 	type Key = 'name' | 'size' | 'time';
@@ -49,7 +50,7 @@
 		<button class="btn" data-testid="restore-defaults" disabled={!data?.missing_defaults.length || !online || !can('m.download')} onclick={() => runCommand({ type: 'models.restore' })}>Restore default models</button>
 	{/snippet}
 
-	{#if data?.error}<div class="card error small" role="alert">{data.error}</div>{/if}
+	{#if data?.error}<div class="card error small" role="alert">{data.error}<Offer text={data.error} onchanged={() => system.models().then((d) => (data = d)).catch(fail)} /></div>{/if}
 	<div class="card dl">
 		<h2>Download from Hugging Face</h2>
 		<div class="row wrap end">
@@ -62,6 +63,7 @@
 			<button class="btn primary" data-testid="model-download" disabled={!data || !online || !can('m.download') || !valid} onclick={download}>Download</button>
 		</div>
 		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
+		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={() => system.models().then((d) => (data = d)).catch(fail)} />{/if}
 	</div>
 	{#each groups as g (g.kind)}
 		{@const list = rows(g.kind)}

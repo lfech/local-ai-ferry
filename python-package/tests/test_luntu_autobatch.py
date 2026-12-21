@@ -123,6 +123,38 @@ class PlanTests(unittest.TestCase):
             self.assertIsNone(datasets.row_tokens(path))
             self.assertIsNone(datasets.row_tokens(Path(folder) / "missing.jsonl"))
 
+    def test_quantized_base_lowers_static_memory_and_fits_a_larger_batch(self):
+        qwen = autobatch.ModelInfo(params=494_048_912, hidden_size=896, layers=24, vocab_size=151936,
+                                   intermediate_size=4864, dtype="bfloat16")
+        plain = autobatch.estimate_mib(qwen, "lora", "bfloat16", 2048, True, 1, 8)
+        quantized = autobatch.estimate_mib(qwen, "lora", "bfloat16", 2048, True, 1, 8, quant_bits=4)
+        self.assertLess(quantized, plain)
+        self.assertGreaterEqual(quantized, 5160, "the conservative estimate stays above the measured peak")
+        self.assertEqual(autobatch.quantization_bits({"quant_method": "bnb", "quant_bits": "4"}), 4)
+        self.assertEqual(autobatch.quantization_bits({"quant_method": "bnb", "quant_bits": 8}), 8)
+        for arguments in ({"quant_method": "bnb", "quant_bits": "3"}, {"quant_method": "hqq", "quant_bits": "4"},
+                          {"quant_method": "bnb", "quant_bits": "float8"}, {}):
+            self.assertIsNone(autobatch.quantization_bits(arguments), arguments)
+
+    def test_packing_ignores_the_shortest_row_bound(self):
+        short = plan(free=(24,), global_batch=8, row_tokens=100)
+        packed = plan(free=(24,), global_batch=8, row_tokens=100, packing=True)
+        full = plan(free=(24,), global_batch=8)
+        self.assertLess(short["estimate_mib"], packed["estimate_mib"])
+        self.assertEqual(packed["estimate_mib"], full["estimate_mib"])
+        self.assertIn("packed samples", packed["reason"])
+
+    def test_memory_limits_follow_the_free_memory_of_each_chosen_gpu(self):
+        gpus_info = [{"index": 1, "total_mib": 16384, "free_mib": 12288},
+                     {"index": 2, "total_mib": 16384, "free_mib": 8192}]
+        limits = autobatch.memory_limits(gpus_info, [2, 1])
+        self.assertEqual(len(limits), 2)
+        self.assertAlmostEqual(limits[0], 12288 * autobatch.BUDGET / 16384, places=3)
+        self.assertAlmostEqual(limits[1], 8192 * autobatch.BUDGET / 16384, places=3)
+        self.assertTrue(all(0 < value <= 1 for value in limits))
+        self.assertEqual(autobatch.memory_limits([], []), [])
+        self.assertEqual(autobatch.memory_limits([{"index": 0, "total_mib": 0, "free_mib": 0}], [0]), [0.05])
+
     def test_unknown_method_is_refused(self):
         with self.assertRaises(ValueError):
             plan(method="qlora")
@@ -154,6 +186,12 @@ class OutOfMemoryTests(unittest.TestCase):
         smaller = autobatch.after_oom({"per_device_batch": 3, "grad_accum": 2, "nproc": 2, "gpus": [0, 1]})
         self.assertEqual((smaller["per_device_batch"], smaller["grad_accum"]), (1, 6))
         self.assertEqual(smaller["global_batch"], 12)
+
+    def test_after_oom_can_name_a_memory_guard_cause(self):
+        smaller = autobatch.after_oom({"per_device_batch": 4, "grad_accum": 1, "nproc": 1, "gpus": [0]},
+                                      cause="GPU memory guard")
+        self.assertIn("GPU memory guard", smaller["reason"])
+        self.assertEqual((smaller["per_device_batch"], smaller["grad_accum"]), (2, 2))
 
     def test_a_batch_of_one_cannot_shrink(self):
         self.assertIsNone(autobatch.after_oom({"per_device_batch": 1, "grad_accum": 16, "nproc": 1}))

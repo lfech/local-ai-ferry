@@ -179,6 +179,16 @@ ssh backup-host cat /srv/loaf/YYYYMMDD-HHMM_local-ai-ferry/YYYYMMDD-HHMM_local-a
 Check a release executable or package against the release's `SHA256SUMS` in
 the same way.
 
+Inspect an export folder or its archive file without hashing or Docker to see
+its creation time, archive size, launcher and parts:
+
+```bash
+loaf inspect /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+```
+
+The same inspection is available in Luntu's System API through the command
+guard. `loaf backup` runs `loaf export`, and `loaf restore` runs `loaf import`.
+
 [Release downloads](installation.md#standalone-executable)
 
 ## Select archive types

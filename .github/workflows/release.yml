@@ -34,16 +34,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lintian
 
       - name: Build and check release assets
-        env:
-          # Optional: a lasting Ed25519 private key in PEM, which lets users pin the release's public key.
-          LOAF_SIGNING_KEY: ${{ secrets.LOAF_SIGNING_KEY }}
-        run: |
-          if [ -n "$LOAF_SIGNING_KEY" ]; then
-            (umask 077; printf '%s\n' "$LOAF_SIGNING_KEY" > "$RUNNER_TEMP/loaf-signing-key.pem")
-            export LOAF_SIGNING_KEY_FILE="$RUNNER_TEMP/loaf-signing-key.pem"
-          fi
-          bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release" --full-licenses
-          rm -f -- "$RUNNER_TEMP/loaf-signing-key.pem"
+        # The build generates this release's own signing key, publishes its public half and destroys the private key.
+        run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release" --full-licenses
 
       - name: Rehearse an offline handoff with the release executable and Debian package
         run: |
@@ -66,11 +58,8 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/loaf-release"
           cp -- "$LOAF_PROVENANCE" loaf-provenance.jsonl
-          assets=("$PWD/loaf" "$PWD/LICENSE.txt" "$PWD/"*.whl "$PWD/"*.deb "$PWD/"*.tar.gz "$PWD/SHA256SUMS"
-                  "$PWD/loaf-provenance.jsonl")
-          if [ -f loaf-signing-key.pem ]; then
-            assets+=("$PWD/loaf-signing-key.pem")
-          fi
+          assets=("$PWD/loaf" "$PWD/LICENSE.txt" "$PWD/"*.whl "$PWD/"*.deb "$PWD/"*.tar.gz
+                  "$PWD/loaf-signing-key.pem" "$PWD/SHA256SUMS" "$PWD/loaf-provenance.jsonl")
           if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             if [ "$draft" = true ]; then
               gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"

@@ -462,6 +462,22 @@ if HAS_AIOHTTP:
                                            "permissions": list(me["permissions"]), "role": me["role"]})
             if me is None:
                 return web.json_response({"error": "No such account."}, status=404)
+            if path == "/host/file" and method == "POST":
+                if "r.run" not in me["permissions"] and "r.all" not in me["permissions"]:
+                    return deny("r.run")
+                raw_path = body.get("path") if isinstance(body, dict) else None
+                if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
+                    return web.json_response({"error": "path must be an absolute host path."}, status=400)
+                source = Path(raw_path)
+                if not source.is_file():
+                    return web.json_response({"error": "no such host path."}, status=404)
+                token = "s" + str(len(self.requests))
+                relative = f"host-uploads/{token}"
+                staged = Path(self.state_root) / relative
+                staged.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, staged)
+                return web.json_response({"key": relative, "name": source.name,
+                                          "size": staged.stat().st_size, "source_path": str(source)})
             if path == "/me/password" and method == "POST":
                 if not isinstance(body, dict) or body.get("current") == "wrong":
                     return web.json_response({"error": "The current password is wrong."}, status=400)
@@ -697,6 +713,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         self.make_model("tiny")
         write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
         self.fake_guard = FakeCommandGuard()
+        self.fake_guard.state_root = self.folder / "state"
         await self.fake_guard.start()
         self.addAsyncCleanup(self.fake_guard.close)
         guard_key = self.folder / "luntu-guard-key"
@@ -1171,6 +1188,24 @@ class DatasetApiTests(ApiTestCase):
         self.assertEqual([d["id"] for d in (await self.get(f"projects/{project['id']}"))["datasets"]], [answer["id"]])
         self.assertEqual(list(folder.glob("*.part")), [])
 
+    async def test_a_jsonl_dataset_can_be_uploaded_from_a_host_path(self):
+        project = await self.project()
+        outside = self.folder / "outside"
+        outside.mkdir()
+        path = outside / "host-data.jsonl"
+        path.write_text("".join(json.dumps(row) + "\n" for row in MESSAGES), encoding="utf-8")
+        response = await self.api("POST", "datasets", json_body={
+            "path": str(path), "name": "hosted", "project": project["id"]}, expect=201)
+        answer = await response.json()
+        self.assertEqual((answer["rows"], answer["format"]), (3, "messages"))
+        detail = await self.get(f"datasets/{answer['id']}")
+        self.assertEqual(detail["name"], "hosted")
+        self.assertEqual(list((self.folder / "state" / "host-uploads").iterdir()), [])
+        self.assertTrue(any(r["path"] == "/host/file" and (r["body"] or {}).get("path") == str(path)
+                            for r in self.fake_guard.requests))
+        await self.api("POST", "datasets", json_body={"path": "relative.jsonl"}, expect=400)
+        await self.api("POST", "datasets", json_body={"path": str(outside / "missing.jsonl")}, expect=404)
+
     async def test_an_invalid_file_is_kept_invalid_and_cannot_train(self):
         project = await self.project()
         status, answer = await self.upload(project, raw='{"text": "ok"}\nnot json\n')
@@ -1436,6 +1471,28 @@ class ArchiveSourceTests(ApiTestCase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.luntu.settings.prepare = True
+
+    async def test_a_tar_archive_can_be_uploaded_from_a_host_path(self):
+        import io
+        import tarfile
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w:gz") as tar:
+            raw = b"entity top is end;\n"
+            info = tarfile.TarInfo("src/top.vhd")
+            info.size = len(raw)
+            tar.addfile(info, io.BytesIO(raw))
+        outside = self.folder / "outside"
+        outside.mkdir()
+        archive = outside / "hosted-source.tar.gz"
+        archive.write_bytes(data.getvalue())
+        answer = await self.post("sources", {"path": str(archive), "name": "hosted"}, expect=201)
+        self.assertEqual((answer["name"], answer["mode"], answer["storage"], answer["files"]),
+                         ("hosted", "prepare", "Docker volume", 1))
+        self.assertTrue((self.folder / "datasets" / "uploads" / "hosted" / "src" / "top.vhd").is_file())
+        self.assertEqual(list((self.folder / "state" / "host-uploads").iterdir()), [])
+        wrong = outside / "not-an-archive.jsonl"
+        wrong.write_text('{"text": "x"}\n', encoding="utf-8")
+        await self.api("POST", "sources", json_body={"path": str(wrong)}, expect=400)
 
     async def test_a_tar_archive_is_uploaded_as_a_source_and_prepared(self):
         import io

@@ -3,7 +3,7 @@
 """The folders are real small archives whose first member is loaf.json; Docker answers come from fakes."""
 
 import asyncio
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, redirect_stdout
 import gzip
 import importlib.util
 import io
@@ -136,6 +136,75 @@ class ListingTests(BackupFixture):
             self.assertFalse(backups.launcher_available(self.scope))
         with mock.patch("loaf.transfer.release_executable", return_value=Path("/x/loaf")):
             self.assertTrue(backups.launcher_available(self.scope))
+
+
+class InspectionTests(BackupFixture):
+    def test_inspect_folder_reports_parts_size_created_launcher_and_details(self):
+        folder = write_backup(self.dir, data=manifest(("config", "images", "luntu", "chats", "terminals")))
+        info = backups.inspect_path(folder, 5)
+        self.assertEqual((info["kind"], info["name"], info["error"]), ("folder", NAME, None))
+        self.assertEqual(info["path"], str(folder))
+        self.assertEqual(info["created"], "2026-12-20T10:15:00+00:00")
+        self.assertIn("T", info["modified"])
+        self.assertIn("T", info["archive_mtime"])
+        self.assertGreater(info["size"], 0)
+        self.assertEqual((info["namespace"], info["launcher"]), ("loaf", True))
+        self.assertEqual([group["id"] for group in info["parts"]], ["project", "images", "volumes"])
+        self.assertEqual([item["type"] for item in info["details"]["items"]],
+                         ["config", "images", "luntu", "chats", "terminals"])
+        self.assertEqual(info["details"]["archive"], f"{NAME}.tar.gz")
+
+    def test_inspect_archive_file_reports_the_same_parts_and_its_own_size(self):
+        folder = write_backup(self.dir, data=manifest(("config", "luntu")))
+        archive = sorted(folder.glob("*.tar.gz"))[0]
+        info = backups.inspect_path(archive, 5)
+        self.assertEqual((info["kind"], info["name"], info["path"]), ("archive", archive.name, str(archive)))
+        self.assertEqual(info["size"], archive.stat().st_size)
+        self.assertEqual(info["created"], "2026-12-20T10:15:00+00:00")
+        self.assertFalse(info["launcher"])
+        self.assertEqual([item["type"] for item in info["details"]["items"]], ["config", "luntu"])
+        self.assertEqual(info["details"]["archive_size"], archive.stat().st_size)
+
+    def test_inspect_refuses_missing_paths_broken_folders_and_relative_guard_paths(self):
+        with self.assertRaises(backups.BackupError, msg="missing"):
+            backups.inspect_path(self.dir / "missing", 5)
+        empty = self.dir / "empty"
+        empty.mkdir()
+        with self.assertRaises(backups.BackupError, msg="empty"):
+            backups.inspect_path(empty, 5)
+        with mock.patch.object(backups.luntu, "in_guard", return_value=True):
+            with self.assertRaises(backups.BackupError, msg="relative"):
+                backups.inspect_host_path(Path("relative"), 5)
+
+    def test_inspect_in_the_guard_mounts_an_unseen_host_path_read_only(self):
+        folder = write_backup(self.dir)
+        answer = {"path": "/inspect", "kind": "folder"}
+        with mock.patch.object(backups.luntu, "in_guard", return_value=True), \
+                mock.patch.object(backups.luntu, "image_name", return_value="loaf/luntu:loaf"), \
+                mock.patch.object(backups.subprocess, "run",
+                                  return_value=subprocess.CompletedProcess([], 0, json.dumps(answer), "")) as run:
+            result = backups.inspect_host_path(Path("/media/usb/export"), 5, namespace="loaf")
+        self.assertEqual(result, answer)
+        command = run.call_args.args[0]
+        self.assertIn("type=bind,source=/media/usb/export,target=/inspect,readonly", command)
+        self.assertIn("--network", command)
+        self.assertIn("none", command)
+
+    def test_cli_inspect_prints_the_report_without_a_project(self):
+        folder = write_backup(self.dir)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(cli.main(["inspect", str(folder)]), 0)
+        self.assertIn("Export inspection", output.getvalue())
+        self.assertIn("Settings", output.getvalue())
+        self.assertIn("2026-12-20T10:15:00+00:00", output.getvalue())
+
+    def test_report_inspection_prints_parts_sizes_dates_and_launcher(self):
+        folder = write_backup(self.dir)
+        text = backups.report_inspection(backups.inspect_path(folder, 5))
+        for expected in ("Export inspection", str(folder), "export folder", "Created", "2026-12-20T10:15:00+00:00",
+                         "Archive size", "Deployment", "Loaf version", "Launcher", "present", "Parts", "Settings",
+                         "Luntu", "Total"):
+            self.assertIn(expected, text)
 
 
 class TreeTests(BackupFixture):
@@ -802,6 +871,37 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call("GET", "/system/backups", account="viewer")).status, 200)
         self.assertEqual((await self.call("GET", "/system/backups", account="nobody")).status, 403)
         self.assertEqual((await self.call("GET", "/system/backups", key="wrong")).status, 401)
+
+    async def test_the_host_file_route_stages_a_file_through_the_guard(self):
+        source = Path(self.temp.name) / "upload.jsonl"
+        source.write_text('{"text": "hello"}\n', encoding="utf-8")
+        answer = await self.call("POST", "/host/file", body={"path": str(source)})
+        self.assertEqual(answer.status, 200)
+        data = await answer.json()
+        self.assertEqual((data["name"], data["size"]), ("upload.jsonl", source.stat().st_size))
+        staged = Path(self.temp.name) / data["key"]
+        self.assertEqual(staged.read_text(encoding="utf-8"), '{"text": "hello"}\n')
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(source)}, account="nobody")).status, 403)
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": "relative"})).status, 400)
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(Path(self.temp.name))})).status, 400)
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(Path(self.temp.name) / "missing")})).status, 404)
+        self.assertEqual((await self.call("POST", "/host/file", body={})).status, 400)
+
+    async def test_the_inspect_route_reads_any_host_path_and_needs_s_view(self):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        folder = write_backup(outside)
+        answer = await self.call("GET", f"/system/backups/inspect?path={folder}")
+        self.assertEqual(answer.status, 200)
+        data = await answer.json()
+        self.assertEqual((data["kind"], data["name"], data["namespace"]), ("folder", folder.name, "loaf"))
+        self.assertEqual([item["type"] for item in data["details"]["items"]], ["config", "luntu"])
+        self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={folder}", account="viewer")).status, 200)
+        self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={folder}", account="nobody")).status, 403)
+        for path, expected in (("relative", 400), ("/does/not/exist", 404)):
+            answer = await self.call("GET", f"/system/backups/inspect?path={path}")
+            self.assertEqual(answer.status, expected, path)
+        self.assertEqual((await self.call("GET", "/system/backups/inspect")).status, 400)
 
     async def test_the_view_reports_the_running_backup_command(self):
         self.store.add_command("admin", "backup.create", {"parts": ["config"]}, "Create a backup", [], "running")

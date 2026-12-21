@@ -64,7 +64,8 @@ label.field > :not(span) { color: var(--text); font-size: 14px; }
 
 .card { background: var(--bg-card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
 .pill {
-	display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 12px;
+	display: inline-flex; align-items: center; justify-content: center; vertical-align: middle;
+	padding: 1px 8px; border-radius: 99px; font-size: 12px; line-height: 1.2; white-space: nowrap;
 	background: var(--bg-sunk); color: var(--muted); border: 1px solid var(--line);
 }
 .pill.succeeded { color: var(--ok); }
@@ -86,7 +87,7 @@ tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
 .flush { padding: 0; overflow-x: auto; }
 .mid th, .mid td { vertical-align: middle; }
 tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
-.btns { display: flex; gap: 6px; justify-content: flex-end; }
+.btns { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
 .nowrap { white-space: nowrap; }
 .tone-ok { color: var(--ok); } .tone-warn { color: var(--warn); } .tone-bad { color: var(--bad); }
 .tone-muted { color: var(--muted); } .tone-accent { color: var(--accent); }

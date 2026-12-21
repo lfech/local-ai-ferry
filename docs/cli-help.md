@@ -110,7 +110,7 @@ its password on a line of its own.
 | `wheels` | Caches the launcher wheel and its build requirements in the installer cache. [Python installation offline](installation.md#prepare-python-installation-offline) | Yes | No | No |
 | `editable` | Installs the checkout's launcher into `.venv` in editable mode from the cached wheels only. | Yes | No | No |
 | `test-packages` | Caches the pinned test packages as wheels and installs them for `loaf test`. [Test packages](installation.md#test-packages) | Yes | Yes | Yes |
-| `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
+| `config` | Creates the project's settings: a `config.ini` with every key commented out, a copy of the model list in effect, and empty `config.local.ini` and `models.local.ini` files with comments for this deployment's own changes. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with an export folder, it takes the export's key, which the export's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
 | `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
@@ -483,6 +483,8 @@ them back.
 
 ### export
 
+`loaf backup` is an alias for `loaf export` and runs the same code.
+
 Save the deployment in a portable export folder: the archive and the standalone
 `loaf` executable that can import it. The archive's first member, `loaf.json`,
 records the hash of every member and of the executable. Before it changes
@@ -539,6 +541,8 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--backup-dir PATH`,
 
 ### import
 
+`loaf restore` is an alias for `loaf import` and runs the same code.
+
 Check an export and import its types. All members are checked against the
 hashes in `loaf.json` before the first change, and Docker preconditions, such
 as empty target volumes, before the archive is read. Name the types as for
@@ -590,6 +594,24 @@ with `--archive`.
   `--system` and `--project-dir` when using it.
 
 [Import behavior](transfer.md#import-behavior)
+
+### inspect
+
+Inspect any export folder or `.tar.gz` archive file on a host path and print
+its parts, file counts, sizes, creation and archive times, deployment,
+loaf version, format and launcher presence. Only `loaf.json` (the first
+archive member) and filesystem metadata are read; nothing is hashed or
+changed, and no project or Docker daemon is needed.
+
+```bash
+loaf inspect /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+loaf inspect /media/transfer/YYYYMMDD-HHMM_local-ai-ferry/YYYYMMDD-HHMM_local-ai-ferry.tar.gz
+```
+
+In Luntu, `GET /api/system/backups/inspect?path=HOST_PATH` reaches the same
+inspection through the command guard. It requires an absolute host path and
+the `s.view` permission; the guard mounts a path it cannot see read-only into
+a disposable helper container.
 
 ### model
 
@@ -688,12 +710,15 @@ that has an https `url`. Uses `--config-dir PATH`.
 
 ### config
 
-Show or change the settings of the deployment, as Luntu's Configuration page does. Settings live in the deployment's
-settings database, created on Luntu's first start.
+Show or change the settings of the deployment, as Luntu's Configuration page does. Settings come from Luntu's
+settings database while Luntu's containers run; otherwise they come from the local configuration files. The command
+prints the loaf version, Python version and installation channel (source checkout, standalone or Debian package),
+puts the first source entry on the `Settings source:` line, lists local source files aligned below it, then
+leaves an empty line before the output.
 
 - `list` prints every setting with its value.
-- `set KEY=VALUE …` validates and saves settings, then brings running services to them. `--save-only` keeps the settings
-  for the next apply.
+- `set KEY=VALUE …` validates and saves settings, then brings running services to them. While Luntu does not run it
+  writes `config.local.ini` instead. `--save-only` keeps the settings for the next apply.
 - `apply` brings the running services to the saved settings.
 
 `config ui-2-cli` copies Luntu's settings database into the local `config.local.ui` file (without secrets or accounts);

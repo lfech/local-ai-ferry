@@ -12,6 +12,7 @@
 	import CommandBar from '../lib/CommandBar.svelte';
 	import Confirm from '../lib/Confirm.svelte';
 	import AccountPanel from '../lib/AccountPanel.svelte';
+	import Offer from '../lib/Offer.svelte';
 
 	let { children } = $props();
 	let np: NewProject;
@@ -65,6 +66,7 @@
 		{#if app.error}
 			<div class="banner" role="alert">
 				<span>{app.error}</span>
+				<Offer text={app.error} onchanged={() => (app.error = '')} />
 				<button class="btn ghost" aria-label="Dismiss" onclick={() => (app.error = '')}><Icon name="close" /></button>
 			</div>
 		{/if}
@@ -87,6 +89,7 @@
 			<div class="page" data-testid="research-locked">
 				<h1>Research is not available</h1>
 				<p class="muted">{research.reason}</p>
+				<Offer text={research.reason} />
 				{#if fix}<p><a href="#/system/{fix.id}">Open {fix.text}</a></p>{/if}
 			</div>
 		{:else}

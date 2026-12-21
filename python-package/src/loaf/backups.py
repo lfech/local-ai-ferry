@@ -6,15 +6,17 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import threading
 import time
 from typing import Callable, Iterable, Mapping, Sequence
 
-from . import config, insight, training, transfer
+from . import config, insight, luntu, training, transfer
 
 # The folder of an export: the minute, the namespace name when there is one, and the bundle name.
 FOLDER = re.compile(r"[0-9]{8}-[0-9]{4}_(?:[A-Za-z0-9][A-Za-z0-9._-]*_)?" + re.escape(transfer.BUNDLE_NAME) + r"(?:-[0-9]+)?")
@@ -319,6 +321,111 @@ def scan(directory: Path, minimum: int) -> list[dict]:
         if FOLDER.fullmatch(folder.name) and folder.is_dir() and not folder.is_symlink():
             found.append(entry(folder, minimum))
     return sorted(found, key=lambda item: (item["created"], item["name"]), reverse=True)
+
+
+# A timestamp as the ISO text the page shows; the archive file's own mtime is the update time.
+def _iso(timestamp: float) -> str:
+    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat()
+
+
+# Inspect any export folder or archive file from loaf.json and its filesystem metadata, without hashing.
+def inspect_path(selection: Path, minimum: int) -> dict:
+    path = Path(selection)
+    try:
+        if path.is_dir():
+            archive = _archive_of(path)
+            if archive is None:
+                raise BackupError("The folder holds no single loaf archive.")
+            manifest = transfer.read_manifest(archive, minimum)
+            launcher = (path / transfer.LAUNCHER).is_file() and not (path / transfer.LAUNCHER).is_symlink()
+            info = {"path": str(path), "name": path.name, "kind": "folder",
+                    "created": _created(manifest, path), "modified": _iso(path.stat().st_mtime),
+                    "size": folder_size(path), "launcher": launcher}
+        elif path.is_file():
+            archive = path
+            manifest = transfer.read_manifest(archive, minimum)
+            info = {"path": str(path), "name": path.name, "kind": "archive",
+                    "created": _created(manifest, path), "modified": _iso(path.stat().st_mtime),
+                    "size": path.stat().st_size, "launcher": False}
+        else:
+            raise BackupError(f"No such export or backup: {path}.")
+        info.update({"archive_mtime": _iso(archive.stat().st_mtime),
+                     "namespace": config.namespace(manifest["deployment"]),
+                     "parts": restore_parts(manifest),
+                     "details": backup_details(manifest, archive), "error": None})
+        return info
+    except BackupError:
+        raise
+    except transfer.TransferError:
+        raise
+    except OSError as exc:
+        raise BackupError(f"Cannot inspect {path}: {exc}") from exc
+
+
+# Inspect a host path from the guard, mounting it read-only into a disposable helper when the guard cannot see it.
+def inspect_host_path(selection: Path, minimum: int, *, namespace: str | None = None) -> dict:
+    path = Path(selection)
+    if path.exists():
+        return inspect_path(path, minimum)
+    if not luntu.in_guard():
+        raise BackupError(f"No such export or backup: {path}.")
+    image = luntu.image_name(namespace or config.DEPLOYMENT)
+    script = ("import json, sys; from loaf import backups; "
+              "print(json.dumps(backups.inspect_path(sys.argv[1], int(sys.argv[2]))))")
+    command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+               "--user", f"{os.getuid()}:{os.getgid()}",
+               "--mount", f"type=bind,source={path},target=/inspect,readonly",
+               "--entrypoint", "python3", image, "-c", script, "/inspect", str(minimum)]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True)
+    except OSError as exc:
+        raise BackupError(f"Cannot inspect {path}: {exc}") from exc
+    if result.returncode:
+        lines = (result.stderr or result.stdout or "").strip().splitlines()
+        raise BackupError(lines[-1] if lines else f"Cannot inspect {path}.")
+    try:
+        return json.loads(result.stdout)
+    except ValueError as exc:
+        raise BackupError(f"Cannot inspect {path}: unreadable answer.") from exc
+
+
+# Render one inspection as the aligned transfer report that the CLI prints.
+def report_inspection(info: Mapping) -> str:
+    details = info.get("details") or {}
+    archive_size = details.get("archive_size")
+    kind = "export folder" if info.get("kind") == "folder" else "archive file"
+    lines = [transfer.report(
+        "Export inspection",
+        ("Path", info.get("path", "")), ("Type", kind), ("Created", info.get("created") or "unknown"),
+        ("Modified", info.get("modified") or "unknown"), ("Size", transfer.format_bytes(info.get("size") or 0)),
+        ("Archive", details.get("archive") or "unknown"),
+        ("Archive size", transfer.format_bytes(archive_size) if isinstance(archive_size, int) else "unknown"),
+        ("Archive time", info.get("archive_mtime") or "unknown"),
+        ("Deployment", info.get("namespace") or "unknown"),
+        ("Loaf version", details.get("loaf") or "unknown"),
+        ("Format", str(details.get("version")) if details.get("version") is not None else "unknown"),
+        ("Launcher", "present" if info.get("launcher") else "absent"),
+    ), "", "Parts"]
+    items = details.get("items") or ()
+    for item in items:
+        lines.append(f"  {item['type']:<16} {item.get('label', ''):<20} "
+                     f"{item.get('files', 0):>8} files  {transfer.format_bytes(item.get('bytes', 0)):>10}")
+        if item.get("note"):
+            lines.append(f"  {'':<16} {item['note']}")
+        for image in item.get("images", ()):
+            size = transfer.format_bytes(image["size"]) if isinstance(image.get("size"), int) else "unknown"
+            lines.append(f"  {'':<16} {image['tag']}  {size}"
+                         + (f", {image['layers']} layers" if image.get("layers") is not None else ""))
+    if not items:
+        lines.append("  (none)")
+    skipped = [label for key, label in (("skip_terminal_server", "the terminal server"), ("skip_mcpo", "MCPO"),
+                                        ("skip_web_search", "web search")) if details.get(key)]
+    if skipped:
+        lines.append("")
+        lines.append("Import disables: " + ", ".join(skipped) + ".")
+    lines.append("")
+    lines.append(f"Total: {details.get('files', 0):,} files, {transfer.format_bytes(details.get('bytes', 0))}")
+    return "\n".join(lines)
 
 
 def launcher_available(scope) -> bool:

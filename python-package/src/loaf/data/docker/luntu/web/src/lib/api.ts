@@ -319,6 +319,9 @@ export const api = {
 		f.append('file', file);
 		return post<Upload>('datasets', f);
 	},
+	/** Uploads a JSONL dataset from a host path through the command guard. */
+	uploadHost: (name: string, path: string, project?: Id) =>
+		post<Upload>('datasets', { ...(name ? { name } : {}), path, ...(project === undefined ? {} : { project }) }),
 	/** Copies a raw file directly in the dataset sources (id `sources:...`) into the account's datasets with its SHA-256. */
 	importDataset: (id: Id, project?: Id, name?: string) =>
 		post<Upload>('datasets/import', { id, ...(project === undefined ? {} : { project }), ...(name ? { name } : {}) }),
@@ -330,6 +333,9 @@ export const api = {
 		f.append('file', file);
 		return post<Source>('sources', f);
 	},
+	/** Uploads an unprepared dataset archive from a host path through the command guard. */
+	uploadSourceHost: (name: string, path: string) =>
+		post<Source>('sources', { ...(name ? { name } : {}), path }),
 	/** Deletes an uploaded source; datasets imported or prepared from it stay. */
 	deleteSource: (name: string) => call<{ deleted: string }>('DELETE', `sources/${q(name)}`),
 	/** Validates and concatenates the JSONL files of a source folder into one dataset. */

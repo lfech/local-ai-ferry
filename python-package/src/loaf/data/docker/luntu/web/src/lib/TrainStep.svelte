@@ -4,6 +4,7 @@
 	import { label } from './util';
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
 	import Icon from './Icon.svelte';
+	import Offer from './Offer.svelte';
 	import { loadPresets, presetState } from './presets.svelte';
 
 	// A not-yet-started training step: at most five settings (model, datasets, evaluation, one essential and the batch).
@@ -262,8 +263,8 @@
 		</div>
 	{/if}
 
-	{#if problems.length}<ul class="error small" role="alert">{#each problems as p}<li>{p}</li>{/each}</ul>{/if}
-	{#if startError}<div class="error small" role="alert">{startError}</div>{/if}
+	{#if problems.length}<ul class="error small" role="alert">{#each problems as p}<li>{p}</li>{/each}</ul><Offer text={problems.join('\n')} />{/if}
+	{#if startError}<div class="error small" role="alert">{startError}</div><Offer text={startError} onchanged={() => (startError = '')} />{/if}
 
 	<div class="row actions">
 		<button class="btn" data-testid="step-advanced" onclick={() => (drawer = true)}><Icon name="gear" /> Advanced{Object.keys(overrides).length ? ` (${Object.keys(overrides).length})` : ''}</button>
@@ -292,7 +293,9 @@
 	.title-btn { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; text-align: left; font: inherit; }
 	.title-btn:hover strong, .title-btn:focus-visible strong { text-decoration: underline; }
 	.num { width: 24px; height: 24px; border-radius: 50%; background: var(--bg-sunk); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
-	.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
+	.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; align-items: start; }
+	.fields > .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
+	.fields > .field > .chip { color: var(--text); font-size: 14px; }
 	.chip { text-align: left; padding: 6px 9px; border-radius: 8px; border: 1px dashed var(--accent); background: var(--bg-sunk); color: var(--text); cursor: pointer; font-size: 14px; }
 	.chip:disabled { border-color: var(--line); color: var(--muted); cursor: default; }
 	.ds { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }

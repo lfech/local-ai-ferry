@@ -142,6 +142,8 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
     env = {"LOAF_LUNTU_JOB": json.dumps(spec), "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     if batch["nproc"] > 1:
         env["NPROC_PER_NODE"] = str(batch["nproc"])
+    if batch.get("memory_limits"):
+        env["LOAF_GPU_MEMORY_LIMITS"] = json.dumps(batch["memory_limits"])
     devices = () if config.cpu_mode else sorted(batch["gpus"])
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: str(attempt)}
     return container_body(config, entrypoint="python3", command=["-I", "-c", source("train")], mounts=mounts,

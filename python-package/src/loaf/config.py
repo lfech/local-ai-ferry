@@ -77,8 +77,14 @@ SYSTEM_SOURCES_DIR = Path("datasets")
 COMMAND_WAIT_MAX = 240
 # The longest readiness wait, one week. Compose rejects values beyond its own duration range.
 WAIT_TIMEOUT_MAX = 7 * 24 * 3600
-# Where the release's public signing key is published; loaf setup signature-key pins its SHA-256.
-SIGNING_KEY_URL = "https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem"
+# The running release's public signing key; each release generates its own key, and loaf setup signature-key pins
+# its SHA-256.
+def signing_key_url(version: str) -> str:
+    release = version.partition("+")[0]
+    return f"https://github.com/lfech/local-ai-ferry/releases/download/v{release}/loaf-signing-key.pem"
+
+
+SIGNING_KEY_URL = signing_key_url(assets.release_version())
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",

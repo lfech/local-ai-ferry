@@ -3,6 +3,7 @@
 	import { api, ACTIVE, ApiError, type Id, type Run } from './api';
 	import { app } from './app.svelte';
 	import Icon from './Icon.svelte';
+	import Offer from './Offer.svelte';
 
 	// Hugging Face download. Shown only when `[online] enabled` is on; otherwise a muted hint.
 	let { kind }: { kind: 'model' | 'dataset' } = $props();
@@ -59,7 +60,7 @@
 			<summary class="small muted">Advanced</summary>
 			<label class="field"><span>Revision (branch, tag or commit; the commit is pinned)</span><input bind:value={revision} placeholder="main" autocomplete="off" spellcheck="false" /></label>
 		</details>
-		{#if err}<div class="error small" role="alert">{err}</div>{/if}
+		{#if err}<div class="error small" role="alert">{err}</div><Offer text={err} onchanged={() => (err = '')} />{/if}
 		{#if queued}
 			<div class="small" role="status">Download queued. Follow it in <a href={queued.id !== undefined ? `#/jobs/${queued.id}` : '#/jobs'}>Jobs</a>.</div>
 			{#if job}
@@ -72,6 +73,7 @@
 	</form>
 {:else}
 	<p class="muted small">Downloads are off: switch the deployment online in Luntu → Overview.</p>
+	<Offer text="loaf is offline: downloads need the internet." />
 {/if}
 
 <style>

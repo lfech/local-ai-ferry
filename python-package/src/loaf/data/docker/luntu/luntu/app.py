@@ -823,7 +823,8 @@ class Luntu:
                     max_length=int(arguments.get("max_length") or 2048),
                     checkpointing=bool(arguments.get("gradient_checkpointing", True)), global_batch=global_batch,
                     gpus=gpus["gpus"], lora_rank=int(arguments.get("lora_rank") or 8), overrides=batch_overrides,
-                    row_tokens=row_tokens)
+                    row_tokens=row_tokens, quant_bits=autobatch.quantization_bits(arguments),
+                    packing=bool(arguments.get("packing")))
                 arguments.update(per_device_train_batch_size=plan["per_device_batch"],
                                  gradient_accumulation_steps=plan["grad_accum"])
             except (ValueError, OSError, TypeError) as exc:
@@ -1019,6 +1020,7 @@ def make_app(luntu: Luntu) -> web.Application:
     add_proxy("GET", "/api/system/models", "/system/models")
     add_proxy("GET", "/api/system/backups", "/system/backups")
     add_proxy("GET", "/api/system/backups/parts", "/system/backups/parts")
+    add_proxy("GET", "/api/system/backups/inspect", "/system/backups/inspect")
 
     @routes.get("/api/settings")
     async def get_settings(request):
@@ -1566,10 +1568,70 @@ def make_app(luntu: Luntu) -> web.Application:
                        if run["status"] in ACTIVE and luntu.failures.get(run["id"]) else {})})
         return web.json_response([{**item, "prepared": latest.get(item["name"])} for item in items])
 
+    async def stage_host_file(account: str, raw) -> tuple[Path, str, bool]:
+        """Copy a host path through the guard into the shared state volume; return the staged file, name and cleanup."""
+        if not isinstance(raw, str) or not raw.strip():
+            fail("a host path is required")
+        host = Path(raw)
+        if not host.is_absolute():
+            fail("the host path must be absolute")
+        if luntu.guard is not None:
+            try:
+                status, answer = await luntu.guard.call("POST", "/host/file", account=account,
+                                                        body={"path": raw}, timeout=300)
+            except control.GuardUnavailable as exc:
+                fail(str(exc), 503)
+            if status != 200:
+                message = answer.get("error") if isinstance(answer, dict) else None
+                fail(message or "cannot read the host path", status if 400 <= status < 500 else 502)
+            key = answer.get("key") if isinstance(answer, dict) else None
+            if not isinstance(key, str) or not key:
+                fail("the command guard returned no staged file", 502)
+            staged = Path(settings.state) / key
+            if not staged.is_file():
+                fail("the staged host file is missing", 500)
+            return staged, str(answer.get("name") or host.name), True
+        if host.is_file():
+            return host, host.name, False
+        fail("no such host path", 404)
+
+    async def save_source_archive(incoming: Path, filename: str, requested: str | None) -> web.Response:
+        uploads = Path(settings.datasets) / "uploads"
+        await asyncio.to_thread(uploads.mkdir, parents=True, exist_ok=True)
+        if not filename.lower().endswith((".tar", ".tar.gz", ".tgz")):
+            fail("upload a .tar, .tar.gz or .tgz archive of a dataset source")
+        stem = filename
+        for suffix in (".tar.gz", ".tgz", ".tar"):
+            if stem.lower().endswith(suffix):
+                stem = stem[:-len(suffix)]; break
+        name = (requested or "").strip() or stem
+        if not jobs.SOURCE_NAME.fullmatch(name) or name.endswith((" ", ".")) or ".." in name:
+            fail("the source name must start with a letter or digit and may contain letters, digits, spaces, dots, dashes and underscores")
+        existing = {item["name"] for item in await asyncio.to_thread(luntu.source_folders)}
+        if name in existing:
+            fail("a dataset source with this name exists already", 409)
+        extracted = uploads / f".extract-{new_id('s')}"
+        shutil.rmtree(extracted, ignore_errors=True)
+        await asyncio.to_thread(extract_source_archive, incoming, extracted)
+        await asyncio.to_thread(os.replace, extracted, uploads / name)
+        item = next(i for i in await asyncio.to_thread(luntu.source_folders) if i["name"] == name)
+        return web.json_response(item, status=201)
+
     @routes.post("/api/sources")
     async def upload_source(request):
+        if request.content_type.startswith("application/json"):
+            data = await body(request)
+            requested = data.get("name")
+            if requested is not None and not isinstance(requested, str):
+                fail("the source name must be text")
+            staged, filename, cleanup = await stage_host_file(request["account"], data.get("path"))
+            try:
+                return await save_source_archive(staged, filename, requested)
+            finally:
+                if cleanup:
+                    staged.unlink(missing_ok=True)
         if not request.content_type.startswith("multipart/"):
-            fail("send the archive as a multipart form with name and file")
+            fail("send the archive as a multipart form with name and file, or as JSON with a host path")
         reader = await request.multipart()
         fields, incoming, digest, size = {}, None, hashlib.sha256(), 0
         uploads = Path(settings.datasets) / "uploads"
@@ -1591,22 +1653,7 @@ def make_app(luntu: Luntu) -> web.Application:
                     fields["name"] = await form_text(part)
             if incoming is None:
                 fail("the form has no file")
-            stem = fields["filename"]
-            for suffix in (".tar.gz", ".tgz", ".tar"):
-                if stem.lower().endswith(suffix):
-                    stem = stem[:-len(suffix)]; break
-            name = (fields.get("name") or "").strip() or stem
-            if not jobs.SOURCE_NAME.fullmatch(name) or name.endswith((" ", ".")) or ".." in name:
-                fail("the source name must start with a letter or digit and may contain letters, digits, spaces, dots, dashes and underscores")
-            existing = {item["name"] for item in await asyncio.to_thread(luntu.source_folders)}
-            if name in existing:
-                fail("a dataset source with this name exists already", 409)
-            extracted = uploads / f".extract-{incoming.stem}"
-            shutil.rmtree(extracted, ignore_errors=True)
-            await asyncio.to_thread(extract_source_archive, incoming, extracted)
-            await asyncio.to_thread(os.replace, extracted, uploads / name)
-            item = next(i for i in await asyncio.to_thread(luntu.source_folders) if i["name"] == name)
-            return web.json_response(item, status=201)
+            return await save_source_archive(incoming, fields["filename"], fields.get("name"))
         finally:
             # The archive itself is never kept, only the folder unpacked from it.
             if incoming is not None:
@@ -1693,8 +1740,39 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.post("/api/datasets")
     async def upload_dataset(request):
         account = request["account"]
+        if request.content_type.startswith("application/json"):
+            data = await body(request)
+            requested = data.get("name")
+            if requested is not None and not isinstance(requested, str):
+                fail("the dataset name must be text")
+            project = data.get("project") or None
+            if project and not store.project(account, project):
+                fail("no such training", 404)
+            staged, filename, cleanup = await stage_host_file(account, data.get("path"))
+            identifier = new_id("d")
+            folder = luntu.dataset_folder(account, identifier)
+            try:
+                if filename.lower().endswith((".tar", ".tar.gz", ".tgz")):
+                    fail("use the source upload for an archive; a dataset upload needs JSONL")
+                if staged.stat().st_size > MAX_UPLOAD:
+                    fail("the file is larger than 1 GiB", 413)
+                name = (requested or "").strip() or Path(filename).stem or "dataset"
+                if not NAME_TEXT.fullmatch(name):
+                    fail("the dataset name must have up to 80 characters")
+                await asyncio.to_thread(folder.mkdir, parents=True)
+                sha256, size = await asyncio.to_thread(datasets.copy_with_digest, staged, folder / datasets.DATA_FILE)
+                written = await asyncio.to_thread(luntu.write_dataset, account, identifier, name, folder, sha256, size,
+                                                  {"type": "upload", "filename": filename, "path": data.get("path")})
+                return web.json_response(luntu.register_dataset(account, identifier, project, name, written), status=201)
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                store.db.execute("DELETE FROM datasets WHERE id = ?", (identifier,))
+                raise
+            finally:
+                if cleanup:
+                    staged.unlink(missing_ok=True)
         if not request.content_type.startswith("multipart/"):
-            fail("send the dataset as a multipart form with name, project and file")
+            fail("send the dataset as a multipart form with name, project and file, or as JSON with a host path")
         reader = await request.multipart()
         fields, received = {}, None
         identifier = new_id("d")

@@ -141,6 +141,16 @@ LOCAL_CONFIG_HEADER = (
     "# which override the packaged defaults. Uncomment a key to change it here.\n"
     "# Set [launcher] system_config to another directory, or leave it blank to skip the system settings.\n"
 )
+LOCAL_OVERRIDE_HEADER = (
+    "# This deployment's own settings. They override config.ini beside this file key by key and stay out of Git.\n"
+    "# Uncomment a key or add a section here to customize the configuration. Luntu's first start fills its settings\n"
+    "# database from the configuration files; after that change the settings in Luntu or with 'loaf config set', or\n"
+    "# apply this file with 'loaf config cli-2-ui'.\n"
+)
+LOCAL_MODELS_HEADER = (
+    "# This deployment's own model entries. They follow the entries of models.ini beside this file and stay out of Git.\n"
+    "# Add [models.chat.<name>] or [models.research.<name>] sections here to customize the model list.\n"
+)
 SYSTEM_CONFIG_HEADER = (
     "# System settings for loaf. They override the packaged defaults, and a deployment's\n"
     "# config/config.ini overrides them. Uncomment a key to change it for the system deployment.\n"
@@ -236,10 +246,11 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
 # Create a deployment's config directory seeded from the highest lower layer.
 def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: str | None = "models.ini", *,
                           force: bool = False, hint: bool = True, system: bool = False) -> str | None:
-    """Create config.ini with every default commented out and the model list in effect.
+    """Create config.ini with every default commented out, the model list in effect and empty local override files.
 
-    The model list is a copy of the highest lower layer's, so the deployment starts with the same selection.
-    Existing files stay unless force replaces them; then return "kept".
+    The model list is a copy of the highest lower layer's, so the deployment starts with the same selection. The local
+    files beside them carry only a comment; the user customizes the deployment there. Existing files stay unless force
+    replaces them; then return "kept".
     """
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise SetupError(f"{directory} must be a local configuration directory.")
@@ -250,6 +261,8 @@ def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: s
     header = SYSTEM_CONFIG_HEADER if system else LOCAL_CONFIG_HEADER
     results = {create_file(directory / config.CONFIG_NAME, config_template(header), force=force,
                            replacement="the commented defaults" if hint else None, group=group)}
+    results.add(create_file(directory / config.LOCAL_CONFIG_NAME, LOCAL_OVERRIDE_HEADER, force=force,
+                            replacement="the empty local settings" if hint else None, group=group))
 
     # Copy the model list from the nearest lower layer that has one, not from a merged view.
     if models_name is not None:
@@ -257,6 +270,10 @@ def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: s
         if source is not None:
             results.add(create_file(directory / models_name, source.read_text(encoding="utf-8"), force=force,
                                     replacement=f"a copy of {source}" if hint else None, group=group))
+            model_path = directory / models_name
+            local_models = model_path.with_name(f"{model_path.stem}.local{model_path.suffix}")
+            results.add(create_file(local_models, LOCAL_MODELS_HEADER, force=force,
+                                    replacement="the empty local model list" if hint else None, group=group))
 
     return "kept" if results == {"kept"} else None
 

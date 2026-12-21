@@ -9,6 +9,94 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 22:50 CET — Generation status in the training Data section
+
+- Changed Luntu Svelte UI files only (`trainings/[id]/+page.svelte`, `DatasetsPanel.svelte`, `DatasetGeneration.svelte`);
+  generation/prepare runs no longer count as Train steps and the project run list feeds the shared generation status
+  line. Frontend toolchain remains absent, so Svelte check/browser tests were not run; Python suites unaffected.
+
+
+## 2026-12-21 22:35 CET — Host-path uploads in the dataset Upload section
+
+- Unit/API: guard `/host/file` staging test and Luntu API JSON-host-path uploads for a JSONL dataset and a tar archive
+  source pass, including missing/relative/forbidden path cases and cleanup of staged files; full
+  `test_luntu_backend`, `test_backups.GuardBackupTests` and `test_documentation` passed.
+
+
+## 2026-12-21 21:10 CET — Adaptive GPU memory guard and auto-batch estimate
+
+- Unit: `tests.test_luntu_autobatch` 33 OK, including quantized-base estimate floor, packing example, per-GPU memory
+  fractions, and `after_oom(cause=...)`; `tests.test_luntu_runner` (new template env test and `SpillingDocker` memory
+  guard retry) and `tests.test_luntu_backend` 163 OK passed. No real GPU run was available in this session.
+
+
+## 2026-12-21 21:00 CET — Luntu frontend build fix
+
+- `npm run check` (svelte-check) reported no errors and `npm run build` succeeded in `node:22-slim` after fixing the
+  `$derived` type syntax, the missing release ternary fallback, the `CommandBody` type in `Offer.svelte`, and adding
+  `replaces` to the confirmation `Question` shape (pre-existing mismatch).
+
+
+## 2026-12-21 20:55 CET — Training page Data stage and navigation
+
+- Changed Luntu web UI files only (`DatasetsPanel.svelte`, `routes/datasets/+page.svelte`, training project page).
+  Frontend toolchain (`node_modules`) is absent; existing browser selectors (`dataset-sources`, `datasets-table`,
+  `training-title-input`) were preserved, and Python suites are unaffected.
+
+
+## 2026-12-21 20:47 CET — Generalized Luntu offers
+
+- Changed Svelte/TypeScript UI files only (`Offer.svelte`, `offers.ts`, `app.svelte.ts`, `CommandBar.svelte`,
+  `DownloadBox.svelte`, `DatasetGeneration.svelte`, `DatasetSources.svelte`, `TrainStep.svelte`, `RunDetail.svelte`,
+  `+layout.svelte` and page files). Frontend toolchain (`node_modules`) remains absent, so Svelte type check and browser
+  suite were not run; Python suites are unaffected.
+
+
+## 2026-12-21 20:40 CET — Ollama start offer on model-delete failure
+
+- Changed Luntu web UI files only (`app.svelte.ts`, `CommandBar.svelte`, `offers.ts`, `ServiceStartOffer.svelte`,
+  `routes/models/+page.svelte`). The Svelte type check and browser suite need the frontend toolchain, which is not
+  installed in this checkout (`node_modules` absent); Python regression suites were not affected by this UI-only change.
+
+
+## 2026-12-21 20:32 CET — Export/backup inspection and aliases
+
+- Unit: `InspectionTests` (folder, archive file, report, CLI, missing/broken paths, guard mount fallback),
+  `GuardBackupTests.test_the_inspect_route_reads_any_host_path_and_needs_s_view`,
+  `TransferTests.test_backup_and_restore_aliases_export_and_import`, `HelpTests` (new inspect command), and the rest of
+  `test_backups` passed.
+
+
+## 2026-12-21 20:21 CET — `loaf config` running check and header
+
+- Unit: `ConfigSyncTests` checks the local source when no container runs despite a stale copy, the database source
+  while Luntu runs, the version/Python/installation-channel line, file entries indented one per line, the blank line
+  after the source list, and local set/dry-run; `test_documentation` passed.
+
+## 2026-12-21 20:17 CET — `loaf config` source reporting and local set
+
+- Unit: `ConfigSyncTests` (database source, local source ignoring a stale copy, local `set` writing `config.local.ini`,
+  `set --dry-run` naming the file without writing), `test_setup`, `test_documentation`, `test_commands` and
+  `test_deployment` passed (117 tests).
+
+## 2026-12-21 19:47 CET — Setup local override files
+
+- Unit: `test_setup` (setup creates comment-only `config.local.ini` and `models.local.ini`, config and model files
+  still load defaults, local settings reach `config.layer_texts`), `test_config`, `test_models`, `test_documentation`,
+  `test_deployment`, `test_commands` and `test_requirements` passed.
+
+## 2026-12-21 19:40 CET — Release signing key and Debian package verification
+
+- Targeted fast suites (`test_config`, `test_documentation`, `test_release`, `test_signing`,
+  `test_signing_executable`, `test_requirements`): 83 tests OK.
+- Full tagged build (`scripts/build-release.sh v0.12.0 ... --full-licenses`) from a temporary committed clone of the
+  changed tree produced `loaf-signing-key.pem` beside the wheel, Debian package, source archive, executable and
+  `SHA256SUMS`; `sha256sum -c SHA256SUMS` passed, the Debian package's embedded public key matched the asset, and no
+  private signing key remained in the build or output directories.
+- The built Debian package passed `debian_package_checks.sh` (package install, system deployment, installed suite and
+  purge) in clean `debian:12-slim` (Python 3.11.2) and `debian:13-slim` (Python 3.13.5) containers; 1226 tests OK in
+  each. Not run: GitHub/Gitea hosted workflow execution and the disconnected handoff container.
+
 ## 2026-12-21 18:55 CET — Audit, browser coverage and optional suites
 
 - Quick suite first: `loaf test -v` — 1137 passed, 88 skipped (optional groups disabled).

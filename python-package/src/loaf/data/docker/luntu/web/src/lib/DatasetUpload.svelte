@@ -8,25 +8,35 @@
 
 	const ARCHIVE = /\.(tar\.gz|tgz|tar)$/i;
 	let name = $state('');
+	let hostPath = $state('');
 	let files = $state<FileList | undefined>();
 	let busy = $state(false);
 	let error = $state('');
 	let upload = $state<Upload | null>(null);
 	let source = $state<Source | null>(null);
 	const file = $derived(files?.[0]);
+	const host = $derived(hostPath.trim());
 	const archive = $derived(!!file && ARCHIVE.test(file.name));
+	const hostArchive = $derived(!!host && ARCHIVE.test(host));
+	const hostStem = (path: string) => path.split(/[\\/]/).pop()!.replace(ARCHIVE, '').replace(/\.jsonl?$/i, '');
 
 	async function send(e: SubmitEvent) {
 		e.preventDefault();
-		if (!file) return;
+		if (!file && !host) return;
 		const form = e.currentTarget as HTMLFormElement;
 		busy = true;
 		error = '';
 		upload = source = null;
 		try {
-			if (archive) source = await api.uploadSource(name.trim() || file.name.replace(ARCHIVE, ''), file);
-			else upload = await api.upload(name.trim() || file.name.replace(/\.jsonl?$/i, ''), file, projectId);
+			if (host) {
+				if (hostArchive) source = await api.uploadSourceHost(name.trim() || hostStem(host), host);
+				else upload = await api.uploadHost(name.trim() || hostStem(host), host, projectId);
+			} else if (file) {
+				if (archive) source = await api.uploadSource(name.trim() || file.name.replace(ARCHIVE, ''), file);
+				else upload = await api.upload(name.trim() || file.name.replace(/\.jsonl?$/i, ''), file, projectId);
+			}
 			name = '';
+			hostPath = '';
 			form.reset();
 			files = undefined;
 			await onuploaded();
@@ -43,10 +53,11 @@
 		<strong>Upload a JSONL dataset or an unprepared dataset archive</strong>
 		<div class="row wrap end">
 			<label class="field grow"><span>Name (optional)</span><input bind:value={name} placeholder="pcb-qa v2" maxlength="80" /></label>
-			<label class="field grow"><span>File</span><input type="file" accept=".jsonl,.json,.tar,.gz,.tgz,application/json,application/gzip,application/x-tar" required bind:files /></label>
-			<button class="btn primary" disabled={!file || busy}>{busy ? 'Uploading...' : 'Upload'}</button>
+			<label class="field grow"><span>Host path (optional)</span><input bind:value={hostPath} data-testid="dataset-host-path" placeholder="/path/to/data.jsonl or source.tar.gz" autocomplete="off" spellcheck="false" /></label>
+			<label class="field grow"><span>File</span><input type="file" accept=".jsonl,.json,.tar,.gz,.tgz,application/json,application/gzip,application/x-tar" bind:files /></label>
+			<button class="btn primary" disabled={(!file && !host) || busy}>{busy ? 'Uploading...' : 'Upload'}</button>
 		</div>
-		<p class="muted small">A .tar, .tar.gz or .tgz archive becomes a dataset source with any supported files, ready for Prepare. <a href="#/about/dataset-file-support">Dataset file support</a></p>
+		<p class="muted small">A host path is read on this machine through the command guard; leave the file empty to use it. A .tar, .tar.gz or .tgz archive becomes a dataset source with any supported files, ready for Prepare. <a href="#/about/dataset-file-support">Dataset file support</a></p>
 		{#if error}<div class="error" role="alert">{error}</div>{/if}
 		{#if source}<div role="status" class="small" data-testid="source-uploaded"><span class="pill succeeded">Uploaded</span> <strong>{source.name}</strong>: {source.files} files. Use {source.mode === 'import' ? 'Import' : 'Prepare'} in its row below to turn it into a dataset.</div>{/if}
 		{#if upload}

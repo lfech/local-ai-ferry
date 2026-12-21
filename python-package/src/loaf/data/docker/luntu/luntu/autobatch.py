@@ -7,6 +7,7 @@ memory among the chosen ones. Values the user set win. After an out-of-memory er
 """
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -15,6 +16,10 @@ MIB = 1 << 20
 DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 BUDGET = 0.9
 OVERHEAD_MIB = 1024
+# bitsandbytes stores each weight in the quantized width plus one absmax/quant map per block; the embeddings stay in the
+# model dtype. The overhead is deliberately generous so the estimate never falls below the real allocation.
+QUANT_BITS = (4, 8)
+QUANT_OVERHEAD = 1.15
 MAX_OOM_RETRIES = 3
 # Gated MLP with an intermediate size of four times the hidden size is assumed when config.json names none.
 DEFAULT_INTERMEDIATE_FACTOR = 4
@@ -63,17 +68,39 @@ def read_model_info(folder: str | Path) -> ModelInfo:
     return ModelInfo(params, hidden, layers, vocab, intermediate, dtype)
 
 
+def quantization_bits(arguments: Mapping[str, object]) -> int | None:
+    """The quantized frozen base width for bitsandbytes settings, or None when the base stays in the model dtype."""
+    method = str(arguments.get("quant_method") or "").lower()
+    if method not in ("bnb", "bitsandbytes"):
+        return None
+    try:
+        bits = int(arguments.get("quant_bits"))
+    except (TypeError, ValueError):
+        return None
+    return bits if bits in QUANT_BITS else None
+
+
 def lora_params(info: ModelInfo, rank: int) -> int:
     """Trainable parameters of a LoRA on all linear layers: rank times the in and out width of each projection."""
     per_layer = rank * (4 * 2 * info.hidden_size + 3 * (info.hidden_size + info.intermediate_size))
     return per_layer * info.layers
 
 
-def static_mib(info: ModelInfo, method: str, dtype: str, lora_rank: int = 8) -> float:
-    """Weights, gradients and optimizer states of one process, in MiB."""
-    weights = info.params * DTYPE_BYTES[dtype]
+def static_mib(info: ModelInfo, method: str, dtype: str, lora_rank: int = 8, *,
+               quant_bits: int | None = None) -> float:
+    """Weights, gradients and optimizer states of one process, in MiB.
+
+    `quant_bits` (4 or 8) describes a bitsandbytes-quantized frozen base model with LoRA; the base weights shrink to
+    the packed width plus quantization metadata while the embeddings and the trainable adapter stay in the model dtype.
+    """
+    size = DTYPE_BYTES[dtype]
+    weights = info.params * size
+    if method == "lora" and quant_bits in QUANT_BITS:
+        embeddings = info.vocab_size * info.hidden_size
+        quantized = max(0, info.params - embeddings) * (quant_bits / 8) * QUANT_OVERHEAD
+        weights = quantized + embeddings * size
     if method == "full":
-        return (weights + info.params * DTYPE_BYTES[dtype] + info.params * 8) / MIB
+        return (weights + info.params * size + info.params * 8) / MIB
     trainable = lora_params(info, lora_rank)
     return (weights + trainable * 16) / MIB
 
@@ -91,8 +118,8 @@ def activation_mib(info: ModelInfo, max_length: int, dtype: str, checkpointing: 
 
 
 def estimate_mib(info: ModelInfo, method: str, dtype: str, max_length: int, checkpointing: bool, batch: int,
-                 lora_rank: int = 8) -> int:
-    static = static_mib(info, method, dtype, lora_rank)
+                 lora_rank: int = 8, *, quant_bits: int | None = None) -> int:
+    static = static_mib(info, method, dtype, lora_rank, quant_bits=quant_bits)
     return int(static * 1.1 + OVERHEAD_MIB + batch * activation_mib(info, max_length, dtype, checkpointing))
 
 
@@ -101,15 +128,19 @@ def divisors_descending(number: int) -> list[int]:
 
 
 def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpointing: bool, global_batch: int,
-         gpus: list[dict], lora_rank: int = 8, overrides: dict | None = None, row_tokens: int | None = None) -> dict:
+         gpus: list[dict], lora_rank: int = 8, overrides: dict | None = None, row_tokens: int | None = None,
+         quant_bits: int | None = None, packing: bool = False) -> dict:
     """The batch plan: `{nproc, per_device_batch, grad_accum, global_batch, reason, estimate_mib, gpus, fits}` (RUI-11).
 
     `gpus` are the assigned GPUs as `{index, free_mib, ...}`; an empty list is the CPU mode. `overrides` may set
     `nproc`, `per_device_batch` and `grad_accum`, which then win over the computed values. `row_tokens` is an upper
-    bound of the longest row of the dataset; the estimate then uses the shorter of it and `max_length` per sample.
+    bound of the longest row of the dataset; the estimate then uses the shorter of it and `max_length` per sample,
+    except with `packing`, where samples fill `max_length`. `quant_bits` accounts for a quantized frozen base model.
     """
     overrides = overrides or {}
-    max_length = min(max_length, row_tokens) if row_tokens else max_length
+    if quant_bits not in QUANT_BITS:
+        quant_bits = None
+    sample_tokens = max_length if packing or not row_tokens else min(max_length, row_tokens)
     dtype = dtype if dtype in DTYPE_BYTES else info.dtype
     if method not in ("lora", "full"):
         raise ValueError(f"unknown method {method!r}")
@@ -127,7 +158,7 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
     if chosen:
         budget = min(gpu["free_mib"] for gpu in chosen) * BUDGET
         fitting = [b for b in divisors_descending(per_process)
-                   if estimate_mib(info, method, dtype, max_length, checkpointing, b, lora_rank) <= budget]
+                   if estimate_mib(info, method, dtype, sample_tokens, checkpointing, b, lora_rank, quant_bits=quant_bits) <= budget]
         batch = fitting[0] if fitting else 1
         fits = bool(fitting)
         notes.append(f"{count} GPU{'s' if count > 1 else ''} with at least {int(budget / BUDGET)} MiB free")
@@ -140,7 +171,7 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
 
     def manual_fits(value: int) -> bool:
         """Whether a batch of yours is within the budget; a note says so when it may not be."""
-        if budget is None or estimate_mib(info, method, dtype, max_length, checkpointing, value, lora_rank) <= budget:
+        if budget is None or estimate_mib(info, method, dtype, sample_tokens, checkpointing, value, lora_rank, quant_bits=quant_bits) <= budget:
             return True
         notes.append("may not fit")
         return False
@@ -157,12 +188,41 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
         fits = manual_fits(batch)
     if wanted:
         notes.append("process count set by you")
+    if quant_bits:
+        notes.append(f"{quant_bits}-bit quantized base")
+    if packing:
+        notes.append("packed samples")
     result_global = batch * accum * count
     notes.insert(0, f"{count} x {batch} x {accum} = {result_global} samples per step" +
                  ("" if result_global == global_batch else f" (recipe asks for {global_batch})"))
     return {"nproc": count, "per_device_batch": batch, "grad_accum": accum, "global_batch": result_global,
             "reason": "; ".join(notes), "gpus": [gpu["index"] for gpu in chosen], "fits": fits,
-            "estimate_mib": estimate_mib(info, method, dtype, max_length, checkpointing, batch, lora_rank)}
+            "estimate_mib": estimate_mib(info, method, dtype, sample_tokens, checkpointing, batch, lora_rank, quant_bits=quant_bits)}
+
+
+def memory_limits(gpus: list[dict], chosen: list[int], *, budget: float = BUDGET) -> list[float]:
+    """Per-device memory fractions for `torch.cuda.set_per_process_memory_fraction` in local device order.
+
+    Each fraction caps one worker process below the free memory that the plan used, so a too-large allocation raises a
+    CUDA out-of-memory error instead of letting the driver spill into system RAM. Empty lists (CPU mode) return [].
+    """
+    by_index = {gpu.get("index"): gpu for gpu in gpus}
+    limits = []
+    for index in sorted(chosen):
+        gpu = by_index.get(index)
+        if not isinstance(gpu, dict):
+            limits.append(0.05)
+            continue
+        total, free = gpu.get("total_mib"), gpu.get("free_mib")
+        if not isinstance(total, (int, float)) or total <= 0:
+            limits.append(0.05)
+            continue
+        if not isinstance(free, (int, float)) or free <= 0:
+            limits.append(0.05)
+            continue
+        fraction = min(free, total) * budget / total
+        limits.append(round(min(0.98, max(0.05, fraction)), 4))
+    return limits
 
 
 OOM_LINE = re.compile(r"\s*(?:[\w.]*OutOfMemoryError\b|RuntimeError: CUDA out of memory)")
@@ -177,13 +237,13 @@ def is_oom(log_text: str) -> bool:
     return any(OOM_LINE.match(line) for line in tail)
 
 
-def after_oom(batch: dict) -> dict | None:
+def after_oom(batch: dict, *, cause: str = "out of memory") -> dict | None:
     """The plan for the next attempt after an out-of-memory error, or None when the batch cannot shrink."""
     if batch["per_device_batch"] <= 1:
         return None
     smaller = batch["per_device_batch"] // 2
     accum = -(-batch["per_device_batch"] * batch["grad_accum"] // smaller)
-    reason = (f"out of memory: per-device batch {batch['per_device_batch']} -> {smaller}, "
+    reason = (f"{cause}: per-device batch {batch['per_device_batch']} -> {smaller}, "
               f"accumulation {batch['grad_accum']} -> {accum}")
     return {**batch, "per_device_batch": smaller, "grad_accum": accum, "reason": reason,
             "global_batch": smaller * accum * batch["nproc"]}

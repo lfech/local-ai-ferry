@@ -188,6 +188,12 @@ export interface Backups {
 	backups: Backup[];
 	running: null | { id: string; type: string; title: string; progress: string | null };
 }
+export interface BackupInspection extends Backup {
+	path: string;
+	kind: 'folder' | 'archive';
+	modified: string | null;
+	archive_mtime: string | null;
+}
 
 export const system = {
 	me: () => get<Me>('me'),
@@ -216,7 +222,8 @@ export const system = {
 	showSecret: (id: string) => post<{ value: string }>(`system/secrets/${q(id)}/show`),
 	models: () => get<SystemModels>('system/models'),
 	backups: () => get<Backups>('system/backups'),
-	backupParts: () => get<BackupNode[]>('system/backups/parts')
+	backupParts: () => get<BackupNode[]>('system/backups/parts'),
+	inspectBackup: (path: string) => get<BackupInspection>(`system/backups/inspect?path=${q(path)}`)
 };
 
 /** Permissions and their dependencies of the account panel: the closure that a selection needs. */
