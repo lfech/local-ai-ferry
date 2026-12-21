@@ -9,6 +9,28 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 23:40 CET — Optional test speedups and parallel runner
+
+- Unit: `tests.test_testing_runner` 16 OK (parallel overlap, fixture/fixed-order serialization, failures/skips/badges,
+  captured logs, `jobs=1` and validation), `tests.test_package` 39 OK (including `LOAF_TEST_JOBS` validation),
+  `tests.test_config` 44 OK, `tests.test_mcpo.McpoDefinitionTests` 23 OK, `tests.test_terminal_server` unit classes
+  31 OK, `tests.test_documentation` 8 OK, `tests.test_launcher` 36 OK.
+- Optional workflows individually: MCPO workflow 1/1 in 73.4 s (previously ~90-100 s); OpenLIT accounts 1/1 in
+  28.2 s; Open Terminal cases all passed individually: local network 9.73 s, runtime APT 15.43 s, restart APT
+  32.16 s, cold restart 59.35 s, chat APT 26.21 s, host network 10.86 s, backup 19.67 s (sum 173.4 s vs ~198.6 s
+  before).
+- Combined CLI run `RUN_TERMINAL_SERVER_TESTS=1 RUN_MCPO_TESTS=1 .venv/bin/python -m loaf test -v`: 1265 tests in
+  175.2 s; MCPO 1/1 and Open Terminal 7/7 passed, fast groups passed except two pre-existing `config/models.ini`
+  failures below. The optional MCPO + Open Terminal batch ran concurrently on 2 workers in ~130 s of that run (the
+  fast suite took ~45 s), versus ~299 s sequential for those two groups alone before the changes.
+- Full fast `loaf test`: 1258 tests, 1168 ok, 88 skipped, 2 failures. Both failures are from the unrelated working-tree
+  change that commented out the `qwen2.5-0.5b-instruct` entry in `config/models.ini`: `test_commands` expected the model
+  in the restore preview and `GuardHttpTests` expected it among missing defaults. No failures involved the changed
+  runner, MCPO, terminal or config paths.
+- No test-owned containers, networks, volumes or tagged images remained after the optional runs (the pre-existing
+  `mcpo-test-5dfa04f15925` images were left untouched). Not run: full GPU/browser/Debian optional suites in this
+  session.
+
 ## 2026-12-21 23:25 CET — Release flow test
 
 - Full tagged `scripts/build-release.sh v0.12.0 ... --full-licenses` in a temporary clone produced all assets plus

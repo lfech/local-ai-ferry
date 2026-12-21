@@ -651,13 +651,14 @@ class Guard:
 
         def work():
             staged.parent.mkdir(parents=True, exist_ok=True)
+            staged.parent.chmod(0o2770)
             if path.exists():
                 if not path.is_file():
                     raise ApiError("path must name a file.", 400)
                 if path.stat().st_size > 1 << 30:
                     raise ApiError("the file is larger than 1 GiB.", 413)
                 shutil.copyfile(path, staged)
-                staged.chmod(0o644)
+                staged.chmod(0o660)
                 return {"key": relative, "name": path.name, "size": staged.stat().st_size, "source_path": str(path)}
             if not luntu.in_guard():
                 raise ApiError("no such host path.", 404)
@@ -670,9 +671,10 @@ class Guard:
                 "if not os.path.isfile(source):\n"
                 "    raise SystemExit('path must name a regular file')\n"
                 "os.makedirs('/luntu/ledger/host-uploads', exist_ok=True)\n"
+                "os.chmod('/luntu/ledger/host-uploads', 0o2770)\n"
                 "target = '/luntu/ledger/' + sys.argv[2]\n"
                 "shutil.copyfile(source, target)\n"
-                "os.chmod(target, 0o644)\n"
+                "os.chmod(target, 0o660)\n"
                 "print(os.path.getsize(target))\n"
             )
             command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
@@ -881,6 +883,7 @@ def make_app(guard: Guard) -> web.Application:
 
 
 def main() -> int:
+    os.umask(0o002)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     raw = os.environ.get(luntu.ARGUMENTS, "[]")
     try:

@@ -1,6 +1,7 @@
 """Order verification tests and report one result for each case."""
 
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from functools import partial
@@ -12,7 +13,7 @@ import re
 from shutil import get_terminal_size
 import sys
 from tempfile import NamedTemporaryFile
-from threading import Event, Lock, Thread
+from threading import Event, Lock, RLock, Thread
 from time import monotonic
 from traceback import format_exc
 from typing import Callable
@@ -38,6 +39,8 @@ CAPABILITY_SCORES = {PRECONDITION_GROUP: 0.02,
 DEFAULT_CAPABILITY_SCORE = 0.05
 # Seconds past its estimate before the progress line names a running test or fixture.
 OVERRUN_SECONDS = 5
+# End-to-end tests without class or module fixtures can run concurrently; two workers stay within a 16 GiB host.
+DEFAULT_JOBS = 2
 
 
 # Render an ETA compactly for progress lines and summaries.
@@ -123,6 +126,48 @@ def grouped_suites(suite, measurements=None):
         found.sort(key=lambda entry: runtime(entry[1], entry[0]))
         ordered += [(group.title, unittest.TestSuite(tests)) for group, tests in found]
     return ordered
+
+
+# Resolve the end-to-end worker count from the argument or the test environment.
+def test_jobs(jobs=None):
+    if jobs is None:
+        try:
+            jobs = int(os.environ.get("LOAF_TEST_JOBS", DEFAULT_JOBS))
+        except (TypeError, ValueError):
+            jobs = DEFAULT_JOBS
+    if isinstance(jobs, bool) or not isinstance(jobs, int) or jobs < 1:
+        raise ValueError("test jobs must be a positive integer")
+    return jobs
+
+
+# A class or module fixture or a fixed order keeps its tests sequential.
+def parallel_eligible(test):
+    cls = type(test)
+    if getattr(cls, "fixed_order", False):
+        return False
+    for name in ("setUpClass", "tearDownClass"):
+        override = getattr(cls, name, None)
+        base = getattr(unittest.TestCase, name).__func__
+        if override is not None and getattr(override, "__func__", override) is not base:
+            return False
+    if isinstance(test, unittest.IsolatedAsyncioTestCase):
+        return False
+    module = sys.modules.get(cls.__module__)
+    return not (module and any(hasattr(module, name) for name in ("setUpModule", "tearDownModule")))
+
+
+# Keep only end-to-end groups whose cases are all independent enough to run together.
+def parallel_groups(groups):
+    end_to_end = {group.title for group in END_TO_END_GROUPS}
+    eligible = []
+    for title, group in groups:
+        if title not in end_to_end:
+            continue
+        cases = list(test_cases(group))
+        if (cases and any(not statically_skipped(case) for case in cases)
+                and all(parallel_eligible(case) for case in cases)):
+            eligible.append((title, cases))
+    return eligible
 
 
 # Read stored runtimes, rejecting an unsafe path and dropping unusable entries.
@@ -240,6 +285,8 @@ class TestProgress:
         self.counts = Counter()
         self.total_counts = Counter()
         self.current = None
+        self.running = {}
+        self.parallel = False
         # When the last test or group ended: a class or module fixture may run until the next test starts.
         self.between = None
         self.last_update = float("-inf")
@@ -283,14 +330,17 @@ class TestProgress:
     # Remember when the current test started so its runtime can be sampled later.
     def start_test(self, name):
         with self.lock:
-            self.current = (name, monotonic())
+            started = monotonic()
+            self.running[name] = started
+            self.current = (name, started)
             self.between = None
 
     # Record a non-skipped sample, clear the current test, and count the outcome.
     def finish_test(self, name, label):
         with self.lock:
-            if label != "SKIP" and self.current is not None:
-                self.samples[name] = monotonic() - self.current[1]
+            started = self.running.pop(name, None)
+            if label != "SKIP" and started is not None:
+                self.samples[name] = monotonic() - started
             self.current = None
             self.between = monotonic()
             self.count({name}, label)
@@ -372,20 +422,24 @@ class TestProgress:
         measured = self.predictions[name]
         return measured if measured is not None else self.capability[name] * self.host_factor()
 
-    # Estimate the remaining wall time, discounting the part of the current test already spent.
+    # Estimate the remaining wall time, discounting the part of running tests already spent.
     def eta(self, scope, remaining, now):
         seconds = sum(self.estimate(name) for name in remaining)
 
-        if self.current and self.current[0] in remaining:
-            seconds -= min(self.estimate(self.current[0]), now - self.current[1])
+        for name, started in self.running.items():
+            if name in remaining:
+                seconds -= min(self.estimate(name), now - started)
 
         return format_duration(max(0.0, seconds))
 
     # The ETA stands still while a test runs past its estimate or a fixture runs, so show that time instead.
     def overrun(self, now):
-        if self.current:
-            name, started = self.current
-            if now - started - self.estimate(name) >= OVERRUN_SECONDS:
+        if self.running:
+            overruns = ((now - started - self.estimate(name), started)
+                        for name, started in self.running.items())
+            elapsed = [(over, started) for over, started in overruns if over >= OVERRUN_SECONDS]
+            if elapsed:
+                _, started = max(elapsed)
                 return f" | test running {format_duration(now - started)}"
         elif self.between is not None and now - self.between >= OVERRUN_SECONDS:
             return f" | fixture running {format_duration(now - self.between)}"
@@ -409,22 +463,12 @@ class TestProgress:
     def render(self, *, force=False, final=False):
         with self.lock:
             now = monotonic()
-            if not self.section or (not force and now - self.last_update < (0.2 if self.terminal else 5)):
+            if ((not self.section and not self.parallel and not final)
+                    or (not force and now - self.last_update < (0.2 if self.terminal else 5))):
                 return
-
-            remaining = self.remaining.intersection(self.section)
-            total = len(self.section)
-            completed = total - len(remaining)
 
             discovered = len(self.discovered)
             width = len(str(discovered))
-
-            counts = "  ".join(f"{self.counts[label]:>{width}} {label}"
-                               for label in ("ok", "skipped", "failed"))
-            section = (f"  Suite {progress_bar(completed, total)} "
-                       f"{completed:>{width}}/{total:>{width}} | {counts} | "
-                       f"ETA {self.eta(self.section, remaining, now)}")
-
             finished = discovered - len(self.remaining)
             overall_counts = "  ".join(f"{self.total_counts[label]:>{width}} {label}"
                                        for label in ("ok", "skipped", "failed"))
@@ -433,14 +477,25 @@ class TestProgress:
                        f"ETA {self.eta(self.discovered, self.remaining, now)}"
                        f"{'' if final else self.overrun(now)}")
 
-            # Fold the section into the overall line when there is not enough width for two lines.
             columns = self.terminal_columns() if self.terminal else 0
-            if self.show_groups:
-                combined = f"{section} | {overall}"
-                lines = ((section, f"  {overall}") if columns and len(combined) >= columns
-                         else (combined,))
-            else:
+            if self.parallel or not self.section:
                 lines = (f"  {overall}",)
+            else:
+                remaining = self.remaining.intersection(self.section)
+                total = len(self.section)
+                completed = total - len(remaining)
+                counts = "  ".join(f"{self.counts[label]:>{width}} {label}"
+                                   for label in ("ok", "skipped", "failed"))
+                section = (f"  Suite {progress_bar(completed, total)} "
+                           f"{completed:>{width}}/{total:>{width}} | {counts} | "
+                           f"ETA {self.eta(self.section, remaining, now)}")
+                # Fold the section into the overall line when there is not enough width for two lines.
+                if self.show_groups:
+                    combined = f"{section} | {overall}"
+                    lines = ((section, f"  {overall}") if columns and len(combined) >= columns
+                             else (combined,))
+                else:
+                    lines = (f"  {overall}",)
 
             if self.terminal and columns:
                 lines = self.fit_lines(lines, columns)
@@ -500,29 +555,33 @@ def open_test_log(path):
 class TestOutput:
     """Share result summaries with the log while progress writes directly to the terminal."""
 
-    # Keep the two sinks and any pending log error.
+    # Keep the two sinks, any pending log error and the lock shared by concurrent test workers.
     def __init__(self, terminal, log):
         self.terminal = terminal
         self.log = log
         self.error = None
+        self.lock = RLock()
 
     # Write through to the terminal, then record the same text.
     def write(self, text):
-        self.terminal.write(text)
-        self.record(text)
+        with self.lock:
+            self.terminal.write(text)
+            self.record(text)
 
     # Flush only the terminal; the log is line-buffered.
     def flush(self):
-        self.terminal.flush()
+        with self.lock:
+            self.terminal.flush()
 
     # Strip color escapes before logging and disable logging if a write fails.
     def record(self, text):
-        if self.log is not None:
-            try:
-                self.log.write(re.sub(r"\x1b\[[0-9;]*m", "", text))
-            except OSError as exc:
-                self.error = exc
-                self.log = None
+        with self.lock:
+            if self.log is not None:
+                try:
+                    self.log.write(re.sub(r"\x1b\[[0-9;]*m", "", text))
+                except OSError as exc:
+                    self.error = exc
+                    self.log = None
 
 
 # Report one result per case, attribute fixture failures to their cases, and feed the progress display.
@@ -536,18 +595,35 @@ class GroupedResult(BadgeResult):
         self.log_path = log_path
         self.case = None
         self.fixtures = {}
+        self.group = Counter()
         self.traced_output_lengths = (0, 0)
 
     # Color a result label only when color output is enabled.
     def status(self, label):
         return f"\x1b[{COLORS[label]}m{label}\x1b[0m" if self.color else label
 
+    # Announce a group heading when verbose output lists groups.
+    def print_heading(self, title):
+        if self.verbose >= 1:
+            with getattr(self.stream, "lock", nullcontext()):
+                self.stream.writeln(f"\n{title}")
+                self.stream.flush()
+
+    # Print the outcome summary of a group from its status counts.
+    def print_summary(self, counts):
+        if self.verbose >= 1:
+            label = ("FAILED" if counts.keys() & FAILURE_STATUSES else
+                     "SKIPPED" if counts.keys() == {"SKIP"} else "OK")
+            details = ", ".join(f"{counts[status]} {description}"
+                                for status, description in COUNT_LABELS.items() if counts[status])
+            with getattr(self.stream, "lock", nullcontext()):
+                self.stream.writeln(f"  {self.status(label)} ({details})")
+                self.stream.flush()
+
     # Reset per-group counts and announce the group.
     def start_group(self, title):
         self.group = Counter()
-        if self.verbose >= 1:
-            self.stream.writeln(f"\n{title}")
-            self.stream.flush()
+        self.print_heading(title)
         if self.progress:
             self.progress.start_group(title)
 
@@ -556,13 +632,7 @@ class GroupedResult(BadgeResult):
         self.show_fixtures()
         if self.progress:
             self.progress.finish_group()
-        if self.verbose >= 1:
-            label = ("FAILED" if self.group.keys() & FAILURE_STATUSES else
-                     "SKIPPED" if self.group.keys() == {"SKIP"} else "OK")
-            counts = ", ".join(f"{self.group[status]} {description}"
-                               for status, description in COUNT_LABELS.items() if self.group[status])
-            self.stream.writeln(f"  {self.status(label)} ({counts})")
-            self.stream.flush()
+        self.print_summary(self.group)
 
     # Remember the outcome counts before the test so stopTest can see what it added.
     def startTest(self, test):
@@ -572,9 +642,6 @@ class GroupedResult(BadgeResult):
         super().startTest(test)
         if self.progress:
             self.progress.start_test(test.id())
-        if self.verbose >= 2:
-            self.stream.write(f"  {test.id()} ... ")
-            self.stream.flush()
 
     # The outcome lists that startTest snapshots and stopTest diffs.
     def outcomes(self):
@@ -633,15 +700,14 @@ class GroupedResult(BadgeResult):
         suffix = f" ({note})" if note else ""
         if self.verbose >= 2 or label in FAILURE_STATUSES:
             with self.progress.diagnostic_output() if self.progress else nullcontext():
-                if self.case is None or self.verbose < 2:
-                    self.stream.write(f"  {name} ... ")
-                self.stream.writeln(self.status(label) + suffix)
-                details = list(diagnostics)
-                for subject, trace in details:
-                    self.show_details(subject, trace)
-                if details and self.log_path:
-                    self.stream.writeln(f"  Full output: {shorten(str(self.log_path))}")
-                self.stream.flush()
+                with getattr(self.stream, "lock", nullcontext()):
+                    self.stream.writeln(f"  {name} ... {self.status(label)}{suffix}")
+                    details = list(diagnostics)
+                    for subject, trace in details:
+                        self.show_details(subject, trace)
+                    if details and self.log_path:
+                        self.stream.writeln(f"  Full output: {shorten(str(self.log_path))}")
+                    self.stream.flush()
         else:
             self.stream.record(f"  {name} ... {label}{suffix}\n")
 
@@ -686,7 +752,7 @@ class GroupedResult(BadgeResult):
 
 
 # Run the suite with an optional detailed log and preserve unexpected exceptions in it (VER-1).
-def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
+def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, jobs=None):
     path = Path(log_file)
 
     with nullcontext() if verbose else open_test_log(path) as log:
@@ -694,7 +760,7 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
         try:
             return run_suite(tests_dir, verbose=verbose, write_badges=write_badges,
                              runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
-                             log_path=None if verbose else path)
+                             log_path=None if verbose else path, jobs=jobs)
         except KeyboardInterrupt:
             print("Interrupted.", file=output)
             return 130
@@ -706,8 +772,20 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
                 log_error(path, output.error)
 
 
+# Merge one worker's unittest outcome into the main result.
+def merge_result(result, worker):
+    result.testsRun += worker.testsRun
+    result.errors.extend(worker.errors)
+    result.failures.extend(worker.failures)
+    result.skipped.extend(worker.skipped)
+    result.expectedFailures.extend(worker.expectedFailures)
+    result.unexpectedSuccesses.extend(worker.unexpectedSuccesses)
+    result.started.update(worker.started)
+    result.passed.update(worker.passed)
+
+
 # Discover, group, and execute the suite, then persist timings and badges.
-def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output, log_path=None):
+def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output, log_path=None, jobs=None):
     tests_dir = Path(tests_dir)
     # A standalone runtime installs its test packages into a private target.
     private = Path(runtime_dir) / "packages"
@@ -733,21 +811,9 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
     if preconditions.countTestCases():
         groups.insert(0, (PRECONDITION_GROUP, preconditions))
 
-    # Run groups in order, starting each fresh and aborting after a failed precondition group.
-    def run_groups(result):
-        for title, group in groups:
-            if result.shouldStop:
-                break
-
-            result.start_group(title)
-            group.run(result)
-            # Each top-level suite tears down its last fixture. Start the next suite fresh.
-            result._previousTestClass = None
-            result.finish_group()
-
-            if title == PRECONDITION_GROUP and not result.wasSuccessful():
-                result.stream.writeln("  Fix the failed preconditions and rerun loaf test.")
-                break
+    jobs = test_jobs(jobs)
+    eligible = parallel_groups(groups)
+    parallel = jobs > 1 and sum(len(cases) for _, cases in eligible) > 1
 
     progress = None
     if verbose < 2:
@@ -755,6 +821,98 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
 
     # Color only on a terminal that did not opt out.
     color = sys.stderr.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+
+    # Run independent end-to-end groups together, with longer cases scheduled first.
+    def run_parallel(result, selected):
+        tasks = []
+        for title, cases in selected:
+            group, _ = find_group(type(cases[0]))
+            for test in cases:
+                seconds = measurements.get(test.id())
+                tasks.append((group.score if seconds is None else seconds, title, test))
+        tasks.sort(key=lambda item: -item[0])
+
+        group_counts = {title: Counter() for title, _ in selected}
+        if result.verbose >= 1:
+            for title, _ in selected:
+                result.print_heading(title)
+        if progress:
+            progress.parallel = True
+            progress.section = ()
+            progress.render(force=True)
+
+        def work(title, test):
+            worker = GroupedResult(result.stream, True, 0, verbose=verbose, color=color, progress=progress,
+                                   log_path=log_path)
+            worker.buffer = True
+            worker.tb_locals = False
+            test.run(worker)
+            return title, worker
+
+        pool = ThreadPoolExecutor(max_workers=min(jobs, len(tasks)), thread_name_prefix="loaf-test")
+        futures = {pool.submit(work, title, test): (title, test) for _, title, test in tasks}
+        try:
+            for future in as_completed(futures):
+                title, worker = future.result()
+                group_counts[title].update(worker.group)
+                merge_result(result, worker)
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+        finally:
+            pool.shutdown(wait=True)
+
+        for title, _ in selected:
+            result.print_summary(group_counts[title])
+        if progress:
+            progress.parallel = False
+            progress.section = ()
+            progress.render(force=True, final=not progress.remaining)
+
+    # Run groups in order, starting each fresh and aborting after a failed precondition group.
+    def run_groups(result):
+        if not parallel:
+            for title, group in groups:
+                if result.shouldStop:
+                    break
+
+                result.start_group(title)
+                group.run(result)
+                # Each top-level suite tears down its last fixture. Start the next suite fresh.
+                result._previousTestClass = None
+                result.finish_group()
+
+                if title == PRECONDITION_GROUP and not result.wasSuccessful():
+                    result.stream.writeln("  Fix the failed preconditions and rerun loaf test.")
+                    break
+            return
+
+        parallel_titles = {title for title, _ in eligible}
+        sequence = []
+        for title, group in groups:
+            if title in parallel_titles:
+                if not any(item[0] is None for item in sequence):
+                    sequence.append((None, eligible))
+            else:
+                sequence.append((title, group))
+
+        for title, value in sequence:
+            if result.shouldStop:
+                break
+            if title is None:
+                run_parallel(result, value)
+                continue
+
+            result.start_group(title)
+            value.run(result)
+            result._previousTestClass = None
+            result.finish_group()
+
+            if title == PRECONDITION_GROUP and not result.wasSuccessful():
+                result.stream.writeln("  Fix the failed preconditions and rerun loaf test.")
+                break
+
     runner = unittest.TextTestRunner(
         stream=output, verbosity=0, warnings=None if sys.warnoptions else "default", buffer=True,
         resultclass=partial(GroupedResult, verbose=verbose, color=color, progress=progress,

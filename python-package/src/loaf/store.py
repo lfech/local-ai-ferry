@@ -69,8 +69,10 @@ class Store:
               "export_accounts", "imported_accounts", "restore_accounts", "write_files")
 
     def __init__(self, path: str | os.PathLike):
-        # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file through its group.
-        previous = os.umask(0o007)
+        # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file and its SQLite
+        # journal through group 1000. SQLite creates new files with mode 0644 and copies the database mode to its
+        # journal/WAL, so the database file itself must be group-writable (0660).
+        previous = os.umask(0o002)
         try:
             self.db = sqlite3.connect(path, isolation_level=None, timeout=20, check_same_thread=False)
             self.db.row_factory = sqlite3.Row
@@ -83,6 +85,9 @@ class Store:
                 self.db.execute("ALTER TABLE commands ADD COLUMN log TEXT NOT NULL DEFAULT ''")
             if "progress" not in columns:
                 self.db.execute("ALTER TABLE commands ADD COLUMN progress TEXT")
+            database = Path(path)
+            if str(database) != ":memory:" and database.exists():
+                database.chmod(0o660)
         except sqlite3.Error as exc:
             raise StoreError(f"Cannot open the settings database: {exc}") from exc
         finally:
@@ -345,6 +350,7 @@ class RemoteStore:
 
 # Answer one call of RemoteStore on standard input.
 def main() -> int:
+    os.umask(0o002)
     request = json.load(sys.stdin)
     if request["method"] not in Store.REMOTE:
         print(json.dumps({"error": "unknown method"}))

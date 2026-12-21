@@ -1,6 +1,7 @@
 """Install, probe, publish and serve pinned npm and Python MCP packages."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from importlib.metadata import distribution
 import json
@@ -134,29 +135,51 @@ def report_failure(alias, stage, error, output):
 
 # Download every configured server into a staging tree, then stream it to stdout (MCP-1).
 def prepare(request, target):
-    failed = []
+    servers = list(request["definition"]["mcpServers"].items())
+    (target / "tools").mkdir(parents=True, exist_ok=True)
 
-    for alias, server in request["definition"]["mcpServers"].items():
+    # Announce every tool in definition order before the bounded workers start.
+    for alias, server in servers:
         spec = server["args"][1]
         print(f"Downloading {alias} ({spec})…", file=sys.stderr, flush=True)
-        with TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as output:
-            try:
-                project = target / "tools" / alias
-                project.mkdir(parents=True)
 
-                # uvx servers get a venv; npm servers get a node_modules tree and an entrypoint record.
-                if server["command"] == "uvx":
-                    prepare_python(project, spec, output)
-                else:
-                    script = prepare_npm(project, alias, server, request["registry"], request.get("locks", {}).get(spec),
-                                         output)
-                    write(project / "entrypoint.json", script.relative_to(target.resolve()).as_posix())
-            except Exception as exc:  # Installer errors belong to this tool, including malformed package metadata.
+    # Install one tool while keeping its captured log open for deterministic failure reporting.
+    def install(alias, server):
+        output = TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+        try:
+            project = target / "tools" / alias
+            project.mkdir()
+
+            # uvx servers get a venv; npm servers get a node_modules tree and an entrypoint record.
+            if server["command"] == "uvx":
+                prepare_python(project, server["args"][1], output)
+            else:
+                script = prepare_npm(project, alias, server, request["registry"],
+                                     request.get("locks", {}).get(server["args"][1]), output)
+                write(project / "entrypoint.json", script.relative_to(target.resolve()).as_posix())
+        except Exception as exc:  # Installer errors belong to this tool, including malformed package metadata.
+            return exc, output
+        output.close()
+        return None, None
+
+    failed = []
+    results = {}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for alias, server in servers:
+            results[alias] = pool.submit(install, alias, server)
+
+        # Collect in definition order so logs and diagnostics stay deterministic.
+        for alias, _server in servers:
+            error, output = results[alias].result()
+            if error is not None:
                 failed.append(alias)
-                report_failure(alias, "Download", exc, output)
+                try:
+                    report_failure(alias, "Download", error, output)
+                finally:
+                    output.close()
 
     if failed:
-        raise ValueError(f"Downloads failed for {', '.join(failed)}.")
+        raise ValueError(f"Downloads failed for {', '.join(sorted(failed))}.")
     write(target / "definition.json", request["definition"])
     write(target / READY, {key: request[key] for key in ("generation", "image", "registry")})
 
@@ -257,11 +280,14 @@ async def probe_servers(root):
     from mcp import ClientSession, StdioServerParameters
     from mcp.client.stdio import stdio_client
 
-    failed = []
+    servers = list(read(root / "definition.json")["mcpServers"].items())
+    semaphore = asyncio.Semaphore(2)
 
-    for alias, definition in read(root / "definition.json")["mcpServers"].items():
-        with TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as output:
-            try:
+    # Probe one server while keeping its captured log open for deterministic failure reporting.
+    async def probe(alias, definition):
+        output = TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+        try:
+            async with semaphore:
                 server = server_config(root, root / "state", alias, definition, probe=True)
                 disabled = server.pop("disabledTools")
 
@@ -273,12 +299,24 @@ async def probe_servers(root):
                             result = await session.list_tools()
                             if not any(tool.name not in disabled for tool in result.tools):
                                 raise ValueError("No enabled MCP tools")
-            except Exception as exc:  # MCP sessions can raise nested errors from their async task groups.
-                failed.append(alias)
-                report_failure(alias, "Offline verification", exc, output)
+        except Exception as exc:  # MCP sessions can raise nested errors from their async task groups.
+            return exc, output
+        output.close()
+        return None, None
+
+    results = await asyncio.gather(*(probe(alias, definition) for alias, definition in servers))
+
+    failed = []
+    for (alias, _definition), (error, output) in zip(servers, results):
+        if error is not None:
+            failed.append(alias)
+            try:
+                report_failure(alias, "Offline verification", error, output)
+            finally:
+                output.close()
 
     if failed:
-        raise ValueError(f"Offline verification failed for {', '.join(failed)}.")
+        raise ValueError(f"Offline verification failed for {', '.join(sorted(failed))}.")
 
 
 # Install a prepared generation, key and state volume atomically under the volume root.

@@ -468,8 +468,8 @@ if HAS_AIOHTTP:
                 raw_path = body.get("path") if isinstance(body, dict) else None
                 if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
                     return web.json_response({"error": "path must be an absolute host path."}, status=400)
-                source = Path(raw_path)
-                if not source.is_file():
+                source = Path(self.upload_root) / Path(raw_path).name
+                if str(source) != raw_path or not source.is_file():
                     return web.json_response({"error": "no such host path."}, status=404)
                 token = "s" + str(len(self.requests))
                 relative = f"host-uploads/{token}"
@@ -714,6 +714,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
         self.fake_guard = FakeCommandGuard()
         self.fake_guard.state_root = self.folder / "state"
+        self.fake_guard.upload_root = self.folder / "outside"
         await self.fake_guard.start()
         self.addAsyncCleanup(self.fake_guard.close)
         guard_key = self.folder / "luntu-guard-key"

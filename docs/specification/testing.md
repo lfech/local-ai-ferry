@@ -24,7 +24,9 @@ Every test of the fast suite finishes within two seconds on the reference host.
 A longer test belongs to an opt-in end-to-end group: the launcher's previews of every
 workflow in a disposable project run with the Docker and Debian package
 workflows (`RUN_DOCKER_TESTS=1`). Test projects use a namespace of their own
-and small example data, never the host's deployment.
+and small example data, never the host's deployment. Independent end-to-end
+groups can run together with `[tests] jobs` (default `2`; set `1` for a fully
+sequential run).
 
 The default report shows one overall counter: the progress bar, the outcome
 counts and the ETA. `-v` adds each test suite with its own counter and ETA.
@@ -54,6 +56,14 @@ the measured runtimes, so it can change between runs; a test that has no
 measurement counts with its group's score. The end-to-end groups stay last
 also when they are enabled. The steps of the browser workflow keep their fixed
 order, because each one builds on the one before.
+
+Functional groups always run sequentially. End-to-end groups whose tests all
+belong to classes without a class or module fixture and are not fixed-order
+run concurrently, up to `[tests] jobs` workers (default `2`; `LOAF_TEST_JOBS`
+overrides it), with longer estimated tests starting first. The group headings
+and summaries stay separate, while the live progress shows one overall
+counter for the parallel batch. Groups with a class or module fixture,
+`fixed_order` classes and asyncio test cases stay sequential.
 
 A new test module or opt-in class needs an entry in `testgroups.py`; a test of
 the fast suite checks this.
@@ -268,10 +278,10 @@ account's folder shared by its chats, isolation from a second chat and from
 another account's draft, a temporary chat that starts fresh after a restart,
 packages and files of a saved chat across the restart, and container removal
 after chat deletion.
-The restart case changes both APT settings in `config.ini` while serving
-offline on CPU. It runs `loaf restart`, opens a fresh chat and checks its
-read-only mounts and ability to update package lists from the new repository
-in `local` mode. A separate case checks that changing
+The restart case changes both APT settings in `config.ini` while running the
+terminal profile on CPU. It runs `loaf restart terminal`, opens a fresh chat
+and checks its read-only mounts and ability to update package lists from the
+new repository in `local` mode. A separate case checks that changing
 `apt_keep_default_sources` preserves the outbound bridge and the configured
 source. It uses `apt-get --print-uris update` to check which inherited
 sources are active. [APT update options](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)

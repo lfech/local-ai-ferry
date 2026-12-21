@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -43,11 +44,11 @@ class RunnerTests(unittest.TestCase):
     def add(self, name, source):
         (self.tests / f"test_{name}.py").write_text(source, encoding="utf-8")
 
-    def run_suite(self, *, verbose=0, write_badges=False, output=None):
+    def run_suite(self, *, verbose=0, write_badges=False, output=None, jobs=None):
         output = output or testing.TestOutput(io.StringIO(), None)
         with redirect_stdout(io.StringIO()) as shown, redirect_stderr(io.StringIO()):
             code = testing.run_suite(self.tests, verbose=verbose, write_badges=write_badges, runtime_dir=self.runtime,
-                                     badges_dir=self.badges, output=output)
+                                     badges_dir=self.badges, output=output, jobs=jobs)
         return code, output.terminal.getvalue() if hasattr(output.terminal, "getvalue") else "", shown.getvalue()
 
     def test_an_empty_directory_has_no_tests(self):
@@ -101,6 +102,186 @@ class RunnerTests(unittest.TestCase):
             code, text, _ = self.run_suite()
         self.assertEqual(code, 130)
         self.assertIn("Interrupted.", text)
+
+    def test_parallel_end_to_end_tests_overlap_and_report_groups(self):
+        markers = self.root / "markers"
+        markers.mkdir()
+        self.add("mcpo", f"""\
+import time
+from pathlib import Path
+import unittest
+MARKERS = Path({str(markers)!r})
+class McpoWorkflowTests(unittest.TestCase):
+    def test_waits_for_terminal(self):
+        (MARKERS / "mcpo").touch()
+        deadline = time.monotonic() + 2
+        while not (MARKERS / "terminal").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue((MARKERS / "terminal").exists(), "MCPO ran before the other group")
+""")
+        self.add("terminal_server", f"""\
+import time
+from pathlib import Path
+import unittest
+MARKERS = Path({str(markers)!r})
+class TerminalServerDockerTests(unittest.TestCase):
+    def test_waits_for_mcpo(self):
+        (MARKERS / "terminal").touch()
+        deadline = time.monotonic() + 2
+        while not (MARKERS / "mcpo").exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue((MARKERS / "mcpo").exists(), "terminal ran before the other group")
+""")
+        code, text, _ = self.run_suite(verbose=2, jobs=2)
+        self.assertEqual(code, 0, text)
+        self.assertIn("MCPO workflow", text)
+        self.assertIn("Open Terminal workflows", text)
+        self.assertIn("test_waits_for_terminal ... PASS", text)
+        self.assertIn("test_waits_for_mcpo ... PASS", text)
+        self.assertIn("  OK (1 passed)", text)
+
+    def test_parallel_results_merge_failures_skips_and_badges(self):
+        self.add("mcpo", """\
+import unittest
+class McpoWorkflowTests(unittest.TestCase):
+    def test_passes(self): pass
+    @unittest.skip("parallel skip")
+    def test_skipped(self): pass
+""")
+        self.add("terminal_server", """\
+import unittest
+class TerminalServerDockerTests(unittest.TestCase):
+    def test_passes(self): pass
+    def test_fails(self): self.fail("parallel failure")
+""")
+        code, text, _ = self.run_suite(write_badges=True, jobs=2)
+        self.assertEqual(code, 1)
+        self.assertIn("test_fails ... FAIL", text)
+        self.assertIn("parallel failure", text)
+        self.assertIn("Ran 4 tests", text)
+        self.assertIn("FAILED (failures=1, skipped=1)", text)
+        record = (self.badges / "docs/records/testing.md").read_text(encoding="utf-8")
+        self.assertIn("| MCPO workflow | 1/1 |", record)
+        self.assertIn("| Open Terminal workflows | 1/2 |", record)
+        stored = testing.load_measurements(self.runtime / testing.RUNTIME_FILE)
+        self.assertEqual(set(stored), {
+            f"{self.package}.test_mcpo.McpoWorkflowTests.test_passes",
+            f"{self.package}.test_mcpo.McpoWorkflowTests.test_skipped",
+            f"{self.package}.test_terminal_server.TerminalServerDockerTests.test_passes",
+            f"{self.package}.test_terminal_server.TerminalServerDockerTests.test_fails",
+        })
+        self.assertIsNone(stored[f"{self.package}.test_mcpo.McpoWorkflowTests.test_skipped"])
+
+    def test_fixture_and_fixed_order_groups_stay_serial(self):
+        markers = self.root / "serial"
+        markers.mkdir()
+        self.add("docker", f"""\
+import time
+from pathlib import Path
+import unittest
+MARKERS = Path({str(markers)!r})
+ACTIVE = MARKERS / "active"
+class DockerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        (MARKERS / "setup").write_text("once", encoding="utf-8")
+    @classmethod
+    def tearDownClass(cls):
+        (MARKERS / "teardown").write_text("once", encoding="utf-8")
+    def hold(self):
+        if ACTIVE.exists():
+            raise AssertionError("fixture group overlapped")
+        ACTIVE.touch()
+        time.sleep(0.03)
+        ACTIVE.unlink()
+    def test_first(self): self.hold()
+    def test_second(self): self.hold()
+class ShellHelperTests(unittest.TestCase):
+    def test_one(self):
+        if ACTIVE.exists():
+            raise AssertionError("group overlapped")
+        ACTIVE.touch()
+        time.sleep(0.03)
+        ACTIVE.unlink()
+""")
+        self.add("browser_workflow", f"""\
+from pathlib import Path
+import unittest
+ORDER = Path({str(markers / 'order')!r})
+class Steps(unittest.TestCase):
+    fixed_order = True
+    @classmethod
+    def setUpClass(cls):
+        ORDER.write_text("setup,", encoding="utf-8")
+    def test_1(self): ORDER.write_text(ORDER.read_text() + "1,", encoding="utf-8")
+    def test_2(self): ORDER.write_text(ORDER.read_text() + "2,", encoding="utf-8")
+    def test_3(self): ORDER.write_text(ORDER.read_text() + "3,", encoding="utf-8")
+""")
+        self.add("mcpo", """\
+import unittest
+class McpoWorkflowTests(unittest.TestCase):
+    def test_fast(self): pass
+""")
+        self.add("terminal_server", """\
+import unittest
+class TerminalServerDockerTests(unittest.TestCase):
+    def test_fast(self): pass
+""")
+        code, text, _ = self.run_suite(jobs=2)
+        self.assertEqual(code, 0, text)
+        self.assertEqual((markers / "setup").read_text(encoding="utf-8"), "once")
+        self.assertEqual((markers / "teardown").read_text(encoding="utf-8"), "once")
+        self.assertEqual((markers / "order").read_text(encoding="utf-8"), "setup,1,2,3,")
+
+    def test_parallel_results_keep_their_captured_output_in_the_log(self):
+        self.add("mcpo", """\
+import sys
+import unittest
+class McpoWorkflowTests(unittest.TestCase):
+    def test_a(self):
+        print("OUTPUT-A")
+        print("ERROR-A", file=sys.stderr)
+""")
+        self.add("terminal_server", """\
+import sys
+import unittest
+class TerminalServerDockerTests(unittest.TestCase):
+    def test_b(self):
+        print("OUTPUT-B")
+        print("ERROR-B", file=sys.stderr)
+""")
+        log = io.StringIO()
+        output = testing.TestOutput(io.StringIO(), log)
+        code, text, _ = self.run_suite(output=output, jobs=2)
+        self.assertEqual(code, 0, text)
+        contents = log.getvalue()
+        for marker in ("OUTPUT-A", "OUTPUT-B", "ERROR-A", "ERROR-B"):
+            self.assertEqual(contents.count(marker), 1, contents)
+        self.assertIn("test_a ... PASS", contents)
+        self.assertIn("test_b ... PASS", contents)
+
+    def test_jobs_validation_and_sequential_override(self):
+        self.assertEqual(testing.test_jobs(1), 1)
+        self.assertEqual(testing.test_jobs(3), 3)
+        with patch.dict(os.environ, {"LOAF_TEST_JOBS": "not-a-number"}):
+            self.assertEqual(testing.test_jobs(), testing.DEFAULT_JOBS)
+        with self.assertRaises(ValueError):
+            testing.test_jobs(0)
+        self.add("mcpo", """\
+import time
+import unittest
+class McpoWorkflowTests(unittest.TestCase):
+    def test_a(self): time.sleep(0.02)
+""")
+        self.add("terminal_server", """\
+import time
+import unittest
+class TerminalServerDockerTests(unittest.TestCase):
+    def test_b(self): time.sleep(0.02)
+""")
+        code, text, _ = self.run_suite(jobs=1)
+        self.assertEqual(code, 0, text)
+        self.assertNotIn("MCPO workflow", text)
 
     def test_the_log_receives_the_run_and_a_crash_is_logged_before_it_is_raised(self):
         self.add("failing", FAILING)

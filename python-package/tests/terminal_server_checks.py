@@ -17,17 +17,14 @@ CONNECTION = "/api/v1/configs/terminal_servers"
 TERMINALS = "/api/v1/terminals/"
 WORKSPACE = TERMINALS + "workspace"
 
+# Compile the C library and link the C++ client directly with GCC and G++.
+COMPILE_SOFTWARE = """gcc -std=c11 -Wall -Wextra -Werror -c arithmetic.c -o build/arithmetic.o
+g++ -std=c++17 -Wall -Wextra -Werror check.cpp build/arithmetic.o -o build/check_arithmetic
+"""
+
 # Seed script: build a tiny project whose test initially fails.
 BUILD_SOFTWARE = """set -eu
-cat > CMakeLists.txt <<'EOF'
-cmake_minimum_required(VERSION 3.16)
-project(Arithmetic LANGUAGES C CXX)
-enable_testing()
-add_library(arithmetic arithmetic.c)
-add_executable(check_arithmetic check.cpp)
-target_link_libraries(check_arithmetic PRIVATE arithmetic)
-add_test(NAME arithmetic COMMAND check_arithmetic)
-EOF
+mkdir -p build
 cat > arithmetic.c <<'EOF'
 int add(int left, int right) { return left + right - 1; }
 EOF
@@ -35,10 +32,7 @@ cat > check.cpp <<'EOF'
 extern "C" int add(int, int);
 int main() { return add(19, 23) == 42 ? 0 : 1; }
 EOF
-gcc -std=c11 -Wall -Wextra -Werror -fsyntax-only arithmetic.c
-cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
-cmake --build build
-"""
+""" + COMPILE_SOFTWARE
 
 # Seed script: fix the seeded bug, rebuild and add a pytest check.
 FIX_SOFTWARE = """set -eu
@@ -47,8 +41,7 @@ from pathlib import Path
 source = Path("arithmetic.c")
 source.write_text(source.read_text().replace("right - 1", "right"))
 PY
-cmake --build build
-cat > test_cli.py <<'EOF'
+""" + COMPILE_SOFTWARE + """cat > test_cli.py <<'EOF'
 import subprocess
 
 def test_arithmetic_binary():
@@ -56,9 +49,12 @@ def test_arithmetic_binary():
 EOF
 """
 
-# Seed script: run both the CTest and pytest suites.
+# After a restart, rebuild with GCC and G++ without cleaning the persisted build first.
+REBUILD_SOFTWARE = "set -eu\n" + COMPILE_SOFTWARE
+
+# Seed script: run both the compiled binary and the pytest suite.
 TEST_SOFTWARE = """set -eu
-ctest --test-dir build --output-on-failure
+./build/check_arithmetic
 pytest -q test_cli.py
 """
 
@@ -386,14 +382,14 @@ async def seed_timeout_workspace(webui, bob):
 # After restart, each account must see only its own persisted workspace state.
 async def reopen_workspaces(webui, alice, bob):
     await asyncio.gather(
-        webui.run(alice, 'test "$(cat identity)" = alice'),
+        webui.run(alice, 'test "$(cat identity)" = alice && test -x build/check_arithmetic'
+                  ' && test -f build/arithmetic.o'),
         webui.run(bob, 'test "$(cat identity)" = bob && test ! -e build && test ! -e html'),
-    )
-    await webui.request(
-        "POST", WORKSPACE + "/files/archive", bob, status=404, json={"paths": ["html/index.html"]},
+        webui.request("POST", WORKSPACE + "/files/archive", bob, status=404,
+                      json={"paths": ["html/index.html"]}),
     )
     await webui.check_docs(alice, "Original offline example.")
-    await webui.run(alice, "cmake --build build --clean-first")
+    await webui.run(alice, REBUILD_SOFTWARE)
     await webui.run(alice, TEST_SOFTWARE)
     await webui.upload_docs(alice, "Arithmetic\n==========\n\nRevised offline example.\n")
     await webui.run(alice, BUILD_DOCS)

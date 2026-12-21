@@ -1376,7 +1376,7 @@ run('printf temporary > /home/chat/note.txt', chat='temporary:first')
                 print(invoke("logs", "--no-color", "terminal-server"))
                 raise
             finally:
-                invoke("down", "--volumes", "--timeout", "45")
+                invoke("down", "--volumes", "--timeout", "5")
 
     # Build a tiny dependency and demo package repository for APT install checks.
     @staticmethod
@@ -1428,40 +1428,53 @@ with urlopen(request, timeout=45) as response:
     # Local-network workspaces keep the image's APT sources only when explicitly requested.
     def test_local_network_keeps_default_apt_sources_only_when_requested(self):
         self.bridge_options()
-        namespace = f"loaf-test-network-{uuid4().hex}"
-        image = transfer.image_names(namespace, include_terminal=True)[-1]
-        command(["docker", "image", "tag", self.image, image])
-        self.addCleanup(command, ["docker", "image", "rm", image])
-        self.addCleanup(self.remove_terminal_assets, namespace)
-        with TemporaryDirectory() as folder:
-            project = Path(folder)
-            source = project / "mirror.list"
-            source.write_text("deb http://mirror.invalid/debian trixie main\n")
-            compose = cli.Compose(project, namespace=namespace)
-            bridge = f"{namespace}-terminal-connected"
-            start = cli.Step(("terminal",), ("up", "-d", "--no-build", "--pull", "never", "--wait",
-                                             "--wait-timeout", "60", "terminal-server"))
-            try:
-                # Each mode starts the server, opens a workspace and inspects its networks and APT URIs.
-                for keep_defaults in (False, True):
-                    with self.subTest(keep_defaults=keep_defaults):
-                        settings = config.Settings(terminal_server_enabled=True,
-                                                   terminal_server_apt_source_file=source,
-                                                   terminal_server_apt_keep_default_sources=keep_defaults)
-                        compose_command(self.fixture_compose(project, namespace, settings), start)
-                        runner = self.open_workspace(namespace, f"temporary:{keep_defaults}")
-                        details, = json.loads(command(["docker", "inspect", runner]))
-                        networks = details["NetworkSettings"]["Networks"]
-                        self.assertIn(bridge, networks)
-                        self.assertEqual(len(networks), 2)
-                        self.assertTrue(networks[bridge]["Gateway"])
-                        targets = command(["docker", "exec", runner, "apt-get", "--print-uris", "update"]).splitlines()
-                        self.assertTrue(targets)
-                        self.assertTrue(any("http://mirror.invalid/debian" in target for target in targets), targets)
-                        self.assertEqual(any("http://mirror.invalid/debian" not in target for target in targets),
-                                         keep_defaults, targets)
-            finally:
-                compose_command(compose, cli.Step(("terminal",), ("down", "--volumes", "--timeout", "45")))
+        modes = []
+        for keep_defaults in (False, True):
+            namespace = f"loaf-test-network-{uuid4().hex}"
+            image = transfer.image_names(namespace, include_terminal=True)[-1]
+            command(["docker", "image", "tag", self.image, image])
+            self.addCleanup(command, ["docker", "image", "rm", image])
+            self.addCleanup(self.remove_terminal_assets, namespace)
+            modes.append((keep_defaults, namespace))
+
+        # Each mode gets its own namespace, Compose project and workspace.
+        def check_mode(keep_defaults, namespace):
+            with TemporaryDirectory() as folder:
+                project = Path(folder)
+                source = project / "mirror.list"
+                source.write_text("deb http://mirror.invalid/debian trixie main\n")
+                compose = cli.Compose(project, namespace=namespace)
+                bridge = f"{namespace}-terminal-connected"
+                start = cli.Step(("terminal",), ("up", "-d", "--no-build", "--pull", "never", "--wait",
+                                                 "--wait-timeout", "60", "terminal-server"))
+                try:
+                    # The mode starts the server, opens a workspace and inspects its networks and APT URIs.
+                    settings = config.Settings(terminal_server_enabled=True,
+                                               terminal_server_apt_source_file=source,
+                                               terminal_server_apt_keep_default_sources=keep_defaults)
+                    compose_command(self.fixture_compose(project, namespace, settings), start)
+                    runner = self.open_workspace(namespace, f"temporary:{keep_defaults}")
+                    details, = json.loads(command(["docker", "inspect", runner]))
+                    networks = details["NetworkSettings"]["Networks"]
+                    self.assertIn(bridge, networks)
+                    self.assertEqual(len(networks), 2)
+                    self.assertTrue(networks[bridge]["Gateway"])
+                    targets = command(["docker", "exec", runner, "apt-get", "--print-uris", "update"]).splitlines()
+                    self.assertTrue(targets)
+                    self.assertTrue(any("http://mirror.invalid/debian" in target for target in targets), targets)
+                    self.assertEqual(any("http://mirror.invalid/debian" not in target for target in targets),
+                                     keep_defaults, targets)
+                finally:
+                    compose_command(compose, cli.Step(("terminal",), ("down", "--volumes", "--timeout", "5")))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            checks = {
+                keep_defaults: executor.submit(check_mode, keep_defaults, namespace)
+                for keep_defaults, namespace in modes
+            }
+            for keep_defaults, check in checks.items():
+                with self.subTest(keep_defaults=keep_defaults):
+                    check.result()
 
     # Host-network workspaces reach a mirror on the Docker host without a default route.
     def test_host_network_reaches_an_apt_mirror_on_the_docker_host_without_a_default_route(self):
@@ -1512,7 +1525,7 @@ with urlopen(request, timeout=45) as response:
                     finally:
                         mirror.shutdown()
             finally:
-                compose_command(compose, cli.Step(("terminal",), ("down", "--volumes", "--timeout", "45")))
+                compose_command(compose, cli.Step(("terminal",), ("down", "--volumes", "--timeout", "5")))
 
     # Restart applies changed source and repository settings to newly created chat containers.
     def test_restart_applies_both_apt_settings_to_new_chat_containers(self):
@@ -1580,18 +1593,17 @@ with urlopen(request, timeout=45) as response:
             loaf = [sys.executable, "-m", "loaf", "--project-dir", folder, "--namespace", config.namespace_name(namespace)]
             compose = cli.Compose(project, namespace=namespace)
             try:
-                # The first start takes the settings of the file into Luntu's database and serves the chat.
+                # The first start takes the settings of the file into Luntu's database and serves the terminal.
                 configure("first.list", "first", "isolated")
-                command([*loaf, "run", "offline", "--cpu", "--wait-timeout", "60"], timeout=300)
-                command([*loaf, "run", "chat", "--cpu", "--wait-timeout", "60"], timeout=300)
+                command([*loaf, "run", "terminal", "--cpu", "--wait-timeout", "60"], timeout=300)
                 first = check_chat("first", "first.list", "first")
-                # Saved settings reach the services with the restart: sources format and local network.
+                # Saved settings reach new chat containers with the restart: sources format and local network.
                 configure("second.sources", "second", "local")
                 command([*loaf, "config", "cli-2-ui", "--yes", "--save-only"])
-                command([*loaf, "restart", "--wait-timeout", "60"], timeout=300)
+                command([*loaf, "restart", "terminal", "--wait-timeout", "60"], timeout=300)
                 self.assertNotEqual(check_chat("second", "second.sources", "second"), first)
             finally:
-                compose_command(compose, cli.Step(cli.STOP_ALL.profiles, ("down", "--volumes", "--timeout", "45")))
+                compose_command(compose, cli.Step(cli.STOP_ALL.profiles, ("down", "--volumes", "--timeout", "5")))
 
     # Runtime APT sources stay read-only and update without replacing the chat container.
     def test_runtime_apt_source_is_read_only_and_updates_without_replacing_the_container(self):
@@ -1636,25 +1648,18 @@ with urlopen(request, timeout=45) as response:
                 return runner
 
             try:
-                # Editing or atomically replacing the source file becomes visible without a new workspace.
+                # Editing the source file becomes visible without a new workspace.
                 start = ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60", "terminal-server")
                 invoke(*start)
                 first = check_workspace()
                 command(["docker", "exec", first, "touch", "/home/chat/keep.txt"])
                 source.write_text(source.read_text().replace("first.invalid", "live-edit.invalid"))
                 self.assertEqual(command(["docker", "exec", first, "/bin/cat", apt_target]), source.read_text())
+
+                # Replace the source atomically and rebuild the provisioner image, then restart once.
                 replacement = source.with_name("replace.sources")
                 replacement.write_text("Types: deb\nURIs: file:/run/loaf-apt/repository\nSuites: ./\nTrusted: yes\n")
                 replacement.replace(source)
-                # The chat keeps its container, files and packages; its next start binds the replaced file.
-                invoke(*start)
-                self.assertEqual(check_workspace(), first)
-                generated = "/etc/apt/sources.list.d/apt_repository_dir.list"
-                self.assertEqual(command(["docker", "exec", first, "cat", generated]),
-                                 "# apt_source_file names this repository.\n")
-                command(["docker", "exec", first, "test", "-f", "/home/chat/keep.txt"])
-
-                # Rebuilding the provisioner replaces the control container, not the chat workspace.
                 control = f"{project_name}-terminal-server-1"
                 before = command(["docker", "inspect", "--format", "{{.Id}}", control])
                 command(["docker", "build", "--tag", image, "-"], input=f"""\
@@ -1662,12 +1667,18 @@ FROM {self.image}
 RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisioner.py
 """)
 
+                # The control container is replaced; the chat keeps its container, files and packages
+                # while its next start binds the replaced source.
                 invoke(*start)
                 self.assertNotEqual(command(["docker", "inspect", "--format", "{{.Id}}", control]), before)
                 self.assertEqual(check_workspace(), first)
+                generated = "/etc/apt/sources.list.d/apt_repository_dir.list"
+                self.assertEqual(command(["docker", "exec", first, "cat", generated]),
+                                 "# apt_source_file names this repository.\n")
+                command(["docker", "exec", first, "test", "-f", "/home/chat/keep.txt"])
                 self.assertFalse((project / ".loaf-terminal-runtime").exists())
             finally:
-                invoke("down", "--volumes", "--timeout", "45")
+                invoke("down", "--volumes", "--timeout", "5")
 
     # A terminal backup restores the terminal image, the user volume and the key.
     def test_terminal_backup_restores_image_user_volume_and_key(self):
@@ -1910,7 +1921,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
                 self.assertEqual(webui_networks(start()), {control})
                 check("reopen", retained, palette)
             finally:
-                invoke("down", "--volumes", "--timeout", "45")
+                invoke("down", "--volumes", "--timeout", "5")
 
     # Verify workspaces lack default routes and IPv6 and cannot reach each other.
     def check_workspace_routes(self, runners, provisioner, control):

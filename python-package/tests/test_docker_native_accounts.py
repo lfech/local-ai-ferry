@@ -44,7 +44,7 @@ def disposable_project(case, settings, images, tag, profile):
         fixture = f"{image}:{namespace}"
         command(["docker", "image", "tag", f"{image}:{tag}", fixture])
         case.addCleanup(command, ["docker", "image", "rm", fixture])
-    case.addCleanup(compose_command, compose, cli.Step((profile,), ("down", "--volumes")), timeout=90)
+    case.addCleanup(compose_command, compose, cli.Step((profile,), ("down", "--volumes", "--timeout", "2")), timeout=90)
     return compose
 
 

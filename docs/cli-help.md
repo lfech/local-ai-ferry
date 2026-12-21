@@ -775,7 +775,10 @@ scratch space, and the pinned dependencies for the Open Terminal runner API
 as needed by the selected tests. A failed check reports what to fix and
 stops the run before the test suites start.
 
-Functional suites run before the opt-in end-to-end suites, each the shortest first. Use `-vv`
+Functional suites run before the opt-in end-to-end suites, each the shortest first.
+Independent end-to-end suites run concurrently with `[tests] jobs` workers
+(default 2; `LOAF_TEST_JOBS` overrides it); groups with class or module
+fixtures, fixed-order classes, and asyncio tests stay sequential. Use `-vv`
 to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.
 Set `NO_COLOR` for plain output.

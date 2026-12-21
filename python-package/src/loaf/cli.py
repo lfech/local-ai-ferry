@@ -2435,6 +2435,16 @@ def config_sync(args, scope: Scope, compose: Compose, action: str, *, timeout: i
     return 0
 
 
+# Show a freshly generated password on the terminal without passing it through a logging call.
+def show_generated_password(*lines: str) -> None:
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    try:
+        sys.stdout.flush()
+        os.write(sys.stdout.fileno(), payload)
+    except (AttributeError, OSError, ValueError):
+        os.write(1, payload)
+
+
 # Show or change the settings from the database while Luntu runs, else from the local files; the source is always named.
 def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str], *, timeout: int) -> int:
     action, *assignments = operands or ("list",)
@@ -2583,8 +2593,8 @@ def start_luntu(args, scope: Scope, compose: Compose, *, timeout: int, changes: 
     compose.settings, compose.deployment = result.settings, result.deployment
     compose.execute(luntu.start_step(wait_timeout=timeout, recreate=recreate))
     if result.password:
-        print(f"Luntu created the account {accounts.FIRST_ACCOUNT}.\nPassword: {result.password}\n"
-              "Change it after the first sign-in. 'loaf secrets -v' shows it until then.", flush=True)
+        show_generated_password(f"Luntu created the account {accounts.FIRST_ACCOUNT}.", f"Password: {result.password}",
+                                "Change it after the first sign-in. 'loaf secrets -v' shows it until then.")
     return replace(scope, settings=result.settings)
 
 
@@ -2894,8 +2904,9 @@ def research_ui_account(args, scope: Scope, name: str) -> int:
         store.change_account(account["id"], {"hash": accounts.hash_password(password), "blocked": False})
         if account["id"] == accounts.FIRST_ACCOUNT:
             store.set_secrets({accounts.FIRST_PASSWORD: password})
-    print(f"{'Replaced the password of' if account else 'Created'} the Luntu account {name}.\nPassword: {password}\n"
-          "Hand it over on a trusted channel. Permissions are set in Luntu's account panel.", flush=True)
+    show_generated_password(f"{'Replaced the password of' if account else 'Created'} the Luntu account {name}.",
+                            f"Password: {password}",
+                            "Hand it over on a trusted channel. Permissions are set in Luntu's account panel.")
     return 0
 
 
@@ -3633,6 +3644,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                    str(int(args.verbose)), str(int(args.badges)), str(runtime_dir),
                    str(runtime_dir if system_mode else project_dir), str(log_file)]
         env = dict(os.environ)
+        jobs = env.get("LOAF_TEST_JOBS")
+        if jobs is not None:
+            try:
+                jobs = config.positive_int(jobs)
+            except ValueError as exc:
+                parser.error(f"LOAF_TEST_JOBS: {exc}")
+        else:
+            jobs = settings.jobs
+        env["LOAF_TEST_JOBS"] = str(jobs)
         for flag in config.TEST_FLAGS:
             env.setdefault(flag.upper(), "1" if getattr(settings, flag) else "0")
         # The GPU model workflow serves on the configured GPU runtime; exported variables take precedence.

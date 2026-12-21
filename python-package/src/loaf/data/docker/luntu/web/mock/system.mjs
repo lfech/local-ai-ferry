@@ -2,6 +2,8 @@
 // The state lives in fx.system and fx.accounts (fixtures.json); commands run for about two seconds and then change it.
 // Act as another account with ?as=NAME on any request (a cookie keeps it) or MOCK_ACCOUNT=NAME.
 // MOCK_WORKER=0 starts without the MS-SWIFT worker image, so Research is not available.
+import { randomBytes } from 'node:crypto';
+
 const GROUPS = [
 	['Research', [
 		['r.view', 'Open Research', 'See and keep own trainings, datasets and jobs', null],
@@ -35,7 +37,7 @@ const roleOf = (perms) => ROLES.find((r) => r[1] && same(r[1], perms))?.[0] ?? '
 const NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const NAME_TEXT = 'Names use lower-case letters, digits, dot, hyphen and underscore, and start with a letter or digit.';
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
-const pass = () => `Pw-${Math.random().toString(36).slice(2, 12)}x7`;
+const pass = () => `Pw-${randomBytes(8).toString('hex')}x7`;
 const trim = (s) => String(s ?? '').trim();
 const GENERAL = { 'webui.enabled': 'webui', 'terminal_server.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'web_search.enabled': 'web-search', 'research.enabled': 'runner', 'insight.enabled': 'openlit', 'insight.telemetry': 'telemetry' };
 const BUILDING = 'Building the image, step 14 of 22. Its settings can be changed meanwhile.';
@@ -332,7 +334,7 @@ export function createSystem(getFx, later) {
 			run: (b) => { saveConfig(b.changes); for (const s of settings()) s.applied = s.value; }, seconds: 2 },
 		'secret.renew': { perm: 'x.secrets', check: (b) => (sys().secrets.some((s) => s[0] === b.secret && s[3]) ? null : 'This secret cannot be renewed.'),
 			preview: (b) => ({ title: `Renew ${sys().secrets.find((s) => s[0] === b.secret)[1]}?`, text: 'loaf creates a new value and recreates the services that use it. The old value stops working.', docker: ['docker compose up -d --no-build --pull never --wait (services that use it)'], verb: 'Renew', danger: true }),
-			run: (b) => { sys().secrets.find((s) => s[0] === b.secret)[3] = `mock-renewed-${Math.random().toString(36).slice(2, 8)}`; } },
+			run: (b) => { sys().secrets.find((s) => s[0] === b.secret)[3] = `mock-renewed-${randomBytes(4).toString('hex')}`; } },
 		'model.download': { perm: 'm.download', check: (b) => (!fx().online ? 'loaf is offline: downloads need the internet.' : /^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(b.model ?? '') ? null : 'Use OWNER/REPO:QUANT.'),
 			preview: (b) => ({ title: `Download ${b.model}?`, text: 'The download runs in the background. Luntu pins the current commit and checks every file against its SHA-256.', docker: [], verb: 'Download' }),
 			run: (b) => {

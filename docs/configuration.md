@@ -237,7 +237,8 @@ store fails before it changes any model.
 - For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
   `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`, `RUN_BROWSER_TESTS`,
   `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
-  overrides its matching INI key. The value `1` enables the option. The
+  overrides its matching INI key. The value `1` enables the option. `LOAF_TEST_JOBS` overrides
+  `[tests] jobs` with a positive worker count. The
   CPU and GPU model workflows also require the Docker check; with both enabled, the model
   workflow runs on CPU and then on GPU. The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
@@ -253,6 +254,13 @@ Set `[tests] log_file` to choose where non-verbose `loaf test` saves its log.
 Use an absolute path or a path relative to the project directory. For a
 Debian system deployment, relative paths start at the system data directory.
 Leave the setting blank to use the [default test log path](cli-help.md#test).
+
+### Parallel end-to-end tests
+
+Set `[tests] jobs` to choose how many independent end-to-end suites run at once.
+The default is `2`; set `1` to run every suite sequentially. A group stays
+sequential when it contains a class or module fixture, a fixed-order class, or
+an asyncio test case. `LOAF_TEST_JOBS` overrides the setting for one run.
 
 ### Model test scratch space
 
@@ -394,6 +402,7 @@ describe what a setting does. Change a value in the system or project
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
+| `[tests] jobs` | `2` | Independent end-to-end suites that run at once; `1` runs sequentially. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
 | `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
 | `[tests] run_cpu_tests` | `false` | Opt-in: downloads and runs a model on the CPU. |

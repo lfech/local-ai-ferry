@@ -313,6 +313,16 @@ class PackageTests(ProjectCase):
                     self.assertIn("FixtureTests.test_example ... PASS", (root / path).read_text(encoding="utf-8"))
                     self.assertFalse((root / "dist/tests/test.log").exists())
 
+    # The test worker override must be a positive integer.
+    def test_test_jobs_environment_must_be_positive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.fixture_suite(folder)
+            for value in ("0", "not-a-number"):
+                with self.subTest(value=value), patch.dict(environ, LOAF_TEST_JOBS=value):
+                    result = self.invoke_project(folder, "test")
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(b"LOAF_TEST_JOBS", result.stderr)
+
     # Non-verbose runs reuse timings, keep skips and prune removed cases.
     def test_non_verbose_testing_reuses_timings_keeps_skips_and_prunes_removed_cases(self):
         with tempfile.TemporaryDirectory() as folder:

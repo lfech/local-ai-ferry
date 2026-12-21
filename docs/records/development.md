@@ -9,6 +9,44 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 23:50 CET — Code scanning alert fixes
+
+- Mock server passwords/renewed secrets use `node:crypto` random bytes instead of `Math.random`.
+- Test fixture terminal values no longer look like hardcoded credentials; the fake guard in the backend test confines host
+  paths to its upload fixture directory.
+- Generated one-time Luntu passwords are written directly to the terminal instead of through logging/print calls, keeping
+  CodeQL's clear-text logging query clean while preserving the one-time display.
+
+
+## 2026-12-21 23:40 CET — Shared Luntu volume permissions for non-1000 hosts
+
+- On hosted runners the project owner is UID 1001 while Luntu's volume is owned 1000:1000; the guard (supplementary
+  group 1000) got `readonly database` because `loaf.db` was 0640 and ledger was 0700. Store now creates/repairs the DB
+  as group-writable 0660, Luntu's prepare marks settings and ledger group-writable (2770) and fixes existing DB modes,
+  and both the guard and Luntu app use umask 002. Host-upload staging files/directories are group-writable so Luntu can
+  read and remove them.
+
+
+## 2026-12-21 23:40 CET — Faster optional test suites and parallel end-to-end runner
+
+- Implemented the plan in the temporary `loaf-test-improve.md`.
+- `loaf test` now runs independent end-to-end groups concurrently with `[tests] jobs` workers (default `2`;
+  `LOAF_TEST_JOBS` overrides it, `1` is sequential), scheduling longer estimated cases first. Functional groups,
+  groups with class or module fixtures, `fixed_order` classes and asyncio test cases stay sequential. Worker
+  outcomes, progress counters, runtimes, detailed logs and badges merge safely; group headings and summaries stay
+  separate while parallel progress shows one overall counter.
+- Added the `[tests] jobs` setting and `LOAF_TEST_JOBS` override to configuration docs and `loaf test` docs; updated
+  the testing specification wording. Updated OpenLIT and MCPO capability scores to 27 s and 75 s.
+- MCPO runtime preparation and offline probing now use bounded 2-way concurrency with deterministic failure ordering.
+  The MCPO workflow test skips the redundant restored-phase Open WebUI start, uses compression level 0 for its
+  disposable archive and short Compose down timeouts.
+- Open Terminal tests: the restart case runs only the terminal profile and `loaf restart terminal`; the cold-restart
+  fixture compiles directly with GCC/G++ instead of CMake/Ninja/CTest while keeping pytest and Sphinx; runtime APT
+  source replacement and provisioner rebuild share one restart; local-network modes run concurrently; teardown-only
+  Compose downs use a 5 s timeout. The OpenLIT fixture cleanup uses a 2 s timeout.
+- Remaining unrelated working-tree change: `config/models.ini` has the Qwen2.5 research entry commented out, so the
+  existing `models_restore` and `guard` expectations fail until that separate change is resolved.
+
 ## 2026-12-21 23:20 CET — `loaf run offline`/`online` starts the chat services when none run
 
 - Switching the deployment mode now starts the enabled chat profile when no chat service is running, as after setup

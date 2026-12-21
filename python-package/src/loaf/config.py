@@ -681,6 +681,7 @@ class Settings:
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)
+    jobs: int = setting("tests", positive_int, 2)
 
     package_system_config_dir: Path = setting("package", package_directory, assets.SYSTEM_CONFIG_DIR)
     package_system_data_dir: Path = setting("package", package_directory, assets.SYSTEM_PROJECT_DIR)

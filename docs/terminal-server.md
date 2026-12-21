@@ -620,9 +620,9 @@ restart. A separate check installs a package with `sudo apt` and `sudo apt-get`
 from a local repository as the account's user and checks that the saved chat
 keeps it across a restart while a temporary chat starts fresh.
 
-- **Software** — Compile a C library and C++ client with GCC and G++ using
-  CMake and Ninja. Reproduce a failing check, edit the C source with Python,
-  then rebuild and verify it with CTest and pytest. Rebuild again after
+- **Software** — Compile a C library and C++ client directly with GCC and G++.
+  Reproduce a failing check, edit the C source with Python, then rebuild and
+  verify it with the compiled binary and pytest. Rebuild again after
   restarting.
 - **Documentation** — Upload a reStructuredText page through Open WebUI,
   build it with Sphinx, and download the HTML in a ZIP archive. After

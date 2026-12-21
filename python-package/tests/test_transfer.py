@@ -67,7 +67,7 @@ def write_archive(path, members):
 
 
 # Shared terminal credential and account folder fixtures for the archive tests.
-KEY = b"archived-terminal-credential-0123456789\n"
+KEY = b"fixture-value-0123456789\n"
 OWNER = "a" * 64
 ACCOUNT = transfer.workspace_prefix("") + OWNER
 
@@ -975,13 +975,13 @@ class TransferTests(StockDefaultsTestCase):
 
     # Config exports leave out the secrets folder, whatever its files are called.
     def test_config_export_leaves_out_the_secrets_folder(self):
-        secrets = {
+        files = {
             "terminal.ini": KEY,
             "accounts.model": b"alice:hash\n",
-            "openlit.list": b"secret\n",
+            "openlit.list": b"fixture-list\n",
         }
         (self.project / "config/secrets").mkdir(parents=True, exist_ok=True)
-        for name, content in secrets.items():
+        for name, content in files.items():
             (self.project / "config/secrets" / name).write_bytes(content)
         self.settings.write_text(
             "[terminal_server]\nsecret_file = config/terminal.ini\n"

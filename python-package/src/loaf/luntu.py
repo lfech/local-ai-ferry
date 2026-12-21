@@ -346,7 +346,8 @@ PREPARE = """set -eu
 cd /luntu
 mkdir -p settings ledger secrets/terminal secrets/luntu secrets/runner secrets/gate
 chown 1000:1000 . settings ledger secrets secrets/*
-chmod 0771 .; chmod 2770 settings; chmod 0700 ledger; chmod 2775 secrets secrets/*
+chmod 0771 .; chmod 2770 settings ledger; chmod 2775 secrets secrets/*
+chmod 0660 settings/loaf.db* 2>/dev/null || true
 mkdir -p /runs/{runs} /runs/{exports} /models/hub
 chown 1000:1000 /runs /runs/{runs} /runs/{exports} /models/hub
 cd /datasets

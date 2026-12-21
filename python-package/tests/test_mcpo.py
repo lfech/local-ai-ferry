@@ -1,7 +1,8 @@
 """Verify the MCPO definition, Compose integration and disconnected tools."""
 
+import asyncio
 import importlib.util
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import asynccontextmanager, closing, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 import json
 import os
@@ -11,6 +12,8 @@ import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
+from threading import Event
+from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
@@ -147,7 +150,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                   patch.object(runtime.shutil, "which", return_value=None), redirect_stderr(StringIO()) as output,
                   self.assertRaisesRegex(ValueError, "Downloads failed for broken, clock")):
                 runtime.prepare({"definition": definition, "registry": config.NPM_REGISTRY}, target)
-            self.assertEqual([call.args[1] for call in npm.call_args_list], ["broken", "working"])
+            self.assertEqual(sorted(call.args[1] for call in npm.call_args_list), ["broken", "working"])
             self.assertTrue((target / "tools/working/entrypoint.json").is_file())
             self.assertFalse((target / "ready.json").exists())
 
@@ -157,6 +160,130 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                      "lacks Python tool support"):
             self.assertIn(line, log)
         self.assertNotIn("Installer log for working", log)
+
+    # Parallel downloads report failures in definition order even when a later tool fails first.
+    def test_parallel_download_failures_are_deterministic_and_independent(self):
+        path = DATA / "docker/mcpo/runtime.py"
+        spec = importlib.util.spec_from_file_location("loaf_mcpo_runtime_parallel_test", path)
+        runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runtime)
+        definition = {"mcpServers": {
+            "zeta": {"command": "npx", "args": ["-y", "zeta@1.0.0"]},
+            "alpha": {"command": "npx", "args": ["-y", "alpha@1.0.0"]},
+            "working": {"command": "npx", "args": ["-y", "working@2.0.0"]},
+        }}
+        alpha_finished = Event()
+
+        # Make the later tool finish failing before the earlier one.
+        def install(project, alias, server, registry, lock, output):
+            output.write(f"Installer log for {alias}\n")
+            if alias == "alpha":
+                alpha_finished.set()
+                raise subprocess.CalledProcessError(1, ["npm", "ci"])
+            if alias == "zeta":
+                alpha_finished.wait(5)
+                raise subprocess.CalledProcessError(1, ["npm", "ci"])
+            script = project / "server.js"
+            script.touch()
+            return script
+
+        with TemporaryDirectory() as folder:
+            target = Path(folder)
+            with (patch.object(runtime, "prepare_npm", side_effect=install) as npm,
+                  redirect_stderr(StringIO()) as output,
+                  self.assertRaisesRegex(ValueError, "Downloads failed for alpha, zeta")):
+                runtime.prepare({"definition": definition, "registry": config.NPM_REGISTRY}, target)
+            self.assertEqual(sorted(call.args[1] for call in npm.call_args_list), ["alpha", "working", "zeta"])
+            self.assertTrue(alpha_finished.is_set())
+            self.assertTrue((target / "tools/working/entrypoint.json").is_file())
+            self.assertFalse((target / "ready.json").exists())
+
+        log = output.getvalue()
+        self.assertLess(log.index("Download failed for zeta"), log.index("Download failed for alpha"))
+        self.assertIn("Installer log for zeta", log)
+        self.assertIn("Installer log for alpha", log)
+        self.assertNotIn("Installer log for working", log)
+
+    # Offline probes run concurrently but report failures in definition order.
+    def test_probe_failures_are_deterministic_and_independent(self):
+        path = DATA / "docker/mcpo/runtime.py"
+        spec = importlib.util.spec_from_file_location("loaf_mcpo_runtime_probe_test", path)
+        runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runtime)
+        definition = {"mcpServers": {
+            "zeta": {"command": "npx", "args": ["-y", "zeta@1.0.0"]},
+            "alpha": {"command": "npx", "args": ["-y", "alpha@1.0.0"]},
+            "working": {"command": "npx", "args": ["-y", "working@1.0.0"]},
+        }}
+        alpha_finished = Event()
+        probed = []
+
+        class Parameters:
+            def __init__(self, **kwargs):
+                self.arguments = kwargs
+
+        @asynccontextmanager
+        async def stdio_client(parameters, *, errlog):
+            alias = Path(parameters.arguments["cwd"]).name
+            probed.append(alias)
+            errlog.write(f"Probe log for {alias}\n")
+            errlog.flush()
+            if alias == "alpha":
+                alpha_finished.set()
+                raise RuntimeError("alpha probe failed")
+            if alias == "zeta":
+                await asyncio.to_thread(alpha_finished.wait, 5)
+                raise RuntimeError("zeta probe failed")
+            yield None, None
+
+        class Session:
+            def __init__(self, receive, send):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *exc):
+                return False
+
+            async def initialize(self):
+                pass
+
+            async def list_tools(self):
+                return SimpleNamespace(tools=[SimpleNamespace(name="enabled")])
+
+        mcp = ModuleType("mcp")
+        mcp.__path__ = []
+        client = ModuleType("mcp.client")
+        client.__path__ = []
+        stdio = ModuleType("mcp.client.stdio")
+        mcp.ClientSession = Session
+        mcp.StdioServerParameters = Parameters
+        stdio.stdio_client = stdio_client
+        client.stdio = stdio
+        mcp.client = client
+
+        with TemporaryDirectory() as folder, patch.dict(sys.modules, {
+            "mcp": mcp, "mcp.client": client, "mcp.client.stdio": stdio,
+        }), redirect_stderr(StringIO()) as output:
+            root = Path(folder)
+            (root / "definition.json").write_text(json.dumps(definition), encoding="utf-8")
+            for alias in definition["mcpServers"]:
+                project = root / "tools" / alias
+                (project / "node_modules").mkdir(parents=True)
+                (project / "node_modules/server.js").touch()
+                runtime.write(project / "entrypoint.json", f"tools/{alias}/node_modules/server.js")
+            with self.assertRaisesRegex(ValueError, "Offline verification failed for alpha, zeta"):
+                asyncio.run(runtime.probe_servers(root))
+
+        log = output.getvalue()
+        self.assertEqual(sorted(probed), ["alpha", "working", "zeta"])
+        self.assertTrue(alpha_finished.is_set())
+        self.assertLess(log.index("Offline verification failed for zeta"),
+                        log.index("Offline verification failed for alpha"))
+        self.assertIn("Probe log for zeta", log)
+        self.assertIn("Probe log for alpha", log)
+        self.assertNotIn("Probe log for working", log)
 
     # A failed preparation or probe leaves no published generation.
     def test_failed_download_or_probe_does_not_publish(self):
@@ -640,7 +767,7 @@ class McpoWorkflowTests(unittest.TestCase):
             start = cli.Step(("mcpo",), ("up", "-d", "--wait", "--wait-timeout", "45", "--no-build", "mcpo"))
             start_webui = cli.Step(("offline",), ("up", "-d", "--wait", "--wait-timeout", "100",
                                                        "--no-build", "--no-deps", "open-webui"))
-            stop = cli.Step(("mcpo", "offline"), ("down",))
+            stop = cli.Step(("mcpo", "offline"), ("down", "--timeout", "1"))
 
             # Start the stack and exercise every tool through the dispatcher.
             def start_and_verify(restored=False):
@@ -716,8 +843,9 @@ with urlopen(Request(base + '/create_entities', headers=headers, data=json.dumps
 with urlopen(Request(base + '/read_graph', headers=headers, data=b'{}'), timeout=3) as response:
     assert 'board-rev-a' in response.read().decode()
 """, "restored" if restored else "fresh"])
-                compose_command(compose, start_webui, timeout=120)
-                command(["docker", "exec", f"{namespace}-open-webui-1", "python3", "-c", """
+                if not restored:
+                    compose_command(compose, start_webui, timeout=120)
+                    command(["docker", "exec", f"{namespace}-open-webui-1", "python3", "-c", """
 import json, sqlite3
 from urllib.request import Request, urlopen
 with sqlite3.connect('file:/app/backend/data/webui.db?mode=ro', uri=True) as db:
@@ -751,6 +879,7 @@ with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization':
             archive_file = project / "test.tar.gz"
             namespace_name = config.namespace_name(namespace)
             transfer.backup(project, archive_file, lambda: None, types=("images", "tools"), namespace=namespace,
+                            compression_level=0,
                             images=transfer.image_groups(config.load(config_dir), namespace)["mcpo"],
                             namespace_name=namespace_name, mcpo_definition=selected)
             archive = transfer.open_archive(archive_file)

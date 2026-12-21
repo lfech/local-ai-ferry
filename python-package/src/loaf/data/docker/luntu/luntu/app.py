@@ -2669,6 +2669,7 @@ async def serve(settings: Settings):
 
 
 def main():
+    os.umask(0o002)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     asyncio.run(serve(Settings.from_env()))
 
