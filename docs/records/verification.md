@@ -9,6 +9,18 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 23:25 CET — Release flow test
+
+- Full tagged `scripts/build-release.sh v0.12.0 ... --full-licenses` in a temporary clone produced all assets plus
+  `loaf-signing-key.pem`; `sha256sum -c SHA256SUMS` passed and no private key remained.
+- `release_handoff.py` source side passed setup, build, download, `run offline --cpu`, authenticated chat, export and
+  asset verification; the nested DinD cold destination could not start containers on this WSL host because the host
+  Docker cgroup v2 is in threaded mode.
+- The run uncovered a real flow bug: `loaf run offline` on a fresh deployment started only Luntu. `switch_mode` now
+  starts the enabled chat profile when no chat service is running; `tests.test_launcher` (36 OK) passes and the source
+  handoff then reached the cold destination.
+
+
 ## 2026-12-21 22:50 CET — Generation status in the training Data section
 
 - Changed Luntu Svelte UI files only (`trainings/[id]/+page.svelte`, `DatasetsPanel.svelte`, `DatasetGeneration.svelte`);

@@ -9,6 +9,13 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 23:20 CET — `loaf run offline`/`online` starts the chat services when none run
+
+- Switching the deployment mode now starts the enabled chat profile when no chat service is running, as after setup
+  or import and as the release handoff expects; previously it only updated running chat services and fresh deployments
+  stayed Luntu-only. Running services are still reconfigured only when the mode changed.
+
+
 ## 2026-12-21 23:10 CET — GPU probe uses NVML memory figures
 
 - On WSL, `torch.cuda.mem_get_info` in the short-lived probe container ignored VRAM used by other processes (the training

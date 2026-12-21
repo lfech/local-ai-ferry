@@ -2690,12 +2690,21 @@ def switch_mode(args, scope: Scope, compose: Compose, online: bool, *, timeout: 
     if not online:
         compose.execute(STOP_DOWNLOADER)
         training.close_online_network(scope.project_dir, scope.namespace)
-    chat = {name for name in running if services.SERVICE[name].group == services.CHAT}
-    if chat and was_online != online:
+    running_chat = {name for name in running if services.SERVICE[name].group == services.CHAT}
+    chat = running_chat or set(services.expand((services.CHAT,)))
+    if chat and (was_online != online or not running_chat):
         if online and scope.settings.web_search_enabled:
             chat.add("web-search")
+        if not running_chat:
+            missing = missing_images(compose, [services.IMAGE[services.SERVICE[name].image] for name in chat
+                                               if services.blocked(services.SERVICE[name], scope.settings) is None])
+            if missing:
+                raise config.ConfigError(f"{', '.join(dict.fromkeys(image.name for image in missing))} has no image yet. "
+                                         "Build it with: " + scope_command(scope, "build", *dict.fromkeys(
+                                             image.id for image in missing)))
         prepare_services(args, scope, compose, chat)
-        for step in service_plan(scope.settings, chat, timeout=timeout, cpu=serves_on_cpu(args, compose), exact=True):
+        for step in service_plan(scope.settings, chat, timeout=timeout, cpu=serves_on_cpu(args, compose),
+                                 exact=bool(running_chat)):
             compose.execute(step)
     return scope
 
