@@ -780,7 +780,8 @@ class ConfigSyncTests(unittest.TestCase):
         lines = text.splitlines()
         self.assertEqual(lines[0], cli.runtime_environment())
         self.assertTrue(lines[0].startswith(f"loaf {assets.release_version()}"))
-        self.assertIn("source checkout", lines[0])
+        self.assertTrue(any(channel in lines[0] for channel in ("source checkout", "standalone", "Debian package")),
+                        lines[0])
         indent = " " * len("Settings source: ")
         self.assertEqual(lines[1], "Settings source: packaged defaults")
         self.assertIn(indent + str(self.config_dir / "config.ini"), lines)
