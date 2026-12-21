@@ -388,7 +388,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
 
         with mock.patch.object(system.View, "inventory", return_value={"chat": [], "research": []}):
             models = await self.call("GET", "/system/models", account="researcher")
-            self.assertEqual(models["missing_defaults"], ["granite-4.0-h-350m:latest", "qwen2.5-0.5b-instruct"])
+            self.assertEqual(models["missing_defaults"], ["granite-4.0-h-350m:latest"])
             self.assertTrue(models["online"])
             denied = await self.call("GET", "/system/models", account="nobody", expect=403)
             self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')

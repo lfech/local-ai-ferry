@@ -283,6 +283,14 @@ async def probe_servers(root):
     servers = list(read(root / "definition.json")["mcpServers"].items())
     semaphore = asyncio.Semaphore(2)
 
+    async def session_probe(server, disabled, output):
+        async with stdio_client(StdioServerParameters(**server), errlog=output) as (receive, send):
+            async with ClientSession(receive, send) as session:
+                await session.initialize()
+                result = await session.list_tools()
+                if not any(tool.name not in disabled for tool in result.tools):
+                    raise ValueError("No enabled MCP tools")
+
     # Probe one server while keeping its captured log open for deterministic failure reporting.
     async def probe(alias, definition):
         output = TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
@@ -291,14 +299,8 @@ async def probe_servers(root):
                 server = server_config(root, root / "state", alias, definition, probe=True)
                 disabled = server.pop("disabledTools")
 
-                # Cap a hung server probe so one broken tool cannot stall startup.
-                async with asyncio.timeout(25):
-                    async with stdio_client(StdioServerParameters(**server), errlog=output) as (receive, send):
-                        async with ClientSession(receive, send) as session:
-                            await session.initialize()
-                            result = await session.list_tools()
-                            if not any(tool.name not in disabled for tool in result.tools):
-                                raise ValueError("No enabled MCP tools")
+                # Cap a hung server probe so one broken tool cannot stall startup (asyncio.timeout needs 3.11+).
+                await asyncio.wait_for(session_probe(server, disabled, output), 25)
         except Exception as exc:  # MCP sessions can raise nested errors from their async task groups.
             return exc, output
         output.close()
