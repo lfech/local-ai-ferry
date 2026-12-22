@@ -9,6 +9,18 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 10:20 CET — Release v0.13.0 preparation and package checks
+
+- Fixed the first v0.13.0 Verify failure: read-only settings probes now treat a missing Docker CLI as no settings
+  database instead of raising `FileNotFoundError`, so `loaf status --dry-run` works on a Debian slim image without
+  Docker. Added unit coverage for missing Docker in `tests.test_config`.
+- Fixed release packaging: `scripts/build-release.sh` now embeds both `luntu.ini` and `cli.ini` into the wheel,
+  standalone and Debian package, and its standalone smoke check uses a temporary unique namespace so an existing
+  default deployment on the build host cannot be queried.
+- Debian package checks now require both packaged INI files and remove the temporary `/etc/loaf/cli.ini` override
+  before purge. Updated `tests.test_debian` and `tests/debian_package_checks.sh`.
+- Bumped `python-package/pyproject.toml` to `0.13.0` and updated the release guide examples.
+
 ## 2026-12-22 09:55 CET — Rename configuration sections
 
 - `luntu.ini`: `[webui]` is now `[openwebui]`, `[terminal_server]` is `[open_terminal]`, and `[web_search]` is

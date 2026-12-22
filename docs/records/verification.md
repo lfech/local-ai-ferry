@@ -9,6 +9,21 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 10:20 CET — Release v0.13.0 preflight
+
+- Full non-Docker suite: `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest
+  discover -s tests -t . -q` → 1288 tests, OK (88 skipped).
+- Debian package / standalone Docker check locally: `RUN_DOCKER_TESTS=1 PYTHONPATH=src ../.venv/bin/python -m
+  unittest -v tests.test_debian` → 2 tests, OK. It builds the standalone executable, release wheel and Debian package;
+  installs on Debian 12 and 13; each container's installed `loaf test --badges` ran 1288 tests, OK (333 skipped); and
+  purge passed.
+- GitHub Verify run `51020137573` on commit `5bc080a` passed Python 3.10, 3.11 and 3.13: Docker-free suite, Debian
+  12/13 package install, and wheel smoke test; Python 3.10/3.11 skipped the Docker Debian build by design.
+- Source checkout, wheel, standalone and Debian package behavior verified through those runs: packaged `luntu.ini` and
+  `cli.ini` present, system/project overrides applied only when selected, no host settings mirror, and dry-run works
+  without a Docker CLI when no settings database exists.
+- Not run: opt-in GPU, browser, catalog, terminal/MCPO workflow, or full release handoff suites in this session.
+
 ## 2026-12-22 09:55 CET — Rename configuration sections
 
 - Scope: documentation and records for the `luntu.ini`/`cli.ini` section rename (no source or test edits).
