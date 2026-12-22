@@ -9,6 +9,40 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 01:30 CET — Local packages use the working config defaults
+
+- `loaf package` and the local `build-release.sh` modes now embed `config/config.ini`, `models.ini` and `mcpo.json`
+  from the working tree, including uncommitted edits; release tag builds still use the tag's config files. Removed the
+  Debian package test's refusal of uncommitted default configs and updated the package-default test and release guide.
+
+
+## 2026-12-22 01:15 CET — Version references aligned to 0.13.0
+
+- With pyproject at `0.13.0`, the shipped `config.ini` and configuration guide still referenced the `v0.12.1` signing-key
+  URL, failing the packaged-config/default equality test. Updated the key URL and release guide examples to `v0.13.0`.
+
+
+## 2026-12-22 01:10 CET — Exclusive test-run lock
+
+- `testing.run` now takes an exclusive shared `.test.lock` in the runtime directory before opening the log or running
+  tests. A second `loaf test` from any user reports `Error: Another test run is running. Wait for it to finish.` and exits
+  with code 1 instead of racing the log, runtime measurements and `/tmp` artifacts.
+
+
+## 2026-12-22 01:00 CET — Repair group-writable test directory on package upgrades
+
+- Debian `postinst` now repairs the ownership and mode of existing system data, exports, tests and dist directories
+  (`3770`/`2770 root:docker`); previously `install -d` left an older `2755` tests directory, so non-root docker-group
+  users could not write test logs or runtime estimates.
+
+
+## 2026-12-22 00:55 CET — One-shot Modelfile for chat model imports
+
+- `import-models.py` wrote every chat Modelfile to the fixed `/tmp/Modelfile`, which failed with a permission error when
+  an unrelated file of another user already existed there (for example when running `loaf test` as root). It now writes
+  a unique temporary file and removes it after `ollama create`; the fake-Ollama test captures the content from the call.
+
+
 ## 2026-12-22 00:50 CET — Guard/runner security mitigations
 
 - Added a gate-signed actor token (`X-Loaf-Actor`, new secret `luntu-actor-key` held by the gate, guard and runner, never

@@ -4,7 +4,7 @@
 
 **This is software not production-ready - use for testing only.**
 
-[![CLI baseline · 2026-12-21 23:01 — 1161/1161 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-21-230120-0100--test-badge-run)
+[![CLI baseline · 2026-12-22 01:07 — 1184/1184 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-22-010755-0100--test-badge-run)
 [![GPU/CPU inference · 2026-12-21 18:52 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
 [![Core services · 2026-12-21 18:52 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)<br>
 [![Optional services · 2026-12-21 18:52 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)

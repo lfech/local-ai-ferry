@@ -129,25 +129,14 @@ else
     source="$stage/loaf-$tag"
 fi
 
-# Stage only the selected INI, model list and MCPO definition as regular files. Without a selected directory,
-# packages carry the defaults committed in config/ at build time; local edits there stay out of them.
+# Stage only the selected INI, model list and MCPO definition as regular files. Local builds use the working config/
+# tree; a release tag build uses the config/ copy from the tag's source archive.
 defaults_label=
-if (( working_files )) && [[ -n $default_config_dir ]]; then
+if [[ -n $default_config_dir ]]; then
     defaults_label=$default_config_dir
-elif (( working_files )) && ! git ls-files --error-unmatch config/config.ini config/models.ini config/mcpo.json \
-        >/dev/null 2>&1; then
-    default_config_dir=$PWD/config
-    defaults_label="$default_config_dir (not tracked by Git)"
 elif (( working_files )); then
-    default_config_dir=$stage/default-config
-    mkdir -p "$default_config_dir"
-    for name in config.ini models.ini mcpo.json; do
-        git show "HEAD:config/$name" > "$default_config_dir/$name"
-    done
-    defaults_label="config/ at Git commit $(git rev-parse --short HEAD)"
-    if ! git diff --quiet HEAD -- config/config.ini config/models.ini config/mcpo.json; then
-        defaults_label+="; uncommitted changes in config/ are not packaged"
-    fi
+    default_config_dir=$PWD/config
+    defaults_label="$default_config_dir (working tree)"
 else
     default_config_dir=$source/config
     defaults_label="config/ of $tag"

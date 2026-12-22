@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -155,14 +156,18 @@ def import_chat(item: dict, state: str) -> None:
     if state == "same":
         print(f"Chat model {item['name']} is already registered.", flush=True)
     else:
-        Path("/tmp/Modelfile").write_text(item.get("modelfile") or f"FROM {item['path']}\n", encoding="utf-8")
+        modelfile = Path("/tmp") / f"loaf-modelfile-{secrets.token_hex(12)}.txt"
+        modelfile.write_text(item.get("modelfile") or f"FROM {item['path']}\n", encoding="utf-8")
         print(f"Register chat model {item['name']}", flush=True)
-        # OLLAMA_NOPRUNE keeps the GGUF of a replaced model, but removing its last name deletes it.
-        if state == "replace" and manifest_digest(item["name"]):
-            ollama("cp", item["name"], REPLACED)
-        ollama("create", "--file", "/tmp/Modelfile", item["name"])
-        if manifest_digest(REPLACED):
-            ollama("rm", REPLACED)
+        try:
+            # OLLAMA_NOPRUNE keeps the GGUF of a replaced model, but removing its last name deletes it.
+            if state == "replace" and manifest_digest(item["name"]):
+                ollama("cp", item["name"], REPLACED)
+            ollama("create", "--file", str(modelfile), item["name"])
+            if manifest_digest(REPLACED):
+                ollama("rm", REPLACED)
+        finally:
+            modelfile.unlink(missing_ok=True)
     # A stale saved Modelfile of an earlier registration would revert this one at the next offline start.
     shown, current = api("/api/show", {"model": item["name"]}), manifest_digest(item["name"])
     if not shown or not shown.get("modelfile") or current is None:

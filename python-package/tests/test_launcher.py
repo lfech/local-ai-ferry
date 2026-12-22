@@ -506,8 +506,8 @@ class CliTests(StockDefaultsTestCase):
                 expected = f"--default-config-dir={settings}" if options else str(self.project / "data/dist")
                 self.assertEqual(run.call_args.args[0][-1], expected)
 
-    # Package embeds committed defaults, not local edits.
-    def test_package_embeds_the_committed_defaults_not_local_edits(self):
+    # Package embeds the working config/ defaults, including uncommitted edits.
+    def test_package_embeds_the_working_defaults_including_local_edits(self):
         if not shutil.which("git"):
             self.skipTest("Git is required.")
         with tempfile.TemporaryDirectory() as folder:
@@ -515,7 +515,6 @@ class CliTests(StockDefaultsTestCase):
             (project / "config").mkdir()
             for name in ("config.ini", "models.ini", "mcpo.json"):
                 (project / "config" / name).write_text(f"committed {name}\n", encoding="utf-8")
-            # Commit the defaults so packaging can read them from Git.
             git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", folder]
             for arguments in (("init", "-q"), ("add", "config"), ("commit", "-qm", "defaults")):
                 subprocess.run([*git, *arguments], check=True, env={**os.environ, **git_fixture_environment()})
@@ -524,18 +523,11 @@ class CliTests(StockDefaultsTestCase):
             with tempfile.TemporaryDirectory() as staging:
                 directory, label = cli.package_defaults(project, None, Path(staging))
 
-                self.assertEqual((directory / "config.ini").read_text(), "committed config.ini\n")
-                self.assertRegex(label, r"^config/ at Git commit \w+; uncommitted changes in config/ are not packaged$")
-                # An explicit directory is used as it is.
-
+                self.assertEqual(directory, (project / "config").resolve())
+                self.assertEqual((directory / "config.ini").read_text(encoding="utf-8"), "local experiment\n")
+                self.assertEqual(label, str((project / "config").resolve()))
                 self.assertEqual(cli.package_defaults(project, Path("config"), Path(staging)),
                                  ((project / "config").resolve(), str((project / "config").resolve())))
-
-            # Without Git tracking, the working config/ remains the source.
-            shutil.rmtree(project / ".git")
-            directory, label = cli.package_defaults(project, None, project)
-            self.assertEqual((directory, label), ((project / "config").resolve(),
-                                                  f"{(project / 'config').resolve()} (not tracked by Git)"))
 
     # Package defaults to both targets and propagates failure.
     def test_package_defaults_to_both_targets_and_propagates_failure(self):

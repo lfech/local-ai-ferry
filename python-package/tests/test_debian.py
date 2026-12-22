@@ -25,17 +25,6 @@ def check_debian_build_host():
         raise AssertionError(f"Install the Debian package build tools: {', '.join(missing)}.")
 
 
-# Detect default files modified in the working tree but not committed.
-def uncommitted_default_config():
-    """Name the default files that the package build leaves out because Git holds an older version."""
-    if not (ROOT / ".git").exists() or not shutil.which("git"):
-        return []
-    paths = [f"config/{name}" for name in ("config.ini", "models.ini", "mcpo.json")]
-    changed = subprocess.run(["git", "diff", "--name-only", "HEAD", "--", *paths], cwd=ROOT,
-                             capture_output=True, text=True, check=False)
-    return changed.stdout.split()
-
-
 # PKG-1, PKG-3, CFG-6
 @unittest.skipUnless(DOCKER_TESTS and shutil.which("dpkg-deb"), "Set RUN_DOCKER_TESTS=1 on a host with dpkg-deb.")
 class DebianPackageTests(unittest.TestCase):
@@ -88,10 +77,6 @@ class DebianPackageTests(unittest.TestCase):
 
     # Install and purge the package in clean Debian 12 and 13 containers.
     def test_package_installs_runs_and_purges_on_debian_12_and_13(self):
-        # The package embeds the committed defaults but the working tree's tests and docs, which then disagree.
-        if changed := uncommitted_default_config():
-            self.fail(f"Commit {', '.join(changed)} first: the package embeds the committed version, "
-                      "so its installed tests would compare it with the working tree's documentation.")
         with ThreadPoolExecutor(max_workers=2) as workers:
             installs = {
                 image: workers.submit(command, [

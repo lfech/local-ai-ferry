@@ -754,22 +754,29 @@ class GroupedResult(BadgeResult):
 # Run the suite with an optional detailed log and preserve unexpected exceptions in it (VER-1).
 def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, jobs=None):
     path = Path(log_file)
-
-    with nullcontext() if verbose else open_test_log(path) as log:
-        output = TestOutput(sys.stderr, log)
-        try:
-            return run_suite(tests_dir, verbose=verbose, write_badges=write_badges,
-                             runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
-                             log_path=None if verbose else path, jobs=jobs)
-        except KeyboardInterrupt:
-            print("Interrupted.", file=output)
-            return 130
-        except BaseException:
-            output.record(format_exc())
-            raise
-        finally:
-            if output.error is not None:
-                log_error(path, output.error)
+    runtime = Path(runtime_dir)
+    try:
+        runtime.mkdir(parents=True, exist_ok=True)
+        lock = lock_file(runtime / ".test.lock", "Another test run is running. Wait for it to finish.")
+        with lock:
+            with nullcontext() if verbose else open_test_log(path) as log:
+                output = TestOutput(sys.stderr, log)
+                try:
+                    return run_suite(tests_dir, verbose=verbose, write_badges=write_badges,
+                                     runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
+                                     log_path=None if verbose else path, jobs=jobs)
+                except KeyboardInterrupt:
+                    print("Interrupted.", file=output)
+                    return 130
+                except BaseException:
+                    output.record(format_exc())
+                    raise
+                finally:
+                    if output.error is not None:
+                        log_error(path, output.error)
+    except (OSError, AlreadyRunningError) as exc:
+        print(f"Error: {exc}", file=sys.stderr, flush=True)
+        return 1
 
 
 # Merge one worker's unittest outcome into the main result.

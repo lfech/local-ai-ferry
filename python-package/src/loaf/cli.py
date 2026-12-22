@@ -1389,37 +1389,18 @@ def package_script(project: Path) -> Path | None:
     return script if script.is_file() and (package / "pyproject.toml").is_file() else None
 
 
-# Choose packaged defaults, preferring the committed config/ snapshot.
+# Choose packaged defaults: the selected directory, else the working config/ of the source checkout.
 def package_defaults(project: Path, selected: Path | None, staging: Path) -> tuple[Path, str]:
-    """The package defaults: the selected directory, else config/ as committed in Git, else the working config/.
+    """The package defaults: the selected directory, else the working config/ tree.
 
-    Committed defaults keep local experiments in config/ out of the packages. staging receives the Git copies.
+    Local builds use the working config/ so uncommitted setting changes reach the packages; release tag builds use
+    the tag's own config/ copy because their checkout is the tag.
     """
     if selected is not None:
         directory = (project / selected).resolve()
         return directory, str(directory)
-
-    names = (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION)
-    paths = [f"config/{name}" for name in names]
-
-    # Run Git quietly in the project for history reads.
-    def git(*arguments, check=True):
-        return subprocess.run(["git", *arguments], cwd=project, capture_output=True, check=check)
-
-    tracked = ((project / ".git").exists() and shutil.which("git")
-               and not git("ls-files", "--error-unmatch", *paths, check=False).returncode)
-    if not tracked:
-        directory = (project / "config").resolve()
-        return directory, f"{directory} (not tracked by Git)"
-
-    for name, path in zip(names, paths):
-        (staging / name).write_bytes(git("show", f"HEAD:{path}").stdout)
-    commit = git("rev-parse", "--short", "HEAD").stdout.decode().strip()
-    changed = git("diff", "--quiet", "HEAD", "--", *paths, check=False).returncode != 0
-
-    return staging, (f"config/ at Git commit {commit}"
-                     + ("; uncommitted changes in config/ are not packaged" if changed else ""))
-
+    directory = (project / "config").resolve()
+    return directory, str(directory)
 
 # Delegate a test run into a checkout's editable virtualenv.
 def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -> int:

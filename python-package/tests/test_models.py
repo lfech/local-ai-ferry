@@ -488,7 +488,7 @@ class ChatScriptTests(unittest.TestCase):
         self.script = load_script()
         self.script.CONFIG = self.root / "config"
         self.script.MODELS = self.root / "models"
-        self.registered, self.removed = {}, []
+        self.registered, self.removed, self.modelfiles = {}, [], {}
         self.script.ollama = self.fake_ollama
         self.script.api = self.fake_api
         self.files = {}
@@ -496,7 +496,9 @@ class ChatScriptTests(unittest.TestCase):
     # A fake `ollama` client: create reads FROM <file>, show prints the registered blob.
     def fake_ollama(self, *arguments, check=True):
         if arguments[0] == "create":
-            source = next(line for line in Path(arguments[2]).read_text().splitlines()
+            modelfile = Path(arguments[2]).read_text()
+            self.modelfiles[arguments[3]] = modelfile
+            source = next(line for line in modelfile.splitlines()
                           if line.startswith("FROM ")).split(" ", 1)[1].strip()
             self.registered[arguments[3]] = self.files[source]
             return subprocess.CompletedProcess(arguments, 0, "", "")
@@ -546,7 +548,7 @@ class ChatScriptTests(unittest.TestCase):
         self.run_import(item)
         self.assertEqual(self.registered["vision:latest"], files["model.gguf"]["sha256"])
         # ollama create received the plan's Modelfile, not a bare FROM line.
-        self.assertIn("PARAMETER stop <end>", Path("/tmp/Modelfile").read_text())
+        self.assertIn("PARAMETER stop <end>", self.modelfiles["vision:latest"])
 
     def run_import(self, item):
         with redirect_stdout(io.StringIO()):

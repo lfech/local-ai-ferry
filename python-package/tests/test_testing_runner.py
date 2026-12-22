@@ -96,6 +96,17 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Could not read test runtimes", text)
 
+    # A second test run, from any user or launcher, is refused instead of corrupting the log or runtime files.
+    def test_a_concurrent_run_reports_the_test_lock(self):
+        self.add("sample", PASSING)
+        lock_path = self.runtime / ".test.lock"
+        with testing.lock_file(lock_path, "held"), redirect_stderr(io.StringIO()) as errors:
+            code = testing.run(self.tests, verbose=0, write_badges=False, runtime_dir=self.runtime,
+                               badges_dir=self.badges, log_file=self.runtime / "test.log")
+        self.assertEqual(code, 1)
+        self.assertIn("Another test run is running", errors.getvalue())
+        self.assertFalse((self.runtime / testing.RUNTIME_FILE).exists())
+
     def test_an_interrupt_ends_the_run_with_130(self):
         self.add("sample", PASSING)
         with patch.object(unittest.TextTestRunner, "run", side_effect=KeyboardInterrupt):
