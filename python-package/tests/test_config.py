@@ -898,6 +898,19 @@ class StoreBackendReadTests(unittest.TestCase):
             self.assertTrue(store.exists(path))
             self.assertEqual(store.stored(path), {"openwebui.port": "3210"})
 
+    def test_missing_docker_cli_means_no_database(self):
+        from loaf import luntu
+        folder = tempfile.TemporaryDirectory(prefix="loaf no docker ")
+        self.addCleanup(folder.cleanup)
+        project = Path(folder.name).resolve()
+        luntu.clear_settings_cache(project, "probe")
+        self.addCleanup(luntu.clear_settings_cache)
+        with patch.object(luntu.subprocess, "run", side_effect=FileNotFoundError("docker")):
+            self.assertFalse(luntu.volume_exists(project, "probe"))
+            self.assertFalse(luntu.image_exists("probe", project))
+            self.assertIsNone(luntu.stored_settings(project, "probe"))
+            self.assertFalse(luntu.has_store(project, "probe"))
+
     def test_stored_settings_uses_the_read_only_backend_and_missing_volume_is_none(self):
         from loaf import luntu
         folder = tempfile.TemporaryDirectory(prefix="loaf store read ")

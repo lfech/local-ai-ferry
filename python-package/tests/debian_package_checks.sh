@@ -139,6 +139,7 @@ printf '[package]\ncode_signature_fail_allow = true\n' > /etc/loaf/cli.ini
 # Only the system configuration may allow the explicit override.
 loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr || fail "signature override"
 grep -q 'code integrity check failed' /tmp/loaf-signature.stderr || fail "signature override hid the warning"
+rm /etc/loaf/cli.ini
 
 # Purging must remove package files but keep operator exports.
 touch /var/lib/loaf/exports/kept

@@ -154,6 +154,7 @@ from loaf import cli, config, mcpo, models
 defaults = src / "loaf/data/config"
 for filename, values in (
     (config.LUNTU_CONFIG_NAME, {("launcher", "models_file"): "", ("mcpo", "config_file"): mcpo.DEFINITION}),
+    (config.CLI_CONFIG_NAME, {("launcher", "system_config"): None}),
 ):
     ini = selected / filename
     parser = ConfigParser(interpolation=None)
@@ -563,10 +564,13 @@ chmod 755 "$dist/loaf"
 # Exercise the standalone executable in a fresh project.
 echo "Check the standalone executable…"
 mkdir "$stage/project"
+check_namespace="build-check-$RANDOM-$$"
+mkdir "$stage/project/config"
+printf '[launcher]\nnamespace = %s\n' "$check_namespace" > "$stage/project/config/cli.ini"
 run_logged bash -eu -c '
     cd "$1"
     export XDG_DATA_HOME="$2"
-    # Check a fresh deployment without loading the build host settings.
+    # Check a fresh deployment without loading the build host settings or an existing default deployment.
     export LOAF_SYSTEM_CONFIG_DIR=
     launcher="$3"
     "$launcher" setup --dry-run

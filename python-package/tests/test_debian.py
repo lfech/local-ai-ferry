@@ -61,6 +61,8 @@ class DebianPackageTests(unittest.TestCase):
                      "./usr/lib/systemd/system/loaf.service", "./usr/share/doc/loaf/copyright",
                      "./usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt",
                      "./usr/lib/python3/dist-packages/loaf/data/debian-package",
+                     "./usr/lib/python3/dist-packages/loaf/data/config/luntu.ini",
+                     "./usr/lib/python3/dist-packages/loaf/data/config/cli.ini",
                      "./usr/lib/python3/dist-packages/loaf/data/standalone/loaf",
                      "./usr/lib/python3/dist-packages/loaf/data/docs/installation.md"):
             self.assertIn(path, files)

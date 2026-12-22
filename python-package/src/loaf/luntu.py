@@ -156,8 +156,11 @@ def clear_settings_cache(project: Path | None = None, namespace: str | None = No
 
 
 def volume_exists(project: Path, namespace: str) -> bool:
-    return subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, check=False,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    try:
+        return subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, check=False,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
 
 
 # The stored settings by name, such as ollama.context_length, or None while the deployment has no database.
@@ -199,8 +202,11 @@ def save_settings(project: Path, namespace: str, changes: Mapping[str, str], *, 
 
 
 def image_exists(namespace: str, project: Path) -> bool:
-    return subprocess.run(["docker", "image", "inspect", image_name(namespace)], cwd=project, check=False,
-                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    try:
+        return subprocess.run(["docker", "image", "inspect", image_name(namespace)], cwd=project, check=False,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except OSError:
+        return False
 
 
 def require_image(namespace: str, project: Path) -> None:
