@@ -9,6 +9,12 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 10:45 CET — Release v0.13.1 preflight
+
+- Full non-Docker suite with the patch version: `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src
+  ../.venv/bin/python -m unittest discover -s tests -t . -q` → 1289 tests, OK (88 skipped).
+- `loaf build --dry-run` against the existing pre-v0.13.0 Luntu image passed with the fallback fix.
+
 ## 2026-12-22 10:40 CET — Older Luntu image settings compatibility
 
 - `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest -q

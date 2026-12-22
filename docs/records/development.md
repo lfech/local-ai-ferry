@@ -9,6 +9,11 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 10:45 CET — Release v0.13.1 preparation
+
+- Bumped `python-package/pyproject.toml` to `0.13.1` and updated the release guide examples and patch release notes
+  for the older Luntu image compatibility follow-up.
+
 ## 2026-12-22 10:40 CET — Older Luntu image settings compatibility
 
 - `luntu.stored_settings` now falls back to the writable `settings()` backend method when a pre-v0.13.0 Luntu
