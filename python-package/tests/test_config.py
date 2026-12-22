@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import call, MagicMock, patch
 
 from loaf import assets, cli, config, setup
 from tests import TESTS_DIR, StockDefaultsTestCase
@@ -910,6 +910,23 @@ class StoreBackendReadTests(unittest.TestCase):
             self.assertFalse(luntu.image_exists("probe", project))
             self.assertIsNone(luntu.stored_settings(project, "probe"))
             self.assertFalse(luntu.has_store(project, "probe"))
+
+    def test_stored_settings_falls_back_for_an_older_luntu_image(self):
+        from loaf import luntu
+        folder = tempfile.TemporaryDirectory(prefix="loaf old backend ")
+        self.addCleanup(folder.cleanup)
+        project = Path(folder.name).resolve()
+        luntu.clear_settings_cache(project, "probe")
+        self.addCleanup(luntu.clear_settings_cache)
+        with patch.object(luntu, "volume_exists", return_value=True), \
+                patch.object(luntu, "remote") as remote:
+            current, older = MagicMock(), MagicMock()
+            current.stored.side_effect = luntu.store.StoreError("unknown method")
+            older.settings.return_value = {"webui.port": "3210"}
+            remote.side_effect = [current, older]
+            self.assertEqual(luntu.stored_settings(project, "probe"), {"webui.port": "3210"})
+            self.assertEqual(remote.call_args_list, [call(project, "probe", readonly=True),
+                                                     call(project, "probe")])
 
     def test_stored_settings_uses_the_read_only_backend_and_missing_volume_is_none(self):
         from loaf import luntu

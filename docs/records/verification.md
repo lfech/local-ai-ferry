@@ -9,6 +9,14 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 10:40 CET — Older Luntu image settings compatibility
+
+- `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest -q
+  tests.test_config.StoreBackendReadTests` → 4 tests, OK.
+- Full non-Docker suite after the fix → 1289 tests, OK (88 skipped).
+- Local `loaf build --dry-run` against the pre-existing `loaf/luntu:latest` image and default volume printed the
+  build plan instead of raising `StoreError: unknown method`.
+
 ## 2026-12-22 10:20 CET — Release v0.13.0 preflight
 
 - Full non-Docker suite: `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest

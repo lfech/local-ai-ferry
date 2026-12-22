@@ -173,7 +173,13 @@ def stored_settings(project: Path, namespace: str) -> dict[str, str] | None:
     elif not volume_exists(project, namespace):
         result = None
     else:
-        result = remote(project, namespace, readonly=True).stored()
+        try:
+            result = remote(project, namespace, readonly=True).stored()
+        except store.StoreError as exc:
+            if str(exc) != "unknown method":
+                raise
+            # Images built before the read-only probe only expose the writable settings method.
+            result = remote(project, namespace).settings()
     _SETTINGS_CACHE[key] = result
     return result
 
