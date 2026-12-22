@@ -21,7 +21,7 @@ LABEL_TYPE = "loaf.luntu.type"
 LABEL_ATTEMPT = "loaf.luntu.attempt"
 LABEL_ACCOUNT = "loaf.luntu.account"
 SWIFT_FOLDER = "/opt/loaf-swift"
-EXPORT_QUANTIZATION = "Q8_0"
+EXPORT_QUANTIZATION = jobs.EXPORT_QUANTIZATION
 
 
 @dataclass
@@ -133,6 +133,7 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
                                   (arguments.get(name) if isinstance(arguments.get(name), list) else [arguments.get(name)])
                                   if isinstance(value, str)]
     spec = {"id": job["id"], "account": job["account"], "project": job["project"], "type": job["type"],
+            "recipe": job.get("recipe"), "recipe_version": job.get("recipe_version"),
             "command": jobs.TRAIN_TYPES[job["type"]], "argv": jobs.argument_vector(arguments), "arguments": arguments,
             "inputs": inputs, "evaluation": jobs.evaluation_files(arguments), "model": job["model"], "attempt": attempt, "attempts": attempts, "batch": batch,
             "image_id": image_id}
@@ -209,6 +210,11 @@ def generate_body(config: Config, job: dict, *, image_id: str) -> dict:
                           labels=labels, env=env, device_ids=devices, tmpfs="8g", image=image_id)
 
 
+def export_options(job: dict) -> tuple[str, str | None]:
+    """The quantization and optional MS-SWIFT template of an export job."""
+    return job.get("quantization") or EXPORT_QUANTIZATION, job.get("template") or None
+
+
 # RUI-17, EXP-5: the helper actions that prepare, discard or finish the pending export folder.
 def export_helper_body(config: Config, job: dict, action: str) -> dict:
     if action not in ("prepare", "discard", "finish"):
@@ -221,8 +227,9 @@ def export_helper_body(config: Config, job: dict, action: str) -> dict:
         mounts = [volume_mount(config.training_volume, "/runs")]
         from_job = ({"checkpoint": job["checkpoint"]} if job.get("checkpoint") is not None
                     else {"model": job["model"]})
+        quantization, template = export_options(job)
         request = {"action": action, "root": "/runs/exports", "pending": pending, "folder": folder,
-                   **from_job, "quantization": EXPORT_QUANTIZATION}
+                   **from_job, "quantization": quantization, **({"template": template} if template else {})}
     env = {"LOAF_LUNTU_EXPORT": json.dumps(request)}
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: action}
     return container_body(config, entrypoint="python3", command=["-I", "-c", source("export")], mounts=mounts,
@@ -247,11 +254,13 @@ def export_convert_body(config: Config, job: dict, *, image_id: str) -> dict:
     pending = jobs.export_pending(job["name"])
     mounts = [volume_mount(config.models_volume, "/models", readonly=True),
               volume_mount(config.training_volume, "/exports", subpath=f"exports/{pending}")]
+    quantization, template = export_options(job)
+    options = ["--quantization", quantization, *(["--template", template] if template else [])]
     if job.get("checkpoint") is not None:
         mounts.insert(1, volume_mount(config.training_volume, "/ui", subpath="ui", readonly=True))
-        command = [f"{SWIFT_FOLDER}/export.py", job["checkpoint"], "--quantization", EXPORT_QUANTIZATION]
+        command = [f"{SWIFT_FOLDER}/export.py", job["checkpoint"], *options]
     else:
-        command = [f"{SWIFT_FOLDER}/export.py", "--model", job["model"], "--quantization", EXPORT_QUANTIZATION]
+        command = [f"{SWIFT_FOLDER}/export.py", "--model", job["model"], *options]
     env = {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: "convert"}
     return container_body(config, entrypoint="python3", command=command, mounts=mounts, labels=labels, env=env,
@@ -265,7 +274,9 @@ def export_register_body(config: Config, job: dict) -> dict:
     mounts = [volume_mount(config.training_volume, "/exports", subpath=f"exports/{pending}"),
               volume_mount(config.training_volume, "/history", subpath="exports", readonly=True)]
     env = {"LOAF_LUNTU_EXPORT_NAME": job["name"], "LOAF_EXPORT_ROOT": "/history",
-           "LOAF_EXPORT_PENDING": "/exports", "LOAF_OLLAMA_URL": config.llm_url}
+           "LOAF_EXPORT_PENDING": "/exports", "LOAF_OLLAMA_URL": config.llm_url,
+           "LOAF_LUNTU_JOB_ACCOUNT": str(job.get("account") or ""),
+           "LOAF_LUNTU_JOB_ADMIN": "1" if job.get("admin") else "0"}
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: "register"}
     return container_body(config, entrypoint="python3", command=["-I", f"{SWIFT_FOLDER}/register.py"], mounts=mounts,
                           labels=labels, env=env, network=config.llm_network, device_ids=())

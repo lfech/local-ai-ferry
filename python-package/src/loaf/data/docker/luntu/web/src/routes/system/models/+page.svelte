@@ -14,6 +14,10 @@
 	let data = $state<SystemModels | null>(null);
 	let kind = $state<Kind>('chat');
 	let repo = $state('');
+	let importPath = $state('');
+	let importName = $state('');
+	let exportName = $state('');
+	let exportPath = $state('');
 	let renaming = $state<{ kind: Kind; name: string; to: string } | null>(null);
 	const sorts = { chat: new Sort<Key>('name', { size: -1, time: -1 }), research: new Sort<Key>('name', { size: -1, time: -1 }) };
 	reloadOnCommand(() => system.models().then((d) => (data = d)).catch(fail), 5000);
@@ -25,6 +29,28 @@
 		{ kind: 'research', title: 'Research models', empty: 'No research model is left. Training needs one as its base.' }
 	];
 	const valid = $derived(kind === 'chat' ? /^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(repo.trim()) : /^[\w.-]+\/[\w.-]+$/.test(repo.trim()));
+	const modelChoices = $derived([...new Set([
+		...(data?.chat ?? []).map((m) => m.name),
+		...(data?.research ?? []).map((m) => m.name)
+	])]);
+	const canLocal = $derived(!!data && can('m.download'));
+	const importReady = $derived(canLocal && !!importPath.trim() && !!importName.trim());
+	const exportReady = $derived(canLocal && !!exportName && !!exportPath.trim());
+
+	async function importModel() {
+		const path = importPath.trim();
+		const name = importName.trim();
+		if (!importReady || !path || !name) return;
+		if (await runCommand({ type: 'model.import', path, name })) {
+			importPath = '';
+			importName = '';
+		}
+	}
+	async function exportModel() {
+		const path = exportPath.trim();
+		if (!exportReady || !exportName || !path) return;
+		if (await runCommand({ type: 'model.export', name: exportName, path })) exportPath = '';
+	}
 
 	async function download() {
 		const name = repo.trim();
@@ -64,6 +90,36 @@
 		</div>
 		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
 		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={() => system.models().then((d) => (data = d)).catch(fail)} />{/if}
+	</div>
+	<div class="card dl" data-testid="local-model-card">
+		<h2>Local model file or folder</h2>
+		<div class="row wrap end" data-testid="local-import-form">
+			<label class="field grow"><span>Source path</span>
+				<input data-testid="local-import-path" bind:value={importPath} placeholder="models/local-model" autocomplete="off" spellcheck="false" />
+			</label>
+			<label class="field grow"><span>Name</span>
+				<input data-testid="local-import-name" bind:value={importName} placeholder="new-model" autocomplete="off" spellcheck="false"
+					onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void importModel(); } }} />
+			</label>
+			<button class="btn" data-testid="local-import-start" disabled={!importReady} onclick={importModel}>Import</button>
+		</div>
+		<div class="row wrap end" data-testid="local-export-form">
+			<label class="field grow"><span>Model</span>
+				<select data-testid="local-export-model" bind:value={exportName}>
+					<option value="" disabled>{modelChoices.length ? 'Choose a model' : 'No model available'}</option>
+					{#each modelChoices as name}<option value={name}>{name}</option>{/each}
+				</select>
+			</label>
+			<label class="field grow"><span>Destination path (new or empty folder)</span>
+				<input data-testid="local-export-path" bind:value={exportPath} placeholder="models/exported-model" title="Choose a new or empty folder inside the project folder."
+					autocomplete="off" spellcheck="false"
+					onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void exportModel(); } }} />
+			</label>
+			<button class="btn" data-testid="local-export-start" disabled={!exportReady} onclick={exportModel}>Export</button>
+		</div>
+		{#if data?.local_root}
+			<p class="muted small" data-testid="local-model-note">Paths are inside the project folder <span class="mono">{data.local_root}</span>; relative paths start there.</p>
+		{/if}
 	</div>
 	{#each groups as g (g.kind)}
 		{@const list = rows(g.kind)}

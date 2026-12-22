@@ -740,6 +740,8 @@ def make_app(runner: Runner) -> web.Application:
             return claims
         if spec.get("account") != claims["account"]:
             return web.json_response({"error": "not your account"}, status=403)
+        if spec.get("admin") and "x.users" not in (claims.get("permissions") or ()):
+            return web.json_response({"error": "admin export replacement needs x.users"}, status=403)
         job, errors = await runner.submit(spec)
         if errors:
             return web.json_response({"error": "; ".join(errors), "errors": errors}, status=400)

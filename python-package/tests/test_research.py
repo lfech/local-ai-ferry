@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, config, deployment, insight, luntu, services, store, training, transfer
+from loaf import cli, config, deployment, insight, luntu, luntu_api, services, store, training, transfer
 from tests import DATA, StockDefaultsTestCase
 
 
@@ -324,6 +324,94 @@ class CliTests(StockDefaultsTestCase):
         up = [line for line in output.getvalue().splitlines() if " up " in line]
         self.assertEqual(len(up), 2)
         self.assertTrue(up[-1].endswith("insight-openlit insight-openlit-clickhouse insight-telemetry"), up[-1])
+
+
+class ResearchApiTests(StockDefaultsTestCase):
+    """loaf research api: the signed workspace API call, dry run and option rules."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="loaf-research-api-test-")
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name).resolve()
+        (self.project / "config").mkdir()
+        (self.project / "config/config.ini").write_text("[research.training]\nenabled = true\n")
+
+    def invoke(self, *arguments):
+        return cli.main(["--project-dir", str(self.project), *arguments])
+
+    def test_dry_run_and_body_validation_happen_before_docker(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("research", "api", "POST", "/api/projects", '{"name": "try"}', "--dry-run",
+                                         "--account", "alice"), 0)
+        answer = json.loads(output.getvalue())
+        self.assertEqual((answer["dry_run"], answer["method"], answer["path"], answer["account"], answer["json_body"],
+                          answer["account_resolved"]),
+                         (True, "POST", "/api/projects", "alice", {"name": "try"}, False))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("research", "api", "POST", "/api/datasets", "--dry-run",
+                                         "--field", "description=notes"), 0)
+        self.assertEqual(json.loads(output.getvalue())["fields"], {"description": "notes"})
+        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            self.invoke("research", "list", "--account", "alice")
+        self.assertIn("--account, --file and --field are only supported", errors.getvalue())
+        for arguments, message in (
+            (("research", "api", "GET", "/api/projects", "--file", "f=missing"), "paths must be files"),
+            (("research", "api", "GET", "/api/projects", "--field", "missing-equals"), "expected NAME=VALUE"),
+            (("research", "api", "POST", "/api/projects", "{bad"), "JSON body is invalid"),
+            (("research", "api", "GET", "/api/projects", '{"x": 1}'), "GET requests take no body"),
+            (("research", "api", "POST", "/api/projects", "{}", "--field", "a=b"), "not both"),
+        ):
+            with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(self.invoke(*arguments), 1)
+                self.assertIn(message, errors.getvalue())
+
+    def test_answers_print_and_errors_use_the_api_message(self):
+        with patch("loaf.cli.luntu_api.call", return_value=(200, {"projects": []})) as call, \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("research", "api", "GET", "/api/projects", "--account", "alice"), 0)
+        self.assertEqual(json.loads(output.getvalue()), {"projects": []})
+        self.assertEqual(call.call_args.args[:5], (self.project, "loaf", "alice", "GET", "/api/projects"))
+        self.assertEqual(call.call_args.kwargs["fields"], {})
+        self.assertEqual(call.call_args.kwargs["files"], [])
+        with patch("loaf.cli.luntu_api.call", return_value=(403, {"error": "This account lacks the permission."})), \
+                redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.invoke("research", "api", "POST", "/api/projects"), 1)
+        self.assertIn("Luntu answered 403: This account lacks the permission.", errors.getvalue())
+
+
+class LuntuApiUnitTests(unittest.TestCase):
+    """The host-side signing and request helpers (without Docker)."""
+
+    def test_helper_script_compiles_and_signs_like_the_gate(self):
+        compile(luntu_api.REQUEST_HELPER, "<luntu-api-helper>", "exec")
+        expected = luntu_api.signing_headers(b"k" * 32, "alice", 1_700_000_000)
+        import hashlib, hmac
+        signature = hmac.new(b"k" * 32, b"alice\n1700000000", hashlib.sha256).hexdigest()
+        self.assertEqual(expected, {"X-Loaf-Account": "alice", "X-Loaf-Account-Time": "1700000000",
+                                    "X-Loaf-Account-Signature": signature})
+
+    def test_account_lookup_defaults_to_the_first_administrator(self):
+        listed = [{"id": "a1", "name": "builder", "permissions": ["r.view"], "blocked": False},
+                  {"id": "admin", "name": "boss", "permissions": ["x.users"], "blocked": False}]
+        self.assertEqual(luntu_api.find_account(listed, "builder")["id"], "a1")
+        self.assertEqual(luntu_api.find_account(listed, "boss")["id"], "admin")
+        self.assertEqual(luntu_api.find_account(listed, None)["id"], "admin")
+        with self.assertRaises(luntu.LuntuError):
+            luntu_api.find_account(listed, "missing")
+        blocked = [{**listed[1], "blocked": True}]
+        with self.assertRaisesRegex(luntu.LuntuError, "blocked"):
+            luntu_api.find_account(blocked, None)
+
+    def test_multipart_field_names_cannot_inject_headers(self):
+        for bad in ('x"\r\nContent-Disposition: form-data; name="evil=1', "with space=1", "x=y=z"):
+            with self.subTest(bad=bad):
+                if bad == "x=y=z":
+                    self.assertEqual(luntu_api.parse_fields([bad]), {"x": "y=z"})
+                else:
+                    with self.assertRaises(config.ConfigError):
+                        luntu_api.parse_fields([bad])
+        with self.assertRaises(config.ConfigError):
+            luntu_api.parse_files(['x"\r\n=README.md'])
 
 
 # Telemetry status and collector configuration (INS-1).

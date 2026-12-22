@@ -212,6 +212,22 @@ class JobValidationTests(unittest.TestCase):
         errors = problems(train_job(model="/etc", datasets=["/etc/passwd"], arguments={"use_hf": True, "x": 1}))
         self.assertGreaterEqual(len(errors), 4)
 
+    def test_export_jobs_accept_quantization_and_template_options(self):
+        self.assertEqual(problems(export_job(quantization="Q4_K_M", template="qwen2_5")), [])
+        for change in ({"quantization": "Q2_K"}, {"quantization": ""}, {"template": "-bad"}, {"template": "bad/name"},
+                       {"template": ""}, {"template": 3}):
+            self.assertTrue(problems(export_job(**change)), change)
+        for change in ({"admin": "yes"}, {"admin": 1}):
+            self.assertTrue(problems(export_job(**change)), change)
+        self.assertEqual(problems(export_job(admin=True)), [])
+        for change in ({"quantization": "Q2_K"}, {"quantization": ""}, {"template": "-bad"}, {"template": "bad/name"},
+                       {"template": ""}, {"template": 3}):
+            self.assertTrue(problems(export_job(**change)), change)
+        model_job = {"id": "r0123456789ab", "account": "alice", "type": "export", "model": "/models/tiny",
+                     "name": "tiny:latest", "template": "qwen2_5"}
+        self.assertIn("template applies only to training checkpoint exports", problems(model_job))
+        self.assertEqual(problems({**model_job, "template": None}), [])
+
     # RUI-17, EXP-5
     def test_export_jobs_need_a_checkpoint_of_their_run_and_a_normalized_name(self):
         self.assertEqual(problems(export_job()), [])
@@ -641,6 +657,10 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(finish_env, {"action": "finish", "root": "/exports", "pending": f".pending-{folder}",
                                       "folder": folder})
         self.assertEqual(finish["Labels"]["loaf.luntu.attempt"], "finish")
+        custom = template.export_prepare_body(self.config, export_job(quantization="Q4_K_M", template="qwen2_5"))
+        custom_env = next(entry for entry in custom["Env"] if entry.startswith("LOAF_LUNTU_EXPORT="))
+        request = json.loads(custom_env[len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual((request["quantization"], request["template"]), ("Q4_K_M", "qwen2_5"))
 
     def test_the_export_converter_is_networkless_and_sees_only_its_pending_folder_writeable(self):
         job = export_job()
@@ -648,6 +668,10 @@ class TemplateTests(unittest.TestCase):
         host = body["HostConfig"]
         self.assertEqual((body["Image"], body["User"], body["Entrypoint"]), ("sha256:abc", "1000:1000", ["python3"]))
         self.assertEqual(body["Cmd"], ["/opt/loaf-swift/export.py", job["checkpoint"], "--quantization", "Q8_0"])
+        custom = template.export_convert_body(self.config, export_job(quantization="Q4_K_M", template="qwen2_5"),
+                                              image_id="sha256:abc")
+        self.assertEqual(custom["Cmd"], ["/opt/loaf-swift/export.py", job["checkpoint"], "--quantization", "Q4_K_M",
+                                         "--template", "qwen2_5"])
         self.assertEqual(host["NetworkMode"], "none")
         self.assertTrue(body["NetworkDisabled"])
         self.assertNotIn("DeviceRequests", host)
@@ -727,7 +751,8 @@ class TrainWorkerTests(unittest.TestCase):
         (self.folder / "model").mkdir()
         (self.folder / "model" / "loaf-model.json").write_text("{}", encoding="utf-8")
         self.spec = {"id": "r0123456789ab", "account": "alice", "project": "p1", "type": "train-sft", "command": "sft",
-                     "argv": ["--max_length", "8"], "arguments": {"seed": 7, "max_length": 8},
+                     "recipe": "sft-lora", "recipe_version": 1, "argv": ["--max_length", "8"],
+                     "arguments": {"seed": 7, "max_length": 8},
                      "inputs": [str(self.folder / "in" / "d.jsonl") + "#5"], "evaluation": [], "model": str(self.folder / "model"),
                      "attempt": 2, "attempts": [{"attempt": 1, "exit_code": 1}], "image_id": "sha256:abc",
                      "batch": {"nproc": 1, "per_device_batch": 2, "grad_accum": 2}}
@@ -795,6 +820,7 @@ class TrainWorkerTests(unittest.TestCase):
         manifest = json.loads((self.folder / "out" / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual((manifest["exit_code"], manifest["seed"], manifest["image_id"], manifest["account"],
                           manifest["ms_swift_version"]), (0, 7, "sha256:abc", "alice", "4.6.2"))
+        self.assertEqual((manifest["recipe"], manifest["recipe_version"]), ("sft-lora", 1))
         import hashlib
         self.assertEqual(manifest["datasets"][0]["sha256"], hashlib.sha256(b'{"text": "hello"}\n').hexdigest())
         self.assertEqual(manifest["datasets"][0]["path"], str(self.folder / "in" / "d.jsonl"))
@@ -1972,6 +1998,16 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
                                                   headers=self.signed(permissions=["r.run"]))).status, 403)
         self.assertEqual((await self.client.post("/jobs", json=export,
                                                   headers=self.signed(permissions=["r.publish"]))).status, 400)
+        admin_export = export_job(admin=True)
+        self.assertEqual((await self.client.post("/jobs", json=admin_export,
+                                                  headers=self.signed(permissions=["r.publish"]))).status, 403)
+        bad_admin = await self.client.post("/jobs", json=export_job(admin="yes"),
+                                           headers=self.signed(permissions=["r.publish", "x.users"]))
+        self.assertEqual(bad_admin.status, 400)
+        self.assertIn("admin must be true or false", (await bad_admin.json())["errors"])
+        allowed = await self.client.post("/jobs", json=admin_export,
+                                         headers=self.signed(permissions=["r.publish", "x.users"]))
+        self.assertEqual(allowed.status, 202)
         self.assertEqual(self.docker.trainings(), [])
 
     async def test_job_cancel_requires_actor_permission_and_account(self):

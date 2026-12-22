@@ -154,8 +154,10 @@ def resources_and_about(page, url: str, theme: str, out: pathlib.Path, failures:
     page.get_by_test_id("side-about").click()
     page.get_by_test_id("side-dataset-support").click()
     page.get_by_test_id("support-formats").wait_for()
-    check(page, page.get_by_test_id("support-files").count() == 2 and page.get_by_text(".docx", exact=True).count() == 1 and no_overflow(page),
-          "Dataset file support lists formats and file types", failures)
+    support = page.get_by_test_id("support-formats").inner_text()
+    check(page, page.get_by_test_id("support-files").count() == 2 and page.get_by_text(".docx", exact=True).count() == 1
+          and all(name in support for name in ("KTO", "ORPO", "SimPO")) and no_overflow(page),
+          "Dataset file support lists formats, file types and KTO/ORPO/SimPO", failures)
     page.screenshot(path=str(out / f"{theme}-file-support.png"))
     page.get_by_test_id("side-licenses").click()
     page.get_by_test_id("license-own").wait_for()
@@ -297,8 +299,9 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     picker = page.get_by_test_id("recipe-picker")
     check(page, picker.count() == 1 and picker.get_by_test_id("recipe-pt-lora").count() == 1
           and picker.locator(".opt").first.get_attribute("data-testid") == "recipe-pt-lora"
-          and picker.locator(".stat").count() == 16,
-          "the step type name reopens the picker with cycle order and example stats", failures)
+          and picker.locator(".opt").count() == 11 and picker.locator(".stat").count() == 22
+          and all(picker.get_by_test_id(f"recipe-{rid}").count() == 1 for rid in ("kto-lora", "orpo-lora", "simpo-lora")),
+          "the step type name reopens the picker with cycle order, eleven recipes and 22 example stats", failures)
     page.get_by_test_id("picker-close").click()
     card.locator("select").nth(0).select_option(index=1)
     # Several datasets: the project's own seeds the step, a second one is added as a chip, the validation choice excludes both
@@ -714,10 +717,11 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     row("telemetry").get_by_test_id("service-toggle").click()
     page.wait_for_selector("[data-testid=confirm]")
     dialog = page.locator("dialog[open]")
-    check(page, "Stop Telemetry collector?" in dialog.inner_text() and "Its data stays" in dialog.inner_text(), "the dialog shows the title and the text of the preview", failures)
+    check(page, "Stop Telemetry collector?" in dialog.inner_text() and "Its data stays" in dialog.inner_text()
+          and "Its container is removed" in dialog.inner_text(), "the dialog shows the title and the text of the preview", failures)
     check(page, not page.locator("dialog[open] details").evaluate("d => d.open"), "the Docker commands start folded", failures)
     page.locator("dialog[open] summary").click()
-    check(page, "docker compose stop insight-telemetry" in dialog.locator("pre").inner_text(), "the Docker command is shown when unfolded", failures)
+    check(page, "docker compose rm --stop --force insight-telemetry" in dialog.locator("pre").inner_text(), "the Docker command is shown when unfolded", failures)
     danger = page.get_by_test_id("confirm-yes").evaluate("b => getComputedStyle(b).backgroundColor")
     ordinary = page.get_by_test_id("confirm-cancel").evaluate("b => getComputedStyle(b).backgroundColor")
     check(page, danger != ordinary and page.get_by_test_id("confirm-yes").inner_text() == "Stop", "a dangerous verb button is red", failures)
@@ -750,7 +754,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     check(page, "Running" in row("telemetry").inner_text(), "Start brings the service back", failures)
     open_page(page, url, "activity")
     rows = names(page, "[data-testid=activity-row]")
-    check(page, any("service.stop telemetry" in r and "docker compose stop insight-telemetry" in r for r in rows)
+    check(page, any("service.stop telemetry" in r and "docker compose rm --stop --force insight-telemetry" in r for r in rows)
           and any("refused" in r for r in rows), "Activity lists commands with their Docker command, refused ones included", failures)
     long_row = page.locator("[data-testid=activity-row]", has_text="backup.create")
     check(page, long_row.get_by_test_id("activity-result-more").is_visible()
@@ -766,7 +770,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     check(page, first.get_by_test_id("activity-title").inner_text().startswith("Stop"), "an Activity entry has a short description", failures)
     first.get_by_test_id("activity-open").click()
     page.wait_for_selector("dialog[open] [data-testid=command-detail]")
-    check(page, "docker compose stop insight-telemetry" in page.get_by_test_id("command-docker").inner_text()
+    check(page, "docker compose rm --stop --force insight-telemetry" in page.get_by_test_id("command-docker").inner_text()
           and "service.stop telemetry" in page.get_by_test_id("command-request").inner_text(), "the full command opens in a popup", failures)
     page.screenshot(path=str(out / f"{theme}-activity.png"))
     page.get_by_role("button", name="Close details").click()
@@ -1305,6 +1309,108 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, page.get_by_test_id("restoring").count() == 0, "Luntu loads again after the restore", failures)
 
 
+def parity_controls(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The parity controls: serving device, image flags, local models, backup inspect, publish tools."""
+    open_page(page, url, "overview")
+    serving = page.get_by_test_id("serving-device")
+    serving.wait_for()
+    gpu = serving.get_by_role("button", name="GPU", exact=True)
+    cpu = serving.get_by_role("button", name="CPU", exact=True)
+    check(page, gpu.is_visible() and cpu.is_visible(), "Overview has the Serving device GPU/CPU control", failures)
+    cpu.click()
+    page.wait_for_selector("[data-testid=confirm]")
+    check(page, "Serve chat on the CPU?" in page.get_by_test_id("confirm").inner_text(),
+          "switching the serving device to CPU opens its preview", failures)
+    page.get_by_test_id("confirm-cancel").click()
+    page.wait_for_selector("[data-testid=confirm]", state="detached")
+    page.get_by_test_id("resources-clean").click()
+    page.wait_for_selector("[data-testid=confirm]")
+    check(page, "Clean up" in page.get_by_test_id("confirm").inner_text(), "Clean up opens its preview", failures)
+    page.get_by_test_id("confirm-cancel").click()
+    page.wait_for_selector("[data-testid=confirm]", state="detached")
+
+    open_page(page, url, "images")
+    page.get_by_test_id("images-table").wait_for()
+    apt_label = page.locator("label", has=page.get_by_test_id("image-apt-repos"))
+    check(page, page.get_by_test_id("image-no-cache").count() == 1
+          and page.get_by_test_id("image-apt-repos").count() == 1
+          and page.get_by_test_id("image-upgrade").count() == page.get_by_test_id("image-row").count()
+          and "Open Terminal" in apt_label.inner_text(),
+          "Images shows the build flags and an Upgrade button for every image", failures)
+
+    open_page(page, url, "models")
+    page.get_by_test_id("local-model-card").wait_for()
+    import_button = page.get_by_test_id("local-import-start")
+    check(page, import_button.is_disabled()
+          and "/srv/ferry/project" in page.get_by_test_id("local-model-note").inner_text(),
+          "System Models shows the local model card and its local_root", failures)
+    page.get_by_test_id("local-import-path").fill("models/local-model")
+    check(page, import_button.is_disabled(), "local Import stays disabled without a name", failures)
+    page.get_by_test_id("local-import-name").fill("local-model")
+    check(page, import_button.is_enabled(), "local Import enables when path and name are filled", failures)
+    check(page, "new or empty folder" in page.get_by_test_id("local-export-form").inner_text().lower(),
+          "the local export destination asks for a new or empty folder", failures)
+
+    open_page(page, url, "backups")
+    rows = page.get_by_test_id("backup-row")
+    rows.first.wait_for()
+    rows.nth(0).get_by_test_id("backup-info-open").click()
+    info = page.get_by_test_id("backup-info")
+    info.wait_for()
+    page.wait_for_function("() => !document.querySelector('[data-testid=backup-info-loading]')")
+    order = info.evaluate("""(el) => [...el.querySelectorAll('button[data-testid^="backup-info-"]')]
+        .map((b) => b.dataset.testid)
+        .filter((id) => ['backup-info-done', 'backup-info-verify', 'backup-info-restore'].includes(id))""")
+    check(page, info.get_by_test_id("backup-info-verify").is_visible()
+          and info.get_by_test_id("backup-info-error").count() == 0
+          and order == ["backup-info-done", "backup-info-verify", "backup-info-restore"],
+          "backup info inspects cleanly and keeps Close, Verify and Restore in order", failures)
+    info.get_by_test_id("backup-info-done").click()
+    page.wait_for_selector("[data-testid=backup-info]", state="detached")
+
+    page.goto(url + "#/models")
+    page.wait_for_selector("[data-testid=ollama-models]")
+    table = page.get_by_test_id("ollama-models")
+    page.wait_for_selector("[data-testid=ollama-measurement]")
+    page.get_by_test_id("unserved-exports").wait_for()
+    measurement = " ".join(table.get_by_test_id("ollama-measurement").first.inner_text().split())
+    unserved = page.get_by_test_id("unserved-exports").inner_text()
+    check(page, "measured 0.7500 on eval.jsonl (10 samples)" in measurement
+          and "old-export" in unserved and "not imported" in unserved,
+          "Publish shows measurements and exports not served", failures)
+    replace_row = table.locator("tr").filter(has_text="replace-model:latest")
+    replace_row.get_by_test_id("ollama-keep").click()
+    keep_input = page.get_by_test_id("ollama-keep-input")
+    keep_input.wait_for()
+    save = page.get_by_test_id("ollama-keep-save")
+    check(page, save.is_disabled(), "Keep version disables an empty version", failures)
+    keep_input.fill("latest")
+    check(page, save.is_disabled(), "Keep version disables latest", failures)
+    keep_input.fill("v1")
+    check(page, save.is_enabled(), "Keep version enables v1", failures)
+    page.get_by_test_id("ollama-keep-cancel").click()
+    fixed_row = table.locator("tr").filter(has_text="kept-model:v1")
+    fixed_row.get_by_test_id("ollama-keep").click()
+    keep_input.wait_for()
+    keep_input.fill("v1")
+    check(page, save.is_disabled(), "Keep version disables the current tag", failures)
+    page.get_by_test_id("ollama-keep-cancel").click()
+
+    replace_row.get_by_test_id("ollama-measure").click()
+    page.get_by_test_id("measure-dialog").wait_for()
+    submit = page.get_by_test_id("measure-submit")
+    check(page, submit.is_disabled(), "Measure stays disabled until a dataset is chosen", failures)
+    page.get_by_test_id("measure-dataset").select_option("eval.jsonl")
+    limit = page.get_by_test_id("measure-limit")
+    limit.fill("0")
+    check(page, page.get_by_test_id("measure-limit-error").is_visible() and submit.is_disabled(),
+          "Measure rejects a non-positive limit", failures)
+    limit.fill("5")
+    check(page, submit.is_enabled(), "Measure enables with a dataset and a valid limit", failures)
+    page.get_by_test_id("measure-cancel").click()
+    page.wait_for_selector("[data-testid=measure-dialog]", state="detached")
+
+
 def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
@@ -1316,7 +1422,10 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.on("request", lambda r: not r.url.startswith((origin, "data:")) and problems.append("external: " + r.url))
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
-    for step in (sidebar_and_dialogs, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups, stop_luntu):
+    steps = (sidebar_and_dialogs, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups, stop_luntu)
+    if theme == "light":
+        steps = (parity_controls,) + steps
+    for step in steps:
         try:
             step(page, url, theme, out, failures)
         except Exception as error:  # a step that cannot go on: report it, keep a screenshot, run the next step

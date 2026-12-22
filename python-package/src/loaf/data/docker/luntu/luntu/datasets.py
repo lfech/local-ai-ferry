@@ -1,4 +1,4 @@
-"""Validation of MS-SWIFT JSONL datasets: messages, query-response and text rows."""
+"""Validation of MS-SWIFT JSONL datasets: messages, query-response, preference, KTO and text rows."""
 
 import hashlib
 import json
@@ -49,6 +49,8 @@ def classify(row) -> tuple[str | None, str | None]:
             if not isinstance(rejected, (str, list)):
                 return None, "rejected_response must be text or a list of messages"
             return "preference", None
+        if isinstance(row.get("label"), bool):
+            return "kto", None
         return "messages", None
     query = next((key for key in QUERY_KEYS if key in row), None)
     response = next((key for key in RESPONSE_KEYS if key in row), None)
@@ -135,11 +137,19 @@ def first_rows(path: str | Path, count: int = 20) -> list:
     return rows
 
 
-def command_accepts(command: str, kind: str | None) -> str | None:
+def accepted_formats(command: str, rlhf_type: str | None = None) -> tuple[str, ...]:
+    """The dataset formats that a recipe command accepts; KTO uses unpaired rows with a boolean label."""
+    if command == "rlhf" and rlhf_type == "kto":
+        return ("kto",)
+    return FORMATS[command]
+
+
+def command_accepts(command: str, kind: str | None, rlhf_type: str | None = None) -> str | None:
     """None when `swift COMMAND` trains on the dataset format, else the reason."""
-    if kind in FORMATS[command]:
+    allowed = accepted_formats(command, rlhf_type)
+    if kind in allowed:
         return None
-    return f"{command} training needs {' or '.join(FORMATS[command])} rows, this dataset has {kind or 'no valid format'}"
+    return f"{command} training needs {' or '.join(allowed)} rows, this dataset has {kind or 'no valid format'}"
 
 
 DATA_FILE = "data.jsonl"

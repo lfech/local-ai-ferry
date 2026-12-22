@@ -435,6 +435,29 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.call("GET", "/system/models", account="nobody", expect=403)
             self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
 
+        entries = [{"name": "tiny-pcb", "served": True, "export-manifest.json": {
+            "quantization": "Q4_K_M", "template": "qwen2_5", "checkpoint": {"path": "luntu/researcher/p/r/checkpoint-4"},
+            "gguf": {"sha256": "ab" * 32}},
+            "chat-import.json": {"chat": "tiny-pcb:latest", "kept": False},
+            "measurement": {"score": 0.75, "samples": 10, "dataset": {"name": "eval.jsonl"}}}]
+        self.store.add_account("rv-only", accounts.hash_password("whatever-123", n=1024), ["r.view"])
+        with mock.patch.object(commands.cli, "running_ollama", return_value=None), \
+                mock.patch.object(guard.training, "outputs", return_value=entries), \
+                mock.patch.object(guard.training, "datasets", return_value={"eval.jsonl": self.project / "eval.jsonl"}):
+            self.assertEqual((await self.call("GET", "/system/exports", account="rv-only"))["exports"], [])
+            exports = await self.call("GET", "/system/exports", account="researcher")
+            self.assertEqual(exports["datasets"], ["eval.jsonl"])
+            self.assertEqual(exports["exports"], [{
+                "name": "tiny-pcb", "chat": "tiny-pcb:latest", "kept": False, "served": True,
+                "checkpoint": "luntu/researcher/p/r/checkpoint-4", "quantization": "Q4_K_M", "template": "qwen2_5",
+                "gguf_sha256": "ab" * 32,
+                "measurement": {"score": 0.75, "samples": 10, "dataset": {"name": "eval.jsonl"}}}])
+            self.assertEqual(len((await self.call("GET", "/system/exports", account="viewer"))["exports"]), 1)
+            denied = await self.call("GET", "/system/exports", account="operator", expect=403)
+            self.assertEqual(denied["error"], 'This account lacks the permission "r.publish".')
+            denied = await self.call("GET", "/system/exports", account="nobody", expect=403)
+            self.assertEqual(denied["error"], 'This account lacks the permission "r.publish".')
+
     async def test_audit_trail_records_actions_without_secrets(self):
         await self.sign_in("admin", "wrong-password-123", expect=401)
         created = await self.call("POST", "/accounts", account="manager",
@@ -492,8 +515,10 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         preview = await self.call("POST", "/system/commands/preview", account="operator",
                                   body={"type": "service.stop", "service": "telemetry"})
         self.assertEqual(preview, {
-            "title": "Stop Telemetry collector?", "text": "Its data stays. You can start it again here.",
-            "docker": ["docker compose stop insight-telemetry"], "verb": "Stop", "danger": True, "reconnects": False,
+            "title": "Stop Telemetry collector?",
+            "text": "Its data stays. Its container is removed; you can start it again here.",
+            "docker": ["docker compose rm --stop --force insight-telemetry"], "verb": "Stop", "danger": True,
+            "reconnects": False,
         })
         mode = await self.call("POST", "/system/commands/preview", account="operator",
                                body={"type": "mode.set", "online": True})
@@ -543,7 +568,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             entered.set()
             release.wait(5)
             if commands.cli.command_listener is not None:
-                commands.cli.command_listener("docker compose stop insight-telemetry")
+                commands.cli.command_listener("docker compose rm --stop --force insight-telemetry")
             return 0
 
         try:
@@ -574,13 +599,13 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(entry["title"], "Stop Telemetry collector")
                 self.assertEqual(entry["command"], "service.stop telemetry")
                 self.assertEqual(entry["type"], "service.stop")
-                self.assertEqual(entry["docker"], ["docker compose stop insight-telemetry"])
+                self.assertEqual(entry["docker"], ["docker compose rm --stop --force insight-telemetry"])
                 self.assertTrue(entry["result"].startswith("done in "))
-                self.assertIn("docker compose stop insight-telemetry", entry["log"])
+                self.assertIn("docker compose rm --stop --force insight-telemetry", entry["log"])
                 self.assertTrue(entry["log"].rstrip().endswith("ok"))
                 self.assertIsNone(entry["progress"])
                 self.assertIsNotNone(entry["finished"])
-                self.assertEqual(calls, [(["telemetry"], False)])
+                self.assertEqual(calls, [(["telemetry"], True)])
                 after = await self.call("GET", "/system/summary", account="nobody")
                 self.assertIsNone(after["command"])
         finally:

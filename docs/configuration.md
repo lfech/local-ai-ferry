@@ -367,7 +367,7 @@ describe what a setting does. Change a value in the system or project
 | `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes; older accepted formats import only their source, config, installers, images and models. |
 | `[terminal_server] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
 | `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
-| `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. |
+| `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. System → Images has a “Use configured APT sources (Open Terminal)” build option for these two settings; it needs the terminal server enabled. |
 | `[terminal_server] apt_keep_default_sources` | `false` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
 | `[terminal_server] network` | `local` | Commands reach what the host reaches, such as package mirrors and LAN services. `isolated` suits untrusted input; `run` prints a note. |
 | `[terminal_server] webui_access` | `admins` | Administrators decide whether the other accounts get a terminal. |
@@ -431,7 +431,8 @@ and Open WebUI use the `connected` bridge. The online profile enables
 `ollama_cloud` by default. Offline Ollama uses only the internal inference
 network. Ollama services publish no host ports.
 
-Both serving backends request NVIDIA devices by default. With `--cpu`, the
+Both serving backends request NVIDIA devices by default. With `--cpu` or Luntu's Overview → Serving device GPU/CPU
+toggle, the
 launcher adds the packaged `compose.cpu.yml` override, which removes the device
 requests and hides CUDA devices. With `[images] ollama_mode = rocm`, it adds
 `compose.rocm.yml` on native Debian or `compose.rocm-wsl.yml` in WSL2 instead,

@@ -11,13 +11,14 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import re
 import subprocess
 import threading
 from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
-from . import backups, cli, config, controls, deployment, luntu, models, services, store as storage, system, training, transfer
+from . import backups, cli, config, controls, deployment, luntu, models, resources, services, store as storage, system, training, transfer
 from .engine import Engine
 
 
@@ -298,8 +299,10 @@ def _preview_service_stop(body: dict, view) -> dict:
     service = services.SERVICE[body["service"]]
     if service.group == services.LUNTU:
         return _preview_luntu_stop(body, view)
-    return {"title": f"Stop {service.name}?", "text": "Its data stays. You can start it again here.",
-            "docker": [f"docker compose stop {service.compose(view.settings.online)}"], "verb": "Stop", "danger": True}
+    return {"title": f"Stop {service.name}?",
+            "text": "Its data stays. Its container is removed; you can start it again here.",
+            "docker": [f"docker compose rm --stop --force {service.compose(view.settings.online)}"],
+            "verb": "Stop", "danger": True}
 
 
 def _preview_service_recreate(body: dict, view) -> dict:
@@ -320,8 +323,10 @@ def _preview_services_start(body: dict, view) -> dict:
 
 def _preview_services_stop(body: dict, view) -> dict:
     return {"title": "Stop all services?",
-            "text": "Chat, research and insight stop. Luntu keeps running, so you can start them again here.",
-            "docker": ["docker compose stop (every service except Luntu)"], "verb": "Stop all", "danger": True}
+            "text": "Chat, research and insight stop and their containers are removed. Luntu keeps running, so you "
+                    "can start them again here.",
+            "docker": ["docker compose rm --stop --force (every service except Luntu)"], "verb": "Stop all",
+            "danger": True}
 
 
 def _run_service_start(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -347,7 +352,7 @@ def _run_service_stop(body: dict, runtime: Runtime, reporter: Reporter) -> None:
         return _run_luntu_stop(runtime, reporter)
     scope = runtime.scope()
     reporter.set_progress(f"Stopping {services.SERVICE[body['service']].name}")
-    cli.stop_command(_args(mode="stop"), scope, runtime.compose(scope), [body["service"]], remove_containers=False)
+    cli.stop_command(_args(mode="stop"), scope, runtime.compose(scope), [body["service"]], remove_containers=True)
 
 
 def _run_service_recreate(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -366,7 +371,7 @@ def _run_services_start(body: dict, runtime: Runtime, reporter: Reporter) -> Non
 def _run_services_stop(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     reporter.set_progress("Stopping all services")
-    cli.stop_command(_args(mode="stop"), scope, runtime.compose(scope), ["all"], remove_containers=False)
+    cli.stop_command(_args(mode="stop"), scope, runtime.compose(scope), ["all"], remove_containers=True)
 
 
 # --- Network mode ---
@@ -398,7 +403,75 @@ def _run_mode(body: dict, runtime: Runtime, reporter: Reporter) -> None:
                       ["online" if body["online"] else "offline"], timeout=scope.settings.wait_timeout)
 
 
+# --- Serving mode: CPU or GPU for the chat services (OLL-3) ---
+def _check_serving_cpu(body: Mapping, view) -> dict:
+    if not isinstance(body.get("cpu"), bool):
+        raise CommandError("cpu must be true or false.")
+    if not body["cpu"] and view.settings.ollama_mode == "cpu":
+        raise CommandError("Ollama is configured to serve on the CPU. Change its mode in Configuration first.")
+    return {"cpu": body["cpu"]}
+
+
+def _preview_serving_cpu(body: dict, view) -> dict:
+    if body["cpu"]:
+        return {"title": "Serve chat on the CPU?",
+                "text": "Ollama serves on the CPU with the CPU Compose override. Running chat services are recreated; "
+                        "otherwise the next start uses the CPU.",
+                "docker": ["docker compose up -d --force-recreate --no-build --pull never --wait (chat services)"],
+                "verb": "Switch to CPU"}
+    return {"title": "Serve chat on the GPU?",
+            "text": "Ollama serves on the configured GPU again. Running chat services are recreated; otherwise the next "
+                    "start uses the GPU.",
+            "docker": ["docker compose up -d --force-recreate --no-build --pull never --wait (chat services)"],
+            "verb": "Switch to GPU"}
+
+
+def _run_serving_cpu(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    compose = runtime.compose(scope)
+    running = [name for name in ("ollama", "webui") if name in cli.running_services(compose)]
+    old = runtime.store.facts().get("cpu")
+    runtime.store.set_facts({"cpu": "true" if body["cpu"] else "false"})
+    if running:
+        reporter.set_progress("Switching chat to the CPU" if body["cpu"] else "Switching chat to the GPU")
+        try:
+            cli.start_command(_args(mode="restart", cpu=body["cpu"]), scope, compose, running,
+                              timeout=scope.settings.wait_timeout)
+        except BaseException:
+            runtime.store.set_facts({"cpu": old if old is not None else "false"})
+            raise
+    else:
+        reporter.log("No chat service runs yet; the next start uses the "
+                     + ("CPU." if body["cpu"] else "GPU."))
+
+
 # --- Images ---
+def _image_flag(body: Mapping, view, image: str | None, key: str) -> bool:
+    value = body.get(key, False)
+    if not isinstance(value, bool):
+        raise CommandError(f"{key} must be true or false.")
+    if key == "with_apt_repos" and value:
+        if not view.settings.terminal_server_enabled:
+            raise CommandError("Configured APT sources need the Open Terminal service switched on.")
+        if image is not None and image != "terminal":
+            raise CommandError("Configured APT sources apply to the Open Terminal image.")
+    return value
+
+
+def _image_flags(body: Mapping, view, image: str | None = None) -> dict:
+    return {"with_apt_repos": _image_flag(body, view, image, "with_apt_repos"),
+            "no_cache": _image_flag(body, view, image, "no_cache")}
+
+
+def _check_image_build_request(body: Mapping, view) -> dict:
+    normalized = _image_id(body)
+    return {**normalized, **_image_flags(body, view, normalized["image"])}
+
+
+def _check_images_requests(body: Mapping, view) -> dict:
+    return _image_flags(body, view)
+
+
 def _check_image_delete(body: Mapping, view) -> dict:
     normalized = _image_id(body)
     row = next((entry for entry in view.images()["images"] if entry["id"] == normalized["image"]), None)
@@ -412,18 +485,23 @@ def _preview_image_build(body: dict, view) -> dict:
 
 
 def _preview_image_rebuild(body: dict, view) -> dict:
-    return _preview_image_build_named(body, view, "Rebuild")
+    return _preview_image_build_named(body, view, "Rebuild", no_cache=True)
 
 
 def _preview_image_upgrade(body: dict, view) -> dict:
     return _preview_image_build_named(body, view, "Upgrade", pull=True)
 
 
-def _preview_image_build_named(body: dict, view, verb: str, *, pull: bool = False) -> dict:
+def _preview_image_build_named(body: dict, view, verb: str, *, pull: bool = False,
+                               no_cache: bool = False) -> dict:
     image = services.IMAGE[body["image"]]
+    options = (" --pull" if pull else "") + (" --no-cache" if no_cache or body.get("no_cache") else "")
+    text = "Progress shows in Activity; running services keep the old image until you recreate them."
+    if body.get("with_apt_repos"):
+        text += " Configured APT sources are used."
     return {"title": f"{verb} {image.name}?",
-            "text": "Progress shows in Activity; running services keep the old image until you recreate them.",
-            "docker": [f"docker compose build{' --pull' if pull else ''} {image.id}"], "verb": verb}
+            "text": text,
+            "docker": [f"docker compose build{options} {image.id}"], "verb": verb}
 
 
 def _preview_image_delete(body: dict, view) -> dict:
@@ -486,14 +564,18 @@ def _preview_image_unpin(body: dict, view) -> dict:
 
 
 def _preview_images_build(body: dict, view) -> dict:
-    return {"title": "Build all missing images?", "text": "Only images that enabled services need.",
-            "docker": ["docker compose build (missing images)"], "verb": "Build"}
+    options = (" --no-cache" if body.get("no_cache") else "")
+    return {"title": "Build all missing images?", "text": "Only images that enabled services need."
+            + (" Configured APT sources are used." if body.get("with_apt_repos") else ""),
+            "docker": [f"docker compose build{options} (missing images)"], "verb": "Build"}
 
 
 def _preview_images_upgrade(body: dict, view) -> dict:
+    options = " --pull" + (" --no-cache" if body.get("no_cache") else "")
     return {"title": "Upgrade all images?",
-            "text": "loaf pulls the pinned bases again and rebuilds every image.",
-            "docker": ["docker compose build --pull"], "verb": "Upgrade all"}
+            "text": "loaf pulls the pinned bases again and rebuilds every image."
+                    + (" Configured APT sources are used." if body.get("with_apt_repos") else ""),
+            "docker": [f"docker compose build{options}"], "verb": "Upgrade all"}
 
 
 def _freed(number: int) -> str:
@@ -516,13 +598,21 @@ def _preview_cache_clean(body: dict, view) -> dict:
             "docker": ["docker builder prune"], "verb": "Clean up", "danger": True}
 
 
+def _build_compose(runtime: Runtime, scope, body: dict):
+    compose = runtime.compose(scope)
+    compose.build_apt_sources = bool(body.get("with_apt_repos"))
+    return compose
+
+
 def _run_image_build(body: dict, runtime: Runtime, reporter: Reporter, *, mode: str = "build",
                      no_cache: bool = False) -> None:
     scope = runtime.scope()
     image = services.IMAGE[body["image"]]
     reporter.set_progress(f"Building {image.name}")
     with runtime.building_images([image.id]):
-        cli.build_command(_args(mode=mode, no_cache=no_cache), scope, runtime.compose(scope), [image.id])
+        cli.build_command(_args(mode=mode, no_cache=no_cache or bool(body.get("no_cache")),
+                                with_apt_repos=bool(body.get("with_apt_repos"))),
+                          scope, _build_compose(runtime, scope, body), [image.id])
 
 
 def _run_image_rebuild(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -591,7 +681,9 @@ def _run_images_build(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     reporter.set_progress("Building missing images")
     with runtime.building_images(missing):
-        cli.build_command(_args(mode="build"), scope, runtime.compose(scope), missing)
+        cli.build_command(_args(mode="build", no_cache=bool(body.get("no_cache")),
+                                with_apt_repos=bool(body.get("with_apt_repos"))),
+                          scope, _build_compose(runtime, scope, body), missing)
 
 
 def _run_images_upgrade(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -599,7 +691,9 @@ def _run_images_upgrade(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     identifiers = [image.id for image in services.IMAGES]
     reporter.set_progress("Upgrading images")
     with runtime.building_images(identifiers):
-        cli.build_command(_args(mode="upgrade"), scope, runtime.compose(scope), identifiers)
+        cli.build_command(_args(mode="upgrade", no_cache=bool(body.get("no_cache")),
+                                with_apt_repos=bool(body.get("with_apt_repos"))),
+                          scope, _build_compose(runtime, scope, body), identifiers)
 
 
 def _run_images_clean(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -787,6 +881,270 @@ def _run_models_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     cli.models_command(_args(mode="download"), scope, runtime.compose(scope), subset, models_file, download=True)
 
 
+# --- Research release: keep, measure, local model import/export ---
+# `training.export_folder`: repository (up to 128 characters) optionally followed by @tag (up to 128 characters).
+EXPORT_FOLDER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:@[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
+
+
+def _requester(body: Mapping) -> tuple[str | None, tuple[str, ...]]:
+    account = body.get("_account")
+    permissions = body.get("_permissions")
+    return (account if isinstance(account, str) and account else None,
+            tuple(permissions) if isinstance(permissions, (list, tuple)) else ())
+
+
+def _with_requester(result: dict, body: Mapping) -> dict:
+    for key in ("_account", "_permissions"):
+        if key in body:
+            result[key] = body[key]
+    return result
+
+
+# RUI-8: guard commands act only on the requesting account's exports; direct exports are shared release artifacts.
+def _require_export_owner(body: Mapping, scope, name: str, *, by_chat: bool) -> dict | None:
+    account, permissions = _requester(body)
+    if account is None:
+        return None
+    try:
+        entries = training.list_exports(scope.project_dir, scope.namespace)
+    except (training.TrainingError, subprocess.CalledProcessError, OSError) as exc:
+        raise CommandError(f"Cannot read the exports of Luntu: {exc}") from None
+    entry = (training.find_export(entries, name) if by_chat
+             else next((item for item in entries if item["name"] == name), None))
+    if entry is None:
+        raise CommandError(f"There is no export for {name}. See loaf research list.")
+    if not training.export_visible(entry, account, permissions, write=True):
+        raise CommandError("That export belongs to another research account.")
+    return entry
+
+
+def _inside_project(view, raw, what: str) -> Path:
+    if not isinstance(raw, str) or not raw.strip():
+        raise CommandError(f"Enter the {what} path inside the project folder.")
+    root = view.scope.project_dir.resolve()
+    candidate = Path(raw.strip()).expanduser()
+    try:
+        resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise CommandError(f"The {what} path cannot be resolved: {exc}") from None
+    if not resolved.is_relative_to(root):
+        raise CommandError(f"The {what} path must be inside the project folder {root}.")
+    return resolved
+
+
+def _check_model_keep(body: Mapping, view) -> dict:
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise CommandError("Name a chat model.")
+    try:
+        source = models.chat_name(name.strip())
+    except ValueError as exc:
+        raise CommandError(str(exc)) from None
+    version = body.get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise CommandError("Enter a version name such as v1.")
+    version = version.strip()
+    try:
+        target = models.chat_name(f"{source.partition(':')[0]}:{version}")
+    except ValueError as exc:
+        raise CommandError(f"Version: {exc}") from None
+    if target.endswith(":latest"):
+        raise CommandError("The version latest is the one that exports replace. Choose a fixed name, such as v1.")
+    if target == source:
+        raise CommandError("Choose a version different from the current one.")
+    if _requester(body)[0] is not None:
+        _require_export_owner(body, view.scope, source, by_chat=True)
+    return _with_requester({"name": source, "version": version}, body)
+
+
+def _preview_model_keep(body: dict, view) -> dict:
+    source = models.chat_name(body["name"])
+    target = models.chat_name(f"{source.partition(':')[0]}:{body['version']}")
+    return {"title": f"Keep {target}?",
+            "text": f"Save the current {source} as {target}. Later exports of {source.partition(':')[0]} leave "
+                    f"{target} alone.",
+            "docker": [], "verb": "Keep version"}
+
+
+def _run_model_keep(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    compose = runtime.compose(scope)
+    training.require_enabled(scope.settings)
+    _require_export_owner(body, scope, body["name"], by_chat=True)
+    container = cli.running_ollama(compose)
+    source = models.chat_name(body["name"])
+    target = models.chat_name(f"{source.partition(':')[0]}:{body['version']}")
+    reporter.set_progress(f"Keeping {target}")
+    with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+        kept = training.keep_version(scope.project_dir, scope.namespace, body["name"], body["version"], container)
+    reporter.log(f"Kept {kept}. Later exports leave it alone.")
+
+
+def _check_model_measure(body: Mapping, view) -> dict:
+    export = body.get("export")
+    if not isinstance(export, str) or len(export) > 255 or not EXPORT_FOLDER_NAME.fullmatch(export):
+        raise CommandError("Choose the export folder to measure.")
+    available = training.datasets(view.scope.layer_dirs)
+    dataset = body.get("dataset")
+    if not isinstance(dataset, str) or dataset not in available:
+        names = ", ".join(sorted(available)) or "none"
+        raise CommandError(f"Choose a dataset of research/datasets/ ({names}).")
+    kind = body.get("dataset_type")
+    if kind in (None, ""):
+        kind = None
+    elif kind not in training.MEASURE_TYPES:
+        raise CommandError("dataset_type must be " + " or ".join(training.MEASURE_TYPES) + ".")
+    limit = body.get("limit")
+    if limit in (None, ""):
+        limit = None
+    elif isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise CommandError("limit must be a positive number of samples.")
+    result = {"export": export, "dataset": dataset}
+    if kind is not None:
+        result["dataset_type"] = kind
+    if limit is not None:
+        result["limit"] = limit
+    if _requester(body)[0] is not None:
+        _require_export_owner(body, view.scope, export, by_chat=False)
+    return _with_requester(result, body)
+
+
+def _preview_model_measure(body: dict, view) -> dict:
+    detail = f"dataset {body['dataset']}"
+    if body.get("dataset_type"):
+        detail += f" as {body['dataset_type']}"
+    if body.get("limit"):
+        detail += f", first {body['limit']} samples"
+    return {"title": f"Measure {body['export']}?",
+            "text": f"Runs the EvalScope worker on {detail}. A serving Ollama with this export is needed, and the "
+                    "measurement takes a while.",
+            "docker": ["docker run --rm ... measure.py (only the export folder is writable)"], "verb": "Measure"}
+
+
+def _run_model_measure(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    compose = runtime.compose(scope)
+    training.require_enabled(scope.settings)
+    _require_export_owner(body, scope, body["export"], by_chat=False)
+    container = cli.running_ollama(compose)
+    reporter.set_progress(f"Measuring {body['export']} on {body['dataset']}")
+    with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+        measurement = training.measure_export(
+            scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, body["export"], body["dataset"],
+            {"type": body.get("dataset_type"), "limit": body.get("limit")}, container, dry_run=False)
+    if measurement:
+        reporter.log(f"Measured {body['export']} on {body['dataset']}: score {measurement['score']:.4f} "
+                     f"({measurement['samples']} samples).")
+
+
+def _model_choices_file(view) -> Path:
+    scope = view.scope
+    try:
+        return cli.select_models_file(scope.layer_dirs, None, scope.settings.models_file)
+    except (models.ModelError, config.ConfigError, OSError) as exc:
+        raise CommandError(str(exc)) from None
+
+
+def _check_model_import(body: Mapping, view) -> dict:
+    source = _inside_project(view, body.get("path"), "source")
+    if not source.exists():
+        raise CommandError(f"No such file or folder: {source}.")
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise CommandError("Enter a name for the imported model.")
+    name = name.strip()
+    models_file = _model_choices_file(view)
+    try:
+        models.local_entry(models_file, name, source)
+    except (models.ModelError, ValueError, OSError) as exc:
+        raise CommandError(str(exc)) from None
+    return {"path": str(source), "name": name}
+
+
+def _preview_model_import(body: dict, view) -> dict:
+    return {"title": f"Import {body['name']}?",
+            "text": f"Copy {body['path']} into the model volumes and add [{body['name']}] to the models list. Running "
+                    "chat services stop for the import and start again afterwards.",
+            "docker": ["docker run --rm --network none ... (offline model import)"], "verb": "Import"}
+
+
+def _run_model_import(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    models_file = _model_choices_file(runtime.view())
+    reporter.set_progress(f"Importing {body['name']}")
+    cli.model_import_command(_args(mode="model", as_name=body["name"]), scope, runtime.compose(scope), models_file,
+                             body["path"])
+
+
+def _check_model_export(body: Mapping, view) -> dict:
+    destination = _inside_project(view, body.get("path"), "destination")
+    if destination == view.scope.project_dir.resolve():
+        raise CommandError("Choose a new or empty folder inside the project folder, not the project folder itself.")
+    try:
+        models.empty_destination(destination)
+    except models.ModelError as exc:
+        raise CommandError(str(exc)) from None
+    name = body.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise CommandError("Choose a model or enter its name.")
+    name = name.strip()
+    try:
+        models.chat_name(name)
+    except ValueError:
+        if not training.RESEARCH_NAME.fullmatch(name) or "/" in name or name == "hub":
+            raise CommandError("Name a chat or research model from the list.") from None
+    return {"name": name, "path": str(destination)}
+
+
+def _preview_model_export(body: dict, view) -> dict:
+    return {"title": f"Export {body['name']}?",
+            "text": f"Copy {body['name']} from the model volumes to {body['path']} in a container without a network. "
+                    "A chat model also refreshes its saved Modelfile.",
+            "docker": ["docker run --rm --network none ... (copy from the model volume)"], "verb": "Export"}
+
+
+def _run_model_export(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    models_file = _model_choices_file(runtime.view())
+    reporter.set_progress(f"Exporting {body['name']}")
+    cli.model_export_command(_args(mode="model", to=Path(body["path"])), scope, models_file, body["name"])
+
+
+# --- Container and network cleanup ---
+def _preview_resources_clean(body: dict, view) -> dict:
+    return {"title": "Clean up stopped containers and unused networks?",
+            "text": "Removes stopped containers of Compose services and unused Compose networks. Running services, "
+                    "terminal chats with their files, active/worker jobs and reserved research networks stay.",
+            "docker": ["docker container rm <stopped Compose service containers>",
+                       "docker network rm <unused Compose networks>"],
+            "verb": "Clean up"}
+
+
+CLEANUP_CONTAINER_PURPOSES = ("compose",)
+CLEANUP_RESERVED_NETWORKS = ("research-online", "terminal-connected", "terminal-host", "terminal-workspace")
+
+
+def _run_resources_clean(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    reporter.set_progress("Removing stopped containers")
+    running = set(resources.docker_output(["ps", "--format", "{{.Names}}"]).split())
+    stopped = [resource.name for resource in resources.containers(scope.namespace)
+               if resource.name not in running and resource.purpose in CLEANUP_CONTAINER_PURPOSES]
+    if stopped:
+        reporter.docker_run(["docker", "container", "rm", *stopped], cwd=scope.project_dir)
+    removed = []
+    for resource in resources.networks(scope.namespace):
+        if resource.purpose in CLEANUP_RESERVED_NETWORKS:
+            continue
+        users = subprocess.run(["docker", "ps", "--all", "--quiet", "--filter", f"network={resource.name}"],
+                               cwd=scope.project_dir, capture_output=True, text=True, check=False)
+        if users.returncode == 0 and not users.stdout.strip():
+            reporter.docker_run(["docker", "network", "rm", resource.name], cwd=scope.project_dir)
+            removed.append(resource.name)
+    reporter.log(f"Removed {len(stopped)} stopped container{'s' if len(stopped) != 1 else ''} and "
+                 f"{len(removed)} unused network{'s' if len(removed) != 1 else ''}.")
+
+
 # --- Backups (CTL-14) ---
 # The Compose services of Luntu: they keep their volumes mounted while the transfer runs, and Luntu pauses instead.
 LUNTU_SERVICES = (deployment.UI_SERVICE, deployment.GUARD_SERVICE, deployment.GATE_SERVICE, deployment.RUNNER_SERVICE)
@@ -888,6 +1246,32 @@ def _preview_backup_delete(body: dict, view) -> dict:
             "docker": [], "verb": "Delete", "danger": True}
 
 
+def _check_backup_verify(body: Mapping, view) -> dict:
+    scope = _scope_of(view)
+    try:
+        folder = backups.folder_of(scope, body.get("name"))
+        backups.archive_of(folder, scope.settings.archive_version_min)
+        return {"name": folder.name}
+    except (backups.BackupError, transfer.TransferError, OSError) as exc:
+        raise CommandError(str(exc)) from None
+
+
+def _preview_backup_verify(body: dict, view) -> dict:
+    return {"title": f"Verify {body['name']}?",
+            "text": "Checks every archive member hash and image platform against the export manifest. It changes "
+                    "nothing.",
+            "docker": [], "verb": "Verify"}
+
+
+def _run_backup_verify(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    reporter.set_progress(f"Verifying {body['name']}")
+    folder = backups.folder_of(scope, body["name"])
+    archive = backups.archive_of(folder, scope.settings.archive_version_min)
+    transfer.verify_backup(archive, scope.namespace)
+    reporter.log(f"Verified {folder.name}.")
+
+
 # Stop the services that run, remembering which, and start those again afterwards.
 @contextmanager
 def _services_stopped(runtime: Runtime, reporter: Reporter, scope, compose, stop: bool):
@@ -966,17 +1350,19 @@ _COMMANDS: tuple[Command, ...] = (
     Command("services.start", "s.services", lambda body, view: {}, _preview_services_start, _run_services_start),
     Command("services.stop", "s.services", lambda body, view: {}, _preview_services_stop, _run_services_stop),
     Command("mode.set", "s.mode", _check_mode, _preview_mode, _run_mode),
-    Command("image.build", "s.images", _image_id, _preview_image_build,
+    Command("serving.cpu", "s.mode", _check_serving_cpu, _preview_serving_cpu, _run_serving_cpu),
+    Command("image.build", "s.images", _check_image_build_request, _preview_image_build,
             lambda body, runtime, reporter: _run_image_build(body, runtime, reporter)),
-    Command("image.rebuild", "s.images", _image_id, _preview_image_rebuild, _run_image_rebuild),
-    Command("image.upgrade", "s.images", _image_id, _preview_image_upgrade, _run_image_upgrade),
+    Command("image.rebuild", "s.images", _check_image_build_request, _preview_image_rebuild, _run_image_rebuild),
+    Command("image.upgrade", "s.images", _check_image_build_request, _preview_image_upgrade, _run_image_upgrade),
     Command("image.delete", "s.images", _check_image_delete, _preview_image_delete, _run_image_delete),
     Command("image.pin", "s.images", _check_image_pin, _preview_image_pin, _run_image_pin),
     Command("image.unpin", "s.images", _check_image_unpin, _preview_image_unpin, _run_image_unpin),
-    Command("images.build", "s.images", lambda body, view: {}, _preview_images_build, _run_images_build),
-    Command("images.upgrade", "s.images", lambda body, view: {}, _preview_images_upgrade, _run_images_upgrade),
+    Command("images.build", "s.images", _check_images_requests, _preview_images_build, _run_images_build),
+    Command("images.upgrade", "s.images", _check_images_requests, _preview_images_upgrade, _run_images_upgrade),
     Command("images.clean", "s.images", lambda body, view: {}, _preview_images_clean, _run_images_clean),
     Command("cache.clean", "s.images", lambda body, view: {}, _preview_cache_clean, _run_cache_clean),
+    Command("resources.clean", "s.services", lambda body, view: {}, _preview_resources_clean, _run_resources_clean),
     Command("volume.delete", "x.volumes", _check_volume, _preview_volume_delete, _run_volume_delete),
     Command("config.save", "s.config", _check_settings, _preview_config_save, _run_config_save),
     Command("config.apply", "s.config", _check_settings, _preview_config_apply, _run_config_apply),
@@ -984,10 +1370,15 @@ _COMMANDS: tuple[Command, ...] = (
     Command("model.download", "m.download", _check_model_download, _preview_model_download, _run_model_download),
     Command("model.delete", "m.edit", _check_model_delete, _preview_model_delete, _run_model_delete),
     Command("model.rename", "m.edit", _check_model_rename, _preview_model_rename, _run_model_rename),
+    Command("model.keep", "r.publish", _check_model_keep, _preview_model_keep, _run_model_keep),
+    Command("model.measure", "r.publish", _check_model_measure, _preview_model_measure, _run_model_measure),
+    Command("model.import", "m.download", _check_model_import, _preview_model_import, _run_model_import),
+    Command("model.export", "m.download", _check_model_export, _preview_model_export, _run_model_export),
     Command("models.restore", "m.download", _check_restore, _preview_models_restore, _run_models_restore),
     Command("backup.create", "x.backups", _check_backup_create, _preview_backup_create, _run_backup_create),
     Command("backup.restore", "x.backups", _check_backup_restore, _preview_backup_restore, _run_backup_restore),
     Command("backup.delete", "x.backups", _check_backup_delete, _preview_backup_delete, _run_backup_delete),
+    Command("backup.verify", "s.view", _check_backup_verify, _preview_backup_verify, _run_backup_verify),
 )
 COMMANDS: dict[str, Command] = {command.type: command for command in _COMMANDS}
 
@@ -1030,7 +1421,8 @@ def command_text(kind: str, arguments: Mapping | None) -> str:
     """The request text of an activity entry: the type and the string fields, like the mock."""
     parts = [kind]
     if isinstance(arguments, Mapping):
-        parts.extend(value for value in arguments.values() if isinstance(value, str))
+        parts.extend(value for key, value in arguments.items()
+                     if not str(key).startswith("_") and isinstance(value, str))
     return " ".join(parts)
 
 

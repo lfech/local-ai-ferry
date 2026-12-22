@@ -2,7 +2,7 @@
 	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api, ACTIVE, STAGES, type Checkpoint, type Dataset, type ExportCheck, type ExportInfo, type Models, type Project, type Recipe, type Run, type Stage } from '../../../lib/api';
+	import { api, ACTIVE, STAGES, type Checkpoint, type Dataset, type ExportCheck, type ExportInfo, type ExportOptions, type Models, type Project, type Recipe, type Run, type Stage } from '../../../lib/api';
 	import { can, fail, refreshProjects } from '../../../lib/app.svelte';
 	import { evalLabel, num } from '../../../lib/util';
 	import { Reorder } from '../../../lib/reorder.svelte';
@@ -89,10 +89,14 @@
 				selectedRun = null;
 				drafts = [];
 				editingKey = null;
-				const [r, m, d] = await Promise.all([api.recipes(), api.models(), api.datasets()]);
+				const [r, m, d, o] = await Promise.all([api.recipes(), api.models(), api.datasets(), api.exportOptions().catch(() => null)]);
 				recipes = r;
 				models = m;
 				allDatasets = d;
+				if (o) {
+					exportOptions = o;
+					if (!o.quantizations.includes(exportQuantization)) exportQuantization = o.default;
+				}
 				const usable = p.datasets.some((x) => x.status === 'ok') || d.some((x) => !x.importable && x.status === 'ok');
 				view = saved && (STAGES as string[]).includes(saved)
 					? saved as Stage
@@ -127,7 +131,7 @@
 		return { train: set(h?.train), evaluate: set(h?.evaluate), release: set(h?.release) };
 	});
 	const trainRuns = $derived((project?.runs ?? []).filter(
-		(r) => !['download', 'prepare', 'generate', 'export', 'evaluate', 'promote'].includes(r.type)
+		(r) => !['download', 'prepare', 'generate', 'export', 'evaluate', 'promote'].includes(r.type ?? '')
 			&& !hidden.train.has(String(r.id))));
 	function closePicker() {
 		picking = false;
@@ -181,6 +185,11 @@
 		return run ? [...checkpointsOf(run)].sort((a, b) => (a.step ?? 0) - (b.step ?? 0)) : [];
 	});
 	let exportName = $state('');
+	let exportOptions = $state<ExportOptions | null>(null);
+	let exportQuantization = $state('Q8_0');
+	let exportTemplate = $state('');
+	const fallbackQuantizations = ['Q8_0', 'Q6_K', 'Q5_K_M', 'Q4_K_M', 'F16'];
+	const quantizations = $derived(exportOptions?.quantizations?.length ? exportOptions.quantizations : fallbackQuantizations);
 	let exportInfo = $state<(ExportInfo & { run: string }) | null>(null);
 	let exportInfoError = $state('');
 	let exportCheck = $state<ExportCheck | null>(null);
@@ -260,7 +269,7 @@
 			if (seq === checkSeq) exportChecking = false;
 		}
 	}
-	const exportBlocked = $derived(exportCheck?.reason === 'kept' || exportCheck?.reason === 'other');
+	const exportBlocked = $derived(exportCheck?.reason === 'kept' || exportCheck?.reason === 'other' || exportCheck?.reason === 'account');
 	const exportCanSubmit = $derived(!!exportInfo && exportInfo.run === releaseId && !!exportName.trim() && !exportChecking && !exporting && !exportBlocked);
 	const exportButtonText = $derived(exporting ? 'Exporting...' : exportChecking ? 'Checking...' : exportCheck?.reason === 'replace' ? 'Replace and export' : 'Export');
 	async function startExport() {
@@ -269,10 +278,10 @@
 		if (!rid || !name || exporting) return;
 		exportError = '';
 		const check = await requestExportCheck(rid, name);
-		if (!check || check.reason === 'kept' || check.reason === 'other') return;
+		if (!check || check.reason === 'kept' || check.reason === 'other' || check.reason === 'account') return;
 		exporting = true;
 		try {
-			await api.startExport(rid, name, releaseCheckpoint);
+			await api.startExport(rid, name, releaseCheckpoint, { quantization: exportQuantization, template: exportTemplate });
 			await load();
 			await refreshProjects();
 		} catch (e) {
@@ -715,6 +724,14 @@
 							<label class="field grow"><span>Model name</span>
 								<input bind:value={exportName} data-testid="export-name" placeholder="model-name" autocomplete="off" spellcheck="false" aria-describedby="export-check" />
 							</label>
+							<label class="field quant"><span>Quantization</span>
+								<select bind:value={exportQuantization} data-testid="export-quantization">
+									{#each quantizations as quantization}<option value={quantization}>{quantization}</option>{/each}
+								</select>
+							</label>
+							<label class="field template"><span>Template (optional)</span>
+								<input bind:value={exportTemplate} data-testid="export-template" placeholder="MS-SWIFT template (default from checkpoint)" autocomplete="off" spellcheck="false" />
+							</label>
 							<button class="btn primary" type="submit" data-testid="export-start" disabled={!exportCanSubmit}>{exportButtonText}</button>
 						</div>
 						{#if !exportInfo && !exportInfoError}
@@ -731,6 +748,8 @@
 									<span><strong>Replace:</strong> this replaces the model created by the last export named <span class="mono">{exportCheck.name}</span>. Use <em>Replace and export</em> to continue.</span>
 								{:else if exportCheck.reason === 'kept'}
 									<span class="error"><strong>Kept version:</strong> <span class="mono">{exportCheck.name}</span> is a kept version and is never replaced. Choose another name.</span>
+								{:else if exportCheck.reason === 'account'}
+									<span class="error"><strong>Another account:</strong> <span class="mono">{exportCheck.name}</span> belongs to another research account and is not replaced. Choose another name.</span>
 								{:else}
 									<span class="error"><strong>Already in Ollama:</strong> <span class="mono">{exportCheck.name}</span> comes from another source and is not replaced. Choose another name.</span>
 								{/if}
@@ -788,7 +807,8 @@
 	.title-input { width: auto; flex: 0 1 auto; }
 	.flush { padding: 0; overflow-x: auto; }
 	.grow { flex: 1; min-width: 160px; }
-	.sample { background: var(--bg-sunk); border-radius: 8px; padding: 10px; overflow-x: auto; max-height: 260px; margin: 8px 0 0; white-space: pre-wrap; word-break: break-word; }
+	.quant { flex: 0 1 120px; min-width: 100px; }
+	.template { flex: 0 1 190px; min-width: 150px; }
 	.add { justify-self: start; border-style: dashed; }
 	.pick { display: grid; gap: 6px; }
 	.opt { display: flex; align-items: center; gap: 12px; text-align: left; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }

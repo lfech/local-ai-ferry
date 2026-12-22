@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { ACTIVE, api, type Dataset, type Id, type ModelInfo, type OllamaModel, type Run } from './api';
+	import { ACTIVE, api, type Dataset, type Id, type ModelInfo, type OllamaModel, type Run, type RunStatus } from './api';
 	import { can } from './app.svelte';
 	import Icon from './Icon.svelte';
 	import Offer from './Offer.svelte';
@@ -31,7 +31,7 @@
 	let cancelling = $state(false);
 	let error = $state('');
 	let queued = $state<{
-		run: Id; dataset: Id; status: string; error?: string | null; done?: boolean;
+		run: Id; dataset: Id; status: RunStatus; error?: string | null; done?: boolean;
 		progress?: number | null; phase?: string | null; failed?: number | null;
 		failed_percent?: number | null; failed_total_percent?: number | null;
 	} | null>(null);

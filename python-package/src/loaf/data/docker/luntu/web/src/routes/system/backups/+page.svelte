@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
-	import { runCommand } from '../../../lib/command.svelte';
+	import { errorText, runCommand } from '../../../lib/command.svelte';
 	import BackupSelector from '../../../lib/BackupSelector.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import Modal from '../../../lib/Modal.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
-	import { dateText, sizeText, system, type Backup, type BackupNode, type Backups } from '../../../lib/system';
+	import { dateText, sizeText, system, type Backup, type BackupInspection, type BackupNode, type Backups } from '../../../lib/system';
 	import { progressPercent, when } from '../../../lib/util';
 
 	// Back up, restore and delete exports of this deployment (CTL-14). Every change is a typed command with its plan.
@@ -16,6 +16,10 @@
 	let restoring = $state<string | null>(null);
 	let restoreParts = $state<string[]>([]);
 	let info = $state<string | null>(null);
+	let inspected = $state<BackupInspection | null>(null);
+	let inspecting = $state(false);
+	let inspectError = $state('');
+	let inspectSeq = 0;
 	let createLoad = 0;
 	reloadOnCommand(() => system.backups().then((d) => (data = d)).catch(fail), 5000);
 
@@ -32,7 +36,8 @@
 	const mayChange = $derived(can('x.backups') && !busy);
 	const restoreOf = $derived(data?.backups.find((b) => b.name === restoring) ?? null);
 	const infoOf = $derived(data?.backups.find((b) => b.name === info) ?? null);
-	const infoDetails = $derived(infoOf?.details ?? null);
+	const infoShown = $derived(infoOf && inspected?.name === infoOf.name ? { ...infoOf, ...inspected } : infoOf);
+	const infoDetails = $derived(infoShown?.details ?? infoOf?.details ?? null);
 	const createFacts = $derived<{ label: string; value: string; mono?: boolean }[]>(data ? [
 		{ label: 'Folder', value: data.dir + (data.writable ? '' : ' · not writable'), mono: true },
 		{ label: 'Launcher', value: data.launcher ? 'included in the folder' : 'no launcher — import with an installed loaf' },
@@ -59,11 +64,35 @@
 	});
 	const runningShare = $derived(progressPercent(data?.running?.progress));
 
+	function clearInspect() {
+		inspectSeq++;
+		inspected = null;
+		inspecting = false;
+		inspectError = '';
+	}
+	function closeInfo() {
+		info = null;
+		clearInspect();
+	}
+	function openInfo(b: Backup) {
+		clearInspect();
+		info = b.name;
+		if (!data?.dir) return;
+		const seq = inspectSeq;
+		inspecting = true;
+		system.inspectBackup(data.dir + '/' + b.name).then((result) => {
+			if (seq === inspectSeq && info === b.name) inspected = result;
+		}).catch((e) => {
+			if (seq === inspectSeq && info === b.name) inspectError = errorText(e);
+		}).finally(() => {
+			if (seq === inspectSeq) inspecting = false;
+		});
+	}
 	function openCreate() {
 		createTree = data?.parts ?? [];
 		createParts = [];
 		restoring = null;
-		info = null;
+		closeInfo();
 		creating = true;
 		const ticket = ++createLoad;
 		system.backupParts().then((parts) => {
@@ -73,7 +102,7 @@
 	function openRestore(b: Backup) {
 		restoreParts = defaults(b.parts);
 		creating = false;
-		info = null;
+		closeInfo();
 		restoring = b.name;
 	}
 	async function create() {
@@ -135,7 +164,7 @@
 									{:else}{contents(b)}{#if b.parts.length}<div class="small muted">{partLabels(b)}</div>{/if}{#if !b.launcher} <span class="pill muted" title="Import it with an installed loaf">no launcher</span>{/if}{/if}
 								</td>
 								<td><div class="btns">
-									<button class="btn" data-testid="backup-info-open" onclick={() => (info = b.name)}>Info</button>
+									<button class="btn" data-testid="backup-info-open" onclick={() => openInfo(b)}>Info</button>
 									<button class="btn" data-testid="backup-restore-open" disabled={!mayChange || !!b.error} onclick={() => openRestore(b)}>Restore</button>
 									<button class="btn ghost icon-btn danger" title="Delete export" aria-label="Delete {b.name}" data-testid="backup-delete" disabled={!mayChange} onclick={() => remove(b)}><Icon name="trash" /></button>
 								</div></td>
@@ -147,21 +176,23 @@
 		{:else}
 			<p class="muted" data-testid="backups-empty">No export yet.</p>
 		{/if}
-		{#if infoOf}
-			<Modal label="Export {infoOf.name}" size={920} onclose={() => (info = null)}>
+		{#if infoShown}
+			<Modal label="Export {infoShown.name}" size={920} onclose={closeInfo}>
 				<div class="info" data-testid="backup-info">
-					<div class="row"><h2 class="grow mono">{infoOf.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="backup-info-close" onclick={() => (info = null)}><Icon name="close" /></button></div>
-					{#if infoOf.error}
-						<p class="error">{infoOf.error}</p>
+					<div class="row"><h2 class="grow mono">{infoShown.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="backup-info-close" onclick={closeInfo}><Icon name="close" /></button></div>
+					{#if inspecting}<div class="small muted" data-testid="backup-info-loading">Inspecting the export...</div>{/if}
+					{#if inspectError}<div class="small error" role="alert" data-testid="backup-info-error">Inspection unavailable: {inspectError}. Showing the export listing.</div>{/if}
+					{#if infoShown.error}
+						<p class="error">{infoShown.error}</p>
 					{:else if infoDetails}
 						<dl class="facts">
-							<div><dt>Created</dt><dd>{when(infoOf.created ?? undefined)}</dd></div>
-							<div><dt>Deployment</dt><dd>{infoOf.namespace}{#if infoDetails.deployment}<span class="muted mono"> ({infoDetails.deployment})</span>{/if}</dd></div>
-							<div><dt>Folder size</dt><dd>{sizeText(infoOf.size)}</dd></div>
+							<div><dt>Created</dt><dd>{when(infoShown.created ?? undefined)}</dd></div>
+							<div><dt>Deployment</dt><dd>{infoShown.namespace}{#if infoDetails.deployment}<span class="muted mono"> ({infoDetails.deployment})</span>{/if}</dd></div>
+							<div><dt>Folder size</dt><dd>{sizeText(infoShown.size)}</dd></div>
 							<div><dt>Archive</dt><dd><span class="mono">{infoDetails.archive ?? '—'}</span> · {sizeText(infoDetails.archive_size)}</dd></div>
 							<div><dt>Data size</dt><dd>{sizeText(infoDetails.bytes)} in {infoDetails.files} files</dd></div>
 							<div><dt>Created by</dt><dd>{origin(infoDetails)}{' · '}loaf {infoDetails.loaf ?? 'unknown'}{' · '}archive format {infoDetails.version ?? '?'}{#if infoDetails.format} ({infoDetails.format}){/if}</dd></div>
-							<div><dt>Launcher</dt><dd>{#if infoOf.launcher}included{#if infoDetails.launcher} · {sizeText(infoDetails.launcher.size)} · <span class="mono">{infoDetails.launcher.sha256.slice(0, 12)}…</span>{/if}{:else}not included — import with an installed loaf{/if}</dd></div>
+							<div><dt>Launcher</dt><dd>{#if infoShown.launcher}included{#if infoDetails.launcher} · {sizeText(infoDetails.launcher.size)} · <span class="mono">{infoDetails.launcher.sha256.slice(0, 12)}…</span>{/if}{:else}not included — import with an installed loaf{/if}</dd></div>
 							{#if skipped(infoDetails)}<div><dt>Left out</dt><dd>{skipped(infoDetails)}</dd></div>{/if}
 						</dl>
 						<h3>Contents</h3>
@@ -190,8 +221,9 @@
 						</div>
 					{/if}
 					<div class="row end">
-						<button class="btn" data-testid="backup-info-done" onclick={() => (info = null)}>Close</button>
-						{#if !infoOf.error}<button class="btn primary" data-testid="backup-info-restore" disabled={!mayChange} onclick={() => openRestore(infoOf)}>Restore</button>{/if}
+						<button class="btn" data-testid="backup-info-done" onclick={closeInfo}>Close</button>
+						{#if can('s.view') && !infoShown.error && !inspectError}<button class="btn" data-testid="backup-info-verify" onclick={() => runCommand({ type: 'backup.verify', name: infoShown.name })}>Verify</button>{/if}
+						{#if !infoShown.error}<button class="btn primary" data-testid="backup-info-restore" disabled={!mayChange} onclick={() => openRestore(infoShown)}>Restore</button>{/if}
 					</div>
 				</div>
 			</Modal>

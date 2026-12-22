@@ -9,6 +9,45 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 04:15 CET — CLI/Luntu parity and MS-SWIFT training types
+
+- Luntu recipes `orpo-lora`, `simpo-lora` and `kto-lora` join the picker with recipe `version`, `formats` and
+  `artifact`; KTO rows (`messages` plus a boolean `label`) are classified as `kto`, and dataset format validation
+  follows the recipe and its `rlhf_type` overrides. The recipe ID and version are stored in the job specification, run
+  records (with an old-ledger migration), worker/failure manifests, repeat and reindex.
+- Training-checkpoint exports in Release and Publish to Chat take a quantization and an optional MS-SWIFT template;
+  direct research-model export takes quantization only and rejects a template. `/api/export/options` lists the choices,
+  repeat preserves them, and the runner and templates validate them.
+- Typed guard commands `model.keep`, `model.measure` (optional `dataset_type`), `model.import` and `model.export`
+  (project-contained paths, symlink/NUL refusal), `serving.cpu` (restores the previous fact when a restart fails),
+  `resources.clean` (stopped Compose service containers and unused non-reserved Compose networks only; terminal/worker
+  jobs and reserved networks stay) and `backup.verify` (archive pre-validation). Image `with_apt_repos`/`no_cache`
+  reach `compose.build_apt_sources` and the Compose build variables, per-image Upgrade is exposed, stop removes
+  containers like the CLI, and `/system/exports` filters by owner with read permissions.
+- Ownership is enforced across Luntu export check/start/repeat, the guard commands, runner actor claims (`admin`
+  requires `x.users`) and the worker's `register.py`, including unserved and kept history. Publish, Overview, Images,
+  Models, Exports and Dataset support gained the matching controls; mock fixtures/server/system and the checked-in
+  `luntu_browser.py` `parity_controls` step were updated.
+- Luntu-only workspace operations are reachable from the host through `loaf research api METHOD PATH [JSON]` with
+  `--account`, `--field`, `--file` and `--dry-run`: gate-compatible signed headers, the account's actor token, an
+  isolated helper container on Luntu's internal backend network and multipart fields/files. Updated `docs/research.md`,
+  `docs/cli-help.md`, `docs/configuration.md`, `docs/transfer.md` and `docs/issues/cli-ui-feature-parity.md`.
+- The overseer review of the ui-developer work found no large UI change and no `luntu-changes.md` proposal. Minor
+  findings were fixed: the research-model export form hides the template, Measure/Keep show modal/inline errors, Keep
+  is disabled for unserved exports with tag validation, unserved exports are listed, and the APT label/scope, table
+  overflow, local export hint, template placeholders and browser coverage were corrected.
+
+## 2026-12-22 02:00 CET — Luntu-only first start across channels
+
+- Made the Debian systemd unit, the generated systemd unit and the setup/import/download/export-folder next-step hints
+  use plain `loaf run`, which starts Luntu alone on a deployment without a remembered run and repeats the last
+  explicit run mode afterwards, matching a source checkout's first start. Explicit `loaf run offline|online|all` and
+  `loaf run SERVICE` still start chat and insight as before.
+- `loaf run --attach` follows the Luntu profile when it starts only Luntu, and keeps following the serving profile
+  when chat services start. Updated the Debian package guide, services guide, transfer guide, CLI reference and
+  generated systemd tests to match.
+
+
 ## 2026-12-22 01:35 CET — Removed neorv32 sample dataset
 
 - Removed `config/research/datasets/neorv32-qa.jsonl` from the repository defaults and deleted its installed copy and

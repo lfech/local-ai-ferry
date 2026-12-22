@@ -850,7 +850,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("--network", drop[0])
         self.assertIn("The imported settings disable it.", self.output.getvalue())
         self.assertIn("\nNext step\n  ", self.output.getvalue())
-        self.assertTrue(self.output.getvalue().rstrip().endswith("run all"))
+        self.assertTrue(self.output.getvalue().rstrip().endswith("run"))
 
     # The cleanup script removes only loaf's default terminal connection and metadata.
     def test_terminal_cleanup_script_removes_the_default_machine(self):
@@ -1075,7 +1075,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
         next_line = self.output.getvalue().split("\nNext step\n", 1)[1].splitlines()[0]
-        self.assertTrue(next_line.endswith(" run all"), next_line)
+        self.assertTrue(next_line.endswith(" run"), next_line)
         self.assertNotIn("terminal-server-key", self.output.getvalue())
         self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
@@ -1287,7 +1287,7 @@ class TransferTests(StockDefaultsTestCase):
                     self.assertEqual(self.invoke(*arguments, custom=False, project=None), 2)
                     hints = self.progress.getvalue()
                     self.assertIn(f"{folder} is an export folder. The typical next steps in it are:", hints)
-                    for step in ("./loaf setup ", "./loaf import ", "./loaf run offline ", "./loaf docs transfer"):
+                    for step in ("./loaf setup ", "./loaf import ", "./loaf run ", "./loaf docs transfer"):
                         self.assertIn(step, hints)
                     self.assertIn(f"cd ~/loaf && {shlex.quote(str(folder / 'loaf'))} setup", hints)
                     self.assertNotIn("--system", hints)
@@ -1304,7 +1304,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertIn("Next: ./loaf import\nRead the guides with ./loaf docs, for example ./loaf docs transfer.\n",
                           self.output.getvalue())
             self.assertEqual(self.invoke("import", "config", custom=False, project=None), 0, self.progress.getvalue())
-            self.assertIn("\nNext step\n  ./loaf run all\n", self.output.getvalue())
+            self.assertIn("\nNext step\n  ./loaf run\n", self.output.getvalue())
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, before)
         self.assertTrue(transfer.is_bundle(moved))
         self.assertFalse(transfer.is_bundle(folder))
@@ -1399,7 +1399,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(legacy.read_bytes(), previous)
         self.assertFalse((system / "terminal-server.secret.old").exists())
         self.assertIn("\nNext step\n  ", self.output.getvalue())
-        self.assertIn("--system run all", self.output.getvalue())
+        self.assertIn("--system run", self.output.getvalue())
 
     # An old secret_file setting is ignored: it neither protects nor redirects a configuration file.
     def test_a_restored_settings_file_never_replaces_the_terminal_key(self):
@@ -1436,7 +1436,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertIn(f"Next: ./loaf import --archive {shlex.quote(str(moved))}\n", self.output.getvalue())
             self.assertEqual(self.invoke("import", "--archive", str(moved), custom=False, project=None), 0,
                              self.progress.getvalue())
-        self.assertIn("\nNext step\n  ./loaf run all\n", self.output.getvalue())
+        self.assertIn("\nNext step\n  ./loaf run\n", self.output.getvalue())
         self.assertEqual(config.load(folder / "config").namespace_name, "v2")
 
     # Restoring inside a backup folder either adopts it or refuses without changing it.
@@ -1474,7 +1474,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke("import", custom=False, project=folder), 0, self.progress.getvalue())
         output = self.output.getvalue()
         # Run from elsewhere, the follow-up names the project; the system hint names the moved backup.
-        self.assertIn(f"\nNext step\n  {shlex.join(cli.project_command(folder, None, None))} run all\n", output)
+        self.assertIn(f"\nNext step\n  {shlex.join(cli.project_command(folder, None, None))} run\n", output)
         self.assertIn(cli.system_restore_hint(moved), output)
         self.assertFalse((folder / "loaf").exists())
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, before)
@@ -1607,7 +1607,7 @@ class TransferTests(StockDefaultsTestCase):
         importer, = [call for call in self.docker_calls if transfer.IMPORT_MODELS in call]
         self.assertEqual(importer[-2:], ["loaf-model-import", "--delete-delay"])
         self.assertFalse([call for call in self.docker_calls if call[:2] == ["docker", "compose"]])
-        self.assertTrue(self.output.getvalue().rstrip().endswith(" run all"), self.output.getvalue())
+        self.assertTrue(self.output.getvalue().rstrip().endswith(" run"), self.output.getvalue())
 
     # The flags of the removed Modelfile steps are refused, before anything is read or changed.
     def test_removed_modelfile_flags_and_settings_are_refused(self):

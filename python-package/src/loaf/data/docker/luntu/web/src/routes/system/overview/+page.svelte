@@ -11,6 +11,9 @@
 		({ running: 'ok', starting: 'warn', unhealthy: 'bad', missing: 'warn' } as Record<string, string>)[state] ?? 'muted';
 	const online = $derived(app.summary?.online ?? data?.online ?? false);
 	const mayServices = $derived(can('s.services'));
+	const servingCpu = $derived(data?.cpu === true);
+	const cpuOnly = $derived(data?.ollama_mode === 'cpu');
+	const mayMode = $derived(can('s.mode'));
 	const info = (r: ServiceRow) => r.reason ?? r.info;
 	const toggle = (r: ServiceRow) => runCommand({ type: r.start ? 'service.start' : 'service.stop', service: r.id });
 </script>
@@ -19,6 +22,7 @@
 	{#snippet actions()}
 		<button class="btn" data-testid="start-all" disabled={!mayServices} onclick={() => runCommand({ type: 'services.start' })}>Start all</button>
 		<button class="btn danger" data-testid="stop-all" disabled={!mayServices} onclick={() => runCommand({ type: 'services.stop' })}>Stop all</button>
+		<button class="btn" data-testid="resources-clean" disabled={!mayServices} onclick={() => runCommand({ type: 'resources.clean' })}>Clean up</button>
 	{/snippet}
 
 	{#if data}
@@ -37,6 +41,24 @@
 				<div class="muted">{online
 					? 'Every service is online: downloads, web search, cloud features, image builds and upgrades work. Chats and research data still stay on this host.'
 					: 'Every service is offline. Web search stays on the local network only; downloads, image builds and upgrades are off. Only the local routes you set stay open, and loaf does not check what your network reaches.'}</div>
+			</div>
+		</div>
+		<div class="card mode" data-testid="serving-device">
+			<div class="seg" role="group" aria-label="Serving device">
+				<button aria-pressed={!servingCpu} class:on={!servingCpu} disabled={!mayMode || cpuOnly}
+					onclick={() => servingCpu && runCommand({ type: 'serving.cpu', cpu: false })}>GPU</button>
+				<button aria-pressed={servingCpu} class:on={servingCpu} disabled={!mayMode}
+					onclick={() => !servingCpu && runCommand({ type: 'serving.cpu', cpu: true })}>CPU</button>
+			</div>
+			<div class="text">
+				<strong>{servingCpu ? 'Serving chat on the CPU' : 'Serving chat on the GPU'}</strong>
+				{#if cpuOnly}
+					<div class="muted small" data-testid="serving-cpu-note">Ollama is configured to serve on the CPU. Change its mode in Configuration first.</div>
+				{:else}
+					<div class="muted">{servingCpu
+						? 'Ollama serves on the CPU with the CPU Compose override. Running chat services are recreated when you switch.'
+						: 'Ollama serves on the configured GPU. Running chat services are recreated when you switch.'}</div>
+				{/if}
 			</div>
 		</div>
 		{#each data.groups as g (g.title)}

@@ -119,7 +119,7 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("Type=exec\n", unit)
         self.assertNotIn("RemainAfterExit", unit)
         self.assertIn("WorkingDirectory=" + str(self.project).replace("%", "%%") + "\n", unit)
-        for key, mode in (("ExecStart", "offline --attach"), ("ExecStop", "stop")):
+        for key, mode in (("ExecStart", "run --attach"), ("ExecStop", "stop")):
             line, = [line for line in unit.splitlines() if line.startswith(key + "=")]
             self.assertIn('"--config-dir" "' + str(self.config).replace("%", "%%") + '"', line)
             self.assertIn('"--namespace" "demo"', line)
@@ -132,7 +132,7 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("TimeoutStopSec=90\n", packaged)
         # A host without NVIDIA GPU access serves on CPU.
         start, = [line for line in self.generate("systemd", "--cpu").splitlines() if line.startswith("ExecStart=")]
-        self.assertTrue(start.endswith(" offline --cpu --attach"), start)
+        self.assertTrue(start.endswith(" run --cpu --attach"), start)
 
     # Continue points at the WebUI URL and only the selected model IDs.
     def test_continue_uses_the_webui_url_and_selected_ollama_ids(self):

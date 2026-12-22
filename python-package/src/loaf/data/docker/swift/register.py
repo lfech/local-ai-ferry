@@ -87,6 +87,17 @@ def read_record(path):
     return value if isinstance(value, dict) else None
 
 
+def export_owner(folder):
+    manifest = read_record(folder / MANIFEST)
+    checkpoint = manifest.get("checkpoint") if isinstance(manifest, dict) else None
+    path = checkpoint.get("path") if isinstance(checkpoint, dict) else None
+    if isinstance(path, str):
+        parts = path.split("/")
+        if len(parts) >= 2 and parts[0] == "luntu" and parts[1]:
+            return parts[1]
+    return None
+
+
 def is_kept(record, name):
     return isinstance(record, dict) and record.get("chat") == name and record.get("kept") is True
 
@@ -358,18 +369,24 @@ def check(name):
     root = Path(os.environ.get("LOAF_EXPORT_ROOT") or DEFAULT_EXPORT_ROOT)
     url = os.environ.get("LOAF_OLLAMA_URL") or DEFAULT_OLLAMA_URL
     live_models = Ollama(url).tags()
+    folder = root / export_folder(name)
+    record = read_record(folder / IMPORT_RECORD)
+    owner = export_owner(folder)
     if name not in live_models:
-        print(json.dumps({"name": name, "exists": False, "replaceable": False, "reason": "new"}), flush=True)
+        answer = {"name": name, "exists": False, "replaceable": False, "reason": "new", "owner": owner}
+        if folder.is_dir():
+            answer.update({"history": True, "kept": is_kept(record, name)})
+        print(json.dumps(answer), flush=True)
         return
     live = live_models[name]
-    record = read_record(root / export_folder(name) / IMPORT_RECORD)
     if is_kept(record, name):
         replaceable, reason = False, "kept"
     elif record_matches(record, name, live):
         replaceable, reason = True, "replace"
     else:
         replaceable, reason = False, "other"
-    print(json.dumps({"name": name, "exists": True, "replaceable": replaceable, "reason": reason}), flush=True)
+    print(json.dumps({"name": name, "exists": True, "replaceable": replaceable, "reason": reason,
+                      "owner": owner}), flush=True)
 
 
 def register(name):
@@ -382,12 +399,18 @@ def register(name):
     ollama = Ollama(url)
     live_models = ollama.tags()
     exists = name in live_models
+    folder = history / export_folder(name)
+    record = read_record(folder / IMPORT_RECORD)
+    owner = export_owner(folder)
+    current = os.environ.get("LOAF_LUNTU_JOB_ACCOUNT") or ""
+    admin = os.environ.get("LOAF_LUNTU_JOB_ADMIN") == "1"
+    if owner and current and owner != current and not admin:
+        fail(f"{name} belongs to another research account; choose another name.")
+    if is_kept(record, name):
+        fail(f"{name} is a kept version, which no export replaces. Choose another name.")
     skip = False
     if exists:
         live = live_models[name]
-        record = read_record(history / export_folder(name) / IMPORT_RECORD)
-        if is_kept(record, name):
-            fail(f"{name} is a kept version, which no export replaces. Choose another name.")
         pending_record = read_record(pending / IMPORT_RECORD)
         if not (record_matches(record, name, live) or pending_matches(pending_record, name, live, sha)):
             fail(f"Ollama already has {name} from another model; choose another name.")

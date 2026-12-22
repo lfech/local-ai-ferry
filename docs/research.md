@@ -4,11 +4,12 @@
 [Settings](configuration.md#settings-and-shipped-defaults)
 
 Luntu, the research web UI, trains research models of the `NAMESPACE-models-research` volume with MS-SWIFT. Its datasets,
-runs and state live in three volumes of their own ([Storage](#storage)). Loaf adds three
-commands: `loaf research export` turns a checkpoint of that folder into an Ollama chat model, `loaf research measure`
-scores that model through Ollama, and `loaf research list` shows the checkpoints and exports. Researchers train and
-release models in Luntu; its Release step starts the same export as a typed job. MS-SWIFT is used only as a
-command-line tool inside the worker image.
+runs and state live in three volumes of their own ([Storage](#storage)). Loaf adds
+`loaf research export` to turn a checkpoint of that folder into an Ollama chat model, `loaf research measure` to
+score a served chat model through Ollama, `loaf research list` to show the checkpoints and exports, `loaf research keep`
+to keep a version and `loaf research api` to call Luntu's signed workspace API for the other project, dataset, run and
+evaluation operations. Researchers train and release models in Luntu; its Release step starts the same export as a
+typed job. MS-SWIFT is used only as a command-line tool inside the worker image.
 
 ## The workflow in short
 
@@ -16,10 +17,11 @@ command-line tool inside the worker image.
 | --- | --- | --- |
 | Start | Terminal | `loaf run` starts Luntu, which always runs; `loaf run chat` adds Ollama and Open WebUI |
 | Train | Luntu, `http://localhost:3002/luntu/` | Create a project, add a dataset and start a training step; see [Luntu](#luntu-the-research-web-ui) |
-| Export | Luntu or terminal | In Luntu's Release stage enter a model name and press Export, or run `loaf research export --as ferry` for the newest checkpoint |
+| Export | Luntu or terminal | In Luntu's Release stage enter a model name (and optional quantization/template) and press Export, or run `loaf research export --as ferry` for the newest checkpoint |
 | Chat | Open WebUI, `http://localhost:3000` | Choose `ferry:latest` |
 | Update | Luntu or terminal | The same export again |
-| Keep a version | Terminal | `loaf research keep ferry v1` adds `ferry:v1` |
+| Measure | Luntu or terminal | In Publish to Chat press Measure on an export, or run `loaf research measure ferry --dataset qa.jsonl` |
+| Keep a version | Luntu or terminal | In Publish to Chat press Keep version, or run `loaf research keep ferry v1` |
 | Remove a version | Terminal | `loaf model rm ferry:v1` |
 
 The shipped `config.ini` turns every optional service off. Set `[research.training]` to
@@ -102,8 +104,11 @@ serves exactly that GGUF.
 An export to the same name replaces the model of the earlier export, once the new GGUF is converted. Luntu's Release
 step checks the name in Ollama before it starts: a new name exports right away, a name created by the last export of
 that same name offers "Replace and export", and a kept version (EXP-9) or a model from another source asks for another
-name. Open WebUI then still lists one `ferry:latest`, with the access that the administrator granted, and Ollama
-replaces the old GGUF. An export never replaces a kept version, a downloaded model or a model that was changed outside
+name. The Release form and the Publish to Chat form for a training checkpoint also let you choose the GGUF
+quantization and an optional MS-SWIFT chat template; they pass the same `quantization` and `template` options as
+`loaf research export`. Exporting a research model directly from Publish to Chat offers quantization only: a
+chat-template override applies to training checkpoints. Open WebUI then still lists one `ferry:latest`, with the
+access that the administrator granted, and Ollama replaces the old GGUF. An export never replaces a kept version, a downloaded model or a model that was changed outside
 loaf.
 
 ```bash
@@ -112,7 +117,9 @@ loaf research keep ferry v1         # keeps the current ferry:latest as ferry:v1
 loaf model rm ferry:v1              # removes it again
 ```
 
-Without `keep`, the replaced version is gone. Open WebUI lists every kept version, hidden from other users until the
+Without `keep`, the replaced version is gone. In Publish to Chat a running export shows its latest measurement and
+the Keep version action, which asks for a version name and runs the same typed `model.keep` command as
+`loaf research keep`. Open WebUI lists every kept version, hidden from other users until the
 administrator grants access. Remove models with `loaf model rm`, not in Open WebUI: the next offline start registers a
 model again whose saved definition still exists.
 
@@ -188,6 +195,19 @@ SSH tunnel to the port; do not publish it to a network.
 
 ### Projects and the workflow
 
+The workspace API (`/api/projects`, `/api/datasets`, `/api/runs`, `/api/checkpoints`, `/api/sources`, `/api/presets`)
+is available to scripts through `loaf research api METHOD PATH [JSON]` on the host, signed for a Luntu account. The
+CLI release commands (`research list`, `export`, `measure`, `keep`) cover the release workflow; `research api` reaches
+the other project, dataset, source, run, checkpoint, evaluation and preset operations with the account's permissions.
+For example:
+
+```bash
+loaf research api GET /api/projects
+loaf research api POST /api/projects '{"name": "my-training"}'
+loaf research api POST /api/datasets --field name=qa --field project=PROJECT --file file=qa.jsonl
+loaf research api POST /api/runs/ID/cancel '{}'
+```
+
 The sidebar has a Training section with the quick workflows of the account and New project below the last one, which
 adds a training (configuration keys keep `project`), a Resources section with Datasets, Models
 (pointing to the same page as System → Models), Checkpoints and Jobs, and an Export section with Evaluation and Export
@@ -207,8 +227,22 @@ Hugging Face; Research models (Luntu) with pencil rename and red trash-can delet
 as System → Models does, and needs the permission to rename and delete models) and a form to create a new research model from a
 training checkpoint; Checkpoints grouped under a collapsed row per training (linking to the training, with an expand
 arrow for its checkpoints); Export to OpenWebUI (select a training and then its checkpoint, or a research model); and
-Chat models (OpenWebUI) with their family, parameters, quantization and digest. The Models page can rename research
-models and rename or delete Ollama models; both export flows use the same export job path as a training export.
+Chat models (OpenWebUI) with their family, parameters, quantization and digest. Publish to Chat shows each chat
+model's matched export facts and latest measurement, a Keep version action for kept/fixed versions, and a Measure
+action for served exports with its dataset, type and limit; exports whose chat model is not served are listed below
+the table. The Models page can rename research models and rename or delete Ollama models; both export flows use the
+same export job path as a training export. A training export follows the account of its checkpoint and is visible
+and manageable only by that account (or an administrator); `r.all` sees every export read-only. Recent direct
+research-model exports carry no project or run data and are shared by accounts with `r.publish` or `r.run`.
+Keep version and Measure require ownership (or administrator) and a served export.
+
+System pages cover the remaining host controls without the terminal: **Overview → Serving device** switches Ollama
+between GPU and CPU (or shows when Configuration forces CPU) and **Clean up** removes stopped Compose service
+containers and unused Compose networks while keeping terminal chats, their files, active/worker jobs and reserved
+research networks;
+**Images** has per-row Upgrade plus No cache and Use configured APT sources (Open Terminal) build flags; **Models** has
+a local import/export card whose paths stay inside the project folder and whose export destination must be a new or
+empty folder; **Exports** Info refreshes through the inspect path and offers Verify between Close and Restore.
 Checkpoints can be deleted from every list that shows them: the Models page and Checkpoints page, the training's
 Evaluate stage and a run's checkpoint table. Creating a research model runs a typed `promote` job that merges a LoRA
 checkpoint into its base model or copies a full-parameter checkpoint into a hidden staging folder and publishes it as
@@ -307,10 +341,13 @@ JSON object per source row and the job stores `messages` rows; unusable rows are
 A failed or cancelled generation leaves no dataset.
 
 One JSON line holds one example. A supervised (SFT) dataset holds `messages` (the chat) or `query` and `response`
-pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows:
+pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows. Preference tuning on pairs (DPO, ORPO,
+SimPO) adds `rejected_response` (or `rejected_messages`), while KTO uses unpaired rows with a boolean `label`:
 
 ```json
 {"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]}
+{"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Good answer"}], "rejected_response": "Bad answer"}
+{"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Good answer"}], "label": true}
 ```
 
 The Data stage previews the valid rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8
@@ -334,9 +371,14 @@ settings; everything else has a default that is one click away in the Advanced d
 | Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
 | Preference tuning (DPO, LoRA) | DPO adapters | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
 | Preference tuning (DPO, full) | DPO all weights | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-6, max length 1024, global batch 8, beta 0.1 |
+| Preference tuning (ORPO, LoRA) | ORPO adapters without a reference model | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
+| Preference tuning (SimPO, LoRA) | SimPO adapters with a preference margin | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 2.0 |
+| Preference tuning (KTO, LoRA) | KTO adapters on unpaired desirable/undesirable rows | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
 
 The picker lists recipes in their usual training-cycle order (continued pre-training, then supervised fine-tuning, then
-preference tuning) and shows illustrative relative example stats, not measurements. A draft step can be reordered with
+preference tuning) and shows illustrative relative example stats, not measurements. Each planned or started run
+records its recipe ID and recipe version in the job specification and the worker's `manifest.json`, so a run can be
+reproduced after recipes change. A draft step can be reordered with
 its grip handle; click the training type name beside the step number to choose another type without deleting the step.
 
 Full training needs several times the memory of LoRA. Runs log every 5 steps, save a checkpoint every `save_steps` steps
@@ -390,7 +432,8 @@ examples kept out of training, and measure the exported model as below, before t
 ### Release
 
 The Release stage of a training lists its training steps and checkpoints; choose the checkpoint to export as a chat
-model. Choose the model name (default `<source model>-<training name>`) and press Export. Luntu checks the name in
+model. Choose the model name (default `<source model>-<training name>`), optionally choose the GGUF quantization (`Q8_0` by
+default, `Q6_K`, `Q5_K_M`, `Q4_K_M` or `F16`) and an MS-SWIFT chat template, and press Export. Luntu checks the name in
 Ollama while you type: a
 new name starts right away, a name whose model was created by the last export of that same name offers "Replace and
 export", and a kept version (EXP-9) or a model from another source asks for another name. The export runs as a typed
@@ -430,10 +473,14 @@ After the export, measure the model that Ollama serves with the same dataset and
 loaf research measure qwen-facts --dataset qa.jsonl --limit 20
 ```
 
+In Luntu, Publish to Chat shows each export's latest measurement and has a Measure action with the same dataset,
+type and limit choices. `loaf research measure` and the Luntu action read datasets from the loaded settings layers'
+`research/datasets/` folders, so the same `qa.jsonl` is available to both.
+
 The command holds the project lock, refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]
 enabled`, then `loaf run`). A disposable read-only worker without capabilities reads the dataset read-only and writes
 only `measure-<UTC time>/` into the export's folder: `measurement.json` (dataset and its SHA-256, chat model, GGUF
-SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` shows the
+SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` and Luntu's Publish to Chat page show the
 latest score below the export; when Ollama replaced the model while the worker ran, loaf discards the measurement and
 says so. The checkpoint's line shows the checkpoint's evaluation score. Compare both on the
 same dataset before the administrator grants access to the chat model.

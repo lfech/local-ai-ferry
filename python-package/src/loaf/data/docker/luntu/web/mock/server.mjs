@@ -33,8 +33,30 @@ const normalizeName = (raw) => {
 	if (!/^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/.test(name)) return null;
 	return name.includes(':') ? name : `${name}:latest`;
 };
+const EXPORT_QUANTIZATIONS = ['Q8_0', 'Q6_K', 'Q5_K_M', 'Q4_K_M', 'F16'];
+const EXPORT_TEMPLATE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const exportFolder = (normalized) => {
+	const [repository, tag] = normalized.split(':');
+	return tag === 'latest' ? repository : `${repository}@${tag}`;
+};
+const exportOptions = (body) => {
+	const raw = body.quantization;
+	const quantization = raw === undefined || raw === null ? 'Q8_0' : raw;
+	if (typeof quantization !== 'string' || !EXPORT_QUANTIZATIONS.includes(quantization)) {
+		return { error: 'quantization must be one of ' + EXPORT_QUANTIZATIONS.join(', ') };
+	}
+	let template = body.template;
+	if (template !== undefined && template !== null) {
+		if (typeof template !== 'string') return { error: 'template must be an MS-SWIFT template name' };
+		template = template.trim() || null;
+		if (template && !EXPORT_TEMPLATE.test(template)) {
+			return { error: 'template must be an MS-SWIFT template name of letters, digits, dots, hyphens and underscores' };
+		}
+	} else template = null;
+	return { quantization, ...(template ? { template } : {}) };
+};
 const hasOllamaName = (kind, name) => (fx.ollama?.[kind] ?? []).some((candidate) => normalizeName(candidate) === name);
-const recordExport = (name) => {
+const recordExport = (name, run = {}) => {
 	const normalized = normalizeName(name);
 	if (!normalized) return;
 	fx.ollama ??= { kept: [], other: [], exported: [] };
@@ -45,8 +67,21 @@ const recordExport = (name) => {
 		fx.ollama_models.push({ name: normalized, digest: '0'.repeat(64), size: 531067968,
 			modified_at: new Date().toISOString(), family: 'qwen2', parameter_size: '0.5B', quantization_level: 'Q8_0' });
 	}
+	fx.system ??= {};
+	fx.system.exports ??= [];
+	const folder = exportFolder(normalized);
+	const checkpoint = run.checkpoint ? (String(run.checkpoint).startsWith('/') ? run.checkpoint : `/runs/${run.checkpoint}`) : null;
+	const row = {
+		name: folder, chat: normalized, kept: false, served: true, checkpoint,
+		quantization: run.quantization ?? 'Q8_0', template: run.template ?? null,
+		gguf_sha256: 'f'.repeat(64), measurement: null
+	};
+	const existing = fx.system.exports.find((entry) => entry.name === folder);
+	if (existing) Object.assign(existing, row);
+	else fx.system.exports.push(row);
 };
 const forgetOllama = (name) => {
+	if (fx.system?.exports) fx.system.exports = fx.system.exports.filter((entry) => entry.chat !== name);
 	if (!fx.ollama) return;
 	for (const kind of ['kept', 'other', 'exported']) fx.ollama[kind] = (fx.ollama[kind] ?? []).filter((x) => normalizeName(x) !== name);
 };
@@ -69,11 +104,17 @@ const defaultExportName = (run) => {
 	const raw = [source, project?.name ?? run?.project ?? ''].filter(Boolean).join('-').toLowerCase();
 	return raw.replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'luntu-model';
 };
-const exportCheckResult = (raw) => {
+const exportCheckResult = (raw, me) => {
 	const name = normalizeName(raw);
 	if (!name) return { error: 'Enter a valid model name (letters, digits, dots, hyphens and underscores, with an optional :tag).' };
 	if (hasOllamaName('kept', name)) return { name, exists: true, replaceable: false, reason: 'kept' };
 	if (hasOllamaName('other', name)) return { name, exists: true, replaceable: false, reason: 'other' };
+	const existing = (fx.system?.exports ?? []).find((entry) => entry.chat === name);
+	if (existing && hasOllamaName('exported', name)) {
+		const owner = String(existing.checkpoint ?? '').match(/luntu\/([^/]+)\//)?.[1];
+		if (owner && owner !== (me?.name ?? me?.id) && !can(me, 'x.users')) return { name, exists: true, replaceable: false, reason: 'account', owner };
+		return { name, exists: true, replaceable: true, reason: 'replace' };
+	}
 	if (hasOllamaName('exported', name)) return { name, exists: true, replaceable: true, reason: 'replace' };
 	return { name, exists: false, replaceable: false, reason: 'new' };
 };
@@ -89,7 +130,7 @@ const scheduleExport = (run) => {
 		const current = fx.runs.find((item) => String(item.id) === String(run.id));
 		if (!current) return;
 		Object.assign(current, patch);
-		if (patch.status === 'succeeded') recordExport(current.name);
+		if (patch.status === 'succeeded') recordExport(current.name, current);
 	}, ms);
 };
 const schedulePromote = (run) => {
@@ -146,7 +187,7 @@ function plan(b) {
 	if (!r) errors.push('Unknown recipe.');
 	const ids = Array.isArray(b.datasets) ? b.datasets : [];
 	const chosen = ids.map((id) => fx.datasets.find((x) => x.id === String(id)));
-	const accepts = r?.command === 'pt' ? ['text', 'messages'] : r?.command === 'rlhf' ? ['preference'] : ['messages', 'query-response'];
+	const accepts = Array.isArray(r?.formats) ? r.formats : r?.command === 'pt' ? ['text', 'messages'] : r?.command === 'rlhf' ? ['preference'] : ['messages', 'query-response'];
 	if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) errors.push('datasets must list 1 to 16 different dataset ids');
 	chosen.forEach((d, i) => {
 		if (!d) errors.push('no such dataset');
@@ -294,6 +335,7 @@ http.createServer(async (req, res) => {
 	const answer = system.handle(m, [a, b, c, d], url, body, me);
 	if (answer) return json(res, answer[1], answer[0]);
 	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
+	if (a === 'export' && b === 'options' && m === 'GET') return json(res, { quantizations: EXPORT_QUANTIZATIONS, default: 'Q8_0', template: null });
 	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: 1, queued: 0, cpu: 14, memory_total_mib: 65536, memory_used_percent: 41.5 });
 	if (a === 'projects') {
 		if (m === 'POST') {
@@ -380,20 +422,27 @@ http.createServer(async (req, res) => {
 			const model = fx.models.find((x) => x.path === body.model);
 			if (!model) return json(res, { error: 'no such research model' }, 404);
 			const raw = body.name || model.export_name || model.name;
-			const result = exportCheckResult(raw);
+			const result = exportCheckResult(raw, me);
 			if (result.error) return json(res, { error: result.error }, 400);
 			return json(res, { model: model.path, ...result });
 		}
 		if (b === 'export' && !c && m === 'POST') {
 			const model = fx.models.find((x) => x.path === body.model);
 			if (!model) return json(res, { error: 'no such research model' }, 404);
-			const result = exportCheckResult(body.name || model.export_name || model.name);
+			const result = exportCheckResult(body.name || model.export_name || model.name, me);
 			if (result.error) return json(res, { error: result.error }, 400);
+			if (body.template !== undefined && body.template !== null && String(body.template).trim() !== '') {
+				return json(res, { error: 'A research model export converts the model directly; the MS-SWIFT template only applies to training checkpoints.' }, 400);
+			}
+			const options = exportOptions(body);
+			if (options.error) return json(res, { error: options.error }, 400);
 			if (result.reason === 'kept') return json(res, { error: `${result.name} is a kept version and cannot be replaced: choose another name.` }, 409);
+			if (result.reason === 'account') return json(res, { error: `${result.name} belongs to another research account: choose another name.` }, 409);
 			if (result.reason === 'other') return json(res, { error: `Ollama already has ${result.name} from another source: choose another name.` }, 409);
 			const item = { id: nextRunId(), project: null, type: 'export', name: result.name, kind: 'export',
 				title: `Export ${result.name}`, model: model.path, status: 'queued', progress: 0, datasets: [],
-				checkpoints: [], attempts: 1, created: new Date().toISOString(), finished: null, error: null };
+				checkpoints: [], attempts: 1, created: new Date().toISOString(), finished: null, error: null,
+				quantization: options.quantization, ...(options.template ? { template: options.template } : {}) };
 			fx.runs.push(item);
 			scheduleExport(item);
 			return json(res, item, 201);
@@ -499,7 +548,7 @@ http.createServer(async (req, res) => {
 				return json(res, { checkpoint: checkpoint.path, name: defaultExportName(r) });
 			}
 			if (m === 'POST' && d === 'check') {
-				const result = exportCheckResult(body.name);
+				const result = exportCheckResult(body.name, me);
 				if (result.error) return json(res, { error: result.error }, 400);
 				return json(res, result);
 			}
@@ -509,15 +558,19 @@ http.createServer(async (req, res) => {
 					? available.find((c) => c.path === body.checkpoint)
 					: newestCheckpoint(r);
 				if (!checkpoint) return json(res, { error: body.checkpoint ? 'checkpoint is not one of this run\'s checkpoints' : 'the run has no checkpoint yet' }, 404);
-				const result = exportCheckResult(body.name ?? defaultExportName(r));
+				const result = exportCheckResult(body.name ?? defaultExportName(r), me);
 				if (result.error) return json(res, { error: result.error }, 400);
+				const options = exportOptions(body);
+				if (options.error) return json(res, { error: options.error }, 400);
 				if (result.reason === 'kept') return json(res, { error: `${result.name} is a kept version, which no export replaces. Choose another name.` }, 409);
+				if (result.reason === 'account') return json(res, { error: `${result.name} belongs to another research account: choose another name.` }, 409);
 				if (result.reason === 'other') return json(res, { error: `Ollama already has ${result.name}, which is not the model of an earlier export. Choose another name.` }, 409);
 				const item = {
 					id: nextRunId(), project: r.project ?? null, type: 'export', name: result.name,
 					checkpoint: checkpoint.path.replace(/^\/runs\//, ''), kind: 'export', title: `Export ${result.name}`,
 					status: 'queued', progress: 0, datasets: [], checkpoints: [], attempts: 1,
-					created: new Date().toISOString(), finished: null, error: null
+					created: new Date().toISOString(), finished: null, error: null,
+					quantization: options.quantization, ...(options.template ? { template: options.template } : {})
 				};
 				fx.runs.push(item);
 				scheduleExport(item);

@@ -17,6 +17,19 @@
 	const rows = $derived(sort.rows(data?.images ?? [], (r, k) => (k === 'name' ? r.name : k === 'size' ? r.size : r.time), (r) => r.name));
 	const may = $derived(can('s.images'));
 	const online = $derived(data?.online ?? false);
+	let noCache = $state(false);
+	let aptRepos = $state(false);
+	const isTerminal = (r: ImageRow) => r.id === 'terminal' || r.id === 'term';
+	const terminalPresent = $derived((data?.images ?? []).some((r) => isTerminal(r)));
+	const flags = (withApt: boolean) => ({
+		...(noCache ? { no_cache: true } : {}),
+		...(withApt && aptRepos ? { with_apt_repos: true } : {})
+	});
+	const build = (r: ImageRow) => runCommand({
+		type: r.state === 'missing' ? 'image.build' : 'image.rebuild',
+		image: r.id,
+		...flags(isTerminal(r))
+	});
 	const tone = (r: ImageRow) => (r.state === 'ready' ? 'ok' : 'warn');
 	const stateText = (r: ImageRow) => (r.state === 'ready' ? 'Ready' : r.state === 'building' ? 'Building' : 'Not built');
 	const short = (r: ImageRow) => (r.digest ? `${r.reference}@${r.digest.slice(0, 19)}...` : r.reference);
@@ -66,12 +79,19 @@
 <SystemPage id="images" title="Images"
 	note={online ? 'Build, upgrade, pin and delete every image of this deployment. Stop a service before you delete its image.' : 'loaf is offline: building, upgrading and looking up versions need the internet.'}>
 	{#snippet actions()}
-		<button class="btn" data-testid="upgrade-all" disabled={!may || !online} onclick={() => runCommand({ type: 'images.upgrade' })}>Upgrade all</button>
-		<button class="btn primary" data-testid="build-missing" disabled={!may || !online} onclick={() => runCommand({ type: 'images.build' })}>Build missing</button>
+		<button class="btn" data-testid="upgrade-all" disabled={!may || !online} onclick={() => runCommand({ type: 'images.upgrade', ...flags(true) })}>Upgrade all</button>
+		<button class="btn primary" data-testid="build-missing" disabled={!may || !online} onclick={() => runCommand({ type: 'images.build', ...flags(true) })}>Build missing</button>
 	{/snippet}
 
 	{#if data}
 		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={() => system.images().then((d) => (data = d)).catch(fail)} />{/if}
+		<div class="row wrap image-options">
+			<label class="check small"><input type="checkbox" data-testid="image-no-cache" bind:checked={noCache} disabled={!may} /> No cache</label>
+			<label class="check small" title="Applies only to the Open Terminal image and needs the terminal server switched on.">
+				<input type="checkbox" data-testid="image-apt-repos" bind:checked={aptRepos} disabled={!may || !terminalPresent} /> Use configured APT sources (Open Terminal)
+			</label>
+			<span class="small muted" data-testid="image-apt-hint">Only for the Open Terminal image; requires the terminal server in Configuration.</span>
+		</div>
 		<div class="card flush">
 			<table class="mid" data-testid="images-table">
 				<thead>
@@ -91,7 +111,9 @@
 							<td class="nowrap tone-{tone(r)}">{stateText(r)}</td>
 							<td><div class="btns">
 								<button class="btn" data-testid="image-build" disabled={!may || !online || r.state === 'building'}
-									onclick={() => runCommand({ type: r.state === 'missing' ? 'image.build' : 'image.rebuild', image: r.id })}>{r.state === 'missing' ? 'Build' : 'Rebuild'}</button>
+									onclick={() => build(r)}>{r.state === 'missing' ? 'Build' : 'Rebuild'}</button>
+								<button class="btn" data-testid="image-upgrade" disabled={!may || !online || r.state === 'building'}
+									onclick={() => runCommand({ type: 'image.upgrade', image: r.id, ...flags(isTerminal(r)) })}>Upgrade</button>
 								<button class="btn" data-testid="image-pin" disabled={!may || !r.pinnable} onclick={() => openPin(r)}>Version</button>
 								<button class="btn ghost icon-btn danger" data-testid="image-delete" aria-label="Delete {r.name}" title={r.reason || 'Delete image'} disabled={!may || !r.delete}
 									onclick={() => runCommand({ type: 'image.delete', image: r.id })}><Icon name="trash" /></button>
@@ -178,6 +200,9 @@
 
 <style>
 	table { min-width: 900px; }
+	.image-options { gap: 14px; }
+	.check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+	.check input:disabled { cursor: not-allowed; }
 	.ref { overflow-wrap: anywhere; }
 	.leftovers { display: grid; gap: 8px; padding: 18px 20px 20px; }
 	.leftovers h2, .leftovers h3, .leftovers p { margin: 0; }

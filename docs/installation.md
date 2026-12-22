@@ -197,12 +197,16 @@ To import a copied export into the system deployment, run
 `/etc/loaf` need root. Imported settings, installers and the terminal server
 key stay readable by the `docker` group, and the key stays at
 `/etc/loaf/secrets/terminal-server.secret`.
-Start offline serving at
+Start the deployment at
 boot after building or restoring the images:
 
 ```bash
 sudo systemctl enable --now loaf.service
 ```
+
+A deployment without a remembered run starts Luntu alone; later boots repeat
+the last explicit `loaf run offline`, `loaf run online` or `loaf run all`.
+Start offline chat serving from Luntu, or with `loaf --system run offline`.
 
 `man loaf` and `loaf docs` show the documentation for the installed release.
 The package also installs Bash completion for `loaf`, which bash-completion

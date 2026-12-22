@@ -1,16 +1,16 @@
 # Start only after Docker and the network are available.
 [Unit]
-Description=Local AI Ferry offline deployment
+Description=Local AI Ferry deployment
 Documentation=man:loaf(1)
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
 
-# Run the offline profile attached so systemd tracks the Compose process.
+# Run the deployment attached so systemd tracks the Compose process. A deployment without a remembered run starts Luntu.
 [Service]
 Type=exec
 WorkingDirectory=@SYSTEM_DATA_DIR@
-ExecStart=/usr/bin/loaf --system run offline --attach
+ExecStart=/usr/bin/loaf --system run --attach
 ExecStop=/usr/bin/loaf --system stop
 StandardOutput=null
 StandardError=journal

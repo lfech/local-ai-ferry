@@ -94,7 +94,8 @@
 	const nameOf = (id: string) => all.find((d) => String(d.id) === id)?.name ?? id;
 	// MS-SWIFT reads every chosen dataset with the recipe's command, so only matching formats can be added.
 	const FORMATS: Record<string, string[]> = { sft: ['messages', 'query-response'], pt: ['text', 'messages'], rlhf: ['preference'] };
-	const fits = (d: Dataset) => !d.format || (FORMATS[recipe.command] ?? []).includes(d.format);
+	const allowedFormats = $derived(recipe.formats ?? FORMATS[recipe.command] ?? []);
+	const fits = (d: Dataset) => !d.format || allowedFormats.includes(d.format);
 	const usable = (d: Dataset) => d.status !== 'invalid' && d.status !== 'missing' && fits(d);
 	// Changing the training type keeps the form but drops overrides and datasets that no longer fit the command.
 	let lastRecipe: string | undefined;
@@ -107,10 +108,9 @@
 		overrides = {};
 		selectedPreset = '';
 		valDataset = '';
-		const allowed = FORMATS[recipe.command] ?? [];
 		chosen = chosen.filter((item) => {
 			const d = all.find((x) => String(x.id) === item);
-			return !!d && (!d.format || allowed.includes(d.format));
+			return !!d && (!d.format || allowedFormats.includes(d.format));
 		});
 	});
 	const validation = $derived(all.filter((d) => !d.importable && !chosen.includes(String(d.id)) && d.status !== 'invalid' && d.status !== 'missing'));

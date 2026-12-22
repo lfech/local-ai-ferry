@@ -778,14 +778,19 @@ for folder in sorted(pathlib.Path("/runs/exports").iterdir()):
 print(json.dumps(found))
 """
 # Describe the export folders with the live Ollama digests: the entries of loaf research list.
-def outputs(project: Path, namespace: str, *, container: str | None = None, verbose: int = 0) -> list[dict]:
+def list_exports(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
+    """The export folders and their manifests from the training volume, without asking Ollama."""
     if subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode or not volume_has(
             project, namespace, volume_name(namespace), "/runs", f"/runs/{EXPORTS_FOLDER}"):
         return []
     command = volume_command(namespace, volume_name(namespace), "/runs", "python3", "-c", LIST_SCRIPT)
-    entries = json.loads(run(command, project, verbose=verbose, what="Listing the exports",
-                             stdout=subprocess.PIPE).stdout)
+    return json.loads(run(command, project, verbose=verbose, what="Listing the exports",
+                          stdout=subprocess.PIPE).stdout)
+
+
+def outputs(project: Path, namespace: str, *, container: str | None = None, verbose: int = 0) -> list[dict]:
+    entries = list_exports(project, namespace, verbose=verbose)
     chats = sorted({entry[IMPORT_RECORD]["chat"] for entry in entries if IMPORT_RECORD in entry})
     live = ollama_digests(project, namespace, container, chats, verbose=verbose) if chats else {}
     for entry in entries:
@@ -793,6 +798,34 @@ def outputs(project: Path, namespace: str, *, container: str | None = None, verb
         record = entry.get(IMPORT_RECORD)
         entry["served"] = bool(record) and live.get(record["chat"]) == record.get("ollama_digest")
     return entries
+
+
+# RUI-8: a training export belongs to the account of its checkpoint path; direct research-model exports carry no
+# project/run data, so accounts that publish releases may see them too. 'r.all' sees every training export read-only.
+def export_owner(entry: dict) -> str | None:
+    manifest = entry.get("export-manifest.json")
+    checkpoint = manifest.get("checkpoint") if isinstance(manifest, dict) else None
+    path = checkpoint.get("path") if isinstance(checkpoint, dict) else None
+    if isinstance(path, str):
+        parts = path.split("/")
+        if len(parts) >= 2 and parts[0] == "luntu" and parts[1]:
+            return parts[1]
+    return None
+
+
+def export_visible(entry: dict, account: str, permissions: Sequence[str], *, write: bool = False) -> bool:
+    owner = export_owner(entry)
+    if owner is not None:
+        if owner == account:
+            return True
+        # RUI-8: "see all research" is read only; managing accounts keeps administrator access to every release.
+        if write:
+            return "x.users" in permissions
+        return "r.all" in permissions or "x.users" in permissions
+    # A direct research-model export carries no project/run data; release accounts share it.
+    if write:
+        return "r.publish" in permissions or "r.run" in permissions or "x.users" in permissions
+    return "r.publish" in permissions or "r.run" in permissions or "r.all" in permissions or "x.users" in permissions
 
 
 # Runs inside the Ollama image: the models that Luntu's model field takes.

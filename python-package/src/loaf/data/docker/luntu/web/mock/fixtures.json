@@ -179,6 +179,15 @@
       "family": "qwen2",
       "parameter_size": "0.5B",
       "quantization_level": "Q8_0"
+    },
+    {
+      "name": "kept-model:v1",
+      "digest": "a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0",
+      "size": 531067968,
+      "modified_at": "2026-12-18T22:10:00Z",
+      "family": "qwen2",
+      "parameter_size": "0.5B",
+      "quantization_level": "Q4_K_M"
     }
   ],
   "models": [
@@ -282,8 +291,8 @@
       "title": "Continued pre-training (LoRA)",
       "description": "Let a model read your documents (plain text rows) with small adapter layers.",
       "stats": [
-        "Example: first in cycle",
-        "Example: long \u00b7 light"
+        "first in cycle",
+        "long \u00b7 light"
       ],
       "essentials": [
         {
@@ -320,7 +329,13 @@
         ],
         "warmup_ratio": 0.03,
         "split_dataset_ratio": 0.02
-      }
+      },
+      "version": 1,
+      "formats": [
+        "text",
+        "messages"
+      ],
+      "artifact": "LoRA adapter"
     },
     {
       "id": "pt-qlora",
@@ -328,8 +343,8 @@
       "title": "Continued pre-training (QLoRA)",
       "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
       "stats": [
-        "Example: first in cycle",
-        "Example: long \u00b7 lightest"
+        "first in cycle",
+        "long \u00b7 lightest"
       ],
       "essentials": [
         {
@@ -370,7 +385,13 @@
         ],
         "warmup_ratio": 0.03,
         "split_dataset_ratio": 0.02
-      }
+      },
+      "version": 1,
+      "formats": [
+        "text",
+        "messages"
+      ],
+      "artifact": "LoRA adapter"
     },
     {
       "id": "pt-full",
@@ -378,8 +399,8 @@
       "title": "Continued pre-training (full)",
       "description": "Continue training every weight on your documents. Needs the most memory.",
       "stats": [
-        "Example: first in cycle",
-        "Example: long \u00b7 heavy"
+        "first in cycle",
+        "long \u00b7 heavy"
       ],
       "essentials": [
         {
@@ -412,7 +433,13 @@
         "save_steps": 100,
         "warmup_ratio": 0.03,
         "split_dataset_ratio": 0.02
-      }
+      },
+      "version": 1,
+      "formats": [
+        "text",
+        "messages"
+      ],
+      "artifact": "Full model"
     },
     {
       "id": "sft-lora",
@@ -420,8 +447,8 @@
       "title": "Fine-tuning (SFT, LoRA)",
       "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
       "stats": [
-        "Example: after PT",
-        "Example: quick \u00b7 light"
+        "after PT",
+        "quick \u00b7 light"
       ],
       "essentials": [
         {
@@ -458,7 +485,13 @@
         ],
         "warmup_ratio": 0.05,
         "split_dataset_ratio": 0.05
-      }
+      },
+      "version": 1,
+      "formats": [
+        "messages",
+        "query-response"
+      ],
+      "artifact": "LoRA adapter"
     },
     {
       "id": "sft-qlora",
@@ -466,8 +499,8 @@
       "title": "Fine-tuning (SFT, QLoRA)",
       "description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
       "stats": [
-        "Example: after PT",
-        "Example: quick \u00b7 lightest"
+        "after PT",
+        "quick \u00b7 lightest"
       ],
       "essentials": [
         {
@@ -508,7 +541,13 @@
         ],
         "warmup_ratio": 0.05,
         "split_dataset_ratio": 0.05
-      }
+      },
+      "version": 1,
+      "formats": [
+        "messages",
+        "query-response"
+      ],
+      "artifact": "LoRA adapter"
     },
     {
       "id": "sft-full",
@@ -516,8 +555,8 @@
       "title": "Fine-tuning (SFT, full)",
       "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
       "stats": [
-        "Example: after PT",
-        "Example: quick \u00b7 heavy"
+        "after PT",
+        "quick \u00b7 heavy"
       ],
       "essentials": [
         {
@@ -550,7 +589,13 @@
         "save_steps": 100,
         "warmup_ratio": 0.05,
         "split_dataset_ratio": 0.05
-      }
+      },
+      "version": 1,
+      "formats": [
+        "messages",
+        "query-response"
+      ],
+      "artifact": "Full model"
     },
     {
       "id": "dpo-lora",
@@ -558,8 +603,8 @@
       "title": "Preference tuning (DPO, LoRA)",
       "description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
       "stats": [
-        "Example: last in cycle",
-        "Example: slow \u00b7 light"
+        "last in cycle",
+        "slow \u00b7 light"
       ],
       "essentials": [
         {
@@ -598,7 +643,12 @@
         ],
         "warmup_ratio": 0.05,
         "split_dataset_ratio": 0.05
-      }
+      },
+      "version": 1,
+      "formats": [
+        "preference"
+      ],
+      "artifact": "LoRA adapter"
     },
     {
       "id": "dpo-full",
@@ -606,8 +656,8 @@
       "title": "Preference tuning (DPO, full)",
       "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
       "stats": [
-        "Example: last in cycle",
-        "Example: slow \u00b7 heavy"
+        "last in cycle",
+        "slow \u00b7 heavy"
       ],
       "essentials": [
         {
@@ -641,7 +691,171 @@
         "beta": 0.1,
         "warmup_ratio": 0.05,
         "split_dataset_ratio": 0.05
-      }
+      },
+      "version": 1,
+      "formats": [
+        "preference"
+      ],
+      "artifact": "Full model"
+    },
+    {
+      "id": "orpo-lora",
+      "command": "rlhf",
+      "title": "Preference tuning (ORPO, LoRA)",
+      "description": "Teach a chat model to prefer chosen answers over rejected ones without a reference model.",
+      "stats": [
+        "last in cycle",
+        "slow \u00b7 light"
+      ],
+      "essentials": [
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "beta",
+          "label": "Preference strength (beta)"
+        }
+      ],
+      "defaults": {
+        "rlhf_type": "orpo",
+        "tuner_type": "lora",
+        "num_train_epochs": 1,
+        "learning_rate": 5e-05,
+        "max_length": 1024,
+        "global_batch_size": 8,
+        "beta": 0.1,
+        "lora_rank": 8,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05
+      },
+      "version": 1,
+      "formats": [
+        "preference"
+      ],
+      "artifact": "LoRA adapter"
+    },
+    {
+      "id": "simpo-lora",
+      "command": "rlhf",
+      "title": "Preference tuning (SimPO, LoRA)",
+      "description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
+      "stats": [
+        "last in cycle",
+        "slow \u00b7 light"
+      ],
+      "essentials": [
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "beta",
+          "label": "Preference strength (beta)"
+        }
+      ],
+      "defaults": {
+        "rlhf_type": "simpo",
+        "tuner_type": "lora",
+        "num_train_epochs": 1,
+        "learning_rate": 5e-05,
+        "max_length": 1024,
+        "global_batch_size": 8,
+        "beta": 2.0,
+        "lora_rank": 8,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05
+      },
+      "version": 1,
+      "formats": [
+        "preference"
+      ],
+      "artifact": "LoRA adapter"
+    },
+    {
+      "id": "kto-lora",
+      "command": "rlhf",
+      "title": "Preference tuning (KTO, LoRA)",
+      "description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
+      "stats": [
+        "last in cycle",
+        "slow \u00b7 light"
+      ],
+      "essentials": [
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "beta",
+          "label": "Preference strength (beta)"
+        }
+      ],
+      "defaults": {
+        "rlhf_type": "kto",
+        "tuner_type": "lora",
+        "num_train_epochs": 1,
+        "learning_rate": 5e-05,
+        "max_length": 1024,
+        "global_batch_size": 8,
+        "beta": 0.1,
+        "lora_rank": 8,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05
+      },
+      "version": 1,
+      "formats": [
+        "kto"
+      ],
+      "artifact": "LoRA adapter"
     }
   ],
   "runs": [
@@ -1788,6 +2002,72 @@
         "result": "done in 412 s",
         "finished": "2026-12-19T10:09:00Z",
         "log": "[1/22] FROM vllm/vllm-openai:v0.34.0\\n[22/22] COPY evaluate.py\\nBuild finished"
+      }
+    ],
+    "cpu": false,
+    "measure_datasets": [
+      "eval.jsonl",
+      "general-mcq.jsonl"
+    ],
+    "exports": [
+      {
+        "name": "replace-model",
+        "chat": "replace-model:latest",
+        "kept": false,
+        "served": true,
+        "checkpoint": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
+        "quantization": "Q8_0",
+        "template": null,
+        "gguf_sha256": "846e7b2d04da32c896df1a5af0c5faaa7ad4e7e5231c5cad37f06caaf5079af7",
+        "measurement": {
+          "measured": "2026-12-19T09:45:00Z",
+          "chat": "replace-model:latest",
+          "gguf_sha256": "846e7b2d04da32c896df1a5af0c5faaa7ad4e7e5231c5cad37f06caaf5079af7",
+          "dataset": {
+            "name": "eval.jsonl",
+            "sha256": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+            "type": "general_qa"
+          },
+          "limit": null,
+          "samples": 10,
+          "score": 0.75,
+          "scores": {
+            "Rouge-1-F": 0.75
+          }
+        }
+      },
+      {
+        "name": "granite-4.0-h-350m",
+        "chat": "granite-4.0-h-350m:latest",
+        "kept": false,
+        "served": true,
+        "checkpoint": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-200",
+        "quantization": "Q6_K",
+        "template": "qwen3",
+        "gguf_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "measurement": null
+      },
+      {
+        "name": "kept-model@v1",
+        "chat": "kept-model:v1",
+        "kept": true,
+        "served": true,
+        "checkpoint": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
+        "quantization": "Q4_K_M",
+        "template": null,
+        "gguf_sha256": "b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0a1",
+        "measurement": null
+      },
+      {
+        "name": "old-export",
+        "chat": null,
+        "kept": false,
+        "served": false,
+        "checkpoint": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-100",
+        "quantization": "Q4_K_M",
+        "template": null,
+        "gguf_sha256": "c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0a1b2",
+        "measurement": null
       }
     ]
   }

@@ -17,13 +17,15 @@ export function confirmAction(q: Omit<Question, 'done' | 'docker'> & { docker?: 
 	return new Promise((done) => (ask.question = { docker: [], ...q, done }));
 }
 
-/** Previews a typed command, asks, then sends it. The command then shows in the bar until it ends. */
-export async function runCommand(body: CommandBody): Promise<boolean> {
+/** Previews a typed command, asks, then sends it. The command then shows in the bar until it ends.
+ *  A caller that passes onPreviewError takes over showing preview validation errors. */
+export async function runCommand(body: CommandBody, onPreviewError?: (error: unknown) => void): Promise<boolean> {
 	let preview: Preview;
 	try {
 		preview = await system.preview(body);
 	} catch (e) {
-		fail(e);
+		if (onPreviewError) onPreviewError(e);
+		else fail(e);
 		return false;
 	}
 	return confirmAction({

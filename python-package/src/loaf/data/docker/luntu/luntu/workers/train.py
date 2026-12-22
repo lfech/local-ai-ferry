@@ -114,6 +114,7 @@ def manifest(job, exit_code, started):
     attempt = {"attempt": job["attempt"], "per_device_batch": job["batch"]["per_device_batch"],
                "grad_accum": job["batch"]["grad_accum"], "exit_code": exit_code}
     return {"format": 1, "job": job["id"], "account": job["account"], "project": job["project"], "type": job["type"],
+            "recipe": job.get("recipe"), "recipe_version": job.get("recipe_version"),
             "arguments": job["arguments"], "image_id": job["image_id"], "ms_swift_version": swift_version,
             "seed": job["arguments"].get("seed"), "nproc": job["batch"]["nproc"], "datasets": datasets,
             "model": {"path": folder, "record_sha256": model_record},

@@ -91,7 +91,7 @@ def reverse_proxy_config(server: str, sites: Sequence[tuple[str | None, str, int
     return header.replace("{replace}", "\n# ".join((replace, *notes))) + "".join(blocks)
 
 
-# Render a systemd unit that keeps the offline deployment running attached (INT-1).
+# Render a systemd unit that keeps the deployment running attached (INT-1).
 def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False) -> str:
     directory = str(project).replace("%", "%%")
 
@@ -106,11 +106,11 @@ def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool 
     # The colon disables systemd's dollar expansion in the argument list.
     args = (":" + launcher[0], *launcher[1:])
     command = " ".join(json.dumps(arg.replace("%", "%%"), ensure_ascii=False) for arg in args)
-    serve = "run offline --cpu" if cpu else "run offline"
+    serve = "run --cpu" if cpu else "run"
 
     return f"""\
 [Unit]
-Description=Local AI Ferry offline deployment
+Description=Local AI Ferry deployment
 Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target

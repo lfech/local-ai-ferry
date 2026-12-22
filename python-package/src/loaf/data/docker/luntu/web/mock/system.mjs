@@ -41,6 +41,7 @@ const pass = () => `Pw-${randomBytes(8).toString('hex')}x7`;
 const trim = (s) => String(s ?? '').trim();
 const GENERAL = { 'webui.enabled': 'webui', 'terminal_server.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'web_search.enabled': 'web-search', 'research.enabled': 'runner', 'insight.enabled': 'openlit', 'insight.telemetry': 'telemetry' };
 const BUILDING = 'Building the image, step 14 of 22. Its settings can be changed meanwhile.';
+const LOCAL_ROOT = '/srv/ferry/project';
 
 export function createSystem(getFx, later) {
 	let queue = [];
@@ -150,6 +151,7 @@ export function createSystem(getFx, later) {
 	const settings = () => sys().config.sections.flatMap((s) => s.settings);
 	const setting = (key) => settings().find((s) => s.key === key);
 	const applied = (key) => setting(key)?.applied === 'true';
+	const ollamaMode = () => sys().ollama_mode ?? setting('ollama.build_for')?.value ?? 'cuda13';
 	const image = (id) => sys().images.find((i) => i[0] === id);
 	const imageState = (id) => (sys().building?.includes(id) ? 'building' : sys().missing?.includes(id) ? 'missing' : 'ready');
 	const service = (id) => sys().services.find((s) => s.id === id);
@@ -251,10 +253,34 @@ export function createSystem(getFx, later) {
 	const models = () => ({
 		chat: sys().models.chat.map(([name, source, size, time, def]) => ({ name, source, size, time, default: def })),
 		research: sys().models.research.map(([name, source, size, time, def]) => ({ name, path: `/models/${name}`, source, size, time, default: def })),
-		missing_defaults: sys().models.missingDefaults ?? [], online: fx().online, error: null
+		missing_defaults: sys().models.missingDefaults ?? [], online: fx().online, error: null, local_root: LOCAL_ROOT
 	});
-	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null }));
+	const exportsList = () => ({
+		exports: sys().exports ?? [], datasets: sys().measure_datasets ?? [], measure_types: ['general_qa', 'general_mcq']
+	});
+	const localResolved = (raw) => {
+		const value = trim(raw);
+		if (!value) return '';
+		return value.startsWith('/') ? value : `${LOCAL_ROOT}/${value}`;
+	};
+	const localCheck = (raw, what) => {
+		const value = trim(raw);
+		if (!value) return `Enter the ${what} path inside the project folder.`;
+		const resolved = localResolved(value);
+		if (resolved !== LOCAL_ROOT && !resolved.startsWith(`${LOCAL_ROOT}/`) && !resolved.startsWith('../')) return `The ${what} path must be inside the project folder ${LOCAL_ROOT}.`;
+		if (resolved.split('/').includes('..')) return `The ${what} path must be inside the project folder ${LOCAL_ROOT}.`;
+		return null;
+	};
+	const chatName = (raw) => {
+		const value = trim(raw).toLowerCase();
+		return !value || value.includes(':') ? value : `${value}:latest`;
+	};
+	const exportFolder = (chat) => {
+		const [repo, tag] = chat.split(':');
+		return tag === 'latest' ? repo : `${repo}@${tag}`;
+	};
 	const overview = () => {
+		const mode = ollamaMode();
 		const groups = {};
 		for (const svc of sys().services) {
 			const [state, label] = serviceState(svc);
@@ -267,16 +293,31 @@ export function createSystem(getFx, later) {
 		}
 		const running = sys().services.filter((s) => serviceState(s)[0] === 'running').length;
 		return {
-			online: fx().online,
+			online: fx().online, cpu: sys().cpu === true, ollama_mode: mode,
 			cards: [{ label: 'Running', value: `${running} of ${sys().services.length} services` }, { label: 'Images', value: '39.4 GB' }, { label: 'Volumes', value: '8.1 GB' }, { label: 'Free disk', value: '412 GB' }],
 			groups: Object.entries(groups).map(([title, services]) => ({ id: title.toLowerCase(), title, services }))
 		};
 	};
+	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null }));
 
 	// ---- Typed commands: check, preview, effect ----
 	const dockerName = (s) => (fx().online && s.onlineService ? s.onlineService : s.service);
-	const imgCheck = (b) => (image(b.image) ? null : 'This is not an image of this deployment.');
-	const imgPreview = (b, verb, cmd) => ({ title: `${verb} ${image(b.image)[1]}?`, text: 'Progress shows in Activity; running services keep the old image until you recreate them.', docker: [`${cmd} ${b.image}`], verb });
+	const imgCheck = (b) => {
+		if (!image(b.image)) return 'This is not an image of this deployment.';
+		if (b.no_cache !== undefined && typeof b.no_cache !== 'boolean') return 'no_cache must be true or false.';
+		if (b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean') return 'with_apt_repos must be true or false.';
+		if (b.with_apt_repos) {
+			if (!applied('terminal_server.enabled')) return 'Configured APT sources need the Open Terminal service switched on.';
+			if (!['term', 'terminal'].includes(b.image)) return 'Configured APT sources apply to the Open Terminal image.';
+		}
+		return null;
+	};
+	const imgPreview = (b, verb, cmd, pull = false, forceNoCache = false) => {
+		const options = (pull ? ' --pull' : '') + ((forceNoCache || b.no_cache) ? ' --no-cache' : '');
+		const text = 'Progress shows in Activity; running services keep the old image until you recreate them.'
+			+ (b.with_apt_repos ? ' Configured APT sources are used.' : '');
+		return { title: `${verb} ${image(b.image)[1]}?`, text, docker: [`${cmd}${options} ${b.image}`], verb };
+	};
 	const modelRow = (b) => sys().models[b.kind]?.find((m) => m[0] === b.name);
 	const cfgCheck = (b) => Object.values(checkConfig(b.changes ?? {}).errors)[0] ?? null;
 	const saveConfig = (changes) => { for (const [k, v] of Object.entries(changes ?? {})) setting(k).value = v; };
@@ -295,29 +336,45 @@ export function createSystem(getFx, later) {
 		'service.stop': { perm: 's.services', check: (b) => (!service(b.service) ? 'Unknown service.' : null),
 			preview: (b) => service(b.service).self
 				? { title: 'Stop Luntu?', text: 'This page and the sign-in become unavailable until Luntu is started again on the host. Running jobs keep running in their workers; queued ones wait.', docker: ['docker compose stop research-ui-gate research-ui luntu-runner luntu-guard'], verb: 'Stop Luntu', danger: true, reconnects: false, stops_luntu: true, restart: 'loaf --project-dir /srv/ferry run' }
-				: { title: `Stop ${service(b.service).name}?`, text: 'Its data stays. You can start it again here.', docker: [`docker compose stop ${dockerName(service(b.service))}`], verb: 'Stop', danger: true },
+				: { title: `Stop ${service(b.service).name}?`, text: 'Its data stays. Its container is removed; you can start it again here.', docker: [`docker compose rm --stop --force ${dockerName(service(b.service))}`], verb: 'Stop', danger: true },
 			// The fixture server keeps serving: the walk reloads the page to go on.
 			run: (b) => { if (!service(b.service).self) sys().stopped.push(b.service); } },
 		'service.recreate': { perm: 's.services', check: (b) => (service(b.service) ? null : 'Unknown service.'),
 			preview: (b) => { const s = service(b.service); return { title: `Recreate ${s.name}?`, text: s.self ? 'Luntu restarts. This page reconnects after a few seconds.' : 'loaf replaces the container with a fresh one. Its data stays.', docker: [`docker compose up -d --force-recreate --no-build --pull never --wait ${dockerName(s)}`], verb: 'Recreate', reconnects: !!s.self }; },
 			run: (b) => { if (service(b.service).self) downUntil = Date.now() + 3500; } },
 		'services.start': { perm: 's.services', preview: () => ({ title: 'Start all services?', text: 'Every service that is switched on starts.', docker: ['docker compose up -d --no-build --pull never --wait'], verb: 'Start all' }), run: () => { sys().stopped = []; } },
-		'services.stop': { perm: 's.services', preview: () => ({ title: 'Stop all services?', text: 'Chat, research and insight stop. Luntu keeps running, so you can start them again here.', docker: ['docker compose stop (every service except Luntu)'], verb: 'Stop all', danger: true }),
+		'services.stop': { perm: 's.services', preview: () => ({ title: 'Stop all services?', text: 'Chat, research and insight stop and their containers are removed. Luntu keeps running, so you can start them again here.', docker: ['docker compose rm --stop --force (every service except Luntu)'], verb: 'Stop all', danger: true }),
 			run: () => { sys().stopped = sys().services.filter((s) => !s.self).map((s) => s.id); } },
 		'mode.set': { perm: 's.mode', check: (b) => (typeof b.online === 'boolean' ? null : 'online must be true or false.'),
 			preview: (b) => (b.online
 				? { title: 'Put loaf online?', text: 'Every service gets internet access and is recreated. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-offline open-webui', 'docker compose up -d --wait ollama-connected open-webui-online'], verb: 'Go online' }
 				: { title: 'Put loaf offline?', text: 'Every service is recreated without internet access. Web search stays on the local network only. Local routes you set stay open. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-connected open-webui-online', 'docker compose up -d --wait ollama-offline open-webui'], verb: 'Go offline', danger: true }),
 			run: (b) => { fx().online = b.online; } },
+		'serving.cpu': { perm: 's.mode', check: (b) => {
+				if (typeof b.cpu !== 'boolean') return 'cpu must be true or false.';
+				if (!b.cpu && ollamaMode() === 'cpu') return 'Ollama is configured to serve on the CPU. Change its mode in Configuration first.';
+				return null;
+			},
+			preview: (b) => (b.cpu
+				? { title: 'Serve chat on the CPU?', text: 'Ollama serves on the CPU with the CPU Compose override. Running chat services are recreated; otherwise the next start uses the CPU.', docker: ['docker compose up -d --force-recreate --no-build --pull never --wait (chat services)'], verb: 'Switch to CPU' }
+				: { title: 'Serve chat on the GPU?', text: 'Ollama serves on the configured GPU again. Running chat services are recreated; otherwise the next start uses the GPU.', docker: ['docker compose up -d --force-recreate --no-build --pull never --wait (chat services)'], verb: 'Switch to GPU' }),
+			run: (b) => { sys().cpu = b.cpu; } },
+		'resources.clean': { perm: 's.services',
+			preview: () => ({ title: 'Clean up stopped containers and unused networks?', text: 'Removes stopped containers of Compose services and unused Compose networks. Running services, terminal chats with their files, active/worker jobs and reserved research networks stay.', docker: ['docker container rm <stopped Compose service containers>', 'docker network rm <unused Compose networks>'], verb: 'Clean up' }),
+			run: () => {} },
 		'image.build': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Build', 'docker compose build'), run: (b) => buildImage(b.image), seconds: 2 },
-		'image.rebuild': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Rebuild', 'docker compose build'), run: (b) => buildImage(b.image), seconds: 2 },
-		'image.upgrade': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Upgrade', 'docker compose build --pull'), run: (b) => buildImage(b.image), seconds: 2 },
+		'image.rebuild': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Rebuild', 'docker compose build', false, true), run: (b) => buildImage(b.image), seconds: 2 },
+		'image.upgrade': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Upgrade', 'docker compose build', true), run: (b) => buildImage(b.image), seconds: 2 },
 		'image.delete': { perm: 's.images', check: (b) => imgCheck(b) ?? (images().images.find((i) => i.id === b.image).delete ? null : 'The image is in use or not built.'),
 			preview: (b) => ({ title: `Delete the ${image(b.image)[1]} image?`, text: 'Its section in the left bar locks until you build it again. Offline you cannot build it.', docker: [`docker image rm loaf/${b.image}:latest`], verb: 'Delete', danger: true }),
 			run: (b) => { (sys().missing ??= []).push(b.image); } },
-		'images.build': { perm: 's.images', preview: () => ({ title: 'Build all missing images?', text: 'Only images that enabled services need.', docker: ['docker compose build (missing images)'], verb: 'Build' }),
+		'images.build': { perm: 's.images',
+			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('terminal_server.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
+			preview: (b) => ({ title: 'Build all missing images?', text: 'Only images that enabled services need.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build${b.no_cache ? ' --no-cache' : ''} (missing images)`], verb: 'Build' }),
 			run: () => { for (const id of sys().missing ?? []) buildImage(id); }, seconds: 2 },
-		'images.upgrade': { perm: 's.images', preview: () => ({ title: 'Upgrade all images?', text: 'loaf pulls the pinned bases again and rebuilds every image.', docker: ['docker compose build --pull'], verb: 'Upgrade all' }), run: () => {}, seconds: 2 },
+		'images.upgrade': { perm: 's.images',
+			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('terminal_server.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
+			preview: (b) => ({ title: 'Upgrade all images?', text: 'loaf pulls the pinned bases again and rebuilds every image.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build --pull${b.no_cache ? ' --no-cache' : ''}`], verb: 'Upgrade all' }), run: () => {}, seconds: 2 },
 		'image.pin': { perm: 's.images', check: (b) => imgCheck(b) ?? (b.version ? (RELEASES[b.image]?.some(([k]) => k === b.version) && /^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 2.159.1.') : b.image === 'mcpo' ? (/^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 0.0.21.') : /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
 			preview: (b) => ({ title: 'Pin this version and rebuild?', text: 'A version that loaf did not test may not start. You can go back to the shipped one at any time.', docker: [`docker compose build --pull ${b.image}`], verb: 'Pin and rebuild' }),
 			run: (b) => { if (b.version) ((sys().releases ??= {})[b.image] ??= {})[b.version] = b.reference; else (sys().pins ??= {})[b.image] = b.reference.split('@')[0]; buildImage(b.image); }, seconds: 2 },
@@ -356,11 +413,125 @@ export function createSystem(getFx, later) {
 		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : null),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'The export folder with its archive and launcher is deleted. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { sys().backups = sys().backups.filter((x) => x.name !== b.name); }, seconds: 1 },
+		'backup.verify': { perm: 's.view', check: (b) => (!backupOf(b) ? 'No such export.' : null),
+			preview: (b) => ({ title: `Verify ${b.name}?`, text: 'Checks every archive member hash and image platform against the export manifest. It changes nothing.', docker: [], verb: 'Verify' }),
+			run: () => {}, seconds: 1 },
 		'model.delete': { perm: 'm.edit', check: (b) => (modelRow(b) ? null : 'No such model.'),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: modelRow(b)[4] ? 'This is a default model. loaf does not download it again unless you restore it.' : 'Chats or trainings that used it need another model.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { const row = modelRow(b); if (row[4]) (sys().models.missingDefaults ??= []).push(b.name); sys().models[b.kind] = sys().models[b.kind].filter((m) => m !== row); if (b.kind === 'research') fx().models = fx().models.filter((m) => m.path !== `/models/${b.name}`); } },
 		'model.rename': { perm: 'm.edit', check: (b) => (!modelRow(b) ? 'No such model.' : /^[\w.:-]+$/.test(b.new ?? '') ? null : 'Use letters, digits, dot, hyphen and colon.'),
 			preview: (b) => ({ title: `Rename ${b.name}?`, text: `The new name is ${b.new}.`, docker: [], verb: 'Rename' }), run: (b) => { modelRow(b)[0] = b.new; } },
+		'model.keep': { perm: 'r.publish', check: (b) => {
+				const source = chatName(b.name);
+				if (!source) return 'Name a chat model.';
+				if (!/^[a-z0-9][a-z0-9._-]{0,127}(?::[a-z0-9][a-z0-9._-]{0,127})?$/.test(source)) return `chat model name: invalid Ollama name ${trim(b.name)}: use letters, digits, dots, hyphens and underscores, with an optional :tag`;
+				const version = trim(b.version);
+				if (!version) return 'Enter a version name such as v1.';
+				if (!/^[a-z0-9][a-z0-9._-]{0,127}$/i.test(version)) return `Version: invalid Ollama name ${version}: use letters, digits, dots, hyphens and underscores`;
+				const target = chatName(`${source.split(':')[0]}:${version}`);
+				if (target.endsWith(':latest')) return 'The version latest is the one that exports replace. Choose a fixed name, such as v1.';
+				if (target === source) return 'Choose a version different from the current one.';
+				return null;
+			},
+			preview: (b) => {
+				const source = chatName(b.name);
+				const target = chatName(`${source.split(':')[0]}:${trim(b.version)}`);
+				return { title: `Keep ${target}?`, text: `Save the current ${source} as ${target}. Later exports of ${source.split(':')[0]} leave ${target} alone.`, docker: [], verb: 'Keep version' };
+			},
+			run: (b) => {
+				const source = chatName(b.name);
+				const target = chatName(`${source.split(':')[0]}:${trim(b.version)}`);
+				const entry = (sys().exports ?? []).find((e) => e.chat === source);
+				if (!entry || !entry.served) throw new Error(`Ollama serves no exported model ${source}. See loaf research list.`);
+				if ((sys().exports ?? []).some((e) => e.chat === target) || (fx().ollama_models ?? []).some((m) => m.name === target)) throw new Error(`${target} exists already. Choose another version, or remove it with loaf model rm ${target}.`);
+				const folder = exportFolder(target);
+				sys().exports.push({ ...structuredClone(entry), name: folder, chat: target, kept: true });
+				const original = (fx().ollama_models ?? []).find((m) => m.name === source);
+				(fx().ollama_models ??= []).push({
+					name: target, digest: 'c'.repeat(64), size: original?.size ?? 531067968, modified_at: iso(),
+					family: original?.family ?? 'qwen2', parameter_size: original?.parameter_size ?? '0.5B',
+					quantization_level: original?.quantization_level ?? 'Q8_0'
+				});
+			}, seconds: 2 },
+		'model.measure': { perm: 'r.publish', check: (b) => {
+				const name = trim(b.export);
+				if (name.length > 255 || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?:@[A-Za-z0-9][A-Za-z0-9._-]{0,127})?$/.test(name)) return 'Choose the export folder to measure.';
+				const datasets = sys().measure_datasets ?? [];
+				const dataset = trim(b.dataset);
+				if (!dataset || !datasets.includes(dataset)) return `Choose a dataset of research/datasets/ (${datasets.join(', ') || 'none'}).`;
+				const kind = b.dataset_type;
+				if (kind !== undefined && kind !== null && kind !== '' && !['general_qa', 'general_mcq'].includes(kind)) return 'dataset_type must be general_qa or general_mcq.';
+				const limit = b.limit;
+				if (limit !== undefined && limit !== null && limit !== '' && (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1)) return 'limit must be a positive number of samples.';
+				return null;
+			},
+			preview: (b) => {
+				let detail = `dataset ${trim(b.dataset)}`;
+				if (b.dataset_type) detail += ` as ${b.dataset_type}`;
+				if (b.limit) detail += `, first ${b.limit} samples`;
+				return { title: `Measure ${trim(b.export)}?`, text: `Runs the EvalScope worker on ${detail}. A serving Ollama with this export is needed, and the measurement takes a while.`, docker: ['docker run --rm ... measure.py (only the export folder is writable)'], verb: 'Measure' };
+			},
+			run: (b) => {
+				const entry = (sys().exports ?? []).find((e) => e.name === trim(b.export));
+				if (!entry) throw new Error(`There is no export ${trim(b.export)} in the training volume. See loaf research list.`);
+				if (!entry.served) throw new Error(`Ollama does not serve the GGUF of export ${trim(b.export)}. Only a served export is measured.`);
+				const dataset = trim(b.dataset);
+				const type = b.dataset_type || (dataset.includes('mcq') ? 'general_mcq' : 'general_qa');
+				const limit = b.limit ?? null;
+				entry.measurement = {
+					measured: iso(), chat: entry.chat, gguf_sha256: entry.gguf_sha256,
+					dataset: { name: dataset, sha256: 'd'.repeat(64), type }, limit, samples: limit ?? 10,
+					score: 0.8125, scores: type === 'general_mcq' ? { accuracy: 0.8125 } : { 'Rouge-1-F': 0.8125 }
+				};
+			}, seconds: 2 },
+		'model.import': { perm: 'm.download', check: (b) => {
+				const problem = localCheck(b.path, 'source');
+				if (problem) return problem;
+				const name = trim(b.name);
+				if (!name) return 'Enter a name for the imported model.';
+				if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return 'Use letters, digits, dot, hyphen and underscore for the model name.';
+				if (localResolved(b.path).includes('missing')) return `No such file or folder: ${localResolved(b.path)}.`;
+				return null;
+			},
+			preview: (b) => {
+				const name = trim(b.name);
+				return { title: `Import ${name}?`, text: `Copy ${localResolved(b.path)} into the model volumes and add [${name}] to the models list. Running chat services stop for the import and start again afterwards.`, docker: ['docker run --rm --network none ... (offline model import)'], verb: 'Import' };
+			},
+			run: (b) => {
+				const name = trim(b.name);
+				const source = localResolved(b.path);
+				const chat = /\.gguf$/i.test(source) || name.includes(':');
+				if (chat) {
+					const target = chatName(name);
+					if (!(fx().ollama_models ?? []).some((m) => m.name === target)) {
+						(fx().ollama_models ??= []).push({ name: target, digest: 'e'.repeat(64), size: 300000000, modified_at: iso(), family: 'qwen2', parameter_size: '0.5B', quantization_level: 'Q8_0' });
+					}
+					sys().models.chat.unshift([target, `Imported from ${source}`, 300000000, iso(), false]);
+				} else {
+					const target = name.toLowerCase();
+					if (!(fx().models ?? []).some((m) => m.path === `/models/${target}`)) {
+						fx().models.push({ name: target, path: `/models/${target}`, model_type: 'qwen3', size_bytes: 300000000, readable: true, error: null, export_name: target });
+					}
+					sys().models.research.unshift([target, `Imported from ${source}`, 300000000, iso(), false]);
+				}
+			}, seconds: 2 },
+		'model.export': { perm: 'm.download', check: (b) => {
+				const problem = localCheck(b.path, 'destination');
+				if (problem) return problem;
+				const resolved = localResolved(b.path);
+				if (resolved === LOCAL_ROOT) return 'Choose a new or empty folder inside the project folder, not the project folder itself.';
+				const name = trim(b.name);
+				if (!name) return 'Choose a model or enter its name.';
+				if (name.includes('/') || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(name)) return 'Name a chat or research model from the list.';
+				if (resolved.includes('/exists')) return `${resolved} is not empty. Choose a new or empty folder with --to.`;
+				return null;
+			},
+			preview: (b) => ({
+				title: `Export ${trim(b.name)}?`,
+				text: `Copy ${trim(b.name)} from the model volumes to ${localResolved(b.path)} in a container without a network. A chat model also refreshes its saved Modelfile.`,
+				docker: ['docker run --rm --network none ... (copy from the model volume)'], verb: 'Export'
+			}),
+			run: (b) => { sys().local_exports = [...(sys().local_exports ?? []), { model: trim(b.name), path: localResolved(b.path), time: iso() }]; }, seconds: 2 },
 		'models.restore': { perm: 'm.download', check: () => (!fx().online ? 'loaf is offline: downloads need the internet.' : (sys().models.missingDefaults ?? []).length ? null : 'No default model is missing.'),
 			preview: () => ({ title: 'Restore the default models?', text: `loaf downloads ${(sys().models.missingDefaults ?? []).join(' and ')} again.`, docker: [], verb: 'Restore' }),
 			run: () => {
@@ -386,7 +557,7 @@ export function createSystem(getFx, later) {
 				types[cmd.type].run(cmd.body);
 				cmd.status = 'done';
 				cmd.result = `done in ${Math.round((Date.now() - Date.parse(cmd.started)) / 1000)} s`;
-				cmd.log = `${cmd.docker.join('\n') || 'no Docker command'}\nok`;
+				cmd.log = [...cmd.docker, ...(cmd.body?.with_apt_repos ? ['Configured APT sources are used.'] : []), 'ok'].join('\n') || 'no Docker command\nok';
 			} catch (e) {
 				cmd.status = 'failed';
 				cmd.result = e.message;
@@ -481,6 +652,7 @@ export function createSystem(getFx, later) {
 			return [200, all.slice(start, start + Number(url.searchParams.get('limit') ?? 100)).map(listed)];
 		}
 		if (b === 'models') return can(me, 's.view') || can(me, 'm.edit') || can(me, 'm.download') ? [200, models()] : deny('s.view');
+		if (b === 'exports') return can(me, 'r.publish') || can(me, 'r.run') || can(me, 'r.view') || can(me, 'r.all') ? [200, exportsList()] : deny('r.publish');
 		if (b === 'secrets') {
 			if (d === 'show') {
 				if (!can(me, 'x.secrets')) return deny('x.secrets');
@@ -514,6 +686,18 @@ export function createSystem(getFx, later) {
 		if (b === 'images') return [200, images()];
 		if (b === 'volumes') return [200, volumes()];
 		if (b === 'backups' && c === 'parts') return can(me, 's.view') ? [200, createParts()] : deny('s.view');
+		if (b === 'backups' && c === 'inspect') {
+			if (!can(me, 's.view')) return deny('s.view');
+			const raw = url.searchParams.get('path') ?? '';
+			const dir = '/srv/ferry/exports';
+			if (!raw) return [400, { error: 'path is required.' }];
+			if (!raw.startsWith(dir + '/')) return [403, { error: 'path must be inside the backup folder.' }];
+			const name = raw.slice(dir.length + 1);
+			const listing = backups().backups.find((x) => x.name === name);
+			if (!listing) return [404, { error: `No such export or backup: ${raw}.` }];
+			if (listing.error) return [409, { error: listing.error }];
+			return [200, { ...listing, path: raw, kind: 'folder', modified: iso(), archive_mtime: iso() }];
+		}
 		if (b === 'backups') return can(me, 's.view') ? [200, backups()] : deny('s.view');
 		return [404, { error: 'Not found.' }];
 	}

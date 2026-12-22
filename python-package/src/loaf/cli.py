@@ -9,6 +9,7 @@ import argparse
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import re
@@ -22,8 +23,8 @@ from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
 from . import (accounts, acceleration, apt, assets, backups, cleanup, completion, config, controls, deployment, docs, insight,
-               integrations, luntu, mcpo, models, packagelocks, readiness, resources, services, setup, statusline, store, testdeps,
-               training, transfer, websearch)
+               integrations, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, statusline,
+               store, testdeps, training, transfer, websearch)
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -684,21 +685,24 @@ def serving_notes(settings: config.Settings, mode: str) -> list[tuple[str, str]]
 # Follow logs for the relevant profiles without holding the project lock.
 def follow_logs(compose: Compose, mode: str, *, dry_run: bool) -> None:
     profiles, targets = PROFILES, ()
-    if mode in SERVICES:
-        profiles = (mode,)
-        targets = SERVICES[mode]
-    if compose.settings.terminal_server_enabled and mode != "download":
-        profiles += (deployment.TERMINAL_PROFILE,)
-        if mode in ("online", "offline"):
-            targets += (deployment.TERMINAL_SERVICE,)
-    if compose.settings.mcpo_enabled and mode != "download":
-        profiles += (mcpo.PROFILE,)
-        if mode in SERVING:
-            targets += (mcpo.SERVICE,)
-    if compose.settings.web_search_enabled and mode != "download":
-        profiles += (websearch.PROFILE,)
-        if mode in SERVING:
-            targets += (websearch.SERVICE,)
+    if mode == deployment.LUNTU_PROFILE:
+        profiles = (deployment.LUNTU_PROFILE,)
+    else:
+        if mode in SERVICES:
+            profiles = (mode,)
+            targets = SERVICES[mode]
+        if compose.settings.terminal_server_enabled and mode != "download":
+            profiles += (deployment.TERMINAL_PROFILE,)
+            if mode in ("online", "offline"):
+                targets += (deployment.TERMINAL_SERVICE,)
+        if compose.settings.mcpo_enabled and mode != "download":
+            profiles += (mcpo.PROFILE,)
+            if mode in SERVING:
+                targets += (mcpo.SERVICE,)
+        if compose.settings.web_search_enabled and mode != "download":
+            profiles += (websearch.PROFILE,)
+            if mode in SERVING:
+                targets += (websearch.SERVICE,)
 
     step = Step(profiles, ("logs", "--follow", "--tail", "0", *targets), "Follow live Compose logs")
     # Following output does not change services. Give up the project lock first
@@ -872,7 +876,8 @@ COMMAND_HELP = {
         f"{', '.join(name for name in services.NAMES if name != 'all')}.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
-    "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, keep versions, and manage the Luntu accounts."),
+    "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, keep versions, manage Luntu accounts and call "
+                            "Luntu's workspace API."),
     "export": CommandHelp(
         "Save the deployment in a portable export folder. Alias: loaf backup.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--yes"),
@@ -894,8 +899,8 @@ COMMAND_HELP = {
         "terminals need new or empty volumes. source replaces the archived files in the project.\n"
         "Import prints each part as this host holds it and as the archive records it, and asks 'Proceed? [y/N]'\n"
         "before it changes anything. Without a terminal it refuses unless you add --yes. It warns when neither\n"
-        "the archive nor this host has the Ollama or Open WebUI image. It starts no service; 'loaf run offline'\n"
-        "replays the saved model definitions.\n"
+        "the archive nor this host has the Ollama or Open WebUI image. It starts no service; 'loaf run' starts\n"
+        "Luntu, and 'loaf run offline' replays the saved model definitions with chat.\n"
         + ADOPT_NOTE.rstrip("\n"),
     ),
     "inspect": CommandHelp(
@@ -919,7 +924,7 @@ COMMAND_HELP = {
     ),
 }
 INTEGRATION_HELP = {
-    "systemd": CommandHelp("Print a systemd unit that starts every service.", ("--config-dir", "--namespace", "--cpu")),
+    "systemd": CommandHelp("Print a systemd unit that starts the deployment.", ("--config-dir", "--namespace", "--cpu")),
     "continue": CommandHelp("Print Continue YAML for the selected models.", ("--config-dir", "--models-file")),
     "kilo": CommandHelp(
         "Print Kilo Code JSONC for the selected models.", ("--config-dir", "--models-file"),
@@ -989,7 +994,23 @@ RESEARCH_HELP["keep"] = CommandHelp(
     "Exports of NAME replace NAME:latest and never a kept version. Ollama must run. 'loaf model rm NAME:VERSION'\n"
     "removes a version.",
 )
-RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "NAME", "keep": "NAME VERSION"}
+RESEARCH_HELP["api"] = CommandHelp(
+    "Call Luntu's JSON workspace API as a Luntu account, for scripting and operations without a dedicated command.",
+    (*RESEARCH_OPTIONS, "--dry-run", "--account", "--file", "--field"),
+    "METHOD is GET, POST, PUT, DELETE or PATCH and PATH starts with /api/, for example:\n"
+    "  loaf research api GET /api/projects\n"
+    "  loaf research api POST /api/projects '{\"name\": \"my-training\"}'\n"
+    "  loaf research api POST /api/datasets --field name=qa --field project=PROJECT --file file=qa.jsonl\n"
+    "  loaf research api POST /api/runs/ID/cancel '{}'\n"
+    "  loaf research api GET /api/recipes\n"
+    "The JSON operand is the request body. --file FIELD=PATH uploads a file as a multipart form field and --field\n"
+    "NAME=VALUE adds multipart text fields. --account selects a Luntu account by id or name; without it the first\n"
+    "administrator account is used. The command runs with that account's permissions and prints the JSON answer.\n"
+    "Luntu's API routes are listed in docs/proposals/llm-research/luntu.md section 8.4; 401/403 answers name the\n"
+    "missing sign-in or permission.",
+)
+RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "NAME", "keep": "NAME VERSION",
+                     "api": "METHOD PATH [JSON]"}
 MODEL_OPTIONS = (*DEPLOYMENT_OPTIONS, "--models-file")
 MODEL_HELP = {
     "import": CommandHelp(
@@ -1151,6 +1172,11 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--remove", action="store_true", help="Remove the Luntu account instead of setting a new password.")
     add("--quantization", choices=training.QUANTIZATIONS, metavar="TYPE",
         help="GGUF type of the export: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0).")
+    add("--account", metavar="NAME", help="Luntu account id or name that research api acts as (default: the first administrator).")
+    add("--file", dest="api_files", action="append", default=[], metavar="FIELD=PATH",
+        help="Upload PATH as the multipart form field FIELD in research api (repeatable).")
+    add("--field", dest="api_fields", action="append", default=[], metavar="NAME=VALUE",
+        help="Add multipart form field NAME=VALUE in research api (repeatable).")
     if selected is None:
         # Former options only point to their new form.
         for flag in (*RENAMED_OPTIONS, "--link-docker-project"):
@@ -1351,7 +1377,7 @@ def backup_folder_hints(folder: Path) -> str:
         f"{folder} is an export folder. The typical next steps in it are:",
         "  ./loaf setup        make the folder the project; the export moves to exports/",
         "  ./loaf import       import everything in the export",
-        "  ./loaf run offline  start Ollama and Open WebUI offline",
+        "  ./loaf run          start Luntu",
         "To keep the export unchanged, run its loaf from a new project directory instead:",
         f"  mkdir -p ~/loaf && cd ~/loaf && {loaf} setup && {loaf} import",
     ]
@@ -2050,7 +2076,7 @@ def import_preview(args, scope: Scope, *, archive: transfer.Archive, selected: S
 
 # Apply an import; it starts no service (RST-1, RST-6).
 def import_command(args, scope: Scope, *, archive: transfer.Archive, components, adopted: Path | None) -> int:
-    """Import the selected types. Saved model definitions are replayed by the next 'loaf run offline'."""
+    """Import the selected types. Saved model definitions are replayed by the next offline or online start."""
     with project_lock(scope.project_dir / PROJECT_LOCK):
         restored = transfer.restore(
             scope.project_dir, archive, components, namespace=scope.namespace, settings=scope.settings,
@@ -2075,7 +2101,7 @@ def import_command(args, scope: Scope, *, archive: transfer.Archive, components,
 
         # Name the namespace only when the project's settings would select another one.
         followup_name = None if scope.namespace_name == settings.namespace_name else scope.namespace_name
-        followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "all", system=scope.system_mode)
+        followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", system=scope.system_mode)
 
         print(f"\nNext step\n  {followup}", flush=True)
         if adopted is not None and assets.system_deployment_installed():
@@ -2219,7 +2245,7 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
     print(f"Deployment {scope.namespace} in {scope.project_dir}\n", flush=True)
     if not luntu.has_store(scope.project_dir, scope.namespace):
         print("Luntu has not started yet. Its first start creates the secrets: "
-              + scope_command(scope, "run", "offline"), flush=True)
+              + scope_command(scope, "run"), flush=True)
         return 0
     stored = luntu.open_store(scope.project_dir, scope.namespace).snapshot()["secrets"]
     rows = [("Secret", "Value", "Use"), ("Open WebUI administrator", "-", "Chosen at the first sign-up"),
@@ -2480,7 +2506,7 @@ def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str]
 def require_luntu(scope: Scope) -> None:
     if not luntu.has_store(scope.project_dir, scope.namespace):
         raise luntu.LuntuError("The deployment has no settings database yet. Luntu's first start creates it: "
-                               + scope_command(scope, "run", "offline"))
+                               + scope_command(scope, "run"))
 
 
 # Bring what runs to the saved settings: build missing images, start services that were switched on beside running ones,
@@ -2802,7 +2828,8 @@ def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
     else:
         print_notes(serving_notes(settings, args.mode))
     if args.attach:
-        follow_logs(compose, "online" if settings.online else "offline", dry_run=False)
+        follow_logs(compose, ("online" if settings.online else "offline") if others else deployment.LUNTU_PROFILE,
+                    dry_run=False)
     return 0
 
 
@@ -3002,6 +3029,32 @@ def export_chat(args, scope: Scope, compose: Compose, checkpoint: str | None, op
           "Other users see it once the administrator grants access there; an update keeps that access.\n"
           "Measure:              " + scope_command(scope, "research", "measure", name, "--dataset", "FILE") + "\n"
           "Keep this version:    " + scope_command(scope, "research", "keep", repository, "v1"), flush=True)
+
+
+# loaf research api METHOD PATH [JSON]: one signed request to Luntu's workspace API.
+def research_api(args, scope: Scope, operands: Sequence[str]) -> int:
+    method, path, *rest = operands
+    body = None
+    if rest:
+        try:
+            body = json.loads(rest[0])
+        except ValueError as exc:
+            raise config.ConfigError(f"The JSON body is invalid: {exc}") from None
+        if not isinstance(body, dict):
+            raise config.ConfigError("The JSON body must be an object.")
+    fields = luntu_api.parse_fields(args.api_fields)
+    files = luntu_api.parse_files(args.api_files)
+    status, answer = luntu_api.call(
+        scope.project_dir, scope.namespace, args.account, method, path, json_body=body, fields=fields, files=files,
+        dry_run=args.dry_run, verbose=args.verbose)
+    if status >= 400:
+        message = answer.get("error") if isinstance(answer, dict) else answer
+        raise luntu.LuntuError(f"Luntu answered {status}: {message}")
+    if isinstance(answer, (dict, list)):
+        print(json.dumps(answer, indent=2, ensure_ascii=False, sort_keys=True), flush=True)
+    elif answer is not None:
+        print(answer, flush=True)
+    return 0
 
 
 # loaf research keep NAME VERSION.
@@ -3298,8 +3351,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--remove is only supported by research ui-account.")
     if research_command == "ui-account" and args.dry_run:
         parser.error("research ui-account changes only Luntu's accounts. Omit --dry-run.")
-    if args.mode == "research" and args.dry_run and research_command not in training.COMMANDS:
+    if args.mode == "research" and args.dry_run and research_command not in (*training.COMMANDS, "api"):
         parser.error(f"research {research_command} has no preview. Omit --dry-run.")
+    if (args.account is not None or args.api_files or args.api_fields) and not (
+            args.mode == "research" and research_command == "api"):
+        parser.error("--account, --file and --field are only supported by research api.")
     if args.mode == "research":
         check_training_options(parser, args, research_command)
 
@@ -3781,6 +3837,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return training_command(args, scope, compose, research_command, research_operands)
         if args.mode == "research" and research_command == "ui-account":
             return research_ui_account(args, scope, research_operand)
+        if args.mode == "research" and research_command == "api":
+            return research_api(args, scope, research_operands)
         if args.mode == "research" and research_command == "keep":
             return keep_command(args, scope, compose, *research_operands)
         if args.mode == "research" and research_command == "list":
@@ -3822,7 +3880,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if "mcpo" in download_parts:
             prepare_tools(scope, compose, online=True, dry_run=args.dry_run)
         if not args.dry_run:
-            print("Downloads complete. Next: " + scope_command(scope, "run", "all"), flush=True)
+            print("Downloads complete. Next: " + scope_command(scope, "run"), flush=True)
     except subprocess.CalledProcessError as exc:
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,

@@ -1315,6 +1315,23 @@ class CommandLineTests(StockDefaultsTestCase):
 
 
 # BAK-4
+class ExportVisibilityTests(unittest.TestCase):
+    def test_export_visibility_permissions(self):
+        training_entry = {"export-manifest.json": {"checkpoint": {"path": "luntu/alice/p/r/checkpoint-4"}}}
+        direct = {"export-manifest.json": {"model": {"path": "/models/tiny"}}}
+        self.assertTrue(training.export_visible(training_entry, "alice", ["r.publish"]))
+        self.assertFalse(training.export_visible(training_entry, "bob", ["r.publish"]))
+        self.assertTrue(training.export_visible(training_entry, "bob", ["r.all"]))
+        self.assertFalse(training.export_visible(training_entry, "bob", ["r.all"], write=True))
+        self.assertTrue(training.export_visible(training_entry, "admin", ["r.all", "x.users"], write=True))
+        self.assertTrue(training.export_visible(training_entry, "admin", ["x.users"]))
+        self.assertTrue(training.export_visible(direct, "bob", ["r.publish"]))
+        self.assertTrue(training.export_visible(direct, "viewer", ["r.all"]))
+        self.assertFalse(training.export_visible(direct, "viewer", ["r.all"], write=True))
+        self.assertTrue(training.export_visible(direct, "admin", ["x.users"], write=True))
+        self.assertFalse(training.export_visible(direct, "viewer", ["r.view"]))
+
+
 class BackupTypeTests(unittest.TestCase):
     # The training volume is a portable archive type that default backups save only with training on.
     def test_the_type_exists_and_follows_the_setting(self):

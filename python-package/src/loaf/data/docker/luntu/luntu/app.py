@@ -124,6 +124,25 @@ def default_model_export_name(path: str) -> str:
     return (name or "model")[:128]
 
 
+def export_options(data: dict, *, allow_template: bool = True) -> dict:
+    """The validated GGUF quantization and optional MS-SWIFT chat template of an export request."""
+    quantization = data.get("quantization")
+    if quantization is None:
+        quantization = jobs.EXPORT_QUANTIZATION
+    if not isinstance(quantization, str) or quantization not in jobs.EXPORT_QUANTIZATIONS:
+        raise ApiError("quantization must be one of " + ", ".join(jobs.EXPORT_QUANTIZATIONS))
+    template = data.get("template")
+    if template is not None:
+        if not isinstance(template, str):
+            raise ApiError("template must be an MS-SWIFT template name")
+        template = template.strip() or None
+        if template is not None and not allow_template:
+            raise ApiError("template applies only to training checkpoint exports")
+        if template is not None and not jobs.EXPORT_TEMPLATE.fullmatch(template):
+            raise ApiError("template must be an MS-SWIFT template name of letters, digits, dots, hyphens and underscores")
+    return {"quantization": quantization, **({"template": template} if template else {})}
+
+
 @dataclass
 class Luntu:
     settings: Settings
@@ -268,7 +287,8 @@ class Luntu:
         return normalized
 
     # RUI-17, EXP-5: ask the runner's register check whether the name is free, replaceable or protected.
-    async def check_export(self, name: str) -> dict:
+    # RUI-8: another account's replaceable export is not replaceable for a non-administrator.
+    async def check_export(self, name: str, *, account: str | None = None, admin: bool = False) -> dict:
         try:
             status, answer = await self.runner.call("POST", "/export/check", {"name": name})
         except RunnerUnavailable as exc:
@@ -276,6 +296,15 @@ class Luntu:
         if status == 200:
             if not isinstance(answer, dict):
                 raise ApiError("the runner answered an invalid export check", 502)
+            owner = answer.get("owner")
+            if not answer.get("exists") and answer.get("history"):
+                if answer.get("kept"):
+                    return {**answer, "exists": True, "replaceable": False, "reason": "kept"}
+                if (account and isinstance(owner, str) and owner and owner != account and not admin):
+                    return {**answer, "exists": True, "replaceable": False, "reason": "account"}
+            if (account and answer.get("exists") and answer.get("replaceable") and isinstance(owner, str)
+                    and owner and owner != account and not admin):
+                return {**answer, "replaceable": False, "reason": "account"}
             return answer
         error = answer.get("error") if isinstance(answer, dict) else None
         if status == 400:
@@ -614,6 +643,7 @@ class Luntu:
     def run_item(self, run: dict, *, detail: bool = True) -> dict:
         shown_project = run["project"] if run["project"] and self.store.project(run["account"], run["project"]) else None
         item = {"id": run["id"], "project": shown_project, "type": run["type"], "recipe": run["recipe"],
+                "recipe_version": run.get("recipe_version"),
                 "title": run["title"], "model": run["model"], "status": run["status"],
                 "datasets": [{"id": i, "name": self.dataset_name(run["account"], i)} for i in run["datasets"] or []],
                 "progress": run["progress"], "last_loss": run["last_loss"], "attempts": len(run["attempts"]),
@@ -745,6 +775,9 @@ class Luntu:
         if not recipe:
             raise ApiError("no such recipe", 404)
         overrides = dict(body.get("overrides") or {})
+        effective_rlhf = recipe["defaults"].get("rlhf_type")
+        if "rlhf_type" in overrides and isinstance(overrides["rlhf_type"], str):
+            effective_rlhf = overrides["rlhf_type"]
         await self.model_types()
         model = None
         resolved, paths, ids = [], [], []
@@ -766,7 +799,7 @@ class Luntu:
                     errors.append(f"dataset {item['name']} is missing: its files are gone")
                 elif not item["valid"]:
                     errors.append(f"dataset {item['name']} has errors: {item['errors'][0]}")
-                elif reason := datasets.command_accepts(recipe["command"], item["format"]):
+                elif reason := datasets.command_accepts(recipe["command"], item["format"], effective_rlhf):
                     errors.append(f"dataset {item['name']}: {reason}")
                 resolved.append(found)
                 ids.append(identifier)
@@ -840,6 +873,7 @@ class Luntu:
         if not errors and plan:
             result["job"] = {
                 "account": account, "project": project["id"], "type": f"train-{recipe['command']}",
+                "recipe": recipe["id"], "recipe_version": recipe.get("version", 1),
                 "model": model["model"], "datasets": paths, "arguments": arguments, "gpus": None,
                 "source": model["source"],
                 "autobatch": {"auto": True, "global_batch": global_batch, "model": info.to_dict(), "row_tokens": row_tokens,
@@ -930,6 +964,20 @@ def make_app(luntu: Luntu) -> web.Application:
         if request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    def requester_admin(request) -> bool:
+        me = request.get("me")
+        permissions = me.get("permissions") if isinstance(me, dict) else None
+        return isinstance(permissions, list) and "x.users" in permissions
+
+    def refuse_export(checked: dict, name: str) -> None:
+        if checked.get("exists") and not checked.get("replaceable"):
+            reason = checked.get("reason")
+            if reason == "kept":
+                fail(f"{name} is a kept version and cannot be replaced: choose another name", 409)
+            if reason == "account":
+                fail(f"{name} belongs to another research account: choose another name", 409)
+            fail(f"Ollama already has {name} from another source: choose another name", 409)
 
     async def body(request) -> dict:
         try:
@@ -1027,6 +1075,7 @@ def make_app(luntu: Luntu) -> web.Application:
     add_proxy("GET", "/api/system/secrets", "/system/secrets")
     add_proxy("POST", "/api/system/secrets/{id}/show", "/system/secrets/{id}/show", with_body=True)
     add_proxy("GET", "/api/system/models", "/system/models")
+    add_proxy("GET", "/api/system/exports", "/system/exports")
     add_proxy("GET", "/api/system/backups", "/system/backups")
     add_proxy("GET", "/api/system/backups/parts", "/system/backups/parts")
     add_proxy("GET", "/api/system/backups/inspect", "/system/backups/inspect")
@@ -1121,7 +1170,7 @@ def make_app(luntu: Luntu) -> web.Application:
         normalized = jobs.export_name(name)
         if normalized is None:
             fail("the model name must use lowercase letters, digits, dots, hyphens and underscores, with an optional :tag")
-        checked = await luntu.check_export(normalized)
+        checked = await luntu.check_export(normalized, account=request["account"], admin=requester_admin(request))
         return web.json_response({"model": entry["path"], **checked})
 
     @routes.post("/api/models/export")
@@ -1133,11 +1182,9 @@ def make_app(luntu: Luntu) -> web.Application:
         normalized = jobs.export_name(name)
         if normalized is None:
             fail("the model name must use lowercase letters, digits, dots, hyphens and underscores, with an optional :tag")
-        checked = await luntu.check_export(normalized)
-        if checked.get("exists") and not checked.get("replaceable"):
-            if checked.get("reason") == "kept":
-                fail(f"{normalized} is a kept version and cannot be replaced: choose another name", 409)
-            fail(f"Ollama already has {normalized} from another source: choose another name", 409)
+        checked = await luntu.check_export(normalized, account=request["account"], admin=requester_admin(request))
+        refuse_export(checked, normalized)
+        options = export_options(data, allow_template=False)
         run_id = new_id("r")
         luntu.submitting.add(run_id)
         store.add_run(request["account"], {
@@ -1145,11 +1192,14 @@ def make_app(luntu: Luntu) -> web.Application:
             "title": f"Export {normalized}", "model": entry["path"], "datasets": [], "kind": "export",
             "repository": None,
             "arguments": {"name": normalized, "model": entry["path"],
-                          "source_model": entry["path"].rsplit("/", 1)[-1]}})
+                          "source_model": entry["path"].rsplit("/", 1)[-1], **options}})
+        admin_override = (requester_admin(request) and isinstance(checked.get("owner"), str) and bool(checked["owner"])
+                          and checked["owner"] != request["account"])
         try:
             await submit(request["account"], {"id": run_id},
                          {"id": run_id, "account": request["account"], "type": jobs.EXPORT_TYPE,
-                          "model": entry["path"], "name": normalized}, None)
+                          "model": entry["path"], "name": normalized, **options,
+                          **({"admin": True} if admin_override else {})}, None)
         finally:
             luntu.submitting.discard(run_id)
         return web.json_response(luntu.run_item(store.run(request["account"], run_id)), status=201)
@@ -1862,6 +1912,11 @@ def make_app(luntu: Luntu) -> web.Application:
     async def list_recipes(request):
         return web.json_response([recipes.public(r) for r in recipes.RECIPES])
 
+    @routes.get("/api/export/options")
+    async def list_export_options(request):
+        return web.json_response({"quantizations": list(jobs.EXPORT_QUANTIZATIONS),
+                                  "default": jobs.EXPORT_QUANTIZATION, "template": None})
+
     @routes.get("/api/schema/{command}")
     async def get_schema(request):
         command = request.match_info["command"]
@@ -1923,6 +1978,7 @@ def make_app(luntu: Luntu) -> web.Application:
         if existing:
             store.hide_runs(job["project"], ("evaluate", "release"), existing)
         store.add_run(account, {"id": run_id, "project": job["project"], "type": recipe["command"], "recipe": recipe["id"],
+                                "recipe_version": recipe.get("version", 1),
                                 "title": recipe["title"], "model": result["model_path"], "datasets": result["dataset_ids"],
                                 "arguments": result["arguments"], "autobatch": result["autobatch"]})
         try:
@@ -1995,7 +2051,7 @@ def make_app(luntu: Luntu) -> web.Application:
             fail("the run has no checkpoint yet", 404)
         data = await body(request)
         name = luntu.export_name_for(account, run, newest, data)
-        return web.json_response(await luntu.check_export(name))
+        return web.json_response(await luntu.check_export(name, account=account, admin=requester_admin(request)))
 
     # RUI-17, EXP-5: an export job is created only for a free or replaceable name; it has no folder below ui/.
     @routes.post("/api/runs/{id}/export")
@@ -2006,11 +2062,8 @@ def make_app(luntu: Luntu) -> web.Application:
             fail("the run has no checkpoint yet", 404)
         data = await body(request)
         name = luntu.export_name_for(account, run, newest, data)
-        checked = await luntu.check_export(name)
-        if checked.get("exists") and not checked.get("replaceable"):
-            if checked.get("reason") == "kept":
-                fail(f"{name} is a kept version and cannot be replaced: choose another name", 409)
-            fail(f"Ollama already has {name} from another source: choose another name", 409)
+        checked = await luntu.check_export(name, account=account, admin=requester_admin(request))
+        refuse_export(checked, name)
         chosen = newest
         if data.get("checkpoint") is not None:
             requested = data.get("checkpoint")
@@ -2023,6 +2076,7 @@ def make_app(luntu: Luntu) -> web.Application:
         source = luntu.export_source_model(chosen)
         if not source and isinstance(run.get("model"), str):
             source = Path(run["model"]).name
+        options = export_options(data)
         run_id = new_id("r")
         luntu.submitting.add(run_id)
         # A repeated Release stage resets its shown export output; earlier export jobs stay on disk and in Runs.
@@ -2033,10 +2087,14 @@ def make_app(luntu: Luntu) -> web.Application:
                                 "title": f"Export {name}", "model": run["model"], "datasets": [], "kind": "export",
                                 "repository": None,
                                 "arguments": {"name": name, "checkpoint": relative,
-                                              "source_model": source or "model"}})
+                                              "source_model": source or "model", **options}})
         try:
+            admin_override = (requester_admin(request) and isinstance(checked.get("owner"), str)
+                              and bool(checked["owner"]) and checked["owner"] != account)
             await submit(account, {"id": run_id}, {"id": run_id, "account": account, "project": run["project"],
-                                                    "type": jobs.EXPORT_TYPE, "checkpoint": relative, "name": name}, None)
+                                                    "type": jobs.EXPORT_TYPE, "checkpoint": relative, "name": name,
+                                                    **options,
+                                                    **({"admin": True} if admin_override else {})}, None)
         finally:
             luntu.submitting.discard(run_id)
         return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
@@ -2048,7 +2106,7 @@ def make_app(luntu: Luntu) -> web.Application:
         if run["status"] not in ("succeeded", "failed", "cancelled"):
             fail("only a finished, failed or cancelled step can be repeated", 409)
         kind = run["type"]
-        if kind in ("pt", "sft"):
+        if kind in ("pt", "sft", "rlhf"):
             if not run.get("project") or not store.project(account, run["project"]):
                 fail("no such training", 404)
             try:
@@ -2085,11 +2143,17 @@ def make_app(luntu: Luntu) -> web.Application:
                 store.hide_runs(run["project"], ("evaluate", "release"), existing)
             run_id = new_id("r")
             folder = luntu.run_folder(account, run["project"], run_id)
+            recipe = recipes.get(run.get("recipe")) if isinstance(run.get("recipe"), str) else None
+            recorded_version = run.get("recipe_version")
+            if not isinstance(recorded_version, int):
+                recorded_version = recipe.get("version", 1) if recipe else None
             job = {"id": run_id, "account": account, "project": run["project"], "type": f"train-{kind}",
+                   "recipe": run.get("recipe"), "recipe_version": recorded_version,
                    "model": resolved["model"], "datasets": job_datasets, "arguments": job_arguments, "gpus": None,
                    "source": resolved["source"], "autobatch": request_batch}
             luntu.submitting.add(run_id)
             store.add_run(account, {"id": run_id, "project": run["project"], "type": kind, "recipe": run["recipe"],
+                                    "recipe_version": recorded_version,
                                     "title": run["title"], "model": run["model"], "datasets": run["datasets"],
                                     "arguments": shown, "autobatch": run.get("autobatch")})
             try:
@@ -2114,11 +2178,10 @@ def make_app(luntu: Luntu) -> web.Application:
             else:
                 entry = luntu.workspace_model(source_model)
                 source_model = entry["path"]
-            checked = await luntu.check_export(name)
-            if checked.get("exists") and not checked.get("replaceable"):
-                if checked.get("reason") == "kept":
-                    fail(f"{name} is a kept version and cannot be replaced: choose another name", 409)
-                fail(f"Ollama already has {name} from another source: choose another name", 409)
+            checked = await luntu.check_export(name, account=account, admin=requester_admin(request))
+            refuse_export(checked, name)
+            options = export_options(arguments)
+            arguments = {**arguments, **options}
             if run.get("project"):
                 old_exports = [r["id"] for r in store.runs(account, run["project"]) if r["type"] == jobs.EXPORT_TYPE]
                 if old_exports:
@@ -2129,7 +2192,10 @@ def make_app(luntu: Luntu) -> web.Application:
                       "title": run["title"], "model": source_model if run.get("project") is None else run.get("model"),
                       "datasets": [], "kind": "export", "repository": None, "arguments": arguments}
             store.add_run(account, record)
-            job = {"id": run_id, "account": account, "type": jobs.EXPORT_TYPE, "name": name}
+            admin_override = (requester_admin(request) and isinstance(checked.get("owner"), str)
+                              and bool(checked["owner"]) and checked["owner"] != account)
+            job = {"id": run_id, "account": account, "type": jobs.EXPORT_TYPE, "name": name, **options,
+                   **({"admin": True} if admin_override else {})}
             if run.get("project"):
                 job.update(project=run["project"], checkpoint=checkpoint)
             else:
@@ -2324,7 +2390,9 @@ def write_failure_manifest(luntu: Luntu, run: dict, status: str, error: str | No
     The worker's own manifest is never replaced; the file is created only when absent."""
     folder = luntu.run_folder(run["account"], run["project"], run["id"])
     record = {"format": 1, "written_by": "luntu", "job": run["id"], "account": run["account"], "project": run["project"],
-              "type": f"train-{run['type']}", "status": status, "error": error, "arguments": run["arguments"],
+              "type": f"train-{run['type']}", "recipe": run.get("recipe"),
+              "recipe_version": run.get("recipe_version"), "status": status, "error": error,
+              "arguments": run["arguments"],
               "autobatch": (answer or {}).get("autobatch") or run["autobatch"],
               "attempts": (answer or {}).get("attempts") or run["attempts"], "exit_code": (answer or {}).get("exit_code"),
               "started": (answer or {}).get("started"), "finished": signing_time()}
@@ -2527,7 +2595,7 @@ def reindex_runs(luntu: Luntu) -> int:
                             or manifest.get("project") != project.name:
                         continue
                     command = str(manifest.get("type", "")).removeprefix("train-")
-                    if command not in ("pt", "sft"):
+                    if command not in ("pt", "sft", "rlhf"):
                         continue
                     datasets_value = manifest.get("datasets")
                     if datasets_value is None:
@@ -2572,8 +2640,16 @@ def reindex_runs(luntu: Luntu) -> int:
                         luntu.store.db.execute("INSERT INTO projects (id, account, name, description, created) VALUES "
                                                "(?, ?, ?, ?, ?)", (project.name, account.name, f"restored-{project.name}",
                                                                    "recreated from the training volume", signing_time()))
+                    recipe = manifest.get("recipe")
+                    if not isinstance(recipe, str):
+                        recipe = None
+                    recipe_version = manifest.get("recipe_version")
+                    if not isinstance(recipe_version, int):
+                        recipe_version = None
                     luntu.store.add_run(account.name, {
-                        "id": folder.name, "project": project.name, "type": command, "title": f"Restored {command} run",
+                        "id": folder.name, "project": project.name, "type": command,
+                        "recipe": recipe, "recipe_version": recipe_version,
+                        "title": f"Restored {recipe or command} run",
                         "model": model_path, "datasets": dataset_ids, "status": status,
                         "arguments": arguments, "autobatch": autobatch,
                         "attempts": attempts, "created": created, "error": error})

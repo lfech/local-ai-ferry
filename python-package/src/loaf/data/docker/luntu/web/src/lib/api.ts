@@ -206,6 +206,9 @@ export interface Recipe {
 	stats?: string[];
 	essentials: (string | { name: string; label?: string })[];
 	defaults: Record<string, unknown>;
+	version: number;
+	formats: string[];
+	artifact: string;
 }
 export interface SchemaField {
 	name: string;
@@ -247,12 +250,21 @@ export interface ExportInfo {
 	checkpoint: string; // /runs/luntu/.../checkpoint-N
 	name: string; // suggested free model name
 }
-export type ExportCheckReason = 'new' | 'replace' | 'kept' | 'other';
+export type ExportCheckReason = 'new' | 'replace' | 'kept' | 'other' | 'account';
 export interface ExportCheck {
 	name: string; // normalized lowercase name:tag
 	exists: boolean;
 	replaceable: boolean;
 	reason: ExportCheckReason;
+}
+export interface ExportOptions {
+	quantizations: string[];
+	default: string;
+	template: string | null;
+}
+export interface ExportChoice {
+	quantization?: string;
+	template?: string;
 }
 
 /** What Luntu shows while a backup restore pauses it (CTL-14). */
@@ -295,6 +307,11 @@ export async function call<T>(method: string, path: string, body?: unknown): Pro
 export const get = <T>(p: string) => call<T>('GET', p);
 export const post = <T>(p: string, b?: unknown) => call<T>('POST', p, b);
 export const q = (id: Id) => encodeURIComponent(String(id));
+const exportFields = (options?: ExportChoice) => {
+	const quantization = options?.quantization?.trim() || 'Q8_0';
+	const template = options?.template?.trim();
+	return { quantization, ...(template ? { template } : {}) };
+};
 
 export const api = {
 	
@@ -354,13 +371,15 @@ export const api = {
 	cancel: (id: Id) => post<Run>(`runs/${q(id)}/cancel`),
 	deleteRun: (id: Id) => call<{ deleted: Id }>('DELETE', `runs/${q(id)}`),
 	repeat: (id: Id) => post<Run>(`runs/${q(id)}/repeat`, {}),
+	exportOptions: () => get<ExportOptions>('export/options'),
 	exportInfo: (id: Id) => get<ExportInfo>(`runs/${q(id)}/export`),
 	exportCheck: (id: Id, name: string) => post<ExportCheck>(`runs/${q(id)}/export/check`, { name }),
-	startExport: (id: Id, name?: string, checkpoint?: string) =>
+	startExport: (id: Id, name?: string, checkpoint?: string, options?: ExportChoice) =>
 		post<Run>(`runs/${q(id)}/export`,
-			{ ...(name ? { name } : {}), ...(checkpoint ? { checkpoint } : {}) }),
+			{ ...(name ? { name } : {}), ...(checkpoint ? { checkpoint } : {}), ...exportFields(options) }),
 	modelExportCheck: (model: string, name: string) => post<ExportCheck>('models/export/check', { model, name }),
-	startModelExport: (model: string, name: string) => post<Run>('models/export', { model, name }),
+	startModelExport: (model: string, name: string, options?: ExportChoice) =>
+		post<Run>('models/export', { model, name, ...exportFields(options) }),
 	promoteModel: (body: { run_id: Id; checkpoint: string; name: string }) => post<Run>('models/promote', body),
 	deleteCheckpoint: (path: string) => post<{ deleted: string }>('checkpoints/delete', { path }),
 	deleteOllamaModel: (name: string) => post<{ deleted: string }>('ollama/delete', { name }),

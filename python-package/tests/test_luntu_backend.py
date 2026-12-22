@@ -178,13 +178,25 @@ class DatasetPreferenceTests(unittest.TestCase):
         self.assertEqual(datasets.classify(rejected_messages), ("preference", None))
         self.assertIsNone(datasets.command_accepts("rlhf", "preference"))
         self.assertIn("preference", datasets.command_accepts("sft", "preference") or "")
+        unpaired = {"messages": chosen["messages"], "label": True}
+        self.assertEqual(datasets.classify(unpaired), ("kto", None))
+        self.assertIsNone(datasets.command_accepts("rlhf", "kto", "kto"))
+        self.assertIn("kto", datasets.command_accepts("rlhf", "preference", "kto") or "")
+        self.assertIn("preference", datasets.command_accepts("rlhf", "kto", "dpo") or "")
 
 
 class RecipeTests(unittest.TestCase):
     def test_the_recipes(self):
         self.assertEqual([r["id"] for r in recipes.RECIPES],
-                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full"])
-        self.assertEqual([r["command"] for r in recipes.RECIPES], ["pt", "pt", "pt", "sft", "sft", "sft", "rlhf", "rlhf"])
+                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full",
+                          "orpo-lora", "simpo-lora", "kto-lora"])
+        self.assertEqual([r["command"] for r in recipes.RECIPES],
+                         ["pt", "pt", "pt", "sft", "sft", "sft", "rlhf", "rlhf", "rlhf", "rlhf", "rlhf"])
+        self.assertEqual(recipes.public(recipes.get("kto-lora"))["formats"], ["kto"])
+        self.assertEqual(recipes.public(recipes.get("orpo-lora"))["formats"], ["preference"])
+        self.assertEqual(recipes.public(recipes.get("sft-lora"))["artifact"], "LoRA adapter")
+        self.assertEqual(recipes.public(recipes.get("sft-full"))["artifact"], "Full model")
+        self.assertEqual(recipes.public(recipes.get("kto-lora"))["version"], 1)
 
     # RUI-12: at most five settings by default.
     def test_at_most_five_essentials_with_defaults(self):
@@ -325,10 +337,12 @@ class LedgerTests(unittest.TestCase):
 
     def test_runs_keep_json_columns_and_report_the_active_ones(self):
         self.store.add_run("alice", {"id": "r1", "project": None, "type": "download", "title": "t", "kind": "model"})
-        self.store.add_run("alice", {"id": "r2", "project": None, "type": "sft", "title": "t", "arguments": {"a": [1]}})
+        self.store.add_run("alice", {"id": "r2", "project": None, "type": "sft", "recipe": "sft-lora",
+                                     "recipe_version": 1, "title": "t", "arguments": {"a": [1]}})
         self.store.update_run("r2", status="succeeded", attempts=[{"attempt": 1}], autobatch={"nproc": 1})
         run = self.store.run("alice", "r2")
-        self.assertEqual((run["arguments"], run["attempts"], run["autobatch"]), ({"a": [1]}, [{"attempt": 1}], {"nproc": 1}))
+        self.assertEqual((run["arguments"], run["attempts"], run["autobatch"], run["recipe_version"]),
+                         ({"a": [1]}, [{"attempt": 1}], {"nproc": 1}, 1))
         self.assertEqual([r["id"] for r in self.store.active_runs()], ["r1"])
 
     def test_deleting_a_project_keeps_runs_and_datasets_unassigned(self):
@@ -345,6 +359,22 @@ class LedgerTests(unittest.TestCase):
         reopened = Store(str(self.folder / "luntu.db"))
         self.addCleanup(reopened.close)
         self.assertEqual(reopened.project_by_name("alice", "pcb")["description"], "x")
+
+    def test_an_old_ledger_gains_the_recipe_version_column(self):
+        path = self.folder / "old.db"
+        old = sqlite3.connect(path)
+        old.executescript("CREATE TABLE runs (id TEXT PRIMARY KEY, account TEXT NOT NULL, project TEXT, "
+                          "type TEXT NOT NULL, recipe TEXT, title TEXT NOT NULL, model TEXT, datasets TEXT, "
+                          "status TEXT NOT NULL, arguments TEXT NOT NULL, autobatch TEXT, attempts TEXT NOT NULL, "
+                          "error TEXT, kind TEXT, repository TEXT, progress REAL, last_loss REAL, "
+                          "created TEXT NOT NULL, finished TEXT);")
+        old.close()
+        migrated = Store(str(path))
+        self.addCleanup(migrated.close)
+        self.assertEqual([row["name"] for row in migrated.db.execute("PRAGMA table_info(runs)")][-1] != "recipe_version", False)
+        migrated.add_run("alice", {"id": "r1", "project": None, "type": "sft", "recipe": "sft-lora",
+                                   "recipe_version": 1, "title": "t"})
+        self.assertEqual(migrated.run("alice", "r1")["recipe_version"], 1)
 
 
 class DropRootTests(unittest.TestCase):
@@ -732,6 +762,7 @@ def job_status(status, **changes):
 
 def worker_manifest(project, run, dataset):
     return {"format": 1, "job": run, "account": "alice", "project": project, "type": "train-sft",
+            "recipe": "sft-lora", "recipe_version": 1,
             "arguments": {"max_length": 128}, "attempts": [{"attempt": 1, "per_device_batch": 1}],
             "datasets": [{"path": f"/datasets/accounts/{dataset}/data.jsonl"}], "model": {"path": "/models/tiny"},
             "started": "2026-12-18T10:00:00Z", "finished": "2026-12-18T10:05:00Z", "exit_code": 0}
@@ -824,9 +855,9 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         return {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny",
                 "datasets": dataset if isinstance(dataset, list) else [dataset], "overrides": {}, **changes}
 
-    def finish_run(self, run, steps=(2, 4), eval_loss=True):
+    def finish_run(self, run, steps=(2, 4), eval_loss=True, account="alice"):
         """Make a run succeed the way the worker leaves it: train.log, checkpoints and trainer_state.json."""
-        folder = self.luntu.run_folder("alice", run["project"], run["id"])
+        folder = self.luntu.run_folder(account, run["project"], run["id"])
         (folder / "train.log").write_text("starting\n" + TRAIN_LINE + "\n" + EVAL_LINE + "\n", encoding="utf-8")
         for step in steps:
             checkpoint = folder / f"checkpoint-{step}"
@@ -1928,8 +1959,10 @@ class ModelApiTests(ApiTestCase):
                          (None, "export", "tiny-out:latest", "/models/tiny", "export"))
         job = self.runner.jobs[-1]
         self.assertEqual(job, {"id": run["id"], "account": "alice", "type": "export",
-                               "model": "/models/tiny", "name": "tiny-out:latest"})
+                               "model": "/models/tiny", "name": "tiny-out:latest", "quantization": "Q8_0"})
         self.assertEqual(jobs.validate_job(job, {}), [])
+        await self.api("POST", "models/export", json_body={"model": "/models/tiny", "name": "tiny-template",
+                                                            "template": "qwen2_5"}, expect=400)
         self.runner.export_check = {"exists": True, "replaceable": False, "reason": "other"}
         response = await self.api("POST", "models/export", json_body={"model": "/models/tiny", "name": "blocked"}, expect=409)
         self.assertIn("choose another name", (await response.json())["error"])
@@ -1973,10 +2006,12 @@ class SchemaApiTests(ApiTestCase):
     async def test_recipes_and_schema(self):
         listed = await self.get("recipes")
         self.assertEqual([r["id"] for r in listed],
-                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full"])
+                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full",
+                          "orpo-lora", "simpo-lora", "kto-lora"])
         for recipe in listed:
             self.assertLessEqual(len(recipe["essentials"]), 5)
-            self.assertEqual(set(recipe), {"id", "command", "title", "description", "stats", "essentials", "defaults"})
+            self.assertEqual(set(recipe), {"id", "command", "title", "description", "stats", "essentials", "defaults",
+                                           "version", "formats", "artifact"})
             self.assertEqual(len(recipe["stats"]), 2, recipe["id"])
         schema = await self.get("schema/sft")
         self.assertEqual(set(schema), {"swift_version", "groups", "refused"})
@@ -2086,6 +2121,38 @@ class PlanTests(ApiTestCase):
         plan = await self.post("runs/plan", self.plan_body(project, text, recipe="pt-lora"), expect=200)
         self.assertEqual(plan["errors"], [])
         self.assertEqual(plan["arguments"]["learning_rate"], 1e-4)
+
+    async def test_kto_and_pair_preference_recipes_require_their_dataset_format(self):
+        project = await self.project()
+        messages = [{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}]
+        pairs = [{**messages[0], "rejected_response": "B"}]
+        _, kto = await self.upload(project, [{**messages[0], "label": True}], name="kto")
+        _, preference = await self.upload(project, pairs, name="pairs")
+        self.assertEqual(kto["format"], "kto")
+        plan = await self.post("runs/plan", self.plan_body(project, kto["id"], recipe="kto-lora"), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["arguments"]["rlhf_type"], "kto")
+        run = await self.post("runs", self.plan_body(project, kto["id"], recipe="kto-lora"), expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((run["recipe"], run["recipe_version"], job["recipe"], job["recipe_version"],
+                          job["arguments"]["rlhf_type"]), ("kto-lora", 1, "kto-lora", 1, "kto"))
+        wrong = await self.post("runs/plan", self.plan_body(project, kto["id"], recipe="dpo-lora"), expect=200)
+        self.assertTrue(any("preference" in e for e in wrong["errors"]), wrong["errors"])
+        wrong = await self.post("runs/plan", self.plan_body(project, preference["id"], recipe="kto-lora"), expect=200)
+        self.assertTrue(any("kto" in e for e in wrong["errors"]), wrong["errors"])
+        for recipe in ("orpo-lora", "simpo-lora"):
+            good = await self.post("runs/plan", self.plan_body(project, preference["id"], recipe=recipe), expect=200)
+            self.assertEqual(good["errors"], [], recipe)
+        switched = self.plan_body(project, kto["id"], recipe="dpo-lora")
+        switched["overrides"] = {"rlhf_type": "kto"}
+        ok = await self.post("runs/plan", switched, expect=200)
+        self.assertEqual(ok["errors"], [])
+        self.assertEqual(ok["arguments"]["rlhf_type"], "kto")
+        switched = self.plan_body(project, preference["id"], recipe="kto-lora")
+        switched["overrides"] = {"rlhf_type": "dpo"}
+        ok = await self.post("runs/plan", switched, expect=200)
+        self.assertEqual(ok["errors"], [])
+        self.assertEqual(ok["arguments"]["rlhf_type"], "dpo")
 
     async def test_download_datasets_are_used_at_their_mount(self):
         project = await self.project()
@@ -2318,6 +2385,19 @@ class RunTests(ApiTestCase):
         self.assertEqual(self.runner.jobs[-1], {"id": repeat["id"], "account": "alice", "type": "download",
                                                 "kind": "model", "repository": "owner/name", "revision": "v1"})
 
+    async def test_repeating_an_rlhf_run_keeps_the_recipe_and_its_version(self):
+        project = await self.project()
+        messages = [{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}]
+        _, upload = await self.upload(project, [{**messages[0], "label": True}], name="kto")
+        run = await self.post("runs", self.plan_body(project, upload["id"], recipe="kto-lora"), expect=201)
+        self.finish_run(run)
+        repeated = await self.post(f"runs/{run['id']}/repeat", expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((repeated["recipe"], repeated["recipe_version"], job["type"], job["recipe"],
+                          job["recipe_version"]), ("kto-lora", 1, "train-rlhf", "kto-lora", 1))
+        self.assertEqual(jobs.validate_job(job, {"sft": jobs.schema_index(FAKE_SCHEMA), "pt": {},
+                                                 "rlhf": jobs.schema_index(FAKE_SCHEMA)}), [])
+
     async def test_a_pretraining_run_uses_the_pt_command(self):
         project = await self.project()
         _, upload = await self.upload(project, [{"text": "doc"}])
@@ -2437,11 +2517,11 @@ class ExportTests(ApiTestCase):
         self.assertEqual(self.runner.export_check_calls, ["tiny-pcb:latest"])
         job = self.runner.jobs[-1]
         self.assertEqual(job, {"id": answer["id"], "account": "alice", "project": project["id"], "type": "export",
-                               "checkpoint": relative, "name": "tiny-pcb:latest"})
+                               "checkpoint": relative, "name": "tiny-pcb:latest", "quantization": "Q8_0"})
         self.assertEqual(jobs.validate_job(job, {}, online=False, prepare=False), [])
         stored = self.luntu.store.run("alice", answer["id"])
         self.assertEqual(stored["arguments"], {"name": "tiny-pcb:latest", "checkpoint": relative,
-                                               "source_model": "tiny"})
+                                               "source_model": "tiny", "quantization": "Q8_0"})
         self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"] / answer["id"]).exists())
         listed = [r["id"] for r in await self.get("runs")]
         self.assertIn(answer["id"], listed)
@@ -2458,6 +2538,66 @@ class ExportTests(ApiTestCase):
         self.assertEqual(self.runner.jobs[-1]["checkpoint"], older.removeprefix("/runs/"))
         await self.api("POST", f"runs/{run['id']}/export",
                        json_body={"name": "tiny-x", "checkpoint": older + "-extra"}, expect=404)
+
+    async def test_another_accounts_export_cannot_be_replaced_without_administration(self):
+        self.fake_guard.add("carol", "carol", ["r.view", "r.run", "r.publish"])
+        self.runner.export_check = {"name": "taken:latest", "exists": True, "replaceable": True, "reason": "replace",
+                                    "owner": "alice"}
+        checked = await self.post("models/export/check", {"model": "/models/tiny", "name": "taken"}, account="carol",
+                                  expect=200)
+        self.assertEqual((checked["replaceable"], checked["reason"], checked["owner"]), (False, "account", "alice"))
+        response = await self.api("POST", "models/export", account="carol",
+                                  json_body={"model": "/models/tiny", "name": "taken"}, expect=409)
+        self.assertIn("another research account", (await response.json())["error"])
+        project = await self.project(account="carol")
+        _, upload = await self.upload(project, account="carol")
+        run = await self.post("runs", self.plan_body(project, upload["id"]), account="carol", expect=201)
+        self.finish_run(run, account="carol")
+        checked = await self.post(f"runs/{run['id']}/export/check", {"name": "taken"}, account="carol", expect=200)
+        self.assertEqual((checked["replaceable"], checked["reason"]), (False, "account"))
+        await self.api("POST", f"runs/{run['id']}/export", account="carol", json_body={"name": "taken"}, expect=409)
+        # Owning history protects an unserved export too; a kept folder is also protected.
+        self.runner.export_check = {"name": "taken:latest", "exists": False, "replaceable": False, "reason": "new",
+                                    "owner": "alice", "history": True, "kept": False}
+        checked = await self.post("models/export/check", {"model": "/models/tiny", "name": "taken"}, account="carol",
+                                  expect=200)
+        self.assertEqual((checked["exists"], checked["replaceable"], checked["reason"]),
+                         (True, False, "account"))
+        self.runner.export_check["kept"] = True
+        checked = await self.post("models/export/check", {"model": "/models/tiny", "name": "taken"}, account="carol",
+                                  expect=200)
+        self.assertEqual((checked["exists"], checked["replaceable"], checked["reason"]), (True, False, "kept"))
+        # The administrator may replace another account's export and the runner receives the admin flag.
+        self.runner.export_check = {"name": "taken:latest", "exists": True, "replaceable": True, "reason": "replace",
+                                    "owner": "bob"}
+        await self.post("models/export", {"model": "/models/tiny", "name": "taken"}, expect=201)
+        self.assertTrue(self.runner.jobs[-1].get("admin"))
+        self.runner.export_check = {"name": "carol-own:latest", "exists": True, "replaceable": True,
+                                    "reason": "replace", "owner": "carol"}
+        own = await self.post(f"runs/{run['id']}/export", {"name": "carol-own"}, account="carol", expect=201)
+        self.assertNotIn("admin", self.runner.jobs[-1])
+
+    async def test_export_options_are_validated_and_passed_to_the_runner(self):
+        project, run = await self.finished_run()
+        options = await self.get("export/options")
+        self.assertEqual(options, {"quantizations": list(jobs.EXPORT_QUANTIZATIONS), "default": "Q8_0",
+                                   "template": None})
+        answer = await self.post(f"runs/{run['id']}/export",
+                                 {"name": "tiny-q4", "quantization": "Q4_K_M", "template": " qwen2_5 "}, expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["quantization"], job["template"]), ("Q4_K_M", "qwen2_5"))
+        self.assertEqual(jobs.validate_job(job, {}, online=False, prepare=False), [])
+        self.assertEqual(self.luntu.store.run("alice", answer["id"])["arguments"]["quantization"], "Q4_K_M")
+        before = len(self.runner.jobs)
+        for invalid in ({"name": "tiny-bad", "quantization": "Q2_K"}, {"name": "tiny-bad", "quantization": ""},
+                        {"name": "tiny-bad", "quantization": 0}, {"name": "tiny-bad", "template": "-bad"},
+                        {"name": "tiny-bad", "template": 3}):
+            await self.api("POST", f"runs/{run['id']}/export", json_body=invalid, expect=400)
+        self.assertEqual(len(self.runner.jobs), before)
+        empty = await self.post(f"runs/{run['id']}/export", {"name": "tiny-default", "template": "  "}, expect=201)
+        self.assertEqual(self.runner.jobs[-1]["quantization"], "Q8_0")
+        self.assertNotIn("template", self.runner.jobs[-1])
+        self.assertEqual(self.luntu.store.run("alice", empty["id"])["arguments"].get("template"), None)
 
     async def test_an_export_refuses_a_kept_or_foreign_model_and_leaves_no_run(self):
         project, run = await self.finished_run()
@@ -2639,8 +2779,9 @@ class ReindexTests(ApiTestCase):
                          [(upload["id"], upload["rows"], upload["format"], 1, None)])
         self.assertIn(upload["id"], [d["id"] for d in await self.get("datasets")])
         restored = await self.get(f"runs/{run['id']}")
-        self.assertEqual((restored["status"], restored["type"], restored["project"], restored["model"], [d["id"] for d in restored["datasets"]]),
-                         ("succeeded", "sft", project["id"], "/models/tiny", [upload["id"]]))
+        self.assertEqual((restored["status"], restored["type"], restored["project"], restored["model"],
+                          restored["recipe"], restored["recipe_version"], [d["id"] for d in restored["datasets"]]),
+                         ("succeeded", "sft", project["id"], "/models/tiny", "sft-lora", 1, [upload["id"]]))
         self.assertEqual(restored["progress"], 1.0)
         self.assertTrue(restored["checkpoints"])
         self.assertEqual([p["id"] for p in await self.get("projects")], [project["id"]])
@@ -2946,6 +3087,7 @@ class WorkerFileTests(ApiTestCase):
         manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual((manifest["written_by"], manifest["status"], manifest["error"], manifest["exit_code"]),
                          ("luntu", "failed", "host memory ran out", 137))
+        self.assertEqual((manifest["recipe"], manifest["recipe_version"]), ("sft-lora", 1))
         self.assertEqual((manifest["job"], manifest["account"], manifest["project"]), (run["id"], "alice", run["project"]))
         self.assertIn("num_train_epochs", manifest["arguments"])
 

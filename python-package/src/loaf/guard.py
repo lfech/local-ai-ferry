@@ -25,6 +25,7 @@ from pathlib import Path
 import queue
 import secrets
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -540,7 +541,17 @@ class Guard:
 
     async def overview(self, request):
         self._require(request["account"], "s.view")
-        return web.json_response(await self._view_call(lambda view: view.overview()))
+
+        def work():
+            view = self.runtime.view()
+            result = view.overview()
+            with self.lock:
+                facts = self.store.facts()
+            result["cpu"] = view.settings.ollama_mode == "cpu" or facts.get("cpu") == "true"
+            result["ollama_mode"] = view.settings.ollama_mode
+            return result
+
+        return web.json_response(await asyncio.to_thread(work))
 
     async def configuration(self, request):
         self._require(request["account"], "s.view")
@@ -609,7 +620,49 @@ class Guard:
 
     async def models(self, request):
         self._require(request["account"], "s.view", "m.edit", "m.download")
-        return web.json_response(await self._view_call(lambda view: view.models()))
+
+        def work():
+            view = self.runtime.view()
+            result = view.models()
+            result["local_root"] = str(view.scope.project_dir.resolve())
+            return result
+
+        return web.json_response(await asyncio.to_thread(work))
+
+    async def exports(self, request):
+        account = request["account"]
+        self._require(account, "r.publish", "r.run", "r.view", "r.all")
+
+        def work():
+            scope = self.runtime.scope()
+            compose = self.runtime.compose(scope)
+            container = cli.running_ollama(compose)
+            entries = [entry for entry in training.outputs(scope.project_dir, scope.namespace, container=container)
+                       if training.export_visible(entry, account["id"], account["permissions"])]
+            rows = []
+            for entry in entries:
+                manifest = entry.get("export-manifest.json") or {}
+                record = entry.get(training.IMPORT_RECORD) or {}
+                checkpoint = manifest.get("checkpoint") if isinstance(manifest, dict) else None
+                rows.append({
+                    "name": entry["name"], "chat": record.get("chat") if isinstance(record, dict) else None,
+                    "kept": bool(record.get("kept")) if isinstance(record, dict) else False,
+                    "served": bool(entry.get("served")),
+                    "checkpoint": checkpoint.get("path") if isinstance(checkpoint, dict) else None,
+                    "quantization": manifest.get("quantization") if isinstance(manifest, dict) else None,
+                    "template": manifest.get("template") if isinstance(manifest, dict) else None,
+                    "gguf_sha256": ((manifest.get("gguf") or {}).get("sha256")
+                                    if isinstance(manifest, dict) else None),
+                    "measurement": entry.get("measurement"),
+                })
+            return {"exports": rows, "datasets": sorted(training.datasets(scope.layer_dirs)),
+                    "measure_types": list(training.MEASURE_TYPES)}
+
+        try:
+            answer = await asyncio.to_thread(work)
+        except (cli.DockerQueryError, training.TrainingError, subprocess.CalledProcessError, OSError) as exc:
+            raise ApiError(str(exc), 502) from None
+        return web.json_response(answer)
 
     async def backups(self, request):
         self._require(request["account"], "s.view")
@@ -736,7 +789,8 @@ class Guard:
 
         def work():
             view = self.runtime.view()
-            normalized = commands.normalize(kind, body, view)
+            normalized = commands.normalize(kind, {**body, "_account": account["id"],
+                                                   "_permissions": list(account["permissions"])}, view)
             return commands.preview_result(kind, normalized, view)
 
         try:
@@ -759,7 +813,8 @@ class Guard:
 
         def work():
             view = self.runtime.view()
-            normalized = commands.normalize(kind, body, view)
+            normalized = commands.normalize(kind, {**body, "_account": account["id"],
+                                                   "_permissions": list(account["permissions"])}, view)
             preview = commands.preview_result(kind, normalized, view)
             return normalized, preview
 
@@ -877,6 +932,7 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/system/secrets", guard.secrets)
     app.router.add_post("/system/secrets/{id}/show", guard.show_secret)
     app.router.add_get("/system/models", guard.models)
+    app.router.add_get("/system/exports", guard.exports)
     app.router.add_get("/system/backups", guard.backups)
     app.router.add_get("/system/backups/parts", guard.backup_parts)
     app.router.add_get("/system/backups/inspect", guard.backup_inspect)

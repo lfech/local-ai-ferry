@@ -9,6 +9,41 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 04:15 CET — CLI/Luntu parity and MS-SWIFT training types
+
+- Working-tree targeted suites (`tests.test_luntu_backend`, `tests.test_luntu_runner`, `tests.test_commands`,
+  `tests.test_guard`, `tests.test_research`, `tests.test_documentation`, `tests.test_completion`,
+  `tests.test_swift_export`): 402 tests, 5 skipped, 2 pre-existing failures from the unrelated uncommitted
+  `config/models.ini` entry adding `qwen2.5-3b-instruct` (`test_commands` restore preview and `test_guard` missing
+  defaults). New focused tests cover ownership, cleanup, runner admin, `research api` dry-run/multipart and
+  `register.py` non-live history.
+- A temporary copy with the shipped `config/models.ini` (excluding build/dist/egg-info) passed full fast discovery:
+  1289 tests, 88 skipped, OK.
+- UI in a disposable copy: `svelte-check` 0 errors and 2 pre-existing warnings, and the Vite production build passed;
+  Playwright layout checks at 1280 px and 780 px found no page overflow or console errors, and the checked-in
+  `parity_controls` step (17 assertions) passed against the mock earlier. `node --check` passed for the mock server and
+  system modules.
+- The `research api` helper transport was exercised against a disposable local server (GET, JSON POST and multipart
+  fields/files). No default namespace changes and no GPU models were used.
+- Audit/verification follow-ups were resolved: APT flag propagation, multipart injection and NUL path handling,
+  rebuild-preview no-cache, strict API quantization, cross-account ownership gaps, cleanup terminal/reserved/race
+  protections, recipe overrides, backup verify errors, documentation boundaries and the final low mock drift; the
+  pre-existing Svelte/TypeScript errors in DatasetGeneration and the training page were fixed.
+- Not run in this session: opt-in Docker and GPU suites and a Debian package build.
+
+## 2026-12-22 02:00 CET — Luntu-only first start across channels
+
+- Affected modules: `tests.test_transfer`, `tests.test_secrets`, `tests.test_integrations`, `tests.test_launcher`,
+  `tests.test_documentation`, `tests.test_research`, `tests.test_config`, `tests.test_commands`,
+  `tests.test_deployment` — 266 tests ran, all passed except the pre-existing `test_commands` model-restore case
+  caused by the unrelated working-tree `config/models.ini` entry.
+- `tests.test_launcher` passed 36/36 with an absolute `PYTHONPATH`.
+- Full default fast suite: `RUN_DOCKER_TESTS=0 ../.venv/bin/python -m unittest discover -s tests -t . -q` from
+  `python-package` — 1272 tests, 2 failures (`test_commands` and `test_guard`), both from the unrelated uncommitted
+  `config/models.ini` addition of `qwen2.5-3b-instruct`; 88 opt-in skips. No Debian container build or live Docker
+  run was executed in this session.
+
+
 ## 2026-12-22 01:50 CET — Luntu sample dataset removal
 
 - `tests.test_luntu_backend` (167 OK) and `tests.test_luntu_runner` (124 OK, 5 skipped) pass after removing

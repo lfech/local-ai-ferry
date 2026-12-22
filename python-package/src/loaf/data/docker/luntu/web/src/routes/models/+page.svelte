@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, ACTIVE, type ExportCheck, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
+	import { api, ACTIVE, type ExportCheck, type ExportOptions, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
 	import { can, fail, reloadOnCommand } from '../../lib/app.svelte';
-	import { runCommand } from '../../lib/command.svelte';
-	import { system } from '../../lib/system';
+	import { errorText, runCommand } from '../../lib/command.svelte';
+	import { system, type SystemExport, type SystemExports } from '../../lib/system';
 	import { bytes, num } from '../../lib/util';
 	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
+	import Modal from '../../lib/Modal.svelte';
 	import Offer from '../../lib/Offer.svelte';
 
 	let m = $state<Models | null>(null);
@@ -40,6 +41,22 @@
 	let promoteName = $state('');
 	let promoting = $state(false);
 	let promoteError = $state('');
+	let exportOptions = $state<ExportOptions | null>(null);
+	let exportQuantization = $state('Q8_0');
+	let exportTemplate = $state('');
+	const fallbackQuantizations = ['Q8_0', 'Q6_K', 'Q5_K_M', 'Q4_K_M', 'F16'];
+	const quantizations = $derived(exportOptions?.quantizations?.length ? exportOptions.quantizations : fallbackQuantizations);
+	let exportsData = $state<SystemExports | null>(null);
+	let exportsError = $state('');
+	let keeping = $state<string | null>(null);
+	let keepValue = $state('');
+	let keepError = $state('');
+	let measureTarget = $state<SystemExport | null>(null);
+	let measureDataset = $state('');
+	let measureType = $state('');
+	let measureLimit = $state('');
+	let measureBusy = $state(false);
+	let measureError = $state('');
 	const checkpointGroups = $derived.by(() => {
 		const groups = new Map<string, { id: string; name: string; projectId: string | null; checkpoints: any[] }>();
 		for (const cp of m?.checkpoints ?? []) {
@@ -88,6 +105,34 @@
 	});
 	const blocked = $derived(!!exportCheck && exportCheck.exists && !exportCheck.replaceable);
 	const missingSource = $derived(sourceKind === 'training' ? (!exportRunId || !selectedCheckpoint) : !exportModel);
+	const tagOf = (name: string) => {
+		const at = name.indexOf(':');
+		return at >= 0 ? name.slice(at + 1) : 'latest';
+	};
+	const keepHint = (name: string) => {
+		const tag = tagOf(name);
+		return tag.toLowerCase() === 'latest' ? 'not "latest"' : `not "latest" or ${tag}`;
+	};
+	const keepValid = $derived.by(() => {
+		const v = keepValue.trim();
+		if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(v) || v.toLowerCase() === 'latest') return false;
+		return !keeping || v.toLowerCase() !== tagOf(keeping).toLowerCase();
+	});
+	const measureLimitValid = $derived.by(() => {
+		const v = measureLimit.trim();
+		return v === '' || /^[1-9]\d*$/.test(v);
+	});
+	const measureReady = $derived(!!measureTarget && !!measureDataset && measureLimitValid && !measureBusy);
+
+	const exportFor = (chat: string) => {
+		const matches = (exportsData?.exports ?? []).filter((x) => x.chat === chat);
+		return matches.find((x) => x.served) ?? matches.at(-1) ?? null;
+	};
+	const unservedExports = $derived.by(() => {
+		if (!exportsData || ollama === null || ollamaLoadError) return [];
+		const served = new Set(ollama.map((x) => x.name));
+		return exportsData.exports.filter((x) => !x.chat || !served.has(x.chat));
+	});
 
 	async function loadModels() {
 		m = await api.models();
@@ -95,8 +140,29 @@
 		if (exportModel && !(m.models ?? []).some((x) => x.path === exportModel)) exportModel = '';
 		if (!exportModel && readable.length) exportModel = readable[0].path;
 	}
-	// A research model is deleted by loaf's typed command, as on System → Models; the list follows when it has ended.
-	reloadOnCommand(() => m !== null && loadModels().catch(fail));
+	async function loadExportOptions() {
+		try {
+			const o = await api.exportOptions();
+			exportOptions = o;
+			if (o.quantizations.length && !o.quantizations.includes(exportQuantization)) exportQuantization = o.default;
+		} catch { /* the default Q8_0 stays available */ }
+	}
+	async function loadExports() {
+		try {
+			exportsData = await system.exports();
+			exportsError = '';
+		} catch (e) {
+			if (!exportsData) exportsData = { exports: [], datasets: [], measure_types: [] };
+			exportsError = e instanceof Error ? e.message : String(e);
+		}
+	}
+	// A research model is deleted by loaf's typed command, as on System → Models; the lists follow when it has ended.
+	reloadOnCommand(() => {
+		if (m === null) return;
+		loadModels().catch(fail);
+		loadOllama();
+		loadExports();
+	});
 	async function removeResearchModel(x: { path: string; name: string }) {
 		try {
 			const row = (await system.models()).research.find((r) => (r.path ?? `/models/${r.name}`) === x.path);
@@ -124,6 +190,7 @@
 		if (before !== jobs.map((r) => `${r.id}:${r.status}`).join(',') && jobs.some((r) => r.status === 'succeeded')) {
 			api.models().then((x) => (m = x)).catch(() => {});
 			loadOllama();
+			loadExports();
 		}
 		if (allRuns.some((r) => r.type === 'promote' && r.status === 'succeeded' && !hadPromoted.has(String(r.id)))) {
 			api.models().then((x) => (m = x)).catch(() => {});
@@ -169,6 +236,7 @@
 		exportCheck = null;
 		exportError = '';
 		if (sourceKind === 'model') {
+			exportTemplate = '';
 			const picked = readableModels.find((x) => x.path === exportModel) ?? readableModels[0];
 			if (picked) exportModel = picked.path;
 			exportName = picked?.export_name ?? picked?.name ?? '';
@@ -217,10 +285,14 @@
 	async function startExport() {
 		exporting = true;
 		exportError = '';
+		// A research model is converted directly; only a training checkpoint takes the MS-SWIFT template.
+		const options = sourceKind === 'training'
+			? { quantization: exportQuantization, template: exportTemplate }
+			: { quantization: exportQuantization };
 		try {
-			if (sourceKind === 'training') await api.startExport(exportRunId, exportName.trim(), selectedCheckpoint);
-			else await api.startModelExport(exportModel, exportName.trim());
-			await Promise.all([loadRuns(), loadModels()]);
+			if (sourceKind === 'training') await api.startExport(exportRunId, exportName.trim(), selectedCheckpoint, options);
+			else await api.startModelExport(exportModel, exportName.trim(), options);
+			await Promise.all([loadRuns(), loadModels(), loadExports()]);
 			exportCheck = null;
 		} catch (e) {
 			exportError = e instanceof Error ? e.message : String(e);
@@ -235,11 +307,13 @@
 		if (exportCheck.reason === 'new') return 'New model name.';
 		if (exportCheck.reason === 'replace') return 'Replaces the model created by the last export of this name.';
 		if (exportCheck.reason === 'kept') return 'This is a kept version and is never replaced. Choose another name.';
+		if (exportCheck.reason === 'account') return 'This model belongs to another research account and is not replaced. Choose another name.';
 		return 'Ollama already has this model from another source. Choose another name.';
 	}
 	function beginModelRename(x: { path: string; name: string }) {
 		renamingModel = x.path;
 		renameModelValue = x.name;
+		keeping = null;
 		ollamaError = '';
 	}
 	async function saveModelRename(x: { path: string; name: string }) {
@@ -265,7 +339,7 @@
 		ollamaError = '';
 		try {
 			await api.deleteOllamaModel(name);
-			await Promise.all([loadModels(), loadOllama()]);
+			await Promise.all([loadModels(), loadOllama(), loadExports()]);
 			await checkExport();
 		} catch (e) {
 			ollamaError = e instanceof Error ? e.message : String(e);
@@ -276,6 +350,7 @@
 	function beginRename(name: string) {
 		renaming = name;
 		renameValue = name;
+		keeping = null;
 		ollamaError = '';
 	}
 	async function saveRename(name: string) {
@@ -288,12 +363,74 @@
 		try {
 			await api.renameOllamaModel(name, renameValue.trim());
 			renaming = null;
-			await Promise.all([loadModels(), loadOllama()]);
+			await Promise.all([loadModels(), loadOllama(), loadExports()]);
 			await checkExport();
 		} catch (e) {
 			ollamaError = e instanceof Error ? e.message : String(e);
 		} finally {
 			busy = false;
+		}
+	}
+	function beginKeep(name: string) {
+		keeping = name;
+		keepValue = '';
+		keepError = '';
+		renaming = null;
+		ollamaError = '';
+	}
+	function cancelKeep() {
+		keeping = null;
+		keepValue = '';
+		keepError = '';
+	}
+	async function saveKeep(name: string) {
+		if (busy || keeping !== name || !keepValid) return;
+		const version = keepValue.trim();
+		busy = true;
+		keepError = '';
+		try {
+			if (await runCommand({ type: 'model.keep', name, version }, (e) => (keepError = errorText(e)))) cancelKeep();
+		} catch (e) {
+			keepError = errorText(e);
+		} finally {
+			busy = false;
+		}
+	}
+	function openMeasure(ex: SystemExport) {
+		measureTarget = ex;
+		measureDataset = '';
+		measureType = '';
+		measureLimit = '';
+		measureError = '';
+		measureBusy = false;
+	}
+	function closeMeasure() {
+		measureTarget = null;
+		measureDataset = '';
+		measureType = '';
+		measureLimit = '';
+		measureError = '';
+		measureBusy = false;
+	}
+	async function submitMeasure() {
+		const target = measureTarget;
+		if (!target || !measureDataset || !measureLimitValid || measureBusy) return;
+		const limit = measureLimit.trim();
+		const body = {
+			type: 'model.measure',
+			export: target.name,
+			dataset: measureDataset,
+			...(measureType ? { dataset_type: measureType } : {}),
+			...(limit ? { limit: Number(limit) } : {})
+		};
+		measureBusy = true;
+		measureError = '';
+		try {
+			if (await runCommand(body, (e) => (measureError = errorText(e)))) closeMeasure();
+		} catch (e) {
+			measureError = errorText(e);
+		} finally {
+			measureBusy = false;
 		}
 	}
 
@@ -333,6 +470,8 @@
 	onMount(() => {
 		loadModels().catch(fail);
 		loadOllama();
+		loadExports();
+		loadExportOptions();
 		(async () => {
 			try {
 				const [p, r] = await Promise.all([api.projects(), api.runs()]);
@@ -508,6 +647,18 @@
 					<span>Ollama model name</span>
 					<input bind:value={exportName} oninput={scheduleCheck} placeholder="model:latest" data-testid="model-export-name" />
 				</label>
+				<label class="field quant">
+					<span>Quantization</span>
+					<select bind:value={exportQuantization} data-testid="model-export-quantization">
+						{#each quantizations as quantization}<option value={quantization}>{quantization}</option>{/each}
+					</select>
+				</label>
+				{#if sourceKind === 'training'}
+					<label class="field template">
+						<span>Template (optional)</span>
+						<input bind:value={exportTemplate} data-testid="model-export-template" placeholder="MS-SWIFT template (default from checkpoint)" autocomplete="off" spellcheck="false" />
+					</label>
+				{/if}
 				<button class="btn" data-testid="model-export-start"
 					disabled={checking || exporting || missingSource || !exportName.trim() || blocked}
 					onclick={startExport}>{exporting ? 'Exporting...' : exportCheck?.reason === 'replace' ? 'Replace and export' : 'Export'}</button>
@@ -527,6 +678,14 @@
 		{/if}
 
 		<h2>Chat models (OpenWebUI)</h2>
+		{#if exportsData === null && !exportsError}
+			<div class="small muted" data-testid="exports-loading">Loading exports...</div>
+		{:else if exportsError}
+			<div class="small error" role="alert" data-testid="exports-error">Exports unavailable: {exportsError}</div>
+			<Offer text={exportsError} onchanged={() => { exportsError = ''; loadExports(); }} />
+		{:else if exportsData && !exportsData.exports.length}
+			<div class="small muted" data-testid="exports-empty">No exports yet.</div>
+		{/if}
 		{#if ollama === null}
 			<div class="card" data-testid="ollama-skeleton" style="padding:0;overflow-x:auto">
 				<table aria-busy="true" aria-label="Loading Ollama models">
@@ -552,17 +711,33 @@
 		{:else if ollama.length}
 			{#if ollamaError}<div class="error small" role="alert">{ollamaError}</div><Offer text={ollamaError} onchanged={() => { ollamaError = ''; loadModels().catch(fail); loadOllama(); }} />{/if}
 			<div class="card" data-testid="ollama-models" style="padding:0;overflow-x:auto">
-				<table>
+				<table class="ollama-table">
 					<thead><tr><th>Name</th><th>Size</th><th>Family</th><th>Parameters</th><th>Quantization</th><th>Digest</th><th></th></tr></thead>
 					<tbody>
 						{#each ollama as x (x.name)}
+							{@const ex = exportFor(x.name)}
 							<tr>
 								<td>
-									{#if renaming === x.name}
+									{#if keeping === x.name}
+										<input bind:value={keepValue} aria-label="Version for {x.name}" placeholder="v1" data-testid="ollama-keep-input" disabled={busy}
+											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveKeep(x.name); } if (e.key === 'Escape') cancelKeep(); }} />
+										<div class="small muted">Save as {x.name.split(':')[0]}:{keepValue.trim() || 'version'} · {keepHint(x.name)}</div>
+										{#if keepError}<div class="small error" role="alert" data-testid="ollama-keep-error">{keepError}</div>{/if}
+									{:else if renaming === x.name}
 										<input bind:value={renameValue} aria-label="New Ollama model name" data-testid="ollama-rename-input"
 											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveRename(x.name); } if (e.key === 'Escape') renaming = null; }} />
 									{:else}
 										{x.name}
+										{#if ex}
+											<div class="small muted export-facts" data-testid="ollama-export-info">
+												export {ex.name}{#if ex.quantization} · {ex.quantization}{/if}{#if ex.kept} · kept{/if}{#if !ex.served} · not served{/if}
+											</div>
+											{#if ex.measurement}
+												<div class="small muted" data-testid="ollama-measurement">
+													measured {Number(ex.measurement.score).toFixed(4)} on {ex.measurement.dataset.name} ({ex.measurement.samples} samples)
+												</div>
+											{/if}
+										{/if}
 									{/if}
 								</td>
 								<td>{x.size != null ? bytes(x.size) : ''}</td>
@@ -571,12 +746,23 @@
 								<td>{x.quantization_level ?? ''}</td>
 								<td class="mono" title={x.digest ?? ''}>{x.digest ? x.digest.slice(0, 12) : ''}</td>
 								<td><div class="btns">
-									{#if renaming === x.name}
+									{#if keeping === x.name}
+										<button class="btn icon-btn" aria-label="Save version" disabled={busy || !keepValid} data-testid="ollama-keep-save" onclick={() => saveKeep(x.name)}><Icon name="check" /></button>
+										<button class="btn ghost icon-btn" aria-label="Cancel keep" data-testid="ollama-keep-cancel" onclick={cancelKeep}><Icon name="close" /></button>
+									{:else if renaming === x.name}
 										<button class="btn icon-btn" aria-label="Save name" disabled={busy} data-testid="ollama-rename-save" onclick={() => saveRename(x.name)}><Icon name="check" /></button>
 										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="close" /></button>
-									{:else if can('m.edit')}
-										<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {x.name}" disabled={busy} data-testid="ollama-rename" onclick={() => beginRename(x.name)}><Icon name="pencil" /></button>
-										<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {x.name}" disabled={busy} data-testid="ollama-delete" onclick={() => removeModel(x.name)}><Icon name="trash" /></button>
+									{:else}
+										{#if ex && can('r.publish')}
+											<button class="btn" data-testid="ollama-keep" disabled={busy || !ex.served}
+												title={ex.served ? 'Keep a fixed version of this exported model' : 'The export is not served by Ollama'} onclick={() => beginKeep(x.name)}>Keep version</button>
+											<button class="btn" data-testid="ollama-measure" disabled={busy || !ex.served}
+												title={ex.served ? 'Measure this export on a dataset' : 'The export is not served by Ollama'} onclick={() => openMeasure(ex)}>Measure</button>
+										{/if}
+										{#if can('m.edit')}
+											<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {x.name}" disabled={busy} data-testid="ollama-rename" onclick={() => beginRename(x.name)}><Icon name="pencil" /></button>
+											<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {x.name}" disabled={busy} data-testid="ollama-delete" onclick={() => removeModel(x.name)}><Icon name="trash" /></button>
+										{/if}
 									{/if}
 								</div></td>
 							</tr>
@@ -588,12 +774,73 @@
 			<p class="muted">No chat models are available in Ollama.</p>
 		{/if}
 
+		{#if unservedExports.length}
+			<div class="card unserved" data-testid="unserved-exports">
+				<h2>Exports not served</h2>
+				<p class="small muted">These exports are not served in Ollama, so they cannot be measured or kept as a version yet.</p>
+				<ul class="unserved-list">
+					{#each unservedExports as e (e.name)}
+						<li data-testid="unserved-export">
+							<span class="mono">{e.name}</span>
+							<span class="small muted">
+								{e.chat ?? 'not imported'}{#if e.quantization} · {e.quantization}{/if}{#if e.kept} · kept{/if}{#if e.measurement} · measured {Number(e.measurement.score).toFixed(4)} on {e.measurement.dataset.name} ({e.measurement.samples} samples){/if}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			</div>
+		{/if}
 
+		{#if measureTarget}
+			<Modal label="Measure {measureTarget.name}" onclose={closeMeasure}>
+				<div class="measure" data-testid="measure-dialog">
+					<div class="row"><h2 class="grow">Measure {measureTarget.name}</h2>
+						<button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="measure-close" onclick={closeMeasure}><Icon name="close" /></button>
+					</div>
+					<p class="small muted">Runs the evaluation worker through the serving model {measureTarget.chat ?? measureTarget.name} and stores the latest measurement with the export.</p>
+					<label class="field"><span>Dataset</span>
+						<select bind:value={measureDataset} data-testid="measure-dataset" disabled={measureBusy}>
+							<option value="" disabled>Choose a dataset</option>
+							{#each exportsData?.datasets ?? [] as d}<option value={d}>{d}</option>{/each}
+						</select>
+					</label>
+					{#if !(exportsData?.datasets?.length)}<div class="small muted" data-testid="measure-empty">No measurement dataset is available in research/datasets/.</div>{/if}
+					<label class="field"><span>Type (optional)</span>
+						<select bind:value={measureType} data-testid="measure-type" disabled={measureBusy}>
+							<option value="">Auto</option>
+							{#each exportsData?.measure_types ?? [] as t}<option value={t}>{t}</option>{/each}
+						</select>
+					</label>
+					<label class="field"><span>Limit (optional)</span>
+						<input type="number" min="1" step="1" value={measureLimit} oninput={(e) => (measureLimit = e.currentTarget.value)}
+							placeholder="All samples" data-testid="measure-limit" disabled={measureBusy} />
+					</label>
+					{#if !measureLimitValid}<div class="small error" role="alert" data-testid="measure-limit-error">Enter a positive whole number of samples.</div>{/if}
+					{#if measureError}<div class="error small" role="alert" data-testid="measure-error">{measureError}</div><Offer text={measureError} onchanged={() => (measureError = '')} />{/if}
+					<div class="row end">
+						<button class="btn" data-testid="measure-cancel" disabled={measureBusy} onclick={closeMeasure}>Cancel</button>
+						<button class="btn primary" data-testid="measure-submit" disabled={!measureReady} onclick={submitMeasure}>{measureBusy ? 'Starting...' : 'Measure'}</button>
+					</div>
+				</div>
+			</Modal>
+		{/if}
 	{/if}
 </div>
 
 <style>
 	.field { flex: 1 1 200px; }
+	.quant { flex: 0 1 120px; min-width: 100px; }
+	.template { flex: 0 1 190px; min-width: 150px; }
+	.export-facts { overflow-wrap: anywhere; }
+	.ollama-table td:last-child { padding: 6px 6px 6px 4px; }
+	.ollama-table .btns { flex-wrap: wrap; gap: 4px; }
+	.ollama-table .btns .btn { padding: 5px 8px; }
+	.unserved { display: grid; gap: 8px; }
+	.unserved h2, .unserved p { margin: 0; }
+	.unserved-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+	.unserved-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+	.measure { display: grid; gap: 12px; padding: 18px 20px 20px; }
+	.measure h2, .measure p { margin: 0; }
 	.arrow { display: inline-block; width: 12px; transition: transform .15s; }
 	.checkpoint-group { display: grid; gap: 8px; }
 	.checkpoint-path { white-space: nowrap; }

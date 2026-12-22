@@ -16,7 +16,9 @@
           "documentation": "allow",
           "explorer": "allow",
           "researcher": "allow",
-          "verification": "allow"
+          "verification": "allow",
+          "ui-developer": "allow",
+          "overseer": "allow"
         }
       }
     },

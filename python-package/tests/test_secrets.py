@@ -105,7 +105,8 @@ class SecretsCommandTests(StockDefaultsTestCase):
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)
         self.assertIn("Luntu has not started yet", output)
-        self.assertIn("run offline", output)
+        self.assertIn("Its first start creates the secrets:", output)
+        self.assertNotIn("run offline", output)
         self.assertNotIn("openlit-password", output)
 
     # Only the secrets that the enabled services use are listed.

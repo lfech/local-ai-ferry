@@ -388,19 +388,19 @@ class RegisterScriptTests(unittest.TestCase):
         result = self.check("Tuned")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout), {"name": "tuned:latest", "exists": False, "replaceable": False,
-                                                     "reason": "new"})
+                                                     "reason": "new", "owner": None})
         self.ollama.models["tuned:latest"] = self.live
         result = self.check()
         self.assertEqual(json.loads(result.stdout), {"name": "tuned:latest", "exists": True, "replaceable": False,
-                                                     "reason": "other"})
+                                                     "reason": "other", "owner": None})
         record = self.write_record("tuned", self.record_for())
         result = self.check()
         self.assertEqual(json.loads(result.stdout), {"name": "tuned:latest", "exists": True, "replaceable": True,
-                                                     "reason": "replace"})
+                                                     "reason": "replace", "owner": None})
         record.write_text(json.dumps(self.record_for(kept=True)), encoding="utf-8")
         result = self.check()
         self.assertEqual(json.loads(result.stdout), {"name": "tuned:latest", "exists": True, "replaceable": False,
-                                                     "reason": "kept"})
+                                                     "reason": "kept", "owner": None})
         record.write_text(json.dumps(self.record_for(ollama_digest="e" * 64)), encoding="utf-8")
         result = self.check()
         self.assertEqual(json.loads(result.stdout)["reason"], "other")
@@ -415,7 +415,38 @@ class RegisterScriptTests(unittest.TestCase):
         self.write_record("tuned@v2", self.record_for(chat="tuned:v2"))
         result = self.check("Tuned:V2")
         self.assertEqual(json.loads(result.stdout), {"name": "tuned:v2", "exists": True, "replaceable": True,
-                                                     "reason": "replace"})
+                                                     "reason": "replace", "owner": None})
+
+    def test_check_reports_the_owner_and_registration_refuses_another_account(self):
+        self.ollama.models["tuned:latest"] = self.live
+        self.write_record("tuned", self.record_for())
+        (self.history / "tuned" / "export-manifest.json").write_text(json.dumps(
+            {"checkpoint": {"path": "luntu/alice/p1/r1/checkpoint-4"}}), encoding="utf-8")
+        result = self.check()
+        answer = json.loads(result.stdout)
+        self.assertEqual((answer["replaceable"], answer["reason"], answer["owner"]), (True, "replace", "alice"))
+        self.write_export()
+        result = self.run_register(LOAF_LUNTU_JOB_ACCOUNT="bob")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("belongs to another research account", result.stderr)
+        result = self.run_register(LOAF_LUNTU_JOB_ACCOUNT="bob", LOAF_LUNTU_JOB_ADMIN="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.run_register(LOAF_LUNTU_JOB_ACCOUNT="alice")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # History ownership also applies when Ollama no longer lists the name.
+        self.ollama.models.pop("tuned:latest", None)
+        self.write_export()
+        answer = json.loads(self.check().stdout)
+        self.assertEqual((answer["exists"], answer["history"], answer["kept"], answer["owner"]),
+                         (False, True, False, "alice"))
+        result = self.run_register(LOAF_LUNTU_JOB_ACCOUNT="bob")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("belongs to another research account", result.stderr)
+        self.write_record("tuned", self.record_for(kept=True))
+        self.assertTrue(json.loads(self.check().stdout)["kept"])
+        result = self.run_register(LOAF_LUNTU_JOB_ACCOUNT="alice")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("kept version", result.stderr)
 
     def test_list_models_prints_the_ollama_models_with_their_details(self):
         self.ollama.models.update({"qwen:latest": "a" * 64, "granite:latest": "b" * 64})

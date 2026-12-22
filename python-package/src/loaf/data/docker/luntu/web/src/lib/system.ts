@@ -75,6 +75,8 @@ export interface Overview {
 	online: boolean;
 	cards: { label: string; value: string }[];
 	groups: { id: string; title: string; services: ServiceRow[] }[];
+	cpu?: boolean;
+	ollama_mode?: string;
 }
 export interface Setting {
 	group?: string;
@@ -151,6 +153,31 @@ export interface SystemModels {
 	missing_defaults: string[];
 	online: boolean;
 	error: string | null;
+	local_root?: string;
+}
+export interface ExportMeasurement {
+	score: number;
+	samples: number;
+	measured?: string;
+	dataset: { name: string; sha256?: string; type: string };
+	scores?: Record<string, number>;
+	limit?: number | null;
+}
+export interface SystemExport {
+	name: string;
+	chat: string | null;
+	kept: boolean;
+	served: boolean;
+	checkpoint: string | null;
+	quantization: string | null;
+	template: string | null;
+	gguf_sha256: string | null;
+	measurement: ExportMeasurement | null;
+}
+export interface SystemExports {
+	exports: SystemExport[];
+	datasets: string[];
+	measure_types: string[];
 }
 
 /** A part of a backup (CTL-14): a group with children, or a part to check. */
@@ -221,6 +248,7 @@ export const system = {
 	secrets: () => get<SecretRow[]>('system/secrets'),
 	showSecret: (id: string) => post<{ value: string }>(`system/secrets/${q(id)}/show`),
 	models: () => get<SystemModels>('system/models'),
+	exports: () => get<SystemExports>('system/exports'),
 	backups: () => get<Backups>('system/backups'),
 	backupParts: () => get<BackupNode[]>('system/backups/parts'),
 	inspectBackup: (path: string) => get<BackupInspection>(`system/backups/inspect?path=${q(path)}`)

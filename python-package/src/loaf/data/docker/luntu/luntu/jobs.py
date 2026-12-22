@@ -22,6 +22,9 @@ GENERATE_TYPE = "generate"
 # An export job converts one checkpoint below ui/ to GGUF and registers it with Ollama under a free chat model name
 # (RUI-17, EXP-5).
 EXPORT_TYPE = "export"
+EXPORT_QUANTIZATION = "Q8_0"
+EXPORT_QUANTIZATIONS = ("Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "F16")
+EXPORT_TEMPLATE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 EVALUATE_TYPE = "evaluate"
 # A promote job merges a full-parameter or LoRA checkpoint into a new research model folder below /models (G4).
 PROMOTE_TYPE = "promote"
@@ -364,6 +367,17 @@ def validate_export(job: dict) -> list[str]:
     normalized = export_name(name)
     if normalized is None or normalized != name:
         errors.append("name must be a normalized Ollama model name with a tag, such as model:latest")
+    quantization = job.get("quantization")
+    if quantization is not None and quantization not in EXPORT_QUANTIZATIONS:
+        errors.append("quantization must be one of " + ", ".join(EXPORT_QUANTIZATIONS))
+    template = job.get("template")
+    if template is not None and job.get("checkpoint") is None:
+        errors.append("template applies only to training checkpoint exports")
+    elif template is not None and (not isinstance(template, str) or not EXPORT_TEMPLATE.fullmatch(template)):
+        errors.append("template must be an MS-SWIFT template name of letters, digits, dots, hyphens and underscores")
+    admin = job.get("admin")
+    if admin is not None and not isinstance(admin, bool):
+        errors.append("admin must be true or false")
     return errors
 
 

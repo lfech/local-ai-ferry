@@ -21,9 +21,14 @@ is @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.
 When import replaces it, the previous key is kept as
 @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.old.
 
-Start the offline deployment at boot after building or importing its images:
+Start Luntu at boot after building or importing the images; a deployment
+without a remembered run starts Luntu alone, and later boots repeat the last
+explicit 'loaf run offline', 'loaf run online' or 'loaf run all':
 
   sudo systemctl enable --now loaf.service
+
+Start offline chat serving from Luntu, or explicitly with:
+  /usr/bin/loaf --system run offline
 
 On a host without NVIDIA GPU access, replace the unit with a CPU one first:
 

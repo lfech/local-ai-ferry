@@ -43,6 +43,8 @@ class Resource:
     row: tuple[str, ...]
     # A running Compose service container stops gracefully before removal.
     service_running: bool = False
+    # Stable classification for callers that must protect terminal user data or reserved networks.
+    purpose: str = ""
 
 
 # Pluralize a counted noun.
@@ -108,14 +110,18 @@ def containers(namespace: str) -> list[Resource]:
         compose = service is not None
         if not compose:
             if labels.get(LUNTU_WORKER_LABEL) == namespace:
-                found.append((True, name, Resource(name, ("luntu worker", container_state(state), name), state["Running"])))
+                found.append((True, name, Resource(name, ("luntu worker", container_state(state), name),
+                                                   state["Running"], purpose="luntu-worker")))
                 continue
             if not name.startswith(prefix):
                 continue
             service = ("terminal helper" if TERMINAL_HELPER_LABEL in labels
                        else "terminal-chat" if TERMINAL_CHAT_LABEL in labels else "terminal-draft")
+            purpose = "terminal"
+        else:
+            purpose = "compose"
         found.append((not compose, name, Resource(name, (service, container_state(state), name),
-                                                  compose and state["Running"])))
+                                                  compose and state["Running"], purpose=purpose)))
 
     return [resource for *_, resource in sorted(found)]
 
@@ -179,7 +185,8 @@ def networks(namespace: str) -> list[Resource]:
                 purpose = "terminal-host" if record["Internal"] else "terminal-connected"
             else:
                 purpose = "terminal-workspace"
-        found.append((not compose, name, Resource(name, (purpose, "yes" if record["Internal"] else "no", name))))
+        found.append((not compose, name, Resource(name, (purpose, "yes" if record["Internal"] else "no", name),
+                                                  purpose=purpose)))
 
     return [resource for *_, resource in sorted(found)]
 

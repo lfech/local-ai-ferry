@@ -102,13 +102,17 @@ class CommandTests(unittest.TestCase):
         expected = {
             "service.start": "s.services", "service.stop": "s.services", "service.recreate": "s.services",
             "services.start": "s.services", "services.stop": "s.services", "mode.set": "s.mode",
+            "serving.cpu": "s.mode", "resources.clean": "s.services",
             "image.build": "s.images", "image.rebuild": "s.images", "image.upgrade": "s.images",
             "image.delete": "s.images", "image.pin": "s.images", "image.unpin": "s.images",
             "images.build": "s.images", "images.upgrade": "s.images", "images.clean": "s.images",
             "cache.clean": "s.images", "volume.delete": "x.volumes", "config.save": "s.config",
             "config.apply": "s.config", "secret.renew": "x.secrets", "model.download": "m.download",
-            "model.delete": "m.edit", "model.rename": "m.edit", "models.restore": "m.download",
+            "model.delete": "m.edit", "model.rename": "m.edit", "model.keep": "r.publish",
+            "model.measure": "r.publish", "model.import": "m.download", "model.export": "m.download",
+            "models.restore": "m.download",
             "backup.create": "x.backups", "backup.restore": "x.backups", "backup.delete": "x.backups",
+            "backup.verify": "s.view",
         }
         self.assertEqual({kind: command.permission for kind, command in commands.COMMANDS.items()}, expected)
         with self.assertRaises(commands.UnknownCommandError):
@@ -120,8 +124,10 @@ class CommandTests(unittest.TestCase):
     def test_service_previews_match_the_frontend_contract(self):
         preview = commands.build_preview("service.stop", {"type": "service.stop", "service": "telemetry"}, self.view)
         self.assertEqual(preview, {
-            "title": "Stop Telemetry collector?", "text": "Its data stays. You can start it again here.",
-            "docker": ["docker compose stop insight-telemetry"], "verb": "Stop", "danger": True, "reconnects": False,
+            "title": "Stop Telemetry collector?",
+            "text": "Its data stays. Its container is removed; you can start it again here.",
+            "docker": ["docker compose rm --stop --force insight-telemetry"], "verb": "Stop", "danger": True,
+            "reconnects": False,
         })
         online_view = self.online()
         start = commands.build_preview("service.start", {"type": "service.start", "service": "ollama"}, online_view)
@@ -158,7 +164,7 @@ class CommandTests(unittest.TestCase):
         self.assertNotIn("stops_luntu", commands.build_preview("service.stop", {"type": "service.stop",
                                                                                 "service": "telemetry"}, self.view))
         self.assertEqual(commands.build_preview("services.stop", {"type": "services.stop"}, self.view)["docker"],
-                         ["docker compose stop (every service except Luntu)"])
+                         ["docker compose rm --stop --force (every service except Luntu)"])
 
     def test_the_restart_command_of_the_system_deployment(self):
         scope = mock.Mock(system_mode=True, namespace_name="")
@@ -247,7 +253,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(start["docker"], ["docker compose up -d --no-build --pull never --wait"])
         stop = commands.build_preview("services.stop", {"type": "services.stop"}, self.view)
         self.assertTrue(stop["danger"])
-        self.assertEqual(stop["docker"], ["docker compose stop (every service except Luntu)"])
+        self.assertEqual(stop["docker"], ["docker compose rm --stop --force (every service except Luntu)"])
         online = commands.build_preview("mode.set", {"type": "mode.set", "online": True}, self.view)
         self.assertEqual(online["title"], "Put loaf online?")
         self.assertEqual(online["docker"], ["docker compose stop ollama-offline open-webui",
@@ -258,6 +264,14 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(commands.CommandError, "online must be true or false"):
             commands.build_preview("mode.set", {"type": "mode.set", "online": "true"}, self.view)
 
+    def test_serving_cpu_preview_validates_the_toggle(self):
+        cpu = commands.build_preview("serving.cpu", {"type": "serving.cpu", "cpu": True}, self.view)
+        self.assertEqual((cpu["title"], cpu["verb"]), ("Serve chat on the CPU?", "Switch to CPU"))
+        gpu = commands.build_preview("serving.cpu", {"type": "serving.cpu", "cpu": False}, self.view)
+        self.assertEqual((gpu["title"], gpu["verb"]), ("Serve chat on the GPU?", "Switch to GPU"))
+        with self.assertRaisesRegex(commands.CommandError, "cpu must be true or false"):
+            commands.build_preview("serving.cpu", {"type": "serving.cpu", "cpu": "true"}, self.view)
+
     # --- Images ---
     def test_image_previews_and_pin_validation(self):
         build = commands.build_preview("image.build", {"type": "image.build", "image": "swift"}, self.view)
@@ -265,7 +279,7 @@ class CommandTests(unittest.TestCase):
                          ("Build MS-SWIFT worker?", ["docker compose build swift"]))
         rebuild = commands.build_preview("image.rebuild", {"type": "image.rebuild", "image": "ollama"}, self.view)
         self.assertEqual((rebuild["title"], rebuild["docker"]),
-                         ("Rebuild Ollama?", ["docker compose build ollama"]))
+                         ("Rebuild Ollama?", ["docker compose build --no-cache ollama"]))
         upgrade = commands.build_preview("image.upgrade", {"type": "image.upgrade", "image": "webui"}, self.view)
         self.assertEqual((upgrade["title"], upgrade["docker"]),
                          ("Upgrade Open WebUI?", ["docker compose build --pull webui"]))
@@ -273,6 +287,26 @@ class CommandTests(unittest.TestCase):
                          ["docker compose build (missing images)"])
         self.assertEqual(commands.build_preview("images.upgrade", {"type": "images.upgrade"}, self.view)["docker"],
                          ["docker compose build --pull"])
+        nocache = commands.build_preview("image.build", {"type": "image.build", "image": "swift", "no_cache": True},
+                                         self.view)
+        self.assertEqual(nocache["docker"], ["docker compose build --no-cache swift"])
+        with self.assertRaisesRegex(commands.CommandError, "APT"):
+            commands.build_preview("images.upgrade", {"type": "images.upgrade", "with_apt_repos": True}, self.view)
+        self.store.save({"terminal_server.enabled": "true"})
+        apt_view = self.make_view()
+        all_cache = commands.build_preview("images.upgrade", {"type": "images.upgrade", "no_cache": True,
+                                                               "with_apt_repos": True}, apt_view)
+        self.assertIn("--no-cache", all_cache["docker"][0])
+        self.assertIn("APT", all_cache["text"])
+        with self.assertRaisesRegex(commands.CommandError, "APT"):
+            commands.build_preview("image.build", {"type": "image.build", "image": "swift", "with_apt_repos": True},
+                                   apt_view)
+        with self.assertRaisesRegex(commands.CommandError, "APT"):
+            commands.build_preview("image.build", {"type": "image.build", "image": "terminal", "with_apt_repos": True},
+                                   self.view)
+        with self.assertRaisesRegex(commands.CommandError, "true or false"):
+            commands.build_preview("image.build", {"type": "image.build", "image": "swift", "no_cache": "yes"},
+                                   apt_view)
         clean = commands.build_preview("images.clean", {"type": "images.clean"}, self.view)
         self.assertEqual((clean["docker"], clean["danger"]), (["docker image prune"], True))
         cache = commands.build_preview("cache.clean", {"type": "cache.clean"}, self.view)
@@ -463,6 +497,212 @@ class CommandTests(unittest.TestCase):
             with self.assertRaisesRegex(commands.CommandError, "No such model"):
                 commands.build_preview("model.rename", {"type": "model.rename", "kind": "other",
                                                         "name": "x", "new": "y"}, view)
+
+    def test_model_keep_and_measure_validate_their_inputs(self):
+        keep = commands.build_preview("model.keep", {"type": "model.keep", "name": "Tiny-PCB", "version": "v1"}, self.view)
+        self.assertEqual((keep["title"], keep["verb"]), ("Keep tiny-pcb:v1?", "Keep version"))
+        self.assertIn("tiny-pcb:latest", keep["text"])
+        entries = [{"name": "tiny-pcb", "export-manifest.json": {
+            "checkpoint": {"path": "luntu/alice/p/r/checkpoint-4"}}}]
+        with mock.patch.object(commands.training, "list_exports", return_value=entries):
+            keep = commands.build_preview("model.keep", {"type": "model.keep", "name": "tiny-pcb:latest",
+                                                         "version": "v1", "_account": "alice",
+                                                         "_permissions": ["r.publish"]}, self.view)
+            self.assertEqual(keep["title"], "Keep tiny-pcb:v1?")
+        for body in ({"name": "bad name", "version": "v1"}, {"name": "tiny", "version": ""},
+                     {"name": "tiny", "version": "latest"}, {"name": "tiny", "version": 3}):
+            with self.subTest(keep=body), self.assertRaises(commands.CommandError):
+                commands.build_preview("model.keep", {"type": "model.keep", **body}, self.view)
+        with mock.patch.object(commands.training, "datasets", return_value={"eval.jsonl": self.project / "eval.jsonl"}):
+            measure = commands.build_preview("model.measure", {"type": "model.measure", "export": "tiny-pcb",
+                                                               "dataset": "eval.jsonl", "dataset_type": "general_qa",
+                                                               "limit": 10}, self.view)
+            self.assertEqual((measure["title"], measure["verb"]), ("Measure tiny-pcb?", "Measure"))
+            self.assertIn("first 10 samples", measure["text"])
+            long_export = "r" * 100 + "@" + "t" * 40
+            long_measure = commands.build_preview("model.measure", {"type": "model.measure", "export": long_export,
+                                                                    "dataset": "eval.jsonl"}, self.view)
+            self.assertIn(long_export, long_measure["title"])
+            entries = [{"name": "tiny-pcb", "export-manifest.json": {
+                "checkpoint": {"path": "luntu/alice/p/r/checkpoint-4"}}}]
+            with mock.patch.object(commands.training, "list_exports", return_value=entries):
+                mine = commands.build_preview("model.measure", {"type": "model.measure", "export": "tiny-pcb",
+                                                                "dataset": "eval.jsonl", "_account": "alice",
+                                                                "_permissions": ["r.publish"]}, self.view)
+                self.assertEqual(mine["title"], "Measure tiny-pcb?")
+                for kind, payload in (
+                    ("model.keep", {"name": "tiny-pcb", "version": "v1"}),
+                    ("model.measure", {"export": "tiny-pcb", "dataset": "eval.jsonl"}),
+                ):
+                    with self.subTest(kind=kind), self.assertRaisesRegex(commands.CommandError, "another research account"):
+                        commands.build_preview(kind, {"type": kind, **payload, "_account": "bob",
+                                                      "_permissions": ["r.publish"]}, self.view)
+                # r.all is read-only and cannot measure another account's export; an administrator can.
+                with self.assertRaisesRegex(commands.CommandError, "another research account"):
+                    commands.build_preview("model.measure", {"type": "model.measure", "export": "tiny-pcb",
+                                                             "dataset": "eval.jsonl", "_account": "boss",
+                                                             "_permissions": ["r.all"]}, self.view)
+                allowed = commands.build_preview("model.measure", {"type": "model.measure", "export": "tiny-pcb",
+                                                                   "dataset": "eval.jsonl", "_account": "admin",
+                                                                   "_permissions": ["r.all", "r.publish", "x.users"]},
+                                                 self.view)
+                self.assertEqual(allowed["title"], "Measure tiny-pcb?")
+            for body in ({"export": "../x", "dataset": "eval.jsonl"}, {"export": "tiny-pcb", "dataset": "missing.jsonl"},
+                         {"export": "tiny-pcb", "dataset": "eval.jsonl", "dataset_type": "nope"},
+                         {"export": "tiny-pcb", "dataset": "eval.jsonl", "limit": 0},
+                         {"export": "tiny-pcb", "dataset": "eval.jsonl", "limit": True}):
+                with self.subTest(measure=body), self.assertRaises(commands.CommandError):
+                    commands.build_preview("model.measure", {"type": "model.measure", **body}, self.view)
+
+    def test_model_import_and_export_stay_inside_the_project_folder(self):
+        config = self.project / "config"
+        config.mkdir()
+        (config / "models.ini").write_text("", encoding="utf-8")
+        source = self.project / "tiny.gguf"
+        source.write_bytes(b"GGUFtest")
+        with mock.patch.object(commands, "_model_choices_file", return_value=config / "models.ini"):
+            imported = commands.build_preview("model.import", {"type": "model.import", "path": "tiny.gguf",
+                                                               "name": "tiny-new"}, self.view)
+            self.assertEqual((imported["title"], imported["verb"]), ("Import tiny-new?", "Import"))
+            for body in ({"path": "../outside.gguf", "name": "tiny-new"}, {"path": "missing.gguf", "name": "tiny-new"},
+                         {"path": "tiny.gguf", "name": "bad name"}):
+                with self.subTest(import_body=body), self.assertRaises(commands.CommandError):
+                    commands.build_preview("model.import", {"type": "model.import", **body}, self.view)
+        exported = commands.build_preview("model.export", {"type": "model.export", "name": "tiny:latest",
+                                                           "path": "out"}, self.view)
+        self.assertEqual((exported["title"], exported["verb"]), ("Export tiny:latest?", "Export"))
+        self.assertIn(str(self.project / "out"), exported["text"])
+        (self.project / "out").mkdir()
+        (self.project / "out" / "file").write_text("x", encoding="utf-8")
+        for body in ({"name": "tiny:latest", "path": "out"}, {"name": "tiny:latest", "path": "../out"},
+                     {"name": "bad/name", "path": "new"}, {"name": "", "path": "new"}):
+            with self.subTest(export_body=body), self.assertRaises(commands.CommandError):
+                commands.build_preview("model.export", {"type": "model.export", **body}, self.view)
+        clean = commands.build_preview("resources.clean", {"type": "resources.clean"}, self.view)
+        self.assertEqual((clean["title"], clean["verb"]), ("Clean up stopped containers and unused networks?",
+                                                           "Clean up"))
+        for bad_path, message in (("../outside.gguf", "inside the project"), ("a\x00b", "cannot be resolved")):
+            with self.subTest(bad_path=bad_path), self.assertRaisesRegex(commands.CommandError, message):
+                commands.build_preview("model.import", {"type": "model.import", "path": bad_path,
+                                                        "name": "tiny-new"}, self.view)
+        with self.assertRaises(commands.CommandError):
+            commands.build_preview("backup.verify", {"type": "backup.verify", "name": "missing"}, self.view)
+
+    def test_parity_commands_call_the_cli_helpers_and_record_cpu(self):
+        compose = mock.Mock()
+        runtime = commands.Runtime(self.arguments, self.store, self.engine, compose_factory=lambda r, s: compose)
+        recorder = Recorder()
+        keep_body = commands.normalize("model.keep", {"type": "model.keep", "name": "Tiny", "version": "v1"},
+                                       self.view)
+        with mock.patch.object(commands.training, "require_enabled"), \
+                mock.patch.object(commands.cli, "running_ollama", return_value="ollama"), \
+                mock.patch.object(commands.training, "keep_version", return_value="tiny:v1") as keep:
+            commands.run("model.keep", keep_body, runtime, recorder)
+        keep.assert_called_once_with(self.project, "loaf", "tiny:latest", "v1", "ollama")
+        with mock.patch.object(commands.training, "datasets", return_value={"eval.jsonl": self.project / "e.jsonl"}):
+            measure_body = commands.normalize("model.measure", {"type": "model.measure", "export": "tiny-pcb",
+                                                                 "dataset": "eval.jsonl", "limit": 3}, self.view)
+        with mock.patch.object(commands.training, "require_enabled"), \
+                mock.patch.object(commands.cli, "running_ollama", return_value="ollama"), \
+                mock.patch.object(commands.training, "measure_export",
+                                  return_value={"score": 0.5, "samples": 10}) as measure:
+            commands.run("model.measure", measure_body, runtime, recorder)
+        self.assertEqual(measure.call_args.args[4:6], ("tiny-pcb", "eval.jsonl"))
+        self.assertEqual(measure.call_args.args[6], {"type": None, "limit": 3})
+        config = self.project / "config"
+        config.mkdir()
+        (config / "models.ini").write_text("", encoding="utf-8")
+        (self.project / "x.gguf").write_bytes(b"GGUFtest")
+        with mock.patch.object(commands, "_model_choices_file", return_value=config / "models.ini"), \
+                mock.patch.object(commands.cli, "model_import_command") as imported, \
+                mock.patch.object(commands.cli, "model_export_command") as exported:
+            import_body = commands.normalize("model.import", {"type": "model.import", "path": "x.gguf",
+                                                               "name": "x"}, self.view)
+            commands.run("model.import", import_body, runtime, recorder)
+            export_body = commands.normalize("model.export", {"type": "model.export", "path": "out",
+                                                               "name": "tiny:latest"}, self.view)
+            commands.run("model.export", export_body, runtime, recorder)
+        self.assertEqual(imported.call_args.args[3], config / "models.ini")
+        self.assertEqual(imported.call_args.args[4], str(self.project / "x.gguf"))
+        self.assertEqual(exported.call_args.args[2], config / "models.ini")
+        self.assertEqual(exported.call_args.args[3], "tiny:latest")
+        with mock.patch.object(commands.cli, "running_services", return_value={"ollama"}), \
+                mock.patch.object(commands.cli, "start_command") as start:
+            commands.run("serving.cpu", commands.normalize("serving.cpu", {"type": "serving.cpu", "cpu": True},
+                                                           self.view), runtime, recorder)
+        self.assertEqual(self.store.facts().get("cpu"), "true")
+        self.assertTrue(start.call_args.args[0].cpu)
+        self.assertEqual(start.call_args.args[3], ["ollama"])
+        with mock.patch.object(commands.cli, "running_services", return_value=set()), \
+                mock.patch.object(commands.cli, "start_command") as start:
+            commands.run("serving.cpu", commands.normalize("serving.cpu", {"type": "serving.cpu", "cpu": False},
+                                                           self.view), runtime, recorder)
+        self.assertEqual(self.store.facts().get("cpu"), "false")
+        start.assert_not_called()
+        with mock.patch.object(commands.cli, "running_services", return_value={"ollama"}), \
+                mock.patch.object(commands.cli, "start_command", side_effect=RuntimeError("restart failed")):
+            with self.assertRaises(RuntimeError):
+                commands.run("serving.cpu", commands.normalize("serving.cpu", {"type": "serving.cpu", "cpu": True},
+                                                               self.view), runtime, recorder)
+        self.assertEqual(self.store.facts().get("cpu"), "false")
+        with mock.patch.object(commands.resources, "docker_output", return_value="running-one\n"), \
+                mock.patch.object(commands.resources, "containers", return_value=[
+                    commands.resources.Resource("running-one", ("web", "running", "running-one"), purpose="compose"),
+                    commands.resources.Resource("old-one", ("web", "exited (0)", "old-one"), purpose="compose"),
+                    commands.resources.Resource("worker-old", ("luntu worker", "exited (0)", "worker-old"),
+                                                purpose="luntu-worker"),
+                    commands.resources.Resource("terminal-chat-old", ("terminal-chat", "exited (0)", "terminal-chat-old"),
+                                                purpose="terminal")]), \
+                mock.patch.object(commands.resources, "networks", return_value=[
+                    commands.resources.Resource("old-net", ("default", "no", "old-net"), purpose="default"),
+                    commands.resources.Resource("loaf_research-online", ("research-online", "no", "loaf_research-online"),
+                                                purpose="research-online"),
+                    commands.resources.Resource("loaf-terminal-connected", ("terminal-connected", "no", "loaf-terminal-connected"),
+                                                purpose="terminal-connected")]), \
+                mock.patch("loaf.commands.subprocess.run", return_value=mock.Mock(returncode=0, stdout="")):
+            commands.run("resources.clean", {}, runtime, recorder)
+        self.assertIn(["docker", "container", "rm", "old-one"], recorder.argv)
+        self.assertNotIn("running-one", [name for call in recorder.argv for name in call])
+        self.assertNotIn("worker-old", [name for call in recorder.argv for name in call])
+        self.assertNotIn("terminal-chat-old", [name for call in recorder.argv for name in call])
+        self.assertIn(["docker", "network", "rm", "old-net"], recorder.argv)
+        self.assertNotIn("loaf_research-online", [name for call in recorder.argv for name in call])
+        self.assertNotIn("loaf-terminal-connected", [name for call in recorder.argv for name in call])
+        with mock.patch.object(commands.backups, "folder_of", return_value=self.project / "backup-one"), \
+                mock.patch.object(commands.backups, "archive_of", return_value="archive") as archive_of, \
+                mock.patch.object(commands.transfer, "verify_backup") as verify:
+            commands.run("backup.verify", {"name": "backup-one"}, runtime, recorder)
+        archive_of.assert_called_once()
+        verify.assert_called_once_with("archive", "loaf")
+        with mock.patch.object(commands.backups, "folder_of", return_value=self.project / "backup-one"), \
+                mock.patch.object(commands.backups, "archive_of", side_effect=commands.backups.BackupError("no archive")):
+            with self.assertRaisesRegex(commands.CommandError, "no archive"):
+                commands.build_preview("backup.verify", {"type": "backup.verify", "name": "backup-one"}, self.view)
+        with mock.patch.object(commands.backups, "folder_of", return_value=self.project / "backup-one"), \
+                mock.patch.object(commands.backups, "archive_of", side_effect=commands.transfer.TransferError("bad archive")):
+            with self.assertRaisesRegex(commands.CommandError, "bad archive"):
+                commands.build_preview("backup.verify", {"type": "backup.verify", "name": "backup-one"}, self.view)
+        # Guard image builds pass the APT build flag to Compose as well as build_command.
+        self.store.save({"terminal_server.enabled": "true"})
+        apt_view = self.make_view()
+        body = commands.normalize("image.build", {"type": "image.build", "image": "terminal",
+                                                  "with_apt_repos": True, "no_cache": True}, apt_view)
+        compose = mock.Mock(build_apt_sources=False)
+        safe_runtime = commands.Runtime(self.arguments, self.store, self.engine,
+                                        compose_factory=lambda r, s: compose)
+        with mock.patch.object(commands.cli, "build_command") as build:
+            commands.run("image.build", body, safe_runtime, recorder)
+        self.assertTrue(compose.build_apt_sources)
+        self.assertTrue(build.call_args.args[0].with_apt_repos)
+        self.assertTrue(build.call_args.args[0].no_cache)
+        body = commands.normalize("images.upgrade", {"type": "images.upgrade", "with_apt_repos": True}, apt_view)
+        compose = mock.Mock(build_apt_sources=False)
+        safe_runtime = commands.Runtime(self.arguments, self.store, self.engine,
+                                        compose_factory=lambda r, s: compose)
+        with mock.patch.object(commands.cli, "build_command") as build:
+            commands.run("images.upgrade", body, safe_runtime, recorder)
+        self.assertTrue(compose.build_apt_sources)
+        self.assertTrue(build.call_args.args[0].with_apt_repos)
 
     def test_models_restore_requires_online_and_missing_defaults(self):
         with self.assertRaisesRegex(commands.CommandError, "offline"):

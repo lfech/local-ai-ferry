@@ -28,6 +28,9 @@ project. *New backup* and *Restore* offer the parts as a checkbox tree of projec
 insight: a backup starts from the [default selection](#default-selection), a restore from everything the folder holds
 (images only as a whole), and a part that needs another one, such as `terminals` with `chats`, checks it too. The red
 trash can deletes a folder. Each is a typed command with its plan, shown in Activity, and only one runs at a time.
+Opening an export's info refreshes its manifest through the guard's inspect endpoint and falls back to the listed
+details when inspection fails; its Verify button checks every archive member hash and image platform without Docker,
+between Close and Restore.
 
 - Saving or replacing `chats`, `terminals`, `tools`, `telemetry` or the models stops the services that use them and
   starts again those that ran; Luntu keeps running.
@@ -53,7 +56,7 @@ trash can deletes a folder. Each is a typed command with its plan, shown in Acti
 
 ```bash
 /usr/bin/loaf --system export
-/usr/bin/loaf --system run offline
+/usr/bin/loaf --system run
 ```
 
 Use the account that created the export when copying it. New exports are
@@ -67,7 +70,7 @@ Check the copy's hashes and use a login with Docker access.
 
 ```bash
 sudo /usr/bin/loaf --system import --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
-/usr/bin/loaf --system run offline
+/usr/bin/loaf --system run
 ```
 
 [Import into the current directory with `--with-project`](cli-help.md#import)
@@ -83,7 +86,7 @@ cp -r /media/transfer/YYYYMMDD-HHMM_local-ai-ferry ~/loaf
 cd ~/loaf
 ./loaf setup
 ./loaf import
-./loaf run offline
+./loaf run
 ```
 
 The first setup or import in an export folder makes it the project. It moves
@@ -106,7 +109,7 @@ export's `loaf` by its full path from there:
 mkdir -p ~/loaf && cd ~/loaf
 /media/transfer/YYYYMMDD-HHMM_local-ai-ferry/loaf setup
 /media/transfer/YYYYMMDD-HHMM_local-ai-ferry/loaf import
-./loaf run offline
+./loaf run
 ```
 
 To recover a source checkout, import `source`, or everything. Import writes
@@ -429,9 +432,9 @@ Import starts no service. A project without settings gets the default
 `config.ini` and model list, as from `loaf setup config`. Importing `source`
 into a project whose `docs/` holds the guides that standalone setup exported
 replaces them with the checkout's guides as a whole. On a recovered host, run the
-printed next command, normally `loaf run offline`, which also replays the
-saved Modelfiles, and open the printed address to sign in or create the
-first account. When the imported settings enable the terminal server but its
+printed next command, normally `loaf run`, which starts Luntu; start serving
+with `loaf run offline` or `loaf run online` to replay the saved Modelfiles.
+Open the printed address to sign in or create the first account. When the imported settings enable the terminal server but its
 key is missing, the next command is `loaf setup terminal-server-key`. An
 imported `apt_repository_dir` setting needs its repository directory. Copy it
 to the configured path, or use `loaf setup apt-repository` to create a test

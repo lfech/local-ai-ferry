@@ -17,9 +17,10 @@ CREATE TABLE IF NOT EXISTS datasets (
     format TEXT, valid INTEGER NOT NULL, errors TEXT NOT NULL, sha256 TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'upload',
     created TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
-    id TEXT PRIMARY KEY, account TEXT NOT NULL, project TEXT, type TEXT NOT NULL, recipe TEXT, title TEXT NOT NULL,
-    model TEXT, datasets TEXT, status TEXT NOT NULL, arguments TEXT NOT NULL, autobatch TEXT, attempts TEXT NOT NULL,
-    error TEXT, kind TEXT, repository TEXT, progress REAL, last_loss REAL, created TEXT NOT NULL, finished TEXT);
+    id TEXT PRIMARY KEY, account TEXT NOT NULL, project TEXT, type TEXT NOT NULL, recipe TEXT, recipe_version INTEGER,
+    title TEXT NOT NULL, model TEXT, datasets TEXT, status TEXT NOT NULL, arguments TEXT NOT NULL, autobatch TEXT,
+    attempts TEXT NOT NULL, error TEXT, kind TEXT, repository TEXT, progress REAL, last_loss REAL, created TEXT NOT NULL,
+    finished TEXT);
 CREATE TABLE IF NOT EXISTS project_resets (
     project TEXT PRIMARY KEY, hidden TEXT NOT NULL DEFAULT '{}');
 CREATE TABLE IF NOT EXISTS deleted_projects (
@@ -53,6 +54,9 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
+        columns = {row["name"] for row in self.db.execute("PRAGMA table_info(runs)")}
+        if "recipe_version" not in columns:
+            self.db.execute("ALTER TABLE runs ADD COLUMN recipe_version INTEGER")
 
     def close(self):
         self.db.close()
@@ -172,8 +176,8 @@ class Store:
 
     # --- Runs ---
     def add_run(self, account: str, run: dict):
-        columns = ("id", "account", "project", "type", "recipe", "title", "model", "datasets", "status", "arguments",
-                   "autobatch", "attempts", "error", "kind", "repository", "created")
+        columns = ("id", "account", "project", "type", "recipe", "recipe_version", "title", "model", "datasets",
+                   "status", "arguments", "autobatch", "attempts", "error", "kind", "repository", "created")
         values = {"account": account, "status": "queued", "arguments": {}, "attempts": [], "created": now(), **run}
         self.db.execute(f"INSERT INTO runs ({', '.join(columns)}) VALUES ({', '.join('?' * len(columns))})",
                         [json.dumps(values.get(c)) if c in JSON_COLUMNS else values.get(c) for c in columns])
