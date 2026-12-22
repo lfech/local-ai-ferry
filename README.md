@@ -1,8 +1,14 @@
-# Local AI Ferry
+<p align="center">
+  <img src="docs/luntu-logo.svg" alt="Luntu logo" width="112" height="112">
+</p>
 
-> ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
+<h1 align="center">Local AI Ferry</h1>
 
-**This is software not production-ready - use for testing only.**
+<p align="center">
+  This is software not production-ready - use for testing only · <a href="#development-disclosure">AI and Development Disclosure</a> - Read before use
+</p>
+
+<div align="center">
 
 [![CLI baseline · 2026-12-22 01:07 — 1184/1184 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-22-010755-0100--test-badge-run)
 [![GPU/CPU inference · 2026-12-21 18:52 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
@@ -10,6 +16,8 @@
 [![Optional services · 2026-12-21 18:52 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
 [![Research · 2026-12-21 18:52 — 12/12 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
 [![Browser Workflow · 2026-12-21 18:52 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
+
+</div>
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported).
