@@ -36,7 +36,6 @@ git diff --quiet HEAD && mkdir "$TEST" && git archive HEAD | tar -x -C "$TEST" &
 cat > "$TEST/config/config.ini" <<'INI'
 [launcher]
 namespace = m1
-system_config =
 [webui]
 port = 3101
 [research.training]

@@ -31,7 +31,7 @@
 	const off = (s: Section) => {
 		const sw = s.switch ? all.find((x) => x.key === s.switch) : null;
 		if (sw && value(sw) === 'false') return true;
-		const webui = all.find((x) => x.key === 'webui.enabled');
+		const webui = all.find((x) => x.key === 'openwebui.enabled');
 		return ['terminal', 'mcpo', 'web-search'].includes(s.id) && !!webui && value(webui) === 'false';
 	};
 	const offReason = (s: Section) => {

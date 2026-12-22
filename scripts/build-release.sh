@@ -115,8 +115,8 @@ if (( working_files )); then
     mkdir -p "$source/python-package" "$source/scripts"
     # Follow documentation links and stage the selected configuration separately.
     tar -chf - -C python-package --exclude=__pycache__ --exclude='*.egg-info' \
-        --exclude=src/loaf/data/config/config.ini --exclude=src/loaf/data/config/models.ini \
-        --exclude=src/loaf/data/config/mcpo.json \
+        --exclude=src/loaf/data/config/luntu.ini --exclude=src/loaf/data/config/cli.ini \
+        --exclude=src/loaf/data/config/models.ini --exclude=src/loaf/data/config/mcpo.json \
         pyproject.toml README.md LICENSE.txt THIRD_PARTY_NOTICES.txt src |
         tar -xf - -C "$source/python-package"
 
@@ -152,27 +152,25 @@ sys.path.insert(0, str(src))
 from loaf import cli, config, mcpo, models
 
 defaults = src / "loaf/data/config"
-ini = selected / config.CONFIG_NAME
-parser = ConfigParser(interpolation=None)
-text = ini.read_text(encoding="utf-8-sig")
-parser.read_string(text, source=str(ini))
-if parser.defaults():
-    sys.exit(f"{ini}: use named sections instead of [DEFAULT].")
-unknown = set(parser.sections()) - config.SECTIONS.keys()
-if unknown:
-    sys.exit(f"{ini}: unknown sections: {', '.join(sorted(unknown))}.")
-for section in parser.sections():
-    for key, value in parser.items(section):
-        if "\n" in value or "\0" in value:
-            sys.exit(f"{ini}: [{section}] {key} must be a single line.")
-values = {
-    ("launcher", "system_config"): None,
-    ("launcher", "models_file"): "",
-    ("mcpo", "config_file"): mcpo.DEFINITION,
-}
-target = defaults / config.CONFIG_NAME
-target.unlink(missing_ok=True)
-target.write_text(config.edit_text(text, values), encoding="utf-8")
+for filename, values in (
+    (config.LUNTU_CONFIG_NAME, {("launcher", "models_file"): "", ("mcpo", "config_file"): mcpo.DEFINITION}),
+):
+    ini = selected / filename
+    parser = ConfigParser(interpolation=None)
+    text = ini.read_text(encoding="utf-8-sig")
+    parser.read_string(text, source=str(ini))
+    if parser.defaults():
+        sys.exit(f"{ini}: use named sections instead of [DEFAULT].")
+    unknown = set(parser.sections()) - config.SECTIONS.keys()
+    if unknown:
+        sys.exit(f"{ini}: unknown sections: {', '.join(sorted(unknown))}.")
+    for section in parser.sections():
+        for key, value in parser.items(section):
+            if "\n" in value or "\0" in value:
+                sys.exit(f"{ini}: [{section}] {key} must be a single line.")
+    target = defaults / filename
+    target.unlink(missing_ok=True)
+    target.write_text(config.edit_text(text, values), encoding="utf-8")
 config.load(defaults)
 for name, validate in (("models.ini", models.read), (mcpo.DEFINITION, mcpo.read)):
     target = defaults / name
@@ -574,9 +572,9 @@ run_logged bash -eu -c '
     "$launcher" setup --dry-run
     # The other default parts install host packages; the build checks the deployment files.
     "$launcher" setup config docs
-    test -f config/config.ini
     # Setup copies the model list in effect, here the packaged one.
     test -f config/models.ini
+    test -f config/models.local.ini
     test -f docs/README.md
     test -f docs/.loaf-docs
     version_report=$("$launcher" version)

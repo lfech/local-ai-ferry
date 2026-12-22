@@ -11,11 +11,11 @@ DuckDuckGo search.
 ## Enable and serve
 
 SearXNG sends queries to third-party search engines and needs outbound
-access. `[web_search] enabled` selects whether it runs; the packaged settings
-enable it. [Shipped defaults](configuration.md#settings-and-shipped-defaults)
+access. `[searxng] enabled` selects whether it runs; the packaged settings
+leave it off. [Shipped defaults](configuration.md#settings-and-shipped-defaults)
 
 ```ini
-[web_search]
+[searxng]
 enabled = true
 ```
 
@@ -42,14 +42,14 @@ capability for every model in Open WebUI's global model defaults. A model's own
 capability setting still wins, so a model can keep web search off.
 
 The [settings sync](open-webui.md#settings-sync) also writes the engine
-settings into WebUI's stored configuration, so changing `[web_search]` takes
+settings into WebUI's stored configuration, so changing `[searxng]` takes
 effect on the next `loaf run` or `loaf restart`. With
-`[webui] disable_startup_config_sync = true`, the admin panel's stored values
+`[openwebui] disable_startup_config_sync = true`, the admin panel's stored values
 stay instead.
 
 ## Settings
 
-These `[web_search]` settings are part of the configuration reference. Their
+These `[searxng]` settings are part of the configuration reference. Their
 shipped values and the reasons for them are in
 [settings and shipped defaults](configuration.md#settings-and-shipped-defaults).
 

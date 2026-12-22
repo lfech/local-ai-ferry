@@ -8,9 +8,9 @@ volumes. Each upgrade ends with new images: build them while connected, or
 load them from an export made with the new release.
 
 Compose no longer reads a `.env` file in the project unless `[launcher]
-docker_env_enable = true`. Move its variables into `config.ini`, or enable the
-setting. `loaf setup --force` now needs the parts to replace, such as
-`loaf setup docs --force`.
+docker_env_enable = true`. Move its variables into the deployment settings in
+Luntu's Configuration page, or enable the setting. `loaf setup --force` now
+needs the parts to replace, such as `loaf setup docs --force`.
 
 The model downloader's Compose service is now `ollama-download`; its image stays `loaf/ollama-online`. Run `loaf stop`
 before upgrading so that no downloader container keeps the old name `NAMESPACE-ollama-online-1`. To remove
@@ -28,11 +28,33 @@ into it as `terminal-server.secret`; the package does this for new installations
 Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
 deployment. [OpenLIT sign-in](insight.md#openlit)
 
+## Rename configuration sections
+
+This release renames sections in `luntu.ini`, and `[research.ui] port` in `cli.ini`, without changing what the keys
+mean. Settings live in Luntu's settings database, so set the renamed keys there, or in a system or project INI that
+seeds it.
+
+| Previous | Current |
+| --- | --- |
+| `[webui]` | `[openwebui]` |
+| `[terminal_server]` | `[open_terminal]` |
+| `[web_search]` | `[searxng]` |
+| `[research.training] enabled` and the `[research.ui]` keys | `[luntu]`: `enabled` is the training switch, besides `sources_dir`, `prepare` and `gpus` |
+| `[research.ui] port` in `cli.ini` | `[luntu] port` in `cli.ini`, default 3002 |
+| `[insight.openlit]` and `[insight.telemetry]` | `[openlit]`: `enabled`, `port`, `bind_address` and `url`, besides `telemetry_enabled` and `telemetry_retry_seconds` |
+
+Environment variables and Python setting names keep their old names, such as `LOAF_RESEARCH_UI_PORT` and
+`settings.insight_openlit_port`. Compose service names are unchanged. [Configuration](configuration.md)
+
 Run `loaf build`, `loaf download mcpo` and `loaf restart` after upgrading to a release with these changes:
 
+- Settings now live only in Luntu's settings database. The user-facing `config.ini`, `config.local.ini`,
+  `config.local.ui` and `.loaf-settings.ini` files are gone, and `loaf config` only lists. If a deployment still
+  has settings only in those files, set them in Luntu's Configuration page before upgrading; `loaf setup config` now
+  creates only the model list and `models.local.ini`.
 - MCPO's prepared tools are bound to the image's content instead of its Docker ID.
 - OpenLIT runs behind a sign-in gate. [OpenLIT sign-in](insight.md#openlit)
-- Ollama is the only chat engine. Remove the `[vllm]` section from `config.ini`; vLLM serving, `loaf download vllm`,
+- Ollama is the only chat engine. Remove the `[vllm]` section from the deployment settings; vLLM serving, `loaf download vllm`,
   `loaf setup inference-key` and the `vllm` export type are gone, and archives with `vllm` are refused.
 - In `models.ini`, `model` is now `model_gguf` and `base_model` is `model_safetensors`. The sections are
   `[models.chat.NAME]` with `model_gguf` and `revision_gguf`, and `[models.research.NAME]` with
@@ -100,7 +122,7 @@ for the cutover.
 3. Remove the `[login]` section from active settings, including any overrides. Keep the archived configuration with the recovery export. Remove the former login hostname from
    the reverse proxy and regenerate the WebUI and OpenLIT sites if you use a proxy. Drop SSH forwarding for the
    former login account port.
-4. Install and build the new release. Set `[webui] api_keys_enable = false` for the cutover so keys
+4. Install and build the new release. Set `[openwebui] api_keys_enable = false` for the cutover so keys
    created before shared sign-in stay inactive. Start the new WebUI with access
    limited to the administrators doing the cutover.
 5. Sign in with an existing WebUI administrator password. If necessary, recover the verified existing administrator
@@ -135,13 +157,14 @@ from an export. `./loaf version` shows the release in use.
 ## Upgrade the Debian package
 
 Install the new release's package with apt, as for the
-[first installation](installation.md#debian-package). dpkg asks before it
-replaces a changed `/etc/loaf/config.ini`, and the package keeps an existing
-terminal server key. Build the images while connected with
+[first installation](installation.md#debian-package). The package no longer
+ships a `/etc/loaf/config.ini` conffile, so dpkg has no settings file to
+replace; deployment settings live in Luntu's database. The package keeps an
+existing terminal server key. Build the images while connected with
 `/usr/bin/loaf --system build`, or load newer images from an export.
 
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
-`[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
+`[research.openlit]` and `[research.telemetry]` to `[openlit]` with `telemetry_enabled` and `telemetry_retry_seconds`; rename the secret
 file from `research-openlit.env` to `config/secrets/insight-openlit.secret`, so that OpenLIT's database keeps its passwords. Their
 sections follow only their own settings. `loaf run research` starts only Luntu, the research web UI, and the archive
 type `insight-openlit` is now `telemetry`.
@@ -153,7 +176,7 @@ release the kept volumes. [Insight](insight.md)
 
 The live research controller is removed, with its research key, the staged recipes and its `research` and
 `research-runs` export types. MS-SWIFT stays as the training tool, and Luntu is the research web UI: `loaf research`,
-`[research.training]` and `[research.ui]` are unchanged. Its `research-models` and `research-training` types are now `models-research` and `models-training`.
+Luntu always runs, and `[luntu] enabled` is its training switch. Its `research-models` and `research-training` types are now `models-research` and `models-training`.
 Before starting the new release:
 
 1. With the previous release, export the deployment (`loaf backup`), including the `research` and `research-runs` types. Keep that
@@ -169,10 +192,10 @@ Before starting the new release:
 ## Upgrade an existing terminal deployment
 
 Rebuild with `loaf build`, then run `loaf run online` or `loaf run offline`.
-Use `[terminal_server]` in the INI and `http://terminal-server:8000` for the
+Use `[open_terminal]` in the INI (called `[terminal_server]` before this release) and `http://terminal-server:8000` for the
 saved connection in Open WebUI.
 
-Choose `isolated`, `host` or `local` for `[terminal_server] network`.
+Choose `isolated`, `host` or `local` for `[open_terminal] network`.
 Loaf reads a saved `internet` value as `local`. If your configuration
 still says `connected`, change it to `local` for outbound access.
 Set `apt_keep_default_sources = true` to retain the image's Debian sources.
@@ -180,13 +203,13 @@ A change to mounts or network policy can replace a chat's
 container and its `/home/chat` files and installed packages.
 [Terminal network modes](terminal-server.md#network-access)
 
-From the release that adds `[terminal_server] root`, commands in chat
+From the release that adds `root`, commands in chat
 containers run as a user named after the Open WebUI account, with `sudo` for
 the APT tools, and each account runs at most
 `max_workspaces_per_account` containers. The changed mode replaces existing
 chat containers at their next start: their `/home/chat` files and installed
 packages go, `/home/user` stays and passes to the account's user. Set
-`[terminal_server] root = true` to keep root commands.
+`[open_terminal] root = true` to keep root commands.
 [Install packages in a chat](terminal-server.md#install-packages-in-a-chat)
 
 Releases before v1.0.0 do not migrate terminal data. This release ignores the

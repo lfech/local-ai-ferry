@@ -2146,7 +2146,7 @@ class LuntuEndToEndCase:
     This mixin holds no test; the CPU and GPU cases derive from it and unittest.TestCase.
     """
     DOCKER = shutil.which("docker")
-    # The worker's Dockerfile target, its variant and the runner's [research.ui] gpus setting.
+    # The worker's Dockerfile target, its variant and the runner's [luntu] gpus setting.
     TARGET, VARIANT, GPUS = "loaf-swift-cpu", "cpu", "none"
 
     @classmethod

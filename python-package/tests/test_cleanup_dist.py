@@ -15,7 +15,7 @@ class DistCleanupTests(unittest.TestCase):
         # A standalone project: settings make it a loaf project without a source tree.
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
-        (self.project / "config/config.ini").write_text("", encoding="utf-8")
+        (self.project / "config/luntu.ini").write_text("", encoding="utf-8")
         self.dist = self.project / "dist"
         self.cache = self.project / setup.INSTALL_CACHE
         (self.cache / "wheels").mkdir(parents=True)

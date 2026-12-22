@@ -75,7 +75,7 @@ class StandaloneCheckTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="loaf-standalone-") as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text(settings, encoding="utf-8")
+            (project / "config/cli.ini").write_text(settings, encoding="utf-8")
             with patch.dict(os.environ), patch.object(signing, "installation", return_value=(project, project)), \
                     patch.object(signing, "verify_installation"), redirect_stderr(io.StringIO()) as errors:
                 os.environ.pop("LOAF_RELEASE_EXECUTABLE", None)

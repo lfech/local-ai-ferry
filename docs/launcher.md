@@ -43,8 +43,8 @@ Ollama name, by default `NAME:latest`; use letters, digits, dots, underscores or
 hyphens, plus an optional tag. A research model's folder in the volume is its
 section name.
 
-Set `[launcher] models_file` in a [local `config.ini`](configuration.md#project-configuration) for a persistent selection,
-or pass `--models-file PATH` for one run. The selected INI supplies the entire
+Set `[launcher] models_file` in [Luntu's Configuration page](configuration.md#project-configuration) for a persistent
+selection, or pass `--models-file PATH` for one run. The selected INI supplies the entire
 selection. Invalid or empty selections fail before Docker starts.
 
 [Example selections](models.md) · [Research models](research.md)
@@ -134,8 +134,8 @@ destination with `loaf run offline` for NVIDIA inference.
 > unverified. Prepare an NVIDIA or CPU fallback before you rely on it.
 
 Loaf can serve on an AMD GPU with ROCm on native Debian and in Debian in
-WSL2. Select the ROCm mode and Ollama's `-rocm` tag in `config.ini`, then
-build the images.
+WSL2. Select the ROCm mode and Ollama's `-rocm` tag in Luntu's Configuration
+page, then build the images.
 
 ```ini
 [images]
@@ -235,11 +235,12 @@ loaf --namespace v1-2-3 run offline
 
 This uses Compose project `loaf-v1-2-3`, image tags such as
 `loaf/ollama-offline:v1-2-3`, and volumes such as `loaf-v1-2-3-models`.
-Set `[launcher]` `namespace` in `config.ini` to select it by default, and
+Set `[launcher] namespace` in `config/cli.ini` to select it by default, and
 `--namespace=` to select the default namespace `loaf` for one command. The
 default namespace has images tagged `latest`, so `latest` is not available as
 a name. Each serving deployment needs its own host port if you run them
-together. Set `[webui]` `port` in each checkout as needed.
+together. Set `[openwebui] port` in each deployment's Luntu Configuration page as
+needed.
 
 [Transfers between namespaces](transfer.md#transfers-between-namespaces)
 

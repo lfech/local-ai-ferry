@@ -9,6 +9,50 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 09:55 CET — Rename configuration sections
+
+- Scope: documentation and records for the `luntu.ini`/`cli.ini` section rename (no source or test edits).
+- `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest -q tests.test_config
+  tests.test_research tests.test_training tests.test_terminal_server tests.test_mcpo tests.test_transfer`
+  → 286 tests, OK (8 skipped).
+- `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest -q tests.test_documentation
+  tests.test_setup` → 62 tests, OK, 0 skipped. `test_documentation` validates every `config.SECTIONS` key and value
+  against the shipped INI fixtures.
+- Full non-Docker suite after the docs changes:
+  `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest discover -s tests -t . -q`
+  → 1287 tests, OK (88 skipped).
+- `tests.test_requirements` passed (15 tests) after updating the stale setting names and the RES-1/RUI-1 statements
+  in `docs/specification/requirements.md`.
+- A grep of current guides found no `[webui]`, `[terminal_server]`, `[web_search]`, `[research.training]`,
+  `[research.ui]` or `[insight.*]` setting references outside the intentional rename table in `docs/upgrade.md`.
+- No Docker, GPU, browser or badge run was performed; `docs/records/testing.md` was left unchanged.
+
+## 2026-12-22 09:20 CET — Configuration moves into Luntu's settings database
+
+- Scope: the approved configuration split across source, packaging, tests and guides. The change split
+  `config.ini` into `luntu.ini` and `cli.ini`, removed the host `.loaf-settings.ini` mirror and CLI configuration
+  editing/sync, made host reads use the read-only Luntu backend, and updated restore, setup, Debian packaging, docs
+  and records.
+- Final full non-Docker suite on the integrated change:
+  `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src ../.venv/bin/python -m unittest discover -s tests -t . -q`
+  → 1287 tests, OK (88 skipped). An ignored stale `python-package/src/local_ai_ferry.egg-info` metadata directory
+  was removed from the local environment before the final run.
+- Targeted checks passed for config/setup/deployment/launcher/cleanup/debian/requirements/packaging/signing
+  (219 tests, 2 skipped), backend/transfer/secrets/commands/guard/readiness (569 tests, 6 skipped), and
+  documentation (8 tests). The new read-only backend probe tests in `tests.test_config` passed (2 tests).
+- A repository grep found no remaining `config.ini`, `config.local.*`, `.loaf-settings.ini` or CLI configuration-sync
+  references in current guides outside historical records, issues, proposals and the architecture specification.
+- No Docker, GPU, browser or badge run was performed. `docs/records/testing.md` was left unchanged because the
+  development process writes it only from `loaf test --badges`.
+
+## 2026-12-22 08:44 CET — Hermetic test defaults and release key URL template
+
+- Full default suite with poisoned temporary content in the checkout's `config/config.ini`, `config/models.ini` and
+  `config/mcpo.json`: 1289 tests, 88 skipped, OK; the real preferences were restored afterwards.
+- The same default suite after the test/config/docs changes: 1289 tests, 88 skipped, OK.
+- Release-template checks cover `%RELEASE%` expansion (with build suffix stripped), `file://` URLs and HTTPS-only
+  validation. No Docker, GPU, browser or badge run was performed for this follow-up.
+
 ## 2026-12-22 04:15 CET — CLI/Luntu parity and MS-SWIFT training types
 
 - Working-tree targeted suites (`tests.test_luntu_backend`, `tests.test_luntu_runner`, `tests.test_commands`,
@@ -903,166 +947,3 @@ Linux with Docker Compose 2.26.1 and an NVIDIA GPU. Each opt-in suite first ran 
   GGUF, "served by Ollama" and the latest score. On `ferry-facts.jsonl` (chat messages) it scored 0 with empty targets
   before the fix and is refused with the line number after it.
 - Not run: CUDA worker, Open WebUI chat with the export through the browser, backup/restore of the research volumes.
-
-## 2026-12-11 00:30 CET — Removal of the live research path (decision 6)
-
-- Unit suite (`loaf test`): 559 tests, 71 skipped (opt-in Docker, CPU and GPU groups), all others pass, including the
-  documentation checks after the guides were updated.
-- Live in namespace `rmv` with `--cpu` (the GPU served the default deployment): `loaf build` made `loaf/telemetry`
-  and no `loaf/research` image; `loaf run offline` started five healthy containers; `loaf status` was coherent;
-  granite-4.0-h-350m answered in the stock Ollama image, which has no hook or dispatcher files; Open WebUI `/health`
-  was true; an OTLP trace posted from the Open WebUI container reached OpenLIT and `loaf status` counted it, while
-  metrics and logs paths return 404.
-- `loaf backup` and `loaf restore` with `research`, `research-runs` or `+research` exit 2 with the removal message and
-  no Docker events for the namespace. A real backup with config, images, models, WebUI and OpenLIT passed `--verify`.
-- MS-SWIFT CPU image: `loaf run research` refuses without an enabled UI or an account; with both, the UI and gate are
-  healthy, the gate answers 401 without or with a wrong password, and the UI has no outbound network.
-  `loaf stop research` stops only them.
-- Finding, fixed afterwards at unit level: `loaf stop research` and `stop insight` used `compose down SERVICES`, which
-  removed networks that stopped containers of other services still referenced, so the next `loaf run offline` failed
-  with "network not found". They now use `compose rm --stop --force`; the live re-run is outstanding.
-- Not run: the CUDA worker image, train/evaluate/export/compare live, Open WebUI's own chat-trace function, a real
-  restore. All `rmv` containers, volumes, images and networks were removed; the default deployment was untouched.
-
-## 2026-12-10 23:00 CET — Audit of the gate and M0; Modelfile re-import live
-
-- Scope: working tree after the previous entry, in namespace `m0`. An independent audit agent (same model, fresh
-  context; not a formal independent review) reviewed the change and probed the live gate.
-- Audit findings and outcome, all rechecked live after the fixes: missing package-data (fixed, new test); cookies of
-  other loopback services forwarded into the UI (fixed: none forwarded); Gradio's credentialed CORS answers to
-  `http://127.0.0.1:3110` (now 403) and no framing protection (now `X-Frame-Options: DENY`); a sign-in split in two
-  TCP segments failed with the right password (now 303); five parallel failed sign-ins delayed a valid one by 4.8 s
-  (now 0.03 s, extra attempts get 429); unknown and known account names failed in 1.0015 s and 1.027 s (now both
-  about 1.027 s); an absolute request target gave 500 with a traceback (now 400); `ui-account` restart edge cases
-  (fixed, unit-tested); the dataset copy widened 0600 files (fixed, unit-tested); stale record text (fixed).
-- Datasets: the UI's `/datasets` held both shipped sample files from the lower settings layer, which it missed before.
-- Saved Modelfiles (I11), with local GGUF entries: a first import registered the model, the same file again kept it
-  ("already registered"), a different file replaced it and rewrote the saved Modelfile, which `run offline` and
-  `restart` kept; Open WebUI answered with it. A name held by another entry, and a name held only by a saved Modelfile
-  after `ollama rm`, were refused; the latter's message wrongly said Ollama had the model and now names the file.
-  After `ollama rm`, the own entry imported again.
-- Automated: unit suite 586 tests, 72 opt-in skips; one documentation check fails on `AGENTS.md`'s link to
-  `development.md#development-rules`, a heading that the author's uncommitted edit removes. `SwiftGateTests` passes
-  against the rebuilt `loaf/swift:m0`.
-
-## 2026-12-10 21:00 CET — M0 gate live on NVIDIA; web UI sign-in gate
-
-- Scope: working tree after commit 6cd1138, in the disposable namespaces `m0` and `m0r` with their own project
-  folders, `swift_image = loaf-swift-cuda` (26.6 GB), the shipped `models.ini` and sample datasets, on an RTX 4070
-  Ti SUPER. The older default `loaf` deployment kept running beside them and held about 6 GB of GPU memory; it was not
-  changed.
-- Expected: the M0 gate in the [research backlog](../proposals/llm-research/todo.md#m0--working-prototype).
-- Observed, workflow 1: `download models` fetched and imported Granite 4.0 H 350M and Qwen2.5-0.5B-Instruct;
-  `run offline` served Granite in Open WebUI, which answered through the authenticated chat API.
-- Observed, workflow 2: `research train` (8 epochs, learning rate 3e-4, 240 steps) took 70 s at 1.05 GiB peak;
-  `research evaluate --adapter` ran on vLLM with the 0.5 memory share beside the other deployment; `research export
-  --as qwen-facts` (Q8_0) imported the GGUF and restarted the offline profile it had stopped (I4); `research compare`
-  matched 5 of 5 answers exactly and `research list` marked the export releasable. Open WebUI then answered with
-  `qwen-facts:latest` as trained. Deviation: the overfitted sample model answers "12 times 7" with 56, which the guide
-  now states.
-- Backup and restore: `backup models research-models research-training` (2.0 GB, after building the standalone
-  executable with `loaf package binary`) restored into `m0r`, where Open WebUI served `qwen-facts`, `research list`
-  kept the releasable export and a new vLLM evaluation of the restored adapter gave the trained answers. Restore into
-  another namespace needs `--namespace`; a project's `[launcher] namespace` alone is overridden by the folder's own.
-- Web UI gate, live in `m0`: `run research` refused to start without an account; with one, both containers were
-  healthy, the UI had no published port and only the internal network, and the gate published `127.0.0.1:7871`.
-  Unauthenticated requests got 303 to the sign-in page or 401; a wrong password got 401 after 1 s; a sign-in from
-  another origin got 403; a valid sign-in set an `HttpOnly` session cookie. With it, `gradio_client` listed 115
-  endpoints and ran `/update_lr` through the queue's server-sent events; without it, the client failed to
-  authenticate. A cross-origin POST with the session got 403. `ui-account alice` recreated the gate and ended the
-  operator's session (401); removing alice ended hers and her sign-in. The UI ran as UID 1000 with read-only models
-  and datasets, `/runs` was the `ui/` subpath (I5), the GPU was visible and outbound network was unreachable.
-- Not verified: re-import over a saved Modelfile (I11, see the next entry); a browser session against the full UI
-  (checked with `curl` and `gradio_client` only).
-- Automated: unit suite 583 tests pass with 71 opt-in skips. `tests.test_docker_swift.SwiftGateTests` and
-  `SwiftGpuEvaluationTests` pass against `loaf/swift:m0`. Documentation checks fail only on links to
-  `docs/specification/quality-assurance.md`, which the author's uncommitted edit moves to `docs/records/`.
-
-## 2026-12-10 17:05 CET — M0 audit fixes, unit level
-
-- Scope: working tree after commit 75a2f0f. The developer was stopped on the author's request before its live checks;
-  three tests still expected mixed-case chat names and were updated to the lowercase rule.
-- Unit suite: 578 tests, 71 opt-in skips; documentation checks and `git diff --check` pass.
-- Not run live: `research export` restarting the previous profile, the web UI's `ui/` subpath mount boundary and
-  datasets mount, re-import over a saved Modelfile, per-chat comparison records against Docker, the GPU memory share.
-
-## 2026-12-10 16:37 CET — M0 workflow through the loaf CLI
-
-- Scope: working tree on `llm-research`, copied into the disposable `rx` namespace with `swift_image =
-  loaf-swift-cpu`, `[research.training] enabled = true` and `[research.ui] enabled = manual`. CPU only; the
-  default `loaf` deployment stayed untouched.
-- `loaf build` built `loaf/swift:rx` (2.5 GB, CPU target). `loaf research train` ran 30 LoRA steps on
-  Qwen2.5-0.5B-Instruct with a 10-example dataset from `config/research/datasets/` in 104 s.
-  `export-model --as ferry-q4 --quantization Q4_K_M` imported the GGUF into Ollama, and `compare` with an evaluation
-  of the same adapter matched 2 of 2 answers exactly.
-- Found and fixed: `research evaluate --adapter` did not reach the worker, so the first evaluation answered with the
-  bare base model (0 of 2 matches) and still marked the export releasable. The option is passed on now, a CLI test
-  covers it, and only a comparison of the export's own adapter run makes an export releasable. A failing Docker
-  check, such as a missing helper image, was read as a missing model; it is reported now. `scripts/build-release.sh`
-  still called the removed `cli.read_models`; it uses `models.read` now and `loaf package` built the release.
-- `loaf run research` started the MS-SWIFT web UI healthy on `127.0.0.1:7861` (HTTP 200) without name resolution
-  inside the container; `loaf stop research` removed it.
-- `loaf backup research-training research-models` wrote a 1.2 GB backup. Restore into namespace `rx2` recreated
-  both volumes; `research outputs` listed the runs, and a new evaluation with the restored adapter gave the trained
-  answers.
-- Unit suite: 574 tests, 71 opt-in skips; documentation checks and `git diff --check` pass. The worker suite
-  `tests.test_docker_swift` passed on the CPU image, including a Q4_K_M export.
-- Not run: the CUDA image with vLLM (no GPU), MS-SWIFT training started from the web UI, chat with the exported
-  model in the Open WebUI page, and an independent audit.
-
-## 2026-12-10 15:05 CET — M0 proof of concept on CPU
-
-- Scope: working tree on `llm-research`, copied into a disposable `rx` namespace (optional services off). Linux,
-  Docker 26.1.5, Compose 2.26.1, 4 CPUs, 7 GB RAM, no GPU. The default `loaf` deployment was not used.
-- `loaf build` and `loaf download models` with the shipped `models.ini` fetched and verified Granite 4.0 H 350M
-  Q4_K_M and Qwen2.5-0.5B-Instruct at their pinned commits and imported them; the research folder carried
-  `loaf-model.json` with every file's size and SHA-256. Granite answered in offline Ollama on CPU.
-- With `loaf/swift`, a LoRA SFT of Qwen2.5-0.5B-Instruct on 10 examples ran 30 steps on CPU in 66 s. The MS-SWIFT
-  `pt` evaluation reproduced both trained answers. Export merged the adapter and wrote a 531 MB Q8_0 GGUF with its
-  manifest (base revision, adapter manifest digest, converter commit, versions). `loaf import models` registered it
-  from a local `path` entry, and offline Ollama gave the same two answers.
-- The opt-in `tests.test_docker_swift` CPU case passed with the tiny Qwen3 test model; Ollama cannot load the tiny
-  Qwen2 test model's GGUF (head dimension mismatch). The unit suite passed with 68 opt-in skips.
-- Incident: an early unit run of the developer stopped the default deployment's Ollama and WebUI containers twice
-  (about 14:14 and 14:27); both were restarted and the stray empty `loaf-research-models` volume removed. The
-  unit suite now makes no Docker calls (checked with a logging stand-in `docker`).
-- Follow-up 15:20: the worker now takes MS-SWIFT's model type and template from the pinned repository in
-  `loaf-model.json` (`qwen2`, `qwen2_5`) without `--template`, and builds `llama-quantize` from the pinned llama.cpp
-  commit. A Q4_K_M export of the same adapter was 398 MB and gave both trained answers in offline Ollama.
-  The worker image is 26.4 GB: vLLM's FlashInfer kernels 10.6 GB, CUDA toolkit 2.8 GB, NVIDIA libraries 3.5 GB,
-  MS-SWIFT 15 MB.
-- Not run: the vLLM evaluation path (no GPU), backup and restore of `research-models`, re-evaluation as a loaf command.
-
-## 2026-12-10 12:41 CET — Test environment for the native account cutover
-
-- Scope: the same working tree. The 12:34 badge run used a wheel environment without `aiohttp`, so it skipped the
-  20 terminal provisioner tests. The repository `.venv` still held the 0.11.0 editable install with stale license
-  metadata. After reinstalling 0.12.0 editable from the local wheel cache, `loaf test --badges` passed 471/471
-  baseline and 21/21 Open Terminal tests with 70 opt-in skips. The provisioner and runner tests also passed
-  inside `loaf/open-terminal:latest` with the checkout mounted read-only.
-- Observed, not changed: the running default deployment's `loaf-terminal-server-1` restarts with "Terminal user
-  volume ownership or storage policy mismatch". Its image dates from 2026-12-04, and the existing
-  `loaf-terminal-users` volume labels and driver match the source policy. The cause is not yet established.
-- Remaining as in the entry below. No GPU was available for the live vLLM gate.
-
-## 2026-12-10 12:34 CET — Native application account cutover
-
-- Scope: branch `llm-research` at `15986f7` with working-tree changes. Native Open WebUI accounts and
-  signed inference, native OpenLIT administrator access, retired archive handling and internal research access.
-  Linux, Python 3.13 and Compose 2.26.1. Live tests used disposable namespaces, volumes and image tags.
-- Open WebUI allowed first-admin onboarding with public signup disabled. The administrator created two users.
-  Their account IDs and private chats survived recreation after simulating the retired login marker and disabled
-  form. Native password sign-in returned and cross-account reads, administrative access and export stayed denied.
-- With pinned OpenLIT 2.2.0, native role checks allowed the instance administrator and denied an ordinary user.
-  The previous password gate was tested before a same-volume upgrade. Native IDs, profile, project, organization
-  roles and an OTLP span survived. The old gate cookie and the public default password failed. A native password
-  change survived restart. Cold restores of both SQLite and ClickHouse into fresh volume pairs succeeded before
-  and after migration. This exercised the wrappers and cold volume copies.
-- Independent audit rendered the CLI Compose plans for both serving modes with and without vLLM, profile switches
-  and Ollama-only restore replay. The vLLM backend network contained only vLLM and its gateway. Host tests exercised
-  grant checks and denial, including re-evaluating an existing account's grant. The seven documentation checks
-  passed and the package built offline from the local wheel cache.
-- Remaining: full legacy Rauthy-backed cutover and loaf archive round trip with all three data stores, the full CPU
-  research workload on the native dashboard, live vLLM GPU inference and MS-SWIFT account provisioning.
-  [Research backlog](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership) ·
-  [Automated suites](testing.md)

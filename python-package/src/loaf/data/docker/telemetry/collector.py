@@ -1,4 +1,4 @@
-"""loaf insight telemetry: the OpenTelemetry Collector of [insight.telemetry].
+"""loaf insight telemetry: the OpenTelemetry Collector of [openlit].
 
 The collector receives OTLP traces from Open WebUI's chat-trace function and forwards them to the loaf-managed
 OpenLIT through a bounded queue with bounded retries, so an OpenLIT that is down does not hold up the sender. The
@@ -39,7 +39,7 @@ def configuration(environ: dict[str, str]) -> dict:
     retry = int(environ.get("LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS", "120"))
     openlit = environ.get("LOAF_INSIGHT_TELEMETRY_OPENLIT", "").rstrip("/")
     if not openlit:
-        raise SystemExit("insight-telemetry: enable [insight.openlit]")
+        raise SystemExit("insight-telemetry: enable [openlit]")
 
     receivers = {"otlp": {"protocols": {"http": {"endpoint": f"0.0.0.0:{RECEIVER_PORT}"}}}}
     pipelines = {"traces": {"receivers": ["otlp"], "processors": ["memory_limiter", "batch"],

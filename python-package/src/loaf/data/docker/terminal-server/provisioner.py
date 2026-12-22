@@ -55,7 +55,7 @@ INTER_CONTAINER = "com.docker.network.bridge.enable_icc"
 # Container-local secrets and the read-only Open WebUI database.
 KEY_FILE = Path("/run/secrets/terminal-server-key")
 CHAT_DB = Path("/var/lib/loaf-webui/webui.db")
-# APT files of [terminal_server] settings have reserved names.
+# APT files of [open_terminal] settings have reserved names.
 APT_SOURCES = "/etc/apt/sources.list.d"
 SETTING_SOURCES = ("apt_source_file.", "apt_repository_dir.")
 REPOSITORY_SOURCE = APT_SOURCES + "/apt_repository_dir.list"
@@ -372,7 +372,7 @@ class Policy:
     def access_subnets(self):
         prefix = 32 - (self.maximum + 2).bit_length()
         if prefix <= self.subnet.prefixlen:
-            raise ValueError(f"[terminal_server] subnet {self.subnet} is too small for max_workspaces.")
+            raise ValueError(f"[open_terminal] subnet {self.subnet} is too small for max_workspaces.")
 
         return reversed(list(self.subnet.subnets(new_prefix=prefix)))
 
@@ -1455,7 +1455,7 @@ def application(workspaces, secret, metadata, control_network=None):
 
 # List the image's own APT sources, excluding files from loaf settings.
 def inherited_apt_sources(etc=Path("/etc/apt")):
-    """The image's own APT sources, without the files of the [terminal_server] settings. Chat containers run this
+    """The image's own APT sources, without the files of the [open_terminal] settings. Chat containers run this
     image, too."""
 
     candidates = [etc / "sources.list", *sorted((etc / "sources.list.d").glob("*.list")),

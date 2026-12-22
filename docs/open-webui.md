@@ -55,8 +55,8 @@ the chat database or all chats. Move WebUI data with the `chats` export type.
 ### API keys
 
 Loaf enables API keys by default in both serving profiles. Set
-`[webui] api_keys_enable = false` in `config.ini` and run `loaf run` or
-`loaf restart` to disable them. The [settings sync](#settings-sync) applies
+`[openwebui] api_keys_enable = false` in Luntu's Configuration page and run
+`loaf run` or `loaf restart` to disable them. The [settings sync](#settings-sync) applies
 the value even when the WebUI database already has a different one saved.
 
 Create a key in **Settings → Account** under **Secrets**. An administrator
@@ -66,7 +66,8 @@ can create or use a key. [Open WebUI API keys](https://docs.openwebui.com/featur
 ### Run without signing in
 
 `auth = true` is the default. To run without sign-in, set `auth = false` under
-`[webui]` in `config.ini` and run `loaf run offline` or `loaf run online`. This sets
+`[openwebui]` in Luntu's Configuration page and run `loaf run offline` or
+`loaf run online`. This sets
 `WEBUI_AUTH=false` when Compose creates the WebUI container.
 
 Choose the authentication mode before creating users in a fresh WebUI volume.
@@ -118,7 +119,7 @@ access. For image input, test an actual image with the selected model.
 
 ### Subagents, Python and media generation
 
-These `[webui]` settings apply to both serving profiles.
+These `[openwebui]` settings apply to both serving profiles.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -142,7 +143,7 @@ restart, so use `loaf restart` for that one.
 ### Settings sync
 
 Open WebUI keeps most settings in its database. It seeds a missing setting from
-its environment, so a changed `config.ini` would otherwise reach only new
+its environment, so a changed loaf setting would otherwise reach only new
 WebUI volumes. Loaf therefore writes its WebUI settings into the stored
 configuration:
 
@@ -151,13 +152,13 @@ configuration:
   keeps an unchanged running container, so loaf then applies the settings to
   the running WebUI, which reads them from its database on each request.
 
-The sync covers the `[webui]` feature settings above, `api_keys_enable`, the
+The sync covers the `[openwebui]` feature settings above, `api_keys_enable`, the
 web search switch, engine, language, result count and confirmation, the web
 search banner, the model defaults for the terminal and web search
 capabilities, and the MCPO tool preselection. Changes made to these in the
 admin panel last until the next run or restart.
 
-Set `[webui] disable_startup_config_sync = true` to keep the admin panel's
+Set `[openwebui] disable_startup_config_sync = true` to keep the admin panel's
 values instead. Loaf then leaves stored settings alone and Open WebUI only
 seeds missing ones. The connections still follow the deployment: loaf's
 MCPO connections, the bearer key of its saved terminal connection, because
@@ -193,7 +194,7 @@ These filters ship with the local guides, including the guides exported by
 disconnected deployment. Functions run Python on the Open WebUI server.
 Review the entire source before installing one. loaf installs one of them
 itself: the [chat trace filter](insight.md#chat-traces) while
-`[insight.telemetry]` is enabled.
+`[openlit] telemetry_enabled` is enabled.
 
 ### Add a function from a local Python file
 
@@ -249,7 +250,7 @@ the destination so they remain available after container replacement.
 
 The default host binding is `127.0.0.1:3000` and the container port is
 `8080`. To use a different host address or port, set `bind_address` and
-`port` under `[webui]` in `config/config.ini` and rerun the serving
+`port` under `[openwebui]` in Luntu's Configuration page and rerun the serving
 command. Keep the loopback binding when forwarding the port over SSH or
 running a reverse proxy on the same host.
 

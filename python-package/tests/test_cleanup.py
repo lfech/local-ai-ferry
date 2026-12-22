@@ -86,10 +86,14 @@ class CleanupTests(StockDefaultsTestCase):
         env.start()
         self.addCleanup(env.stop)
 
+        stored = patch("loaf.cli.luntu.stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
+
         shutil.copyfile(ROOT / ".gitignore", self.project / ".gitignore")
         self.put(self.project / "python-package/src/loaf/__init__.py")
         self.put(self.project / "python-package/pyproject.toml")
-        self.put(self.project / "config/config.ini", b"[webui]\nport = 8818\n")
+        self.put(self.project / "config/luntu.ini", b"[openwebui]\nport = 8818\n")
         self.git("init", "-q")
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Initial checkout")
@@ -131,8 +135,8 @@ class CleanupTests(StockDefaultsTestCase):
 
     # A full clean preserves user data, config, credentials, backups and git state.
     def test_full_keeps_git_config_credentials_and_backups(self):
-        overrides = b"[webui]\nport = 8819\n[terminal_server]\nsecret_file = python-package/dist/private\n"
-        self.put(self.project / "config/config.ini", overrides)
+        overrides = b"[openwebui]\nport = 8819\n[open_terminal]\nsecret_file = python-package/dist/private\n"
+        self.put(self.project / "config/luntu.ini", overrides)
         key = self.put(self.project / "config/secrets/terminal-server.secret")
         other_secret = self.put(self.project / "config/secrets/research-ui-accounts.secret")
         custom_key = self.put(self.project / "python-package/dist/private")
@@ -158,7 +162,7 @@ class CleanupTests(StockDefaultsTestCase):
             self.assertEqual(path.read_bytes(), b"fixture")
         self.assertFalse(custom_key.exists())
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
-        self.assertEqual((self.project / "config/config.ini").read_bytes(), overrides)
+        self.assertEqual((self.project / "config/luntu.ini").read_bytes(), overrides)
         self.assertEqual(self.git("status", "--porcelain"), before)
         for path in (".venv", "data/install-cache", "python-package/build"):
             self.assertFalse(os.path.lexists(self.project / path), path)
@@ -221,8 +225,8 @@ class CleanupTests(StockDefaultsTestCase):
     def test_full_keeps_credentials_whatever_the_configuration_says(self):
         key = self.put(self.project / "config/secrets/terminal-server.secret", b"k" * 32)
         cache = self.put(self.project / "data/install-cache/private", b"c" * 16)
-        self.put(self.project / "config/config.ini",
-                 b"[terminal_server]\nsecret_file = data/install-cache/private\n[webui]\nport = invalid\n")
+        self.put(self.project / "config/luntu.ini",
+                 b"[open_terminal]\nsecret_file = data/install-cache/private\n[openwebui]\nport = invalid\n")
         status, output = self.invoke("--full", "--dry-run")
         self.assertEqual(status, 0, output)
         self.assertTrue(key.is_file())

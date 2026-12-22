@@ -199,6 +199,6 @@ def check(channel: str, *, project: Path, config_dir: Path | None, system: bool)
         return True
 
     print("Verify or reinstall the release. To continue anyway, set [package] "
-          "code_signature_fail_allow = true in the deployment's config.ini.", file=sys.stderr)
+          "code_signature_fail_allow = true in the deployment's cli.ini.", file=sys.stderr)
 
     return False

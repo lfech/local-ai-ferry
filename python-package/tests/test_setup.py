@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, luntu, setup, statusline
+from loaf import assets, cli, luntu, setup, statusline
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -35,6 +35,11 @@ def host_actions(**effects):
 
 # Host setup probes and setup-part selection with every host change mocked out (SET-1, SET-2, SET-3, CFG-5, GEN-4).
 class SetupTests(StockDefaultsTestCase):
+    def setUp(self):
+        stored = patch.object(luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
+
     def quick_setup_project(self, directory):
         """A source checkout: setup prepares its virtualenv instead of a standalone deployment."""
         project = Path(directory).resolve()
@@ -47,7 +52,7 @@ class SetupTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as directory:
             project = self.quick_setup_project(directory)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
+            (project / "config/luntu.ini").write_text("[open_terminal]\nenabled = true\n", encoding="utf-8")
 
             order = []
 
@@ -77,7 +82,9 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertEqual((project / "config/models.ini").read_bytes(),
                              (cli.assets.config_dir() / "models.ini").read_bytes())
-            self.assertTrue((project / "config/config.local.ini").is_file())
+            self.assertFalse((project / "config/config.ini").exists())
+            self.assertFalse((project / "config/config.local.ini").exists())
+            self.assertTrue((project / "config/luntu.ini").is_file())
             self.assertTrue((project / "config/models.local.ini").is_file())
             self.assertIn("source .venv/bin/activate", output.getvalue().replace(str(project) + "/", ""))
             run.assert_not_called()
@@ -210,9 +217,10 @@ class SetupTests(StockDefaultsTestCase):
             actions["create_test_repository"].assert_not_called()
             self.assertIn("Skipped apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
-            self.assertTrue((project / "config/config.ini").is_file())
+            self.assertFalse((project / "config/config.ini").exists())
+            self.assertFalse((project / "config/config.local.ini").exists())
+            self.assertFalse((project / "config/luntu.ini").exists())
             self.assertTrue((project / "config/models.ini").is_file())
-            self.assertTrue((project / "config/config.local.ini").is_file())
             self.assertTrue((project / "config/models.local.ini").is_file())
             self.assertTrue((project / "docs/README.md").is_file())
             self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
@@ -506,7 +514,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / "config/config.ini").exists())
             self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
 
-    # Release setup creates a project once and keeps local changes.
+    # Release setup creates the model files once and keeps local changes.
     def test_release_setup_creates_a_project_and_reuses_it(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
             project = Path(directory)
@@ -521,18 +529,24 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 defaults = [*command, "-docker", "-toolkit", "-test-packages", "-apt-repository"]
                 self.assertEqual(cli.main([*defaults, "--dry-run"]), 0)
-                self.assertIn(f"Create {project.resolve() / 'config/config.ini'}", log.getvalue())
+                self.assertIn(f"Create the model list in effect and models.local.ini in {project.resolve() / 'config'}",
+                              log.getvalue())
                 self.assertEqual(list(project.iterdir()), [project / "loaf"])
 
                 self.assertEqual(cli.main(defaults), 0)
 
-                configuration = project / "config/config.ini"
-                # Every key is commented so that system settings and packaged defaults stay in effect.
+                models = project / "config/models.ini"
+                local_models = project / "config/models.local.ini"
+                # Setup no longer creates config.ini or config.local.ini; Luntu's seed stays internal.
+                self.assertFalse((project / "config/config.ini").exists())
+                self.assertFalse((project / "config/config.local.ini").exists())
+                self.assertFalse((project / "config/luntu.ini").exists())
                 self.assertEqual(cli.config.load(project / "config"), cli.config.Settings())
-                self.assertIn("# ollama_mode = ", configuration.read_text(encoding="utf-8"))
                 # Setup copies the model list in effect; a later setup keeps the project's changes.
-                self.assertEqual((project / "config/models.ini").read_bytes(),
-                                 (cli.assets.config_dir() / "models.ini").read_bytes())
+                self.assertEqual(models.read_bytes(), (cli.assets.config_dir() / "models.ini").read_bytes())
+                self.assertTrue(local_models.is_file())
+                self.assertTrue(all(not line.strip() or line.startswith("#")
+                                    for line in local_models.read_text(encoding="utf-8").splitlines()))
                 self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
                 # The project uses this loaf's Docker project without a docker-project link.
                 self.assertFalse((project / "docker-project").exists())
@@ -543,20 +557,20 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual((project / "docs/.loaf-docs").read_text().strip(), cli.assets.release_version())
                 self.assertTrue((project / "docs/README.md").is_file())
 
-                configuration.write_text("# local changes\n", encoding="utf-8")
+                models.write_text("# local changes\n", encoding="utf-8")
                 self.assertEqual(cli.main(defaults), 0)
-                self.assertEqual(configuration.read_text(encoding="utf-8"), "# local changes\n")
+                self.assertEqual(models.read_text(encoding="utf-8"), "# local changes\n")
                 self.assertIn("Create the settings: [kept]\n", log.getvalue())
 
                 with patch("tempfile.tempdir", scratch):
                     self.assertEqual(cli.main([*command, "config", "--force"]), 0)
 
-            self.assertIn("# ollama_mode = ", configuration.read_text(encoding="utf-8"))
-            previous, = Path(scratch).glob("loaf-config-*/config.ini.old")
+            self.assertEqual(models.read_bytes(), (cli.assets.config_dir() / "models.ini").read_bytes())
+            previous, = Path(scratch).glob("loaf-config-*/models.ini.old")
             self.assertEqual(previous.read_text(encoding="utf-8"), "# local changes\n")
             self.assertEqual(previous.parent.stat().st_mode & 0o777, 0o700)
-            self.assertIn(f"Replaced {configuration}. The previous file is {previous}.", log.getvalue())
-            self.assertFalse(list(configuration.parent.glob("*.old")))
+            self.assertIn(f"Replaced {models}. The previous file is {previous}.", log.getvalue())
+            self.assertFalse(list(models.parent.glob("*.old")))
             self.assertFalse((project / ".venv").exists())
             self.assertFalse((project / ".git").exists())
             self.assertFalse((project / setup.PYTHON_PACKAGE_DIR).exists())
@@ -570,8 +584,10 @@ class SetupTests(StockDefaultsTestCase):
             project = Path(directory)
             config_dir = project / "config"
             config_dir.mkdir()
-            (config_dir / "config.ini").write_text("[launcher]\nnamespace = prod\n", encoding="utf-8")
+            (config_dir / "cli.ini").write_text("[launcher]\nnamespace = prod\n", encoding="utf-8")
+            (config_dir / "luntu.ini").write_text("[openwebui]\nport = 3300\n", encoding="utf-8")
             (config_dir / "models.ini").write_text("# my models\n", encoding="utf-8")
+            (config_dir / "models.local.ini").write_text("# my local models\n", encoding="utf-8")
             (project / "docs").mkdir()
             (project / "docs/notes.txt").write_text("mine\n", encoding="utf-8")
             command = ["--project-dir", directory, "setup"]
@@ -585,15 +601,16 @@ class SetupTests(StockDefaultsTestCase):
                     self.assertIn("--force replaces only what the parts named on the command line would keep",
                                   errors.getvalue())
                     self.assertIn("loaf setup config --force", errors.getvalue())
-                self.assertEqual((config_dir / "config.ini").read_text(encoding="utf-8"),
+                self.assertEqual((config_dir / "cli.ini").read_text(encoding="utf-8"),
                                  "[launcher]\nnamespace = prod\n")
+                self.assertEqual((config_dir / "models.ini").read_text(encoding="utf-8"), "# my models\n")
                 self.assertTrue((project / "docs/notes.txt").is_file())
 
                 with redirect_stdout(StringIO()) as log:
                     self.assertEqual(cli.main([*command, "config", "--force", "--dry-run"]), 0)
                     self.assertIn("saving NAME.old in a private temporary directory", log.getvalue())
                     self.assertFalse(list(Path(scratch).iterdir()))
-                    self.assertFalse((config_dir / "config.ini.old").exists())
+                    self.assertFalse((config_dir / "models.ini.old").exists())
 
                     outside = project / "outside.ini"
                     outside.write_text("keep\n", encoding="utf-8")
@@ -603,19 +620,24 @@ class SetupTests(StockDefaultsTestCase):
                     with patch("tempfile.tempdir", scratch):
                         self.assertEqual(cli.main([*command, "config", "--force"]), 0)
 
-            previous_config, = Path(scratch).glob("loaf-config-*/config.ini.old")
             previous_models, = Path(scratch).glob("loaf-config-*/models.ini.old")
-            self.assertEqual(previous_config.read_text(encoding="utf-8"), "[launcher]\nnamespace = prod\n")
+            previous_local, = Path(scratch).glob("loaf-config-*/models.local.ini.old")
             self.assertEqual(previous_models.read_text(encoding="utf-8"), "# my models\n")
-            self.assertEqual(cli.config.load(config_dir), cli.config.Settings())
+            self.assertEqual(previous_local.read_text(encoding="utf-8"), "# my local models\n")
+            # The settings files outside the config part stay unchanged.
+            self.assertEqual((config_dir / "cli.ini").read_text(encoding="utf-8"),
+                             "[launcher]\nnamespace = prod\n")
+            self.assertEqual((config_dir / "luntu.ini").read_text(encoding="utf-8"), "[openwebui]\nport = 3300\n")
+            self.assertEqual(cli.config.load(config_dir).namespace_name, "prod")
             # The guides were not named, so they stay.
             self.assertTrue((project / "docs/notes.txt").is_file())
             self.assertTrue(legacy.is_symlink())
             self.assertEqual(outside.read_text(encoding="utf-8"), "keep\n")
             self.assertFalse((config_dir / "models.ini.old").exists())
-            self.assertIn("# ollama_mode = ", (config_dir / "config.ini").read_text(encoding="utf-8"))
+            self.assertEqual((config_dir / "models.ini").read_bytes(),
+                             (cli.assets.config_dir() / "models.ini").read_bytes())
 
-    # Setup writes defaults into the chosen directory and keeps later local edits.
+    # Setup writes the model list into the chosen directory and keeps later local edits.
     def test_setup_writes_the_default_configuration_into_the_selected_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory) / "project"
@@ -639,57 +661,54 @@ class SetupTests(StockDefaultsTestCase):
 
                 self.assertEqual(cli.main(command), 0)
                 self.assertIn("Create the settings: [ok]\n", log.getvalue())
-                self.assertTrue((settings / "config.ini").is_file())
+                self.assertFalse((settings / "config.ini").exists())
+                self.assertFalse((settings / "config.local.ini").exists())
+                self.assertTrue((settings / "models.ini").is_file())
                 self.assertEqual((settings / "models.ini").read_text(), (system / "models.ini").read_text())
-                self.assertTrue((settings / "config.local.ini").is_file())
                 self.assertTrue((settings / "models.local.ini").is_file())
                 self.assertFalse((project / "config").exists())
 
                 (settings / "models.ini").write_text("# local selection\n")
-                (settings / "config.ini").write_text("# local settings\n")
+                (settings / "models.local.ini").write_text("# local models\n")
                 self.assertEqual(cli.main(command), 0)
 
             self.assertEqual((settings / "models.ini").read_text(), "# local selection\n")
-            self.assertEqual((settings / "config.ini").read_text(), "# local settings\n")
+            self.assertEqual((settings / "models.local.ini").read_text(), "# local models\n")
 
-    # Setup creates empty commented local override files; their entries reach Luntu's first start.
-    def test_setup_creates_empty_local_override_files(self):
+    # Setup creates only the commented models.local.ini, not deleted local configuration files.
+    def test_setup_creates_only_the_models_local_override_file(self):
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory)
             setup.prepare_configuration(settings, (cli.assets.config_dir(),))
-            local_config = settings / "config.local.ini"
+            self.assertFalse((settings / "config.ini").exists())
+            self.assertFalse((settings / "config.local.ini").exists())
+            self.assertFalse((settings / "luntu.ini").exists())
             local_models = settings / "models.local.ini"
-            for path in (local_config, local_models):
-                self.assertTrue(path.is_file())
-                self.assertTrue(all(not line.strip() or line.startswith("#")
-                                    for line in path.read_text(encoding="utf-8").splitlines()))
+            self.assertTrue(local_models.is_file())
+            self.assertTrue(all(not line.strip() or line.startswith("#")
+                                for line in local_models.read_text(encoding="utf-8").splitlines()))
             self.assertEqual(cli.config.load(settings), cli.config.Settings())
             self.assertIn("granite", [model.section for model in cli.models.read(settings / "models.ini").chat])
 
-            local_config.write_text(local_config.read_text(encoding="utf-8") + "\n[webui]\nport = 3300\n",
-                                    encoding="utf-8")
-            self.assertEqual(cli.config.load(settings).port, 3300)
-            self.assertEqual(cli.config.layer_texts(settings)["webui.port"], "3300")
-
-    # The template comments every setting and marks packaged defaults.
+    # The template comments every database setting and marks packaged defaults.
     def test_template_comments_every_setting_and_marks_the_default_among_alternatives(self):
         with tempfile.TemporaryDirectory() as directory:
             defaults = Path(directory)
-            (defaults / "config.ini").write_text(
+            (defaults / "luntu.ini").write_text(
                 "# Top comment outside sections\n[images]\n# Small recipe.\n# ollama_image = loaf-ollama-cpu\n"
-                "# Default recipe.\nollama_image = loaf-ollama-cuda12\n[terminal_server]\nsecret_file = config/x.key\n"
+                "# Default recipe.\nollama_image = loaf-ollama-cuda12\n[open_terminal]\nsecret_file = config/x.key\n"
                 "apt_repository_dir =\n", encoding="utf-8")
 
             with patch.object(setup.assets, "config_dir", return_value=defaults):
-                text = setup.config_template("# Header\n", {("terminal_server", "secret_file"): "/etc/loaf/x.key"})
+                text = setup.config_template("# Header\n", {("open_terminal", "secret_file"): "/etc/loaf/x.key"})
 
         self.assertEqual(text, (
             "# Header\n[images]\n# Small recipe.\n# ollama_image = loaf-ollama-cpu\n# Default recipe.\n"
             "# Packaged default; the other ollama_image lines are alternatives:\n# ollama_image = loaf-ollama-cuda12\n"
-            "[terminal_server]\n# secret_file = /etc/loaf/x.key\n# apt_repository_dir =\n"))
+            "[open_terminal]\n# secret_file = /etc/loaf/x.key\n# apt_repository_dir =\n"))
 
-        # Every setting that loaf reads appears in the packaged defaults, so the template lists new ones too.
-        shipped = (ROOT / "config/config.ini").read_text(encoding="utf-8")
+        # Every database setting that loaf reads appears in the packaged luntu.ini seed.
+        shipped = (assets.config_dir() / "luntu.ini").read_text(encoding="utf-8")
         listed, section = set(), None
 
         for line in shipped.splitlines():
@@ -697,9 +716,9 @@ class SetupTests(StockDefaultsTestCase):
                 section = heading["name"].strip()
             elif section and (setting := cli.config.KEY_LINE.match(line.lstrip("# "))):
                 listed.add((section, setting["key"].lower()))
-        known = {(section, key) for section, keys in cli.config.SECTIONS.items() for key in keys}
-        # system_config belongs only in a project's config.ini, which its header explains.
-        self.assertEqual(known - listed, {("launcher", "system_config")})
+        known = {(section, key) for section, keys in cli.config.SECTIONS.items() for key in keys
+                 if cli.config.in_database(f"{section}.{key}")}
+        self.assertEqual(known - listed, set())
 
     # Setup refuses to write configuration through a symlinked directory.
     def test_release_setup_does_not_write_through_a_config_link(self):
@@ -712,7 +731,7 @@ class SetupTests(StockDefaultsTestCase):
             (project / "config").symlink_to(outside, target_is_directory=True)
 
             with self.assertRaisesRegex(setup.SetupError, "local configuration directory"):
-                setup.prepare_configuration(project / "config", (cli.assets.DATA_DIR / "config",))
+                setup.prepare_configuration(project / "config", (cli.assets.config_dir(),))
 
             self.assertEqual(list(outside.iterdir()), [])
             self.assertFalse((project / "docker-project").is_symlink())
@@ -1464,6 +1483,11 @@ class StatusLineTests(StockDefaultsTestCase):
 
 # Building the test APT repository from the terminal image.
 class TestRepositoryTests(StockDefaultsTestCase):
+    def setUp(self):
+        stored = patch.object(luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
+
     # The repository holds the packages and replaces only its own directory.
     def test_create_file_repository_holds_the_packages_and_replaces_only_its_own_directory(self):
         calls = []
@@ -1486,9 +1510,9 @@ class TestRepositoryTests(StockDefaultsTestCase):
 
         with tempfile.TemporaryDirectory(prefix="loaf repository ") as folder:
             project = Path(folder)
-            settings = project / "settings/config.ini"
+            settings = project / "settings/luntu.ini"
             settings.parent.mkdir()
-            settings.write_text("[terminal_server]\nnetwork = isolated\n")
+            settings.write_text("[open_terminal]\nnetwork = isolated\n")
             original = settings.read_bytes()
             scratch = project / "tmp"
             scratch.mkdir()

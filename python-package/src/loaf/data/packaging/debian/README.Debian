@@ -4,11 +4,16 @@ loaf for Debian
 The Debian launcher defaults to the system deployment from any directory.
 It uses settings in @SYSTEM_CONFIG_DIR@ and data, exports and the lock in
 @SYSTEM_DATA_DIR@. Use --project-dir or --config-dir to select a local project.
-Settings layer in this order, and later layers override earlier ones:
+Deployment settings live in Luntu's web UI and its settings database. On
+Luntu's first start the database is seeded from the packaged luntu.ini, then an
+optional @SYSTEM_CONFIG_DIR@/luntu.ini, then a selected portable deployment's
+config/luntu.ini; later layers override earlier ones. An optional
+@SYSTEM_CONFIG_DIR@/cli.ini, and a portable deployment's config/cli.ini, hold
+only the file-only bootstrap settings, such as the namespace, package paths and
+test switches. The package installs no config.ini conffile.
 
-  1. the packaged defaults, shown with 'loaf docs configuration'
-  2. @SYSTEM_CONFIG_DIR@/config.ini and an optional @SYSTEM_CONFIG_DIR@/models.ini
-  3. the selected portable deployment's config/config.ini
+The model list comes from @SYSTEM_CONFIG_DIR@/models.ini, or a portable
+deployment's config/models.ini.
 
 Root, members of the docker group and the loaf systemd service can operate the
 system deployment. Exports in @SYSTEM_DATA_DIR@/exports are readable by that group,

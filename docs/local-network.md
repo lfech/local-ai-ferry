@@ -7,9 +7,9 @@
 > Local AI Ferry and its documentation were developed with substantial AI assistance.
 > [AI and development disclosure](../README.md#development-disclosure)
 
-Edit the `config/config.ini` for your deployment. To apply changes, rerun the
-serving command you normally use, `loaf run offline` or `loaf run online`, with your
-usual flags such as `--cpu`.
+Change the deployment's settings in Luntu's Configuration page. To apply
+changes, rerun the serving command you normally use, `loaf run offline` or
+`loaf run online`, with your usual flags such as `--cpu`.
 
 [Verification coverage and results](specification/testing.md#verification-coverage) ·
 [Configuration](configuration.md#applying-changes)
@@ -22,12 +22,12 @@ Find your Debian host's IPv4 address on its wired or Wi-Fi interface.
 ip -4 -brief address show scope global
 ```
 
-Under `[webui]`, use the host's LAN address and a free port. Replace the
+Under `[openwebui]`, use the host's LAN address and a free port. Replace the
 example address with your own. A specific address limits the binding to
 that address. Use `0.0.0.0` to bind to all IPv4 addresses on the host.
 
 ```ini
-[webui]
+[openwebui]
 bind_address = 192.168.1.20
 port = 3000
 auth = true
@@ -57,7 +57,7 @@ For either networking mode, set WebUI to listen on the WSL network interface.
 Use the same port in Debian and in the PowerShell commands.
 
 ```ini
-[webui]
+[openwebui]
 bind_address = 0.0.0.0
 port = 3000
 auth = true
@@ -162,7 +162,7 @@ New-NetFirewallHyperVRule -Name 'LocalAIFerry-WebUI-Mirrored' `
 
 ## Remove local network publishing
 
-Under `[webui]` in your deployment's `config/config.ini`, set
+Under `[openwebui]` in Luntu's Configuration page, set
 `bind_address = 127.0.0.1`. On native Debian, remove any firewall
 exception you added for WebUI. For WSL, also follow the matching steps below.
 Rerun your serving command after the changes. Open `http://localhost:3000`

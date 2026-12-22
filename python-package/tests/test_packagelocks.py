@@ -130,9 +130,9 @@ class PackageLockTests(unittest.TestCase):
             config_dir = Path(folder)
             for lock in LOCKS.values():
                 (config_dir / lock.stored).write_text(lock_text(lock, "9.0.1"), encoding="utf-8")
-            (config_dir / "config.ini").write_text("[images]\nmcpo_version = 9.0.1\n", encoding="utf-8")
+            (config_dir / "luntu.ini").write_text("[images]\nmcpo_version = 9.0.1\n", encoding="utf-8")
             names = sorted(name for _, name in transfer.config_entries(config_dir))
-            self.assertEqual(names, sorted(["config/config.ini", *(f"config/{lock.stored}" for lock in LOCKS.values())]))
+            self.assertEqual(names, sorted(["config/luntu.ini", *(f"config/{lock.stored}" for lock in LOCKS.values())]))
             with TemporaryDirectory() as out:
                 transfer.archive_config(config_dir, Path(out) / "config.tar")
                 with tarfile.open(Path(out) / "config.tar") as archive:

@@ -56,7 +56,7 @@ class DebianPackageTests(unittest.TestCase):
         self.assertIn("Architecture: all\n", control)
         self.assertIn("Depends: python3 (>= 3.10), docker-ce-cli | docker-cli | docker.io,", control)
         files = command(["dpkg-deb", "--contents", str(self.package)])
-        for path in ("./usr/bin/loaf", "./etc/loaf/config.ini", "./etc/loaf/models.ini", "./usr/share/man/man1/loaf.1.gz",
+        for path in ("./usr/bin/loaf", "./etc/loaf/models.ini", "./usr/share/man/man1/loaf.1.gz",
                      "./usr/share/bash-completion/completions/loaf",
                      "./usr/lib/systemd/system/loaf.service", "./usr/share/doc/loaf/copyright",
                      "./usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt",
@@ -64,12 +64,13 @@ class DebianPackageTests(unittest.TestCase):
                      "./usr/lib/python3/dist-packages/loaf/data/standalone/loaf",
                      "./usr/lib/python3/dist-packages/loaf/data/docs/installation.md"):
             self.assertIn(path, files)
+        self.assertNotIn("./etc/loaf/config.ini", files)
         self.assertNotIn("__pycache__", files)
         self.assertNotIn("-record.md", files)
         conffiles = subprocess.run(
             ["dpkg-deb", "--info", str(self.package), "conffiles"], capture_output=True, text=True, check=True,
         ).stdout
-        expected = ["/etc/loaf/config.ini", "/etc/loaf/models.ini"]
+        expected = ["/etc/loaf/models.ini"]
         if "./usr/lib/python3/dist-packages/loaf/data/config/mcpo.json" in files:
             self.assertIn("./etc/loaf/mcpo.json", files)
             expected.append("/etc/loaf/mcpo.json")

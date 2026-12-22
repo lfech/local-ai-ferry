@@ -6,7 +6,7 @@
 	import Icon from './Icon.svelte';
 	import Offer from './Offer.svelte';
 
-	// The subfolders of the dataset sources (`[research.ui] sources_dir`, /sources, read-only). A folder with only JSONL
+	// The subfolders of the dataset sources (`[luntu] sources_dir`, /sources, read-only). A folder with only JSONL
 	// files is imported (validated, concatenated, SHA-256); any other folder is prepared into a pt corpus by a job that
 	// runs without a network. A loose JSONL file directly in the sources folder is imported as it is.
 	let {
@@ -118,7 +118,7 @@
 							{#if s.mode === 'import'}
 								<button class="btn" disabled={busy !== ''} onclick={() => importSource(s)}>{busy === s.name ? 'Importing...' : 'Import'}</button>
 							{:else if can('r.run')}
-								<button class="btn" disabled={busy !== '' || running(s) || !app.prepare} title={app.prepare ? '' : 'Data preparation is off: the administrator can set [research.ui] prepare = true.'} onclick={() => prepare(s)}>{busy === s.name ? 'Starting...' : running(s) ? 'Preparing...' : 'Prepare'}</button>
+								<button class="btn" disabled={busy !== '' || running(s) || !app.prepare} title={app.prepare ? '' : 'Data preparation is off: the administrator can set [luntu] prepare = true.'} onclick={() => prepare(s)}>{busy === s.name ? 'Starting...' : running(s) ? 'Preparing...' : 'Prepare'}</button>
 							{/if}
 							{#if s.storage === 'Docker volume' && can('r.run')}
 								<button class="btn ghost icon-btn danger" title={running(s) ? 'Wait until the preparation ends' : 'Delete uploaded source'} aria-label="Delete {s.name}" data-testid="source-delete" disabled={busy !== '' || running(s)} onclick={() => remove(s)}><Icon name="trash" /></button>
@@ -144,7 +144,7 @@
 			</tbody>
 		</table>
 	{:else}
-		<p class="muted small">{app.sources ? 'No subfolders found: put each dataset in its own folder below the sources folder.' : 'The sources folder is off ([research.ui] sources_dir is blank): upload JSONL files instead.'}</p>
+		<p class="muted small">{app.sources ? 'No subfolders found: put each dataset in its own folder below the sources folder.' : 'The sources folder is off ([luntu] sources_dir is blank): upload JSONL files instead.'}</p>
 	{/if}
 	{#if error}<div class="error small" role="alert">{error}</div><Offer text={error} onchanged={() => (error = '')} />{/if}
 	{#if queued}<div class="small" role="status">Preparing {queued.name}. Follow it in <a href="#/jobs/{queued.run}">Jobs</a>; the dataset appears here when it is done.</div>{/if}

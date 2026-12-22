@@ -2,6 +2,7 @@
 # Test groups and opt-in environment flags are documented in docs/specification/testing.md.
 """Unit and explicitly enabled Docker integration tests."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import unittest
@@ -30,17 +31,24 @@ def git_fixture_environment() -> dict[str, str]:
     return environment
 
 
+@contextmanager
+def stock_defaults():
+    """Keep deployment fixtures independent of the checkout's package defaults."""
+    data_dir = assets.DATA_DIR
+
+    def default_config():
+        return TESTS_DIR / "fixtures/defaults" if assets.DATA_DIR == data_dir else assets.DATA_DIR / "config"
+
+    with (patch.object(assets, "config_dir", side_effect=default_config),
+          patch.object(assets, "debian_package", return_value=False),
+          patch.object(assets, "system_deployment_installed", return_value=False)):
+        yield
+
+
 class StockDefaultsTestCase(unittest.TestCase):
     """Keep deployment fixtures independent of the checkout's package defaults."""
 
     # Redirect packaged assets to the test fixtures for the whole test run.
     def run(self, result=None):
-        data_dir = assets.DATA_DIR
-
-        def default_config():
-            return TESTS_DIR / "fixtures/defaults" if assets.DATA_DIR == data_dir else assets.DATA_DIR / "config"
-
-        with (patch.object(assets, "config_dir", side_effect=default_config),
-              patch.object(assets, "debian_package", return_value=False),
-              patch.object(assets, "system_deployment_installed", return_value=False)):
+        with stock_defaults():
             return super().run(result)

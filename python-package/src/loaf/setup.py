@@ -136,24 +136,9 @@ def bundled_release() -> Path | None:
     return directory if (directory / ".loaf-release").is_file() else None
 
 
-LOCAL_CONFIG_HEADER = (
-    "# Settings for this deployment. They override the system settings (default /etc/loaf),\n"
-    "# which override the packaged defaults. Uncomment a key to change it here.\n"
-    "# Set [launcher] system_config to another directory, or leave it blank to skip the system settings.\n"
-)
-LOCAL_OVERRIDE_HEADER = (
-    "# This deployment's own settings. They override config.ini beside this file key by key and stay out of Git.\n"
-    "# Uncomment a key or add a section here to customize the configuration. Luntu's first start fills its settings\n"
-    "# database from the configuration files; after that change the settings in Luntu or with 'loaf config set', or\n"
-    "# apply this file with 'loaf config cli-2-ui'.\n"
-)
 LOCAL_MODELS_HEADER = (
     "# This deployment's own model entries. They follow the entries of models.ini beside this file and stay out of Git.\n"
     "# Add [models.chat.<name>] or [models.research.<name>] sections here to customize the model list.\n"
-)
-SYSTEM_CONFIG_HEADER = (
-    "# System settings for loaf. They override the packaged defaults, and a deployment's\n"
-    "# config/config.ini overrides them. Uncomment a key to change it for the system deployment.\n"
 )
 SYSTEM_GROUP = locks.SHARED_GROUP
 PREVIOUS_SUFFIX = ".old"
@@ -163,12 +148,12 @@ PREVIOUS_SUFFIX = ".old"
 def config_template(header: str, displayed_defaults: dict[tuple[str, str], str] | None = None) -> str:
     """Comment out every packaged default so that lower configuration layers stay in effect.
 
-    The packaged config.ini can list commented alternatives of a key, such as other image recipes. Once every
+    The packaged luntu.ini can list commented alternatives of a key, such as other image recipes. Once every
     line is commented, a marker line names the one that is the packaged default. displayed_defaults shows an
     installation's own value instead, for example the system key path.
     """
     displayed_defaults = dict(displayed_defaults or {})
-    packaged = (assets.config_dir() / config.CONFIG_NAME).read_text(encoding="utf-8-sig").splitlines()
+    packaged = (assets.config_dir() / config.LUNTU_CONFIG_NAME).read_text(encoding="utf-8-sig").splitlines()
 
     # First pass: remember which keys have commented alternatives, per section.
     alternatives, section = set(), ""
@@ -243,14 +228,13 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
     return None
 
 
-# Create a deployment's config directory seeded from the highest lower layer.
+# Create a deployment's configuration directory with the model list from the highest lower layer.
 def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: str | None = "models.ini", *,
                           force: bool = False, hint: bool = True, system: bool = False) -> str | None:
-    """Create config.ini with every default commented out, the model list in effect and empty local override files.
+    """Create the model list in effect and an empty models.local.ini.
 
-    The model list is a copy of the highest lower layer's, so the deployment starts with the same selection. The local
-    files beside them carry only a comment; the user customizes the deployment there. Existing files stay unless force
-    replaces them; then return "kept".
+    The model list is a copy of the highest lower layer's, so the deployment starts with the same selection. User
+    settings live in Luntu's web UI. Existing files stay unless force replaces them; then return "kept".
     """
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise SetupError(f"{directory} must be a local configuration directory.")
@@ -258,11 +242,7 @@ def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: s
 
     # Only the system deployment's files are shared with the deployment group.
     group = directory.stat().st_gid if system else None
-    header = SYSTEM_CONFIG_HEADER if system else LOCAL_CONFIG_HEADER
-    results = {create_file(directory / config.CONFIG_NAME, config_template(header), force=force,
-                           replacement="the commented defaults" if hint else None, group=group)}
-    results.add(create_file(directory / config.LOCAL_CONFIG_NAME, LOCAL_OVERRIDE_HEADER, force=force,
-                            replacement="the empty local settings" if hint else None, group=group))
+    results = set()
 
     # Copy the model list from the nearest lower layer that has one, not from a merged view.
     if models_name is not None:
@@ -1366,7 +1346,7 @@ def create_test_repository(image: str, directory: Path, *, force: bool = False,
     )):
         raise SetupError(f"{target} exists and is not a loaf test repository. Choose another directory.")
     hint = (f"Note: To use it, see {TEST_REPOSITORY_GUIDE}." if configured != target
-            else "[terminal_server] apt_repository_dir uses it.")
+            else "[open_terminal] apt_repository_dir uses it.")
 
     if target.exists() and not force:
         if not all((target / name).is_file() for name in ("Packages.xz", TEST_REPOSITORY_SOURCE)):
@@ -1384,7 +1364,7 @@ def create_test_repository(image: str, directory: Path, *, force: bool = False,
         detail = (inspect.stderr or "").strip()
         if detail and "No such image" not in detail and "No such object" not in detail:
             raise PartUnavailable(f"Cannot inspect the terminal image {image}: {detail}")
-        raise PartUnavailable(f"The terminal image {image} is missing. Enable [terminal_server], run loaf build, "
+        raise PartUnavailable(f"The terminal image {image} is missing. Enable [open_terminal], run loaf build, "
                               "then loaf setup apt-repository.")
 
     packages = " ".join(TEST_REPOSITORY_PACKAGES)

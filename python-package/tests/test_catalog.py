@@ -7,7 +7,7 @@ import os
 import unittest
 
 from loaf import models
-from tests import DATA, ROOT
+from tests import ROOT, TESTS_DIR
 
 
 # --- Pinned commits of the public example lists ---
@@ -16,7 +16,7 @@ class CatalogTests(unittest.TestCase):
     # Every pinned chat model has exactly one GGUF file with an LFS checksum, and every research model its weights.
     def test_every_example_resolves_to_pinned_files(self):
         paths = [
-            *sorted((DATA / 'config').glob('model*.ini')),
+            *sorted((TESTS_DIR / 'fixtures/defaults').glob('model*.ini')),
             *sorted((ROOT / 'docs/examples/models').glob('*.ini')),
         ]
         entries = [entry for path in paths for entries in vars(models.read(path)).values() for entry in entries]

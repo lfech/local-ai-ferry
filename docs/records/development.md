@@ -9,6 +9,57 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 09:55 CET — Rename configuration sections
+
+- `luntu.ini`: `[webui]` is now `[openwebui]`, `[terminal_server]` is `[open_terminal]`, and `[web_search]` is
+  `[searxng]`, with their keys unchanged. `[research.training]` and `[research.ui]` merged into `[luntu]`:
+  `enabled` is the training switch, besides `sources_dir`, `prepare` and `gpus`. `[insight.openlit]` and
+  `[insight.telemetry]` merged into `[openlit]`; the telemetry keys are `telemetry_enabled` and
+  `telemetry_retry_seconds`. Python settings fields, environment variables and Compose service names keep their names.
+- `cli.ini`: `[research.ui] port` moved to `[luntu] port` (default 3002).
+- Docs: rebuilt the `docs/configuration.md` settings table from `config.SECTIONS` and the shipped
+  `tests/fixtures/defaults/{luntu,cli}.ini`, and rewrote its prose and INI examples. Renamed section references in the
+  architecture, CLI, insight, launcher, local-network, MCPO, Open WebUI, research, system-requirements, terminal-server,
+  transfer, troubleshooting, upgrade and web-search guides, the dependencies issue record and the testing references.
+  `docs/upgrade.md` gained a table for the rename. Historical development and verification entries keep their names.
+- Settings attributes and environment variables stay backward compatible, so the Luntu backend, runner and Compose
+  templates needed no changes.
+- Moved the two oldest entries into `20261222-development.md` in `docs/records/archive.tar.gz` to keep the record
+  under 1000 lines.
+
+## 2026-12-22 09:20 CET — Configuration moves into Luntu's settings database
+
+- Split the old `config/config.ini` into `config/luntu.ini`, the internal seed of Luntu's settings database with every
+  deployment setting, and `config/cli.ini`, the file-only CLI bootstrap (`[launcher] namespace`/`system_config`,
+  `[package]`, `[research.ui] port`, `[tests]`). Packaged defaults are the symlinks
+  `python-package/src/loaf/data/config/{luntu,cli}.ini`; the test fixtures mirror them under
+  `python-package/tests/fixtures/defaults/`. `config.LUNTU_CONFIG_NAME` and `config.CLI_CONFIG_NAME` replace the old
+  name constants.
+- Deployment settings now change only in Luntu's web UI. `loaf config` keeps only `list`; `set`, `apply`,
+  `ui-2-cli`, `cli-2-ui` and `--save-only` are gone. `loaf setup config` creates only `models.ini` and
+  `models.local.ini`; `setup signature-key` pins into `cli.ini`. The web UI backend saves through
+  `luntu.save_settings` and applies with `apply_settings`.
+- The host `.loaf-settings.ini` mirror is gone. Host commands read the stored settings through a disposable,
+  network-disabled, read-only Luntu backend container (`luntu.stored_settings`/`store.stored`), and no host copy of the
+  database exists. A restore without database access writes the archived settings snapshot as `config/luntu.ini`;
+  exports still carry `config/settings.ini`.
+- CFG-6: the Debian package no longer ships an `/etc/loaf/config.ini` conffile. The packaging README, Debian package
+  checks and release build checks follow the new files and commands.
+- Docs: rewrote `docs/configuration.md` and updated the CLI, installation, launcher, local-network, MCPO, models,
+  Open WebUI, research, terminal-server, transfer, upgrade, troubleshooting, system-requirements, architecture and
+  release guides. Removed the obsolete `docs/examples/config/config.local.ini`, and updated the Luntu proposal link
+  and the testing specification references.
+
+## 2026-12-22 08:44 CET — Hermetic test defaults and release key URL template
+
+- Tests no longer depend on the checkout's `config/` preferences: `CommandTests` and the guard HTTP suite use the
+  stock-defaults fixture context, remaining direct reads of `config/config.ini` or `config/models.ini` use the
+  fixture defaults, subprocess package tests receive `LOAF_PACKAGE_CONFIG_DIR`, and the fixture config is a full copy
+  of the built-in defaults. The old checkout-config symlink test was removed; `LOAF_PACKAGE_CONFIG_DIR` was added as
+  the packaged-defaults test override.
+- `[package] code_signature_key_url` now uses `%RELEASE%`, replaced with the current release number whenever the
+  setting is loaded; the built-in URL template, default config, docs, release guide and config tests follow it.
+
 ## 2026-12-22 04:15 CET — CLI/Luntu parity and MS-SWIFT training types
 
 - Luntu recipes `orpo-lora`, `simpo-lora` and `kto-lora` join the picker with recipe `version`, `formats` and
@@ -47,7 +98,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   when chat services start. Updated the Debian package guide, services guide, transfer guide, CLI reference and
   generated systemd tests to match.
 
-
 ## 2026-12-22 01:35 CET — Removed neorv32 sample dataset
 
 - Removed `config/research/datasets/neorv32-qa.jsonl` from the repository defaults and deleted its installed copy and
@@ -55,19 +105,16 @@ Earlier entries use the current names for commands, paths and artifacts.
   `research/datasets/*.jsonl` files, so Luntu cannot delete them from the UI; removing the source file and restarting
   Luntu updates `samples/` via its digest.
 
-
 ## 2026-12-22 01:30 CET — Local packages use the working config defaults
 
 - `loaf package` and the local `build-release.sh` modes now embed `config/config.ini`, `models.ini` and `mcpo.json`
   from the working tree, including uncommitted edits; release tag builds still use the tag's config files. Removed the
   Debian package test's refusal of uncommitted default configs and updated the package-default test and release guide.
 
-
 ## 2026-12-22 01:15 CET — Version references aligned to 0.13.0
 
 - With pyproject at `0.13.0`, the shipped `config.ini` and configuration guide still referenced the `v0.12.1` signing-key
   URL, failing the packaged-config/default equality test. Updated the key URL and release guide examples to `v0.13.0`.
-
 
 ## 2026-12-22 01:10 CET — Exclusive test-run lock
 
@@ -75,20 +122,17 @@ Earlier entries use the current names for commands, paths and artifacts.
   tests. A second `loaf test` from any user reports `Error: Another test run is running. Wait for it to finish.` and exits
   with code 1 instead of racing the log, runtime measurements and `/tmp` artifacts.
 
-
 ## 2026-12-22 01:00 CET — Repair group-writable test directory on package upgrades
 
 - Debian `postinst` now repairs the ownership and mode of existing system data, exports, tests and dist directories
   (`3770`/`2770 root:docker`); previously `install -d` left an older `2755` tests directory, so non-root docker-group
   users could not write test logs or runtime estimates.
 
-
 ## 2026-12-22 00:55 CET — One-shot Modelfile for chat model imports
 
 - `import-models.py` wrote every chat Modelfile to the fixed `/tmp/Modelfile`, which failed with a permission error when
   an unrelated file of another user already existed there (for example when running `loaf test` as root). It now writes
   a unique temporary file and removes it after `ollama create`; the fake-Ollama test captures the content from the call.
-
 
 ## 2026-12-22 00:50 CET — Guard/runner security mitigations
 
@@ -120,19 +164,16 @@ Earlier entries use the current names for commands, paths and artifacts.
   folder is `/var/lib/loaf/datasets`, failing prepare with "sources_dir ... is not a folder". `config.load` now maps
   that stored legacy default to `datasets` when the system files resolve it there.
 
-
 ## 2026-12-22 00:10 CET — Cold handoff nested Docker uses host cgroup namespace
 
 - The release handoff destination container now runs with `--cgroupns=host`: its nested Docker had a private cgroup
   namespace in threaded mode and runc could not apply Luntu's `mem_limit`/`pids_limit` cgroups, failing the release
   workflow on GitHub and WSL after the earlier `loaf run offline` fix.
 
-
 ## 2026-12-21 23:58 CET — Guard ignores chmod failure on shared DB
 
 - The guard opens the existing 0660 database as a group member (non-owner) and cannot chmod it; `Store` now ignores
   EPERM/EACCES from the permission repair so the guard starts cleanly on hosts whose project owner is not UID 1000.
-
 
 ## 2026-12-21 23:50 CET — Code scanning alert fixes
 
@@ -142,7 +183,6 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Generated one-time Luntu passwords are written directly to the terminal instead of through logging/print calls, keeping
   CodeQL's clear-text logging query clean while preserving the one-time display.
 
-
 ## 2026-12-21 23:40 CET — Shared Luntu volume permissions for non-1000 hosts
 
 - On hosted runners the project owner is UID 1001 while Luntu's volume is owned 1000:1000; the guard (supplementary
@@ -150,7 +190,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   as group-writable 0660, Luntu's prepare marks settings and ledger group-writable (2770) and fixes existing DB modes,
   and both the guard and Luntu app use umask 002. Host-upload staging files/directories are group-writable so Luntu can
   read and remove them.
-
 
 ## 2026-12-21 23:40 CET — Faster optional test suites and parallel end-to-end runner
 
@@ -178,14 +217,12 @@ Earlier entries use the current names for commands, paths and artifacts.
   or import and as the release handoff expects; previously it only updated running chat services and fresh deployments
   stayed Luntu-only. Running services are still reconfigured only when the mode changed.
 
-
 ## 2026-12-21 23:10 CET — GPU probe uses NVML memory figures
 
 - On WSL, `torch.cuda.mem_get_info` in the short-lived probe container ignored VRAM used by other processes (the training
   worker), so Luntu's System resources page showed only the probe's own ~1.3 GB as used (~8 %). `workers/gpu_probe.py`
   now reads total/used memory and utilization from `nvidia-smi` by GPU UUID, falling back to torch only when nvidia-smi
   is unavailable; the resource page then reflects the real card usage.
-
 
 ## 2026-12-21 23:00 CET — Cancel controls for jobs and dataset preparation
 
@@ -195,12 +232,10 @@ Earlier entries use the current names for commands, paths and artifacts.
   available in Research → Resources → Datasets and the training project Data page; the active generation status line
   also offers Cancel there.
 
-
 ## 2026-12-21 22:55 CET — Center status pills in dataset tables
 
 - `.pill` is now inline-flex centered with a tight line-height and no wrap, and `.btns` centers its items so a status
   pill link next to Prepare/Delete buttons no longer stretches to button height with its text stuck at the top.
-
 
 ## 2026-12-21 22:50 CET — Generation runs appear in the training Data section
 
@@ -210,13 +245,11 @@ Earlier entries use the current names for commands, paths and artifacts.
   the same status line used in Research → Resources → Datasets. The local queued state remains for generation started
   from a page without project runs.
 
-
 ## 2026-12-21 22:40 CET — Fix host upload staging path into Luntu's /state subpath
 
 - Luntu mounts the `ledger` subpath of the `loaf-luntu` volume at `/state`; the guard now stages host uploads under
   `/luntu/ledger/host-uploads` (the state root derived from `LOAF_STORE` plus `ledger`) so Luntu finds
   `/state/host-uploads/<token>`. The helper container writes there too.
-
 
 ## 2026-12-21 22:35 CET — Host-path uploads in the dataset Upload section
 
@@ -227,13 +260,11 @@ Earlier entries use the current names for commands, paths and artifacts.
   paths directly and otherwise bind-mounts the host path read-only into a disposable helper container writing to the
   `loaf-luntu` volume. Luntu removes the staged copy after the upload finishes.
 
-
 ## 2026-12-21 22:25 CET — Expanded step replaces its card with the dashboard
 
 - An unfolded training step (or release job) now renders only the full run dashboard in place of the summary card, so
   the title/status information is shown once. Clicking the dashboard title/heading area (outside its links and
   buttons), the close x or pressing Escape folds it back to the normal step card.
-
 
 ## 2026-12-21 22:20 CET — Training steps expand inline to the run dashboard
 
@@ -241,19 +272,16 @@ Earlier entries use the current names for commands, paths and artifacts.
   card instead of always above the stage. Clicking the expanded card's title row again, the close x, or Escape folds
   it back to the normal card height.
 
-
 ## 2026-12-21 22:10 CET — Batch status field alignment
 
 - The Batch field in the training step form now uses the same grid label-over-control layout as the other fields, so
   its status chip sits at the same height and fills its column instead of floating above the row.
-
 
 ## 2026-12-21 22:05 CET — Running symbol and no halo on outcome boxes
 
 - The current-stage halo ring was removed so a green check mark looks like the other round outcome boxes.
 - Running stages use an accent-colored round box with an ellipsis/working symbol and the moving progress stripes instead
   of the yellow warning `!`; warning marks remain for warning states such as VRAM spill warnings.
-
 
 ## 2026-12-21 22:00 CET — Stage outcome icons and animated active progress
 
@@ -262,13 +290,11 @@ Earlier entries use the current names for commands, paths and artifacts.
 - The progress segment of a running stage gets the moving diagonal-stripe animation of a file-copy progress bar
   (disabled under reduced motion).
 
-
 ## 2026-12-21 21:45 CET — Switching training stages closes the selected run
 
 - `selectStage` clears `selectedRun` as well as the info field, and the embedded run detail only renders on Train and
   Release. Clicking Data, Train, Evaluate or Release while a training is running now replaces the page instead of
   stacking the new stage below the old run detail.
-
 
 ## 2026-12-21 21:10 CET — Adaptive GPU memory guard and improved auto-batch estimate
 
@@ -284,7 +310,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   `after_oom(cause=...)`. This adapts between attempts; changing batch size inside a running MS-SWIFT process is not
   possible without restarting it.
 - The run detail labels a retry as out-of-memory or GPU memory limit.
-
 
 ## 2026-12-21 20:55 CET — Training project navigation, title edit and shared datasets page
 
@@ -302,7 +327,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   selected stage is still remembered per project in localStorage and the stepper stays clickable.
 - Added Back and Next stage buttons below the stage content, with Back disabled on Data and Next disabled on Release.
 
-
 ## 2026-12-21 20:47 CET — Generalized Luntu offers across pages
 
 - Added `Offer.svelte` and expanded `offers.ts`: service starts (Ollama, job runner, Open WebUI, OpenLIT), going online
@@ -313,7 +337,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   DownloadBox, System Models/Images, Models, Datasets (page, sources, generation), Evaluation, training steps/release
   errors and job details. The offer only renders when the user has the needed permission or shows where to ask.
 - Updated records and kept the existing Ollama failure offer through the generic component.
-
 
 ## 2026-12-21 20:40 CET — Friendly failure offer to start Ollama
 
@@ -327,7 +350,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   `View` with service state) for pre-checks, while page-level remediation belongs in reusable offer components fed by
   the action's error text.
 
-
 ## 2026-12-21 20:32 CET — Export/backup inspection and command aliases
 
 - Added `backups.inspect_path(selection, minimum)` for any host export folder or archive file: returns parts
@@ -339,7 +361,6 @@ Earlier entries use the current names for commands, paths and artifacts.
   visible paths directly and otherwise mounts the host path read-only into a disposable Luntu helper container.
   Luntu proxies `/api/system/backups/inspect` and the TS client exports `system.inspectBackup(path)`.
 - Updated `docs/cli-help.md`, `docs/transfer.md` and tests for inspection, guard API, CLI, and aliases.
-
 
 ## 2026-12-21 20:21 CET — `loaf config` running check and compact environment header
 
@@ -805,6 +826,7 @@ Resources → Datasets, and "New project" in the Training section.
 - Verified: targeted suites and browser mock walk pass; live rename of root-owned `qwen2.5-0.5b-instruct` works,
   live promotion of `checkpoint-130` published a research model and was removed after the test, checkpoint deletion
   endpoint checked, and the restored training stayed gone after the re-index interval.
+
 ## 2026-12-19 01:50 CET — Ollama rename/delete body parsing and Enter key
 
 - Fixed the runner's `ollama_delete`/`ollama_rename` handlers to parse JSON request bodies instead of an undefined
@@ -937,385 +959,3 @@ Resources → Datasets, and "New project" in the Training section.
 - Tests: `test_research` checks the profiles of `run research` with insight off and on (dry run, Docker patched out);
   `test_training.VolumeCheckTests` checks the probe message.
 - Open findings 27–30 went to the [issues](../issues/issues.md).
-
-## 2026-12-18 20:15 CET — Independent audit fixes
-
-- Independent audit findings fixed: deleting a Luntu project removes its run folders and reindex no longer resurrects
-  it; restored datasets and runs accept the real dataset path and malformed records; failed research exports retry
-  after model creation with crash-safe finishing, template recording and pending GGUF/checkpoint/base verification;
-  config exports exclude every configured secret by resolved path regardless of suffix; Luntu accounts and keys create
-  their config directory through the shared setgid convention (`2770`, secrets `0640`).
-- Added regression tests for each finding, extended the MCPO Python 3.11.2 fallback checks for links and special files,
-  and passed the stale settings through the export and import review table callers.
-- Verified: fast suite 1042 OK, 83 skipped; Debian package 2 OK; Swift CPU export 3 OK; Luntu GPU 3 OK; targeted
-  developer suites (Luntu 218, export/secrets 106, transfer/restore 109, MCPO runtime 20) OK. See the
-  [verification record](verification.md) of 2026-12-18 20:15.
-
-## 2026-12-18 19:45 CET — Test output, Debian package and fixture fixes
-
-- `TestProgress.render` fits status rows inside the terminal width, so narrow terminals redraw the wrapped rows in
-  place instead of repeating the status lines every second. A package test pins the narrow-terminal behavior.
-- `ModelWorkflow.setUpClass` captures model download and import output; `models.import_models` accepts an optional
-  output stream. Fixture logs no longer spill into the live test progress.
-- Debian packages now include the Luntu worker modules and Debian packaging templates through `package-data`. The
-  package-data test uses glob semantics (setuptools `*` does not cross `/`) and checks the packaging files too.
-- The MCPO runtime checks archive members itself on Python 3.11.2, which lacks `tarfile` extraction filters. Tests
-  no longer depend on pip's metadata, `Path.resolve`'s extra stats, or a host Docker client in the Debian package
-  checks.
-- The browser workflow fixture drops the now-managed `--check_model` argument, and its browser waits reload once
-  after a stalled page load. The terminal cold-restart and browser workflow tests passed alone; their failures in
-  the author's full run coincided with concurrent agent browser runs holding Docker networks from the shared pool.
-
-## 2026-12-18 19:20 CET — Problem-fix round 1–26 and follow-up
-
-- Carried out the author's issue decisions with four developer subagents and integrated the results:
-  issue 2 accepted with no change; 3 the research gate runs as the accounts file's owner with `cap_drop: ALL`;
-  4 `gate.js` forwards only `next-auth.*` cookies; 5/6 exports write `exports/.pending-NAME`, mount only that subpath
-  and resume a failed import; 8 research reads Ollama through `/api/tags` and `/api/show`; 9/25 one project lock covers
-  the export worker, import and rename, and `research measure`; 10 the sign-in slot holds through the delay, the
-  accounts and keys are 0640 in a setgid directory, measure re-checks the served digest, datasets stay 0444;
-  11 the migration code is removed; 12 GEN-4 covers refused old names; 13 `/commit` and the old restore script are
-  removed and `test_restore_destinations` is registered; 14 requirement IDs cite the code and tests, untested
-  requirements have fast tests, and REL-1 is an operator procedure; 15 the largest untested code has fast tests and
-  coverage rose from 81 to 88 %; 16 the architecture diagram uses the current names; 17 export and measure output is
-  captured with a failure tail and streamed with `-v`; 18 telemetry volumes exist only with insight services;
-  19 Luntu re-indexes datasets and runs missing from its ledger; 20 import refuses a namespace mismatch for
-  deployment-bound types; 21 contract 8.5 names Luntu's schema cache; 22 MS-SWIFT's `check_model` is managed and false;
-  23 idle namespace networks are removed after starts and removing stops; 24 RUI-12 was amended by the author;
-  26 the research guide names the WSL system-memory setting and Luntu marks a memory spill in the run view.
-- Follow-up fixes: the Ollama volume digest script prefers `manifests-v2/` over the legacy downgrade anchors and
-  resolves an untagged name to `latest`; the Luntu CSS requirement comment is a CSS comment; the Luntu end-to-end
-  base is a mixin so the fast suite does not collect its Docker test; two tests select Compose calls rather than the
-  last subprocess call after idle-network cleanup; the restores' real wheel cache is an opt-in offline test
-  (`RUN_OFFLINE_WHEEL_CHECK=1`); the frontend mock and `luntu_browser.py` cover the memory-spill warning.
-- Guides and records: the research guide names `ollama_digest` and the manifest preference; the development record's
-  gate capability note is corrected; issues 1–26 and their decisions are removed from the issue files.
-- Verified: fast suite 1021 OK, 82 skipped; Swift CPU worker 3 OK; Luntu GPU 3 OK; OpenLIT native administrator test
-  OK; Luntu frontend check/build and `luntu_browser.py` against the mock OK including the spill warning; offline wheel
-  restore check 4 OK. See the [verification record](verification.md) of 2026-12-18 19:20.
-
-## 2026-12-18 17:45 CET — Luntu GPU check and batch estimate calibration
-
-- Continued Luntu M0 (core functionality) on the now GPU-equipped host while the author writes issue decisions;
-  no issue fixes were started.
-- Tests: the Luntu end-to-end test became a base class with a CPU and a GPU variant; the GPU variant adds the GPU
-  probe and a real out-of-memory retry. Registered in the "Research worker workflow" group.
-- `autobatch.activation_mib`: the logits count 16 bytes per entry in bfloat16 (20 in float32) instead of 10, after
-  measurements with Qwen2.5-0.5B showed the per-sample memory underestimated; a unit test pins the measured peaks.
-- New issue 26 (WSL system-memory fallback hides out-of-memory errors).
-- Local `config/config.local.ini` with every optional service and test suite on, at the author's request (not in Git).
-
-## 2026-12-18 15:35 CET — Luntu M0 completed for the CPU check; audit findings fixed
-
-- Continued from [devstate](../proposals/llm-research/devstate.md) after commit ef0c34e; the main branch was not merged
-  (author's earlier choice).
-- Backend and runner: training workers see datasets only below `/datasets` (`accounts/ID`, `samples`, `hub`), each
-  subpath read-only. Checkpoint evaluation (RUI-7): a validation dataset id in `POST runs/plan` and `POST runs` adds
-  EvalScope's `general_qa` on that file, offline; MS-SWIFT logs its score as `test_general_qa` (Rouge-L-R) beside
-  `eval_loss`, and Luntu shows both per checkpoint (`eval`, `{}` when none). The docker wait no longer stops at the
-  60 s request limit.
-- Frontend: aligned with `app.py`; import from `data_dir`, the evaluation choice in the train step, evaluation per
-  checkpoint.
-- Integration: Luntu tests registered in `testgroups.py`; settings table after the config reset; archive types
-  `research-datasets` (portable) and `luntu`; the samples copy runs under the project lock, only when its content
-  changed and never under running workers; Luntu's URL is printed as `127.0.0.1`; the gate keeps its sign-in slot
-  through the failure delay; research workers carry the namespace label for `loaf docker`; Luntu gets memory and
-  process limits.
-- Audit fixes: list or text values starting with `-` are refused (they reached `swift` as flags); `local_repo_path`,
-  `extra_eval_args` and `model_kwargs` refused, the evaluation fields restricted, and every field of the 336-field
-  schema classified in `tests/fixtures/luntu_schema_fields.json`; a cancel during container creation or between
-  out-of-memory retries now holds; worker-written files are opened without following links; runs being submitted are
-  not reported lost; a GPU host whose probe fails no longer trains on the CPU; finished runner jobs are pruned; the
-  out-of-memory check reads only the final exception lines; Luntu writes a failure manifest when the worker left none.
-- Author request: requirements updated. SYS-7, CFG-1, RES-2, RUI-2, RUI-5, RUI-6, RUI-8 to RUI-10, RUI-12 to RUI-14,
-  BAK-4 and RST-5 marked verified; RUI-12 names the classified schema fixture and the wider refused list (issue 24).
-- Issues 1, 7 and 24 closed; 19 to 23 and 25 open. Guides: research, configuration, transfer, CLI help, architecture.
-
-## 2026-12-16 21:52 CET — Browser suite in loaf test, suites by runtime, project lookup, model paths for MS-SWIFT
-
-- Author requests. CFG-4 and EXP-6 amended, RUI-9 added; `testing.md` describes the suites and their order.
-- `loaf test` runs the functional suites, then the end-to-end suites. Suites, classes and tests run shortest first by
-  their measured time; opt-in suites run last. `testgroups.py` holds the groups for both the order and the badges.
-- The browser workflow is the opt-in suite `test_browser_workflow.py` (`[tests] run_browser_tests` or
-  `RUN_BROWSER_TESTS=1`) and replaces `workflow_e2e.py`.
-- Badges, author decision: CLI baseline for all default tests; GPU/CPU inference, Core services, Optional services,
-  Research and Browser Workflow for the opt-in suites. The test run record lists every suite.
-- Project lookup: `--project-dir` or `--system`, which exclude each other; then the current folder; then the project of
-  the active virtualenv; otherwise a hint names both options. Printed commands leave out `--project-dir` where this
-  lookup finds the project.
-- `loaf research list` prints the model paths for the web UI, and `webui.py` registers them, so MS-SWIFT's model list
-  offers them. Existing deployments need `loaf build`.
-- Fixed: after `loaf import tools`, loaf refused the imported volume, and import refused a volume that loaf had
-  prepared. The two sides used different labels since the volume was renamed in 2c74577; both labels are accepted now.
-- Opt-in Docker, MCPO, terminal and model tests adapted to 2c74577 (volume names, image selection, `loaf restart` for
-  changed Modelfiles). One test used f-string syntax that Python 3.10 and 3.11 do not have.
-
-## 2026-12-16 20:54 CET — Browser workflow check in the verification guide
-
-- Author approval: `testing.md` describes `tests/workflow_e2e.py` as an opt-in check before a release, outside
-  `loaf test`.
-
-## 2026-12-16 20:37 CET — One short workflow from training to chat, with versions
-
-- Author request: use chat, terminals, web search, training and export through the web pages and simple commands, and
-  update exported models without a growing list. EXP-1, EXP-5 and SRV-2 amended; EXP-9 and MOD-8 added.
-- `loaf research export --as NAME` takes the newest checkpoint and replaces the model of the earlier export of NAME;
-  the new GGUF is converted first, as `.pending-NAME`. `loaf research keep NAME VERSION` keeps a version without
-  copying the GGUF. `loaf model rm NAME` removes a model with its saved definition. `loaf run` means `loaf run offline`.
-- The importer (`import-models.py`) gives a replaced model a temporary second name and removes it, because
-  `OLLAMA_NOPRUNE` would keep the old GGUF. Existing deployments need `loaf build`.
-- `tests/workflow_e2e.py` with `workflow_browser.py` walks the whole workflow in Chromium, in a namespace of its own.
-
-## 2026-12-16 19:00 CET — loaf secrets shows the research web UI passwords
-
-- Author decision: RUI-3 and CFG-7 amended; the passwords are stored in plain text, as for OpenLIT.
-- `research ui-account` writes `research-ui.accounts.passwords` beside the accounts file (mode 0600, ignored by Git, not
-  exported, mounted nowhere). `loaf secrets -v` shows a password only while it fits the account's hash.
-
-## 2026-12-16 18:45 CET — Consecutive default ports
-
-- Author request: Open WebUI 3000 (unchanged), OpenLIT 3001 (was 3002 in the settings and 3300 built in), MS-SWIFT web
-  UI 3002 (was 7861), in the settings, the built-in defaults, RUI-2 and the guides. Guide examples that used 3001 for
-  Open WebUI use 3100.
-
-## 2026-12-16 18:25 CET — Own data folder and online mode of the research web UI; shorter loaf secrets
-
-- Author requests: train on gigabytes of own data in place; let the web UI download; RUI-5 amended as approved, with
-  `data_dir` and the shared Hub cache named.
-- `[research.ui] data_dir` mounts a host folder read-only at `/data` (`compose.research-data.yml`).
-- `[research.ui] online = true` (default `false`) adds a route out and Hugging Face downloads
-  (`compose.research-online.yml`): models to `hub/` of the research model volume, prepared datasets to `datasets/` of
-  the training volume. The Hub cache is one folder, so the raw files of datasets are in `hub/` too.
-- Dataset caches moved from the 4 GB `/tmp` memory disk to `ui/.cache/` of the training volume.
-- `loaf secrets`: one line per secret, paths relative to the project, the OpenLIT account name, and the research web UI
-  accounts by name.
-
-## 2026-12-16 17:56 CET — loaf publish: a temporary tunnel to the web UI container
-
-- Author request: a command to publish a port such as TensorBoard's, as simple as possible; RUI-2 amended for it.
-- `loaf publish swift HOST:CONTAINER` (`publish.py`) listens on `127.0.0.1` until Ctrl+C and runs one `docker exec`
-  relay per connection to `localhost` in the running `research-ui` container. No restart, network or image change.
-  Container port 7860, the UI itself, is refused. No sign-in on the tunnel, as documented.
-- Help, Bash completion, CLI reference and research guide follow.
-
-## 2026-12-16 11:22 CET — Author-test fixes from the browser walk and the whole-program reviews
-
-- Author direction: amend EXP-6 for the checkpoint listing; deep code and user-perspective test; review the whole
-  program for untested code and code without requirements.
-- `loaf export` of a source checkout builds the launcher for every selection of types, not only with `installers`
-  (step 9 of the author test failed without it).
-- `research list` shows `(eval_limit N)` of a checkpoint's scores; robust against malformed, huge, linked or FIFO
-  state files; the checkpoint kind follows all of the export worker's refusals except the store lookup.
-- Gate: `parse_accounts` refuses hashes that scrypt cannot use (power of two, base64, sizes), so the gate fails at
-  start instead of at a sign-in.
-- Opt-in tests, `release_handoff.py` and `debian_package_checks.sh` use `export`/`import --yes` instead of the removed
-  `backup`/`restore`.
-- Removed dead code (`training.print_error`, `MEASURE_PREFIX`, `insight.ALL_SERVICES`, `acceleration.BACKENDS`,
-  `PLATFORMS`, six vLLM-era keys in `mcpo_connections.py`); `drop_restored` is `drop_imported`; stale backup/restore
-  wording in messages and comments; settings comments of `[research.*]` match RUI-1 and the default selection.
-- Guides: §7 of the proposal with the UI's real controls, `ferry-tuned:latest`, the access dialog and the right helper
-  image; research guide with the real checkpoint path, the CPU precision, the log refresh and a measured sample line.
-- Issues 1–18 record the findings that need the author, with proposed fixes; four complexity proposals.
-- Author request: the M1 author test moved from §7 of the proposal into its own guide,
-  `docs/proposals/llm-research-author-test.md`, with prerequisites, setup, ten steps and a results table; §7, the
-  to-do, the proposal status and the README link to it.
-
-## 2026-12-16 10:30 CET — M1 author-test workflow: checkpoints in research list
-
-- Author direction: continue the author-test preparation with the focus on a good workflow.
-- `loaf research list` lists the web UI's checkpoints below `ui/` before the exports: the path that `research export`
-  takes, LoRA or full, base model, step, last train loss, the last `test_<dataset>` scores that MS-SWIFT logs into
-  `trainer_state.json`, and the exports made from it. Before, the author had to find the run folder and the
-  checkpoint's score in the UI's log. A read-only, network-less Ollama-image container walks `ui/` (six folder levels;
-  `eval/`, `runs/` and `logs/` of a run folder are skipped); control characters of operator-made folder names are
-  not printed. After the audit: the kind follows the export worker's rule and names why export would refuse a
-  checkpoint; runs sort naturally (v2 before v10); malformed files are skipped field by field; scores of an earlier
-  step say so; an export is marked when the checkpoint's `trainer_state.json` no longer has the SHA-256 that its
-  manifest recorded, because web UI accounts can rewrite it.
-- Author approval (same day): requirement EXP-6 now names the checkpoint listing beside the export listing.
-- Empty lists name the next command; `research export` ends with the `research measure` command for the new export,
-  and `research measure` says that the list shows both scores.
-- The proposal's §7 author test is copyable: a setup block writes the disposable project's `config.ini`, step 3 gives
-  the complete "Other params" line, step 4 picks the checkpoint from `research list` and names the `docker inspect`
-  check of the UI's start time.
-- Guides: CLI reference and research guide (with a sample listing) describe the list.
-
-## 2026-12-15 10:45 CET — M1 prepared for the author test; fast default test run
-
-- Author direction: no merge of `main`, no new functionality; stabilize M1 and prepare the proposal for the author test.
-- `docs/proposals/llm-research.md` matches the code and decision I12: requirements map to specification IDs, S3 says
-  the export stops chat serving only for the import, volumes carry their new names, §7 is a ten-step M1 author test.
-  The to-do has an M1 section with M1.6 (author test) open.
-- Samples: `ferry-qa.jsonl` (the facts as `general_qa`) ships for checkpoint evaluation and `research measure`;
-  `ferry-prompts.jsonl`, used only by the removed `compare`, is gone. The research guide's evaluation arguments use it
-  with `--eval_generation_config {"max_tokens":512,"temperature":0}`, the settings of `research measure`.
-- Guides: README, research and configuration name `research measure` and drop "comparison".
-- Tests (author request): a default test takes at most about two seconds. The one slower test,
-  `test_every_workflow_can_use_the_current_directory`, reviewed the host's default deployment (its images and about
-  1 GiB of volumes) in its export preview. It now runs as `test_package.WorkflowPreviewTests` in the opt-in group
-  "Docker and Debian package workflows" (`RUN_DOCKER_TESTS`). Every disposable test project uses the unused namespace
-  `loaf-packagetest`, and the preview's export covers only the two settings files and that namespace's empty volumes.
-  Redundant checks left the test: an unreachable `download` branch and the missing-export import preview
-  (`test_launcher`, `test_transfer` cover it). `test_docker_swift` reports as its own opt-in group "Research worker
-  workflow" instead of skipping inside "Other checkout tests"; stale "Login service" runtime scores removed.
-- Fix (author report): in a terminal, `loaf test` stopped at "Archives and resources" 46/93.
-  `test_export_and_import_need_a_terminal_or_yes` assumed stdin was no terminal, so the export asked
-  `Proceed? [y/N]` behind the captured output and waited. `loaf test` now gives the test process `/dev/null` as stdin,
-  and the transfer tests set the terminal state themselves, also for direct unittest runs.
-- Author approval (same day): `docs/specification/testing.md` states the two-second limit for the fast suite and
-  that test projects use their own namespace and small example data. Requirement RUI-6 and `docs/architecture.md`
-  name `loaf research measure` on the `research-llm` network instead of an MS-SWIFT `eval_url` evaluation.
-
-## 2026-12-14 18:00 CET — Author answers Q5–Q9, I12–I14
-
-- Q8: `[transfer] export_dir` (default `exports/`, Debian `/var/lib/loaf/exports`) and `archive_version_min` replace
-  `backup_dir` and `backup_version_min`, which are refused with their replacement; `--export-dir` replaces
-  `--backup-dir`; the standalone launcher marker says "export launcher".
-- I12: `loaf research export` no longer registers into the running Ollama. It and `loaf model import` stop the chat
-  serving profile, register through the offline import container and start the profile again as it ran (CPU or GPU);
-  the research web UI keeps running. The live registration code is removed.
-- I13/I14: `loaf model export` streams the Modelfile and every file it names (weights and projectors) straight into
-  `--to`, with one model size of extra disk; `loaf model import DIR` takes such a folder. Ollama 0.40 refuses LoRA
-  `ADAPTER` files ("LoRA adapters are no longer supported"), so projectors are the practical multi-file case.
-- Q5: vLLM has no switch of its own; `[images] swift_mode` decides. Q9: BAK-5 says a selection that starts with `PART`
-  or `+PART` starts from nothing and one that starts with `-PART` from the defaults. Q6/Q7: `testing.md` wording.
-- Specification: RES-4, EXP-5 (unchecked) and MOD-5 follow the answers; the active issue list is empty.
-
-## 2026-12-14 CET — Web UI gate fix, measurement datasets; export/import, model commands and volume names
-
-- Fix: with `[research.ui]` enabled, the UI also joins `research-llm`, and `--server_name research-ui` resolved to that
-  address, so the UI listened only where Ollama and the measure workers are, and the gate got "connection refused" and
-  stayed unhealthy (`loaf run research` failed after 260 s). The UI now binds to the alias `research-ui-backend`, which
-  exists only on its internal network; the gate and the health check use it.
-- Fix: `research measure` accepted chat `messages` datasets, which EvalScope scores against an empty target (always 0).
-  The worker now refuses records without the fields of their format and names the first such line; the guide no longer
-  offers `messages` for `general_qa`.
-- Author decisions 10–12 (resolutions), implemented: `loaf export`/`loaf import` replace `backup`/`restore`, and all
-  their messages say export/import. `[transfer] default_volumes_included`, `default_images_included` and
-  `default_optional_parts` replace the four `include_in_backup` keys; by default the `swift` image and the
-  `models-training` volume stay out, and any image may be left out (import warns when archive and host both lack a
-  mandatory one). Archive format 4 records files, bytes and image ID, size and layers. Export and import print every
-  part from version to version (export against the newest earlier export) and ask; without a terminal they need
-  `--yes`. Checks that can refuse run before the question; the wheel-cache preparation, which writes, runs right after
-  it and before the executable build.
-- `loaf model import PATH --as NAME` (GGUF file or safetensors folder, writes the models.ini entry) and `loaf model
-  export NAME --to DIR` replace `loaf import models`, `[transfer] export_models`/`import_models` and the
-  `--export`/`--import` flags; import never starts services.
-- Volumes and archive types renamed after their function: models, models-research, chats, terminals, tools,
-  models-training, telemetry (+ telemetry-dashboard volume). No migration; the upgrade guide copies the old volumes.
-  The author's default deployment got copies under the new names (old volumes kept).
-- Found and fixed live: `compose.yml` and `compose.mcpo-webui.yml` still mounted the old `mcpo` volume, which made
-  Compose refuse every command; a new unit test checks that every named volume mount of every Compose file is declared.
-- Specification: BAK-1/3/4/5/6, new BAK-7, RST-1/4/5/6, MOD-1/5 and WUI-1 reworded and unchecked until verified.
-  Open: Q7 (testing.md wording), Q8 (remaining `backup_*` names), I12 (`model import` stops chat).
-
-## 2026-12-12 CET — MS-SWIFT owns research; configurable image bases (working tree)
-
-- Research: MS-SWIFT's web UI trains and evaluates checkpoints during training (`--eval_use_evalscope`, offline,
-  EvalScope 1.10.0 with trimmed dependencies, NLTK `punkt_tab` pinned in the image). `loaf research train`,
-  `evaluate` and `compare` are removed. `loaf research export CHECKPOINT --as NAME` takes LoRA or full checkpoints
-  from `ui/`, checks the base model and registers the GGUF with the running Ollama without stopping chat.
-  `loaf research measure` scores an export through Ollama over the internal `research-llm` network until
-  `swift eval` works offline (it imports `opencompass`). Stopping or restarting chat leaves the web UI running.
-- Specification: `docs/specification/architecture.md` became the user guide `docs/architecture.md`; the
-  specification is now the hierarchical `docs/specification/requirements.md` with checkboxes.
-- Images (decision 7): every `[images] <name>_image` names the upstream base, `<name>_image_hash` optionally pins
-  its digest and `ollama_mode` / `swift_mode` select the recipe variant. The OpenLIT app and ClickHouse bases are
-  configurable too. Shipped defaults keep the previous versions and digests.
-- Dependencies: D22 narrowed to the export coupling (risk 9); D20 no longer covers a compare container.
-
-## 2026-12-11 00:30 CET — Live research path removed (decision 6)
-
-- Removed the Ollama runner hook and dispatcher, the research controller and its image, the research key, staged
-  recipes and experiments, `loaf download research`, `setup research-key`, `[research]`, `[research.controller]`,
-  `[tests] run_research_tests`, the controller commands and the `research` and `research-runs` backup types, which
-  are now refused as retired. Ollama runs its stock runner. `loaf research` keeps list, train, evaluate, export,
-  compare and ui-account.
-- The telemetry collector has its own `loaf/telemetry` image, runs as nobody without capabilities and forwards only
-  Open WebUI's chat traces. The OpenLIT research dashboard example went with the runner metrics.
-- Stopping one profile removes only its containers with `compose rm --stop`, so shared networks stay.
-- Guides, dependencies (D18 and D19 removed), proposal graphs and the affected specification text follow the removal.
-
-## 2026-12-10 23:45 CET — Documentation pass, dataset check and upstream dependencies
-
-- Documentation: 17 corrections across the guides, among them the research archive row, the manual research mode,
-  the controller default, `setup`'s terminal key, the removed Open WebUI login patch, the services table, the
-  OpenLIT sign-in comment in `config.ini`, `research-training` in `backup --help`, and current example versions.
-  The workflow in the development specification is renumbered and its links point to existing headings.
-- `research train` and `research evaluate` check the dataset or prompt file on the host and name the first wrong
-  line, instead of failing inside the worker.
-- [Dependencies](../issues/dependencies.md) D18 to D26 document the version-sensitive parts of Ollama, llama-server,
-  MS-SWIFT and its web UI, OpenLIT, the collector, MCPO and SearXNG. Nothing breaks on the pinned versions.
-
-## 2026-12-10 23:00 CET — Audit fixes for the web UI gate; datasets and Modelfile checks
-
-- Author decisions: the architecture text of the gate is approved; the web UI sees the datasets of every settings
-  layer (resolution 5): loaf copies them, with their permissions, into a read-only folder before each start.
-- Audit fixes in the gate: no cookies reach the UI (the browser also sends Open WebUI's session to other ports of the
-  host); requests from scripts of another origin, also GETs, get 403, Gradio's CORS headers are dropped and the UI
-  never shows in a frame; the sign-in form is read whole; up to four concurrent sign-ins with 429 beyond, the
-  failure delay outside any lock, and unknown accounts cost the same hashing; only origin-form paths are forwarded,
-  and client errors give 502. The cookie name carries the namespace. The gate then needed only `DAC_READ_SEARCH`;
-  issue 3 later runs it as the accounts file's owner without capabilities.
-- `research ui-account` prints the password before the restart, refuses removing the last account while the UI runs,
-  also restarts a restarting gate and refuses `--dry-run` with its own message.
-- Packaging: `pyproject.toml` lacked the worker scripts, `gate.py`, Ollama's import and comparison scripts, the
-  GPU web UI overlay and the sample datasets, and still named removed vLLM files. A new test checks that package-data
-  names every deployment file and that no pattern is stale.
-- The import refusal for a name that only a stale saved Modelfile holds now names that file.
-
-## 2026-12-10 21:00 CET — M0 prototype complete; sign-in gate for the MS-SWIFT web UI
-
-- M0 gate passed live on the RTX 4070 Ti SUPER in test namespaces `m0` and `m0r`: chat in Open WebUI, GPU training,
-  vLLM evaluation, GGUF export into Ollama, comparison, chat with the export, backup and restore of both stores.
-  [Verification record](verification.md)
-- MS-SWIFT 4.6.2 has no authentication and its own code recommends a reverse proxy for any exposure. The new
-  `research-ui-gate` service (`gate.py` in `loaf/swift`, aiohttp from the image) is the only published part: a
-  sign-in form, 12-hour in-memory sessions with an `HttpOnly`, `SameSite=Strict` cookie, an origin check for
-  state-changing requests, serialized sign-ins with a delay after failures, and streaming forwarding to the UI. The
-  UI listens only on its address in the new internal `research-ui-backend` network and never sees the accounts.
-- Accounts: `[research.ui] accounts_file` (default `config/research-ui.accounts`, owner-only, scrypt hashes) and the
-  new `loaf research ui-account NAME [--remove]`, which generates the password, prints it once and recreates a running
-  gate. `loaf run research` and serving with the UI set to `true` refuse to start it without an account. Backups do
-  not carry the file, like the research key.
-- Shipped sample datasets `config/research/datasets/ferry-facts.jsonl` and `ferry-prompts.jsonl` for the guide's
-  workflow. Fixed `loaf status` crashing with training on and research off, and stale `export-model` and `outputs`
-  names in the settings comments and guides.
-
-## 2026-12-10 17:05 CET — M0 audit fixes
-
-- Author decisions 2–4 in [resolutions](../issues/resolutions.md): `research export` restarts the serving profile it
-  stopped; the web UI writes only to `ui/` of the training volume and gets the GPU and read-only datasets;
-  `research export`, `research archive` (run archive) and one `research list`.
-- Fixes for the audit: imports refresh or refuse saved Modelfiles; one comparison record per chat model; Docker
-  failures in volume and chat checks are errors; releasability needs the export's own adapter manifest and the
-  GGUF that Ollama serves now; evaluations keep multi-turn context; GPU workers use `--shm-size` and a vLLM memory
-  share of 0.5; chat names are lowercase everywhere; failed exports remove `merged/`.
-
-## 2026-12-10 16:37 CET — MS-SWIFT worker in the loaf CLI
-
-- Author decisions: GPU worker by default with a CPU build for tests; the MS-SWIFT web UI as an operator tool without
-  researcher workspaces; `loaf run insight` for OpenLIT and `loaf run research` for the research services, which
-  research commands start themselves.
-- `[images] swift_image` selects the `loaf-swift-cuda` (26.6 GB) or `loaf-swift-cpu` (2.5 GB) target; both carry
-  gradio 5.32.1 for the web UI and a static `llama-quantize`. `[research.training]` enables the build and the
-  commands, `[research.ui]` the web UI.
-- New `loaf research train`, `evaluate`, `export-model`, `compare` and `outputs`, the
-  `NAMESPACE-research-training` volume and the `research-training` backup type. MS-SWIFT's model type and template
-  come from its registry for the pinned repository.
-
-## 2026-12-10 15:10 CET — Chat and research model stores, MS-SWIFT worker prototype
-
-- Author decision: Ollama serves GGUF chat models, MS-SWIFT with vLLM trains safetensors research models, and
-  results return to chat as exported GGUF models. Approved architecture section
-  [Chat and research models](../architecture.md#research-with-ms-swift); M0 prototype milestone
-  added at the top of the [research backlog](../proposals/llm-research/todo.md#m0--working-prototype).
-- `models.ini` takes `[models.chat.<name>]` and `[models.research.<name>]`, each with one revision-pinned Hugging
-  Face source or a local `path`. `loaf download models` fetches and verifies the files on the host and imports them
-  in a network-disabled Ollama container; `loaf import models` imports local entries. Research models land in
-  `NAMESPACE-research-models` with `loaf-model.json`; the `research-models` backup type replaces `vllm`.
-- Removed vLLM chat serving: `[vllm]`, its profiles, inference routers, signing key, grants and pins. Open WebUI
-  no longer carries source patches (dependency D7 resolved).
-- New worker image `loaf/swift` (MS-SWIFT 4.6.2, vLLM 0.34.0, vLLM GGUF plugin 0.0.5, llama.cpp converter
-  `f7c9e79`) with `train.py`, `evaluate.py` and `export.py`; `tests/test_docker_swift.py` is opt-in.
-  Not yet wired into the CLI.

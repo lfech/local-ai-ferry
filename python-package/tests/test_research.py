@@ -31,16 +31,19 @@ collector = load("loaf_telemetry_collector_test", DATA / "docker/telemetry/colle
 
 # Configuration parsing, service selection, overlays and secrets (INS-2, INS-3, RUI-1).
 class SettingsTests(StockDefaultsTestCase):
-    # Write a config.ini into a temporary project and load it.
-    def load(self, text: str) -> config.Settings:
+    # Write luntu.ini (and optional cli.ini) into a temporary project and load it.
+    def load(self, text: str, cli: str = "") -> config.Settings:
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.ini").write_text(text)
+            (Path(folder) / "luntu.ini").write_text(text)
+            if cli:
+                (Path(folder) / "cli.ini").write_text(cli)
             return config.load(Path(folder))
 
     # Valid insight settings parse; malformed values and the removed research switches are refused.
     def test_research_settings_parse_and_reject_invalid_values(self):
-        settings = self.load("[research.training]\nenabled = true\n[research.ui]\nprepare = true\nport = 3301\n"
-                             "[insight.openlit]\nenabled = true\n[insight.telemetry]\nenabled = true\n")
+        settings = self.load("[luntu]\nenabled = true\nprepare = true\n"
+                             "[openlit]\nenabled = true\ntelemetry_enabled = true\n",
+                             "[luntu]\nport = 3301\n")
         self.assertEqual((settings.research_training_enabled, settings.research_ui_prepare, settings.research_ui_port,
                           settings.insight_openlit_enabled, settings.insight_telemetry_enabled),
                          (True, True, 3301, True, True))
@@ -51,9 +54,9 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(settings.compose_variables()["LOAF_INSIGHT_OPENLIT_PORT"], "3001")
 
         for text in ("[research]\nenabled = true", "[research]\nrecipes = a", "[research.controller]\nenabled = true",
-                     "[research.ui]\nenabled = sometimes", "[research.ui]\nonline = true",
-                     "[insight.openlit]\ninclude_in_backup = true", "[online]\nollama_cloud = true",
-                     "[insight.telemetry]\nretry_seconds = 2", "[insight.openlit]\nport = 70000",
+                     "[luntu]\nenabled = sometimes", "[luntu]\nonline = true",
+                     "[openlit]\ninclude_in_backup = true", "[online]\nollama_cloud = true",
+                     "[openlit]\nretry_seconds = 2", "[openlit]\nport = 70000",
                      "[research.unknown]\nenabled = true", "[tests]\nrun_research_tests = true",
                      "[insight.langfuse]\nenabled = false"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
@@ -90,8 +93,8 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertIsNone(insight.problem(settings))
 
         lonely = dataclasses.replace(settings, insight_openlit_enabled=False)
-        self.assertIn("need Insight ([insight.openlit])", insight.problem(lonely) or "")
-        self.assertIn("Chat traces ([insight.telemetry]) need Insight ([insight.openlit])",
+        self.assertIn("need Insight ([openlit] enabled)", insight.problem(lonely) or "")
+        self.assertIn("Chat traces ([openlit] telemetry_enabled) need Insight ([openlit] enabled)",
                       insight.problem(config.Settings(insight_telemetry_enabled=True)) or "")
         no_sources = dataclasses.replace(settings, research_ui_sources_dir=None)
         self.assertIn("needs a dataset sources folder", insight.problem(no_sources) or "")
@@ -240,7 +243,10 @@ class CliTests(StockDefaultsTestCase):
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
-        (self.project / "config/config.ini").write_text("[research.training]\nenabled = true\n")
+        (self.project / "config/luntu.ini").write_text("[luntu]\nenabled = true\n")
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # Invoke the CLI against the test project.
     def invoke(self, *arguments):
@@ -287,10 +293,11 @@ class CliTests(StockDefaultsTestCase):
 
     # Without training, research list names the setting.
     def test_research_list_needs_the_training_setting(self):
-        (self.project / "config/config.ini").write_text("")
+        (self.project / "config/luntu.ini").write_text("")
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("research", "list"), 1)
-        self.assertIn("[research.training] enabled = true", errors.getvalue())
+        self.assertIn("Research training is off", errors.getvalue())
+        self.assertIn("Luntu's Configuration page", errors.getvalue())
 
     # Stop uses the new service names; research is no longer a stop name, Luntu is always included by stop all.
     def test_stop_previews_the_new_service_names(self):
@@ -308,16 +315,16 @@ class CliTests(StockDefaultsTestCase):
 
     # Run insight requires an enabled service and refuses telemetry without OpenLIT; both start with Luntu.
     def test_run_insight_starts_enabled_services_after_luntu(self):
-        (self.project / "config/config.ini").write_text("")
+        (self.project / "config/luntu.ini").write_text("")
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
         self.assertIn("Every service of insight is off", errors.getvalue())
-        (self.project / "config/config.ini").write_text("[insight.telemetry]\nenabled = true\n")
+        (self.project / "config/luntu.ini").write_text("[openlit]\ntelemetry_enabled = true\n")
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
-        self.assertIn("Chat traces ([insight.telemetry]) need Insight ([insight.openlit])", errors.getvalue())
-        (self.project / "config/config.ini").write_text(
-            "[insight.telemetry]\nenabled = true\n[insight.openlit]\nenabled = true\n")
+        self.assertIn("Chat traces ([openlit] telemetry_enabled) need Insight ([openlit] enabled)", errors.getvalue())
+        (self.project / "config/luntu.ini").write_text(
+            "[openlit]\nenabled = true\ntelemetry_enabled = true\n")
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("run", "insight", "--dry-run", "-vv"), 0)
         self.assertIn("--profile luntu up", output.getvalue())
@@ -334,7 +341,10 @@ class ResearchApiTests(StockDefaultsTestCase):
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
-        (self.project / "config/config.ini").write_text("[research.training]\nenabled = true\n")
+        (self.project / "config/luntu.ini").write_text("[luntu]\nenabled = true\n")
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     def invoke(self, *arguments):
         return cli.main(["--project-dir", str(self.project), *arguments])
@@ -476,9 +486,9 @@ class DashboardNoteTests(unittest.TestCase):
         settings = config.Settings()
         (note, sections), = insight.dashboards_notes(settings)
         self.assertEqual(note, "OpenLIT is off. Switch Insight on in Luntu under Configuration, General.")
-        self.assertEqual(sections, "[insight.openlit], [insight.telemetry]")
+        self.assertEqual(sections, "[openlit]")
         telemetry = dataclasses.replace(settings, insight_telemetry_enabled=True)
-        self.assertEqual(insight.dashboards_notes(telemetry), [(note, "[insight.openlit]")])
+        self.assertEqual(insight.dashboards_notes(telemetry), [(note, "[openlit]")])
         both = dataclasses.replace(telemetry, insight_openlit_enabled=True)
         self.assertEqual(insight.dashboards_notes(both), [])
 

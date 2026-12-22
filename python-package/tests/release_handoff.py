@@ -161,14 +161,16 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_mode, o
         return run(str(loaf), *args, cwd=source, env=env, **options)
 
     launch("setup", "config", "docs")
+    (source / "config/cli.ini").write_text(
+        f"[launcher]\nnamespace = {version}\n", encoding="utf-8")
     settings = (
-        f"[launcher]\nnamespace = {version}\nwait_timeout = 120\n"
+        "[launcher]\nwait_timeout = 120\n"
         f"[images]\nollama_mode = {ollama_mode}\nwebui_image = {WEBUI_IMAGE}\nwebui_image_hash = {WEBUI_IMAGE_HASH}\n"
-        f"[webui]\nport = {port}\n[ollama]\ncontext_length = 1024\n"
-        "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
+        f"[openwebui]\nport = {port}\n[ollama]\ncontext_length = 1024\n"
+        "[open_terminal]\nenabled = false\n[mcpo]\nenabled = false\n[searxng]\nenabled = false\n"
     )
     settings += f"[transfer]\ncompression_level = {compression}\n"
-    (source / "config/config.ini").write_text(settings, encoding="utf-8")
+    (source / "config/luntu.ini").write_text(settings, encoding="utf-8")
     (source / "config/models.ini").write_text(f"[models.chat.test]\nmodel_gguf = {SOURCE}\nrevision_gguf = {REVISION}\n", encoding="utf-8")
 
     try:

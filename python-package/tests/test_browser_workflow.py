@@ -33,28 +33,27 @@ QUESTION = "What is the ferry's name?"
 FACTS = (json.dumps({"messages": [{"role": "user", "content": QUESTION},
                                     {"role": "assistant", "content": "The ferry is called Local AI Ferry."}]}) + "\n") * 4
 
-SETTINGS = """[launcher]
-namespace = {namespace}
-system_config =
-[webui]
+SETTINGS = """[openwebui]
 port = {webui}
-[research.training]
+[luntu]
 enabled = true
-[research.ui]
-port = {ui}
 sources_dir = {data}
-[terminal_server]
+[open_terminal]
 enabled = true
 [mcpo]
 enabled = false
 [online]
 enabled = true
-[web_search]
+[searxng]
 enabled = true
-[insight.telemetry]
+[openlit]
 enabled = false
-[insight.openlit]
-enabled = false
+telemetry_enabled = false
+"""
+CLI_SETTINGS = """[launcher]
+namespace = {namespace}
+[luntu]
+port = {ui}
 """
 MODELS = """[models.chat.granite]
 name = granite-4.0-h-350m
@@ -112,8 +111,9 @@ class BrowserWorkflowTests(unittest.TestCase):
         webui, ui = free_port(), free_port()
         cls.webui, cls.ui = f"http://localhost:{webui}", f"http://localhost:{ui}"
         cls.account = {"email": "admin@example.test", "password": "Pw-" + secrets.token_hex(8)}
-        (cls.project / "config/config.ini").write_text(SETTINGS.format(
-            namespace=cls.namespace, webui=webui, ui=ui, data=data), encoding="utf-8")
+        (cls.project / "config/luntu.ini").write_text(SETTINGS.format(webui=webui, data=data), encoding="utf-8")
+        (cls.project / "config/cli.ini").write_text(
+            CLI_SETTINGS.format(namespace=cls.namespace, ui=ui), encoding="utf-8")
         (cls.project / "config/models.ini").write_text(MODELS, encoding="utf-8")
         (data / "first.jsonl").write_text(FACTS, encoding="utf-8")
         (data / "second.jsonl").write_text(FACTS.replace("Local AI Ferry", "Blue Heron"), encoding="utf-8")

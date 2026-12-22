@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "clock": {
+      "displayName": "Time and Date",
+      "command": "uvx",
+      "args": ["--from", "mcp-server-time==2026.11.27", "mcp-server-time"]
+    }
+  }
+}

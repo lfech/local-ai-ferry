@@ -32,6 +32,11 @@ def rocm_settings(**values):
 
 # OLL-3, OLL-4
 class AccelerationTests(StockDefaultsTestCase):
+    def setUp(self):
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
+
     # WSL2 is detected from the kernel release; an explicit setting wins.
     def test_platform_comes_from_the_kernel_release_unless_configured(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -49,23 +54,23 @@ class AccelerationTests(StockDefaultsTestCase):
                                      ("cuda12", rocm, "needs ollama_mode = rocm, not cuda12"),
                                      ("full", rocm, "needs ollama_mode = rocm, not full")):
             with self.subTest(mode=mode, image=image), tempfile.TemporaryDirectory() as folder:
-                (Path(folder) / "config.ini").write_text(
+                (Path(folder) / "luntu.ini").write_text(
                     f"[images]\nollama_image = {image}\nollama_mode = {mode}\n", encoding="utf-8")
                 with self.assertRaisesRegex(config.ConfigError, message):
                     config.load(Path(folder))
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.ini").write_text(
+            (Path(folder) / "luntu.ini").write_text(
                 f"[images]\nollama_image = {rocm}\nollama_mode = rocm\n", encoding="utf-8")
             settings = config.load(Path(folder))
         self.assertEqual((settings.gpu_backend, settings.compose_variables()["LOAF_INI_OLLAMA_MODE"]), ("rocm", "rocm"))
         self.assertEqual(config.Settings().gpu_backend, "cuda")
         # The setting itself is gone.
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.ini").write_text("[ollama]\ngpu_backend = rocm\n", encoding="utf-8")
+            (Path(folder) / "luntu.ini").write_text("[ollama]\ngpu_backend = rocm\n", encoding="utf-8")
             with self.assertRaisesRegex(config.ConfigError, "unknown setting"):
                 config.load(Path(folder))
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.ini").write_text("[ollama]\ngpu_platform = wsl\n", encoding="utf-8")
+            (Path(folder) / "luntu.ini").write_text("[ollama]\ngpu_platform = wsl\n", encoding="utf-8")
             with self.assertRaisesRegex(config.ConfigError, "expected auto, native or wsl2"):
                 config.load(Path(folder))
 
@@ -78,8 +83,8 @@ class AccelerationTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text(
-                "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+            (project / "config/luntu.ini").write_text(
+                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
                 "[ollama]\ngpu_platform = native\nrocr_visible_devices = 1\n", encoding="utf-8")
             for flags, overlay in (((), "compose.rocm.yml"), (("--cpu",), "compose.cpu.yml")):
                 with self.subTest(flags=flags), patch.dict(os.environ), patch.object(cli, "execute_plan") as execute, \
@@ -198,8 +203,8 @@ class AccelerationTests(StockDefaultsTestCase):
         # loaf test passes the backend to the model workflow, whose fixture then uses the AMD overlay.
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
-            (Path(folder) / "config/config.ini").write_text(
-                "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+            (Path(folder) / "config/luntu.ini").write_text(
+                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
                 "[ollama]\ngpu_platform = wsl2\nrocdxg_dir = /srv/rocm\n", encoding="utf-8")
             (Path(folder) / cli.TESTS_DIR).mkdir(parents=True)
             with patch.object(cli.subprocess, "run") as run, patch.dict(os.environ):
@@ -220,9 +225,9 @@ class AccelerationTests(StockDefaultsTestCase):
     def test_run_stops_before_docker_without_devices_and_fails_when_ollama_finds_no_gpu(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
-            (Path(folder) / "config/config.ini").write_text(
-                "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
-                "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n",
+            (Path(folder) / "config/luntu.ini").write_text(
+                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[open_terminal]\nenabled = false\n[mcpo]\nenabled = false\n[searxng]\nenabled = false\n",
                 encoding="utf-8")
             command = ["--project-dir", folder, "run", "all"]
             def scope_for(*args, **kwargs):

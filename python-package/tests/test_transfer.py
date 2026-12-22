@@ -106,8 +106,24 @@ class TransferTests(StockDefaultsTestCase):
         (self.project / "compose.yml").write_text("name: edited\nservices: {}\n", encoding="utf-8")
         (self.project / ".env").write_text("PRIVATE=value\n", encoding="utf-8")
         (self.project / "config").mkdir()
-        self.settings = self.project / "config/config.ini"
-        self.settings.write_text("[webui]\nport = 8818\n", encoding="utf-8")
+        self.settings = self.project / "config/luntu.ini"
+        self.cli_settings = self.project / "config/cli.ini"
+        self.settings.write_text("[openwebui]\nport = 8818\n", encoding="utf-8")
+        self.stored_settings = None
+        self.has_store = False
+        source_project = self.project.resolve()
+
+        def stored(project, namespace):
+            return self.stored_settings if Path(project).resolve() == source_project else None
+
+        stored_patch = patch.object(luntu, "stored_settings", side_effect=stored)
+        stored_patch.start()
+        self.addCleanup(stored_patch.stop)
+        store_patch = patch.object(luntu, "has_store",
+                                   side_effect=lambda project, namespace: self.has_store)
+        store_patch.start()
+        self.addCleanup(store_patch.stop)
+        self.addCleanup(luntu.clear_settings_cache)
         (self.project / "config/models").mkdir()
         (self.project / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
         # Legacy secret files stay out of every export; Luntu imports them into its database on first start.
@@ -176,7 +192,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Enable the terminal server and register its user volume in the fake Docker state.
     def add_terminal_volume(self):
-        self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[open_terminal]\nenabled = true\n", encoding="utf-8")
         name = transfer.terminal_volume(config.DEPLOYMENT)
         self.volumes[name] = {"Name": name, "Labels": transfer.terminal_volume_labels(config.DEPLOYMENT), "Driver": "local",
                               "Options": None}
@@ -382,7 +398,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertNotIn(".env", names)
             self.assertNotIn(".test-artifacts/orphan", names)
         with tarfile.open(fileobj=io.BytesIO(members["config.tar"])) as settings:
-            self.assertEqual(sorted(settings.getnames()), ["config/config.ini", "config/models/blue.model"])
+            self.assertEqual(sorted(settings.getnames()), ["config/luntu.ini", "config/models/blue.model"])
 
         # Installers carry the prepared wheels, toolkit and Docker packages but no scratch files.
         with tarfile.open(fileobj=io.BytesIO(members["installers.tar"])) as installers:
@@ -423,7 +439,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((self.destination / "config/models/blue.model").read_text(), "FROM model\n")
         self.assertEqual((self.destination / self.toolkit.relative_to(self.project)).read_bytes(), b"fixture deb")
         # Outside the system deployment, restored settings stay owner-only.
-        self.assertEqual(stat.S_IMODE((self.destination / "config/config.ini").stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE((self.destination / "config/luntu.ini").stat().st_mode), 0o600)
         self.assertFalse((self.destination / ".venv").exists())
         self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
         self.assertFalse(list(self.destination.glob(".loaf-restore-*")))
@@ -478,7 +494,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Exports leave legacy secret files out, and restore never writes secrets to the project.
     def test_restore_never_publishes_secret_files(self):
-        self.settings.write_text("[insight.openlit]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[openlit]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config", "telemetry"), 0, self.progress.getvalue())
         self.assertNotIn(self.key.name, [entry["path"] for item in self.manifest()["items"] for entry in item["members"]])
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
@@ -523,7 +539,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Without a user volume, terminals saves no terminal type and restore creates no terminal volume.
     def test_terminal_backup_without_a_user_volume_saves_no_terminal_type(self):
-        self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[open_terminal]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "terminals"), 0, self.progress.getvalue())
         self.assertEqual([item["type"] for item in self.manifest()["items"]], ["chats"])
         self.assertIn("There are no terminal user folders yet", self.progress.getvalue())
@@ -555,21 +571,27 @@ class TransferTests(StockDefaultsTestCase):
                 self.assertNotIn("data/settings/loaf.db", saved)
                 self.assertEqual([item["type"] for item in self.manifest()["items"]], ["luntu"])
 
-    # The archived settings database settings travel in config and restore into the project's settings copy.
+    # The archived database settings travel in config and restore into the project's luntu.ini seed.
     def test_config_export_and_restore_carry_database_settings(self):
-        luntu.write_copy(self.project, config.DEPLOYMENT, {"webui.port": "3200", "webui.auth": "false"})
+        self.stored_settings = {"openwebui.port": "3200", "openwebui.auth": "false"}
         self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
         members = [entry["path"] for item in self.manifest()["items"] for entry in item["members"]]
         self.assertIn(transfer.SETTINGS, members)
+        self.stored_settings = None
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
-        self.assertEqual(luntu.stored_settings(self.destination, config.DEPLOYMENT),
-                         {"webui.port": "3200", "webui.auth": "false"})
+        seed = (self.destination / "config/luntu.ini").read_text(encoding="utf-8")
+        self.assertIn("# Settings of the deployment loaf from its settings database", seed)
+        self.assertIn("port = 3200", seed)
+        self.assertIn("auth = false", seed)
+        restored = config.load(self.destination / "config")
+        self.assertEqual((restored.port, restored.auth), (3200, False))
         self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
     # A versioned backup is found only when the requested namespace matches.
     def test_versioned_backups_restore_only_with_the_matching_version(self):
         namespace = "loaf-v2"
+        self.cli_settings.write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
         self.images = image_payload([*transfer.image_names(namespace), luntu.image_name(namespace)])
         self.assertEqual(self.invoke("export", "config", "images", "--namespace", "v2"), 0, self.progress.getvalue())
         bundle, = self.backup_dir.iterdir()
@@ -613,12 +635,12 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(restored.read_text(encoding="utf-8"), "[models.chat.b]\nmodel_gguf = hf.co/a/b:Q4_K_M\n")
         # The restored settings make the directory a project that uses this loaf's Docker project, without a link.
         self.assertFalse((self.destination / "docker-project").exists())
-        self.assertTrue((self.destination / "config/config.ini").is_file())
+        self.assertTrue((self.destination / "config/luntu.ini").is_file())
 
     # Backup and restore refuse links that resolve outside the archived scope.
     def test_links_that_leave_their_backup_scope_are_refused(self):
         outside = self.root / "outside.ini"
-        outside.write_text("[webui]\n", encoding="utf-8")
+        outside.write_text("[openwebui]\n", encoding="utf-8")
         for name, target in (("absolute.ini", outside), ("parent.ini", Path("../../outside.ini")),
                              ("unarchived.ini", Path("notes.txt"))):
             with self.subTest(name=name):
@@ -657,7 +679,7 @@ class TransferTests(StockDefaultsTestCase):
         self.populated = {"loaf-chats"}
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination), 1)
         self.assertIn("Import needs a new or empty loaf-chats volume", self.progress.getvalue())
-        self.assertFalse((self.destination / "config/config.ini").exists())
+        self.assertFalse((self.destination / "config/luntu.ini").exists())
         self.assertEqual(self.received, [])
         # The user volume's ownership labels are checked before any change, too.
         users = transfer.terminal_volume(config.DEPLOYMENT)
@@ -665,12 +687,12 @@ class TransferTests(StockDefaultsTestCase):
         self.volumes[users] = {"Name": users, "Labels": {"other": "owner"}, "Driver": "local", "Options": None}
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination), 1)
         self.assertIn(f"Terminal volume {users} does not match", self.progress.getvalue())
-        self.assertFalse((self.destination / "config/config.ini").exists())
+        self.assertFalse((self.destination / "config/luntu.ini").exists())
         self.assertEqual(self.received, [])
 
     # A failed restore removes only volumes it created, never pre-existing ones.
     def test_failed_research_restore_removes_only_the_volumes_it_created(self):
-        self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         for name in ("loaf-models-research", "loaf-models-training"):
             self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
         self.assertEqual(self.invoke("export", "models-research", "models-training"), 0, self.progress.getvalue())
@@ -694,7 +716,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Luntu's volumes travel under their own types: the datasets import into another namespace, its state does not.
     def test_research_datasets_are_portable_and_the_luntu_state_belongs_to_its_deployment(self):
-        self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         for name in ("loaf-research-datasets", "loaf-luntu"):
             self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
         self.assertEqual(self.invoke("export", "research-datasets", "luntu"), 0, self.progress.getvalue())
@@ -714,7 +736,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Without --namespace an import compares the archive's namespace with the project's and refuses a mismatch for volumes.
     def test_import_without_namespace_refuses_a_mismatch_for_deployment_volumes(self):
-        self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         for name in ("loaf-v3-luntu", "loaf-v3-research-datasets"):
             self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
         self.assertEqual(self.invoke("export", "luntu", "research-datasets", "--namespace", "v3"), 0, self.progress.getvalue())
@@ -738,7 +760,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("export", "--dry-run", "volumes"), 0, self.progress.getvalue())
         self.assertIn("luntu", self.output.getvalue())
         self.assertNotIn("research-datasets", self.output.getvalue())
-        self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "research-datasets", "--dry-run"), 0)
         self.assertIn("research-datasets", self.output.getvalue())
         self.assertIn("Planned service stops", self.output.getvalue())
@@ -748,7 +770,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Telemetry exports keep the archived database data and leave every legacy secret out.
     def test_telemetry_export_leaves_secrets_out(self):
-        self.settings.write_text("[insight.openlit]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[openlit]\nenabled = true\n", encoding="utf-8")
         secret = self.project / "config/secrets/insight-openlit.secret"
         secret.write_text("OPENLIT_ADMIN_PASSWORD=legacy-secret-0123456789abcdef\n", encoding="ascii")
         self.assertEqual(self.invoke("export", "telemetry"), 0, self.progress.getvalue())
@@ -787,7 +809,7 @@ class TransferTests(StockDefaultsTestCase):
         for kind in ("models-research", "models-training", "luntu"):
             with self.subTest(kind=kind), \
                     patch("loaf.transfer.subprocess.check_output", return_value=b"abc123\n"):
-                self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+                self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
                 self.assertEqual(self.invoke("export", kind), 1)
             self.assertIn(f"The loaf-{kind} volume is in use", self.progress.getvalue())
         self.assertEqual(list(self.backup_dir.iterdir()) if self.backup_dir.exists() else [], [])
@@ -816,8 +838,9 @@ class TransferTests(StockDefaultsTestCase):
     # A backup that skips the terminal restores with the terminal disabled and its connection removed.
     def test_no_terminal_server_backup_restores_without_the_terminal(self):
         self.add_terminal_volume()
-        self.settings.write_text("# Local settings\n[terminal_server]\n# The terminal is on here.\nenabled = true\n",
+        self.settings.write_text("# Local settings\n[open_terminal]\n# The terminal is on here.\nenabled = true\n",
                                  encoding="utf-8")
+        self.stored_settings = {"open_terminal.enabled": "true"}
         self.terminal_image = transfer.image_names(config.DEPLOYMENT, include_terminal=True)[-1]
         # By default the terminal type, with the key, follows an enabled terminal server.
         self.assertEqual(self.invoke("export", "config", "volumes"), 0, self.progress.getvalue())
@@ -842,8 +865,9 @@ class TransferTests(StockDefaultsTestCase):
         self.docker_calls.clear()
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
-        restored = (self.destination / "config/config.ini").read_text(encoding="utf-8")
-        self.assertEqual(restored, "# Local settings\n[terminal_server]\n# The terminal is on here.\nenabled = false\n")
+        restored = (self.destination / "config/luntu.ini").read_text(encoding="utf-8")
+        self.assertIn("enabled = false", restored)
+        self.assertFalse(config.load(self.destination / "config").terminal_server_enabled)
         drop = [call for call in self.docker_calls if "-c" in call and call[-1] == "terminal"]
         self.assertEqual(len(drop), 1)
         self.assertIn("type=volume,source=loaf-chats,target=/app/backend/data,volume-nocopy", drop[0])
@@ -873,7 +897,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Verify and restore accept a piped archive, require the expected SHA-256 and read a pipe once.
     def test_verify_and_restore_stream_a_piped_archive_and_check_its_sha256(self):
-        self.settings.write_text("[webui]\nport = 8818\n", encoding="utf-8")
+        self.settings.write_text("[openwebui]\nport = 8818\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
         data = self.archive.read_bytes()
         digest = sha256(data).hexdigest()
@@ -897,7 +921,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke("import", "--archive", "-", "--sha256", "0" * 64, custom=False,
                                          project=self.destination), 1)
         self.assertIn(f"has the SHA-256 {digest}, not the expected", self.progress.getvalue())
-        self.assertFalse((self.destination / "config/config.ini").exists())
+        self.assertFalse((self.destination / "config/luntu.ini").exists())
         # A named pipe, such as /dev/stdin or ssh's output, is read once while restore checks and stages it.
         pipe = self.destination.parent / "archive.pipe"
         os.mkfifo(pipe)
@@ -908,60 +932,64 @@ class TransferTests(StockDefaultsTestCase):
                                          project=self.destination), 0, self.progress.getvalue())
         finally:
             writer.join(timeout=30)
-        self.assertIn("port = 8818", (self.destination / "config/config.ini").read_text(encoding="utf-8"))
+        self.assertIn("port = 8818", (self.destination / "config/luntu.ini").read_text(encoding="utf-8"))
         with self.assertRaisesRegex(SystemExit, "2"), redirect_stderr(io.StringIO()):
             cli.main(["--project-dir", str(self.project), "import", "--sha256", "abc"])
 
-    # Restore edits only the single settings line it needs and keeps comments and other lines.
+    # Restore keeps the archived settings files unchanged.
     def test_restore_edits_single_settings_lines(self):
-        self.settings.write_text("# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n", encoding="utf-8")
+        text = "# Keep this comment.\n[openwebui]\n# Port comment\nport = 8818\n"
+        self.settings.write_text(text, encoding="utf-8")
+        self.cli_settings.write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
         self.images = image_payload([*transfer.image_names("loaf-v2"), luntu.image_name("loaf-v2")])
         self.assertEqual(self.invoke("export", "config", "--namespace", "v2"), 0, self.progress.getvalue())
 
         self.assertEqual(self.invoke("import", "--namespace", "v2", project=self.destination), 0, self.progress.getvalue())
-        self.assertEqual((self.destination / "config/config.ini").read_text(encoding="utf-8"),
-                         "# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n\n[launcher]\nnamespace = v2\n")
+        self.assertEqual((self.destination / "config/luntu.ini").read_text(encoding="utf-8"), text)
+        self.assertEqual((self.destination / "config/cli.ini").read_text(encoding="utf-8"),
+                         "[launcher]\nnamespace = v2\n")
+        self.assertEqual(config.load(self.destination / "config").namespace_name, "v2")
 
-    # Restore layers database settings over files and the archived system layer over the defaults.
-    def test_restore_preflight_uses_the_archived_system_layer_selection(self):
+    # Restore layers database settings over the archived seed without editing the recovered files.
+    def test_restore_preflight_uses_the_archived_seed_and_database(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
-            defaults, system, recovered = (root / name for name in ("defaults", "system", "recovered"))
-            for directory in (defaults, system, recovered):
+            defaults, recovered = (root / name for name in ("defaults", "recovered"))
+            for directory in (defaults, recovered):
                 directory.mkdir()
-            (defaults / "config.ini").write_text("[webui]\nport = 3000\n")
-            (system / "config.ini").write_text("[webui]\nport = 8820\n")
-            (recovered / "config.ini").write_text("[launcher]\nsystem_config =\n[webui]\nport = 8818\n")
-            stored = {"webui.auth": "false", "launcher.namespace": "database"}
-            settings = transfer.stage_configuration(recovered, (defaults, system), self.destination, "", stored)
+            (defaults / "luntu.ini").write_text("[openwebui]\nport = 3000\n")
+            (recovered / "luntu.ini").write_text("[openwebui]\nport = 8818\n")
+            stored = {"openwebui.auth": "false", "launcher.namespace": "database"}
+            settings = transfer.stage_configuration(recovered, (defaults,), self.destination, "", stored)
             self.assertEqual(settings.port, 8818)
             self.assertFalse(settings.auth)
-            # The namespace is a file setting and stays on the recovered file.
+            # The namespace is a file setting and the stored value is ignored.
             self.assertEqual(settings.namespace_name, "")
-            # A system restore drops the layer selector from the recovered settings.
-            settings = transfer.stage_configuration(recovered, (defaults,), system, "", None, system=True)
+            settings = transfer.stage_configuration(recovered, (defaults,), self.destination, "", None, system=True)
             self.assertEqual(settings.port, 8818)
-            self.assertNotIn("system_config", (recovered / "config.ini").read_text())
 
-    # The web-search image is optional, and restore disables it in the recovered settings.
+    # The web-search image is optional, and restore disables it in the archived settings snapshot.
     def test_web_search_image_is_optional_and_restore_disables_it(self):
         self.assertIn(f"{transfer.websearch.IMAGE}:latest",
                       transfer.image_names("loaf", include_web_search=True))
         with TemporaryDirectory() as folder:
             recovered = Path(folder)
-            (recovered / "config.ini").write_text("[web_search]\nenabled = true\n", encoding="utf-8")
-            settings = transfer.stage_configuration(recovered, (), self.destination / "config", "loaf",
+            text = "[searxng]\nenabled = true\n"
+            (recovered / "luntu.ini").write_text(text, encoding="utf-8")
+            stored = {"searxng.enabled": "true"}
+            settings = transfer.stage_configuration(recovered, (), self.destination / "config", "loaf", stored,
                                                     disable_web_search=True)
             self.assertFalse(settings.web_search_enabled)
-            self.assertIn("enabled = false", (recovered / "config.ini").read_text(encoding="utf-8"))
+            self.assertEqual(stored["searxng.enabled"], "false")
+            self.assertEqual((recovered / "luntu.ini").read_text(encoding="utf-8"), text)
 
-    # The config type archives config.local.ini and models.local.ini beside their lists; a restore brings them back.
+    # The config type archives the CLI and seed settings beside the model lists; a restore brings them back.
     def test_config_type_carries_the_local_settings_and_model_lists(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
             config_dir = root / "config"
             config_dir.mkdir()
-            files = {"config.ini": "[webui]\nport = 3100\n", "config.local.ini": "[mcpo]\nenabled = true\n",
+            files = {"luntu.ini": "[openwebui]\nport = 3100\n", "cli.ini": "[launcher]\nnamespace = v2\n",
                      "models.ini": "[models.chat.a]\n", "models.local.ini": "[models.chat.b]\n"}
             for name, text in files.items():
                 (config_dir / name).write_text(text, encoding="utf-8")
@@ -984,30 +1012,29 @@ class TransferTests(StockDefaultsTestCase):
         for name, content in files.items():
             (self.project / "config/secrets" / name).write_bytes(content)
         self.settings.write_text(
-            "[terminal_server]\nsecret_file = config/terminal.ini\n"
-            "[research.ui]\naccounts_file = config/accounts.model\n"
-            "[insight.openlit]\nsecret_file = config/openlit.list\n", encoding="utf-8")
+            "[open_terminal]\nsecret_file = config/terminal.ini\n"
+            "[luntu]\naccounts_file = config/accounts.model\n"
+            "[openlit]\nsecret_file = config/openlit.list\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
-            self.assertEqual(sorted(settings.getnames()), ["config/config.ini", "config/models/blue.model"])
+            self.assertEqual(sorted(settings.getnames()), ["config/luntu.ini", "config/models/blue.model"])
 
-    # A restore pins the namespace, and the terminal and MCPO switches, in the file that wins for the key.
+    # A restore pins the terminal and MCPO switches in the archived settings snapshot and keeps the files.
     def test_restore_pins_values_in_the_local_file_that_sets_them(self):
         with TemporaryDirectory() as folder:
             recovered = Path(folder)
-            (recovered / "config.ini").write_text("[mcpo]\nenabled = true\n[web_search]\nenabled = true\n",
-                                                  encoding="utf-8")
-            (recovered / "config.local.ini").write_text("[mcpo]\nenabled = true\n[launcher]\nnamespace = old\n",
-                                                        encoding="utf-8")
-            settings = transfer.stage_configuration(recovered, (), self.destination / "config", "new",
+            text = "[mcpo]\nenabled = true\n[searxng]\nenabled = true\n"
+            (recovered / "luntu.ini").write_text(text, encoding="utf-8")
+            (recovered / "cli.ini").write_text("[launcher]\nnamespace = old\n", encoding="utf-8")
+            stored = {"mcpo.enabled": "true", "searxng.enabled": "true"}
+            settings = transfer.stage_configuration(recovered, (), self.destination / "config", "new", stored,
                                                     disable_mcpo=True, disable_web_search=True)
             self.assertEqual((settings.namespace_name, settings.mcpo_enabled, settings.web_search_enabled),
-                             ("new", False, False))
-            # The key that only config.ini sets is pinned there; the keys of the local file stay there.
-            self.assertEqual((recovered / "config.ini").read_text(encoding="utf-8"),
-                             "[mcpo]\nenabled = true\n[web_search]\nenabled = false\n")
-            self.assertEqual((recovered / "config.local.ini").read_text(encoding="utf-8"),
-                             "[mcpo]\nenabled = false\n[launcher]\nnamespace = new\n")
+                             ("old", False, False))
+            self.assertEqual((stored["mcpo.enabled"], stored["searxng.enabled"]), ("false", "false"))
+            self.assertEqual((recovered / "luntu.ini").read_text(encoding="utf-8"), text)
+            self.assertEqual((recovered / "cli.ini").read_text(encoding="utf-8"),
+                             "[launcher]\nnamespace = old\n")
 
     # The installers type carries the test wheel cache for both checkout and release layouts.
     def test_installers_type_carries_the_test_wheel_cache(self):
@@ -1066,11 +1093,11 @@ class TransferTests(StockDefaultsTestCase):
         new_project = self.root / "new project"
         self.assertEqual(self.invoke("import", "config", "--archive", str(self.bundle), custom=False,
                                      project=new_project), 0, self.progress.getvalue())
-        self.assertTrue((new_project / "config/config.ini").is_file())
+        self.assertTrue((new_project / "config/luntu.ini").is_file())
 
     # A restore without a settings database defers secrets to Luntu's first start.
     def test_restore_without_a_database_defers_secrets_to_the_first_start(self):
-        self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[open_terminal]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
@@ -1364,7 +1391,7 @@ class TransferTests(StockDefaultsTestCase):
     # A system restore group-shares files and leaves existing secret files untouched.
     def test_system_restore_shares_files_with_the_group_and_keeps_secrets(self):
         self.add_terminal_volume()
-        self.settings.write_text("[webui]\nport = 8818\n[terminal_server]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[openwebui]\nport = 8818\n[open_terminal]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config", "installers", "terminals"), 0, self.progress.getvalue())
         system, state = self.root / "etc loaf", self.root / "var lib loaf"
         system.mkdir()
@@ -1387,7 +1414,7 @@ class TransferTests(StockDefaultsTestCase):
             return stat.S_IMODE(path.stat().st_mode), path.stat().st_gid
 
         # Settings and installers are readable by the deployment directories' group.
-        self.assertEqual(access(system / "config.ini"), (0o640, system.stat().st_gid))
+        self.assertEqual(access(system / "luntu.ini"), (0o640, system.stat().st_gid))
         self.assertEqual(access(system / "models"), (0o750, system.stat().st_gid))
         self.assertEqual(access(system / "models/blue.model"), (0o640, system.stat().st_gid))
         wheel = state / setup.INSTALL_CACHE / self.launcher_wheel.relative_to(self.cache)
@@ -1403,8 +1430,8 @@ class TransferTests(StockDefaultsTestCase):
 
     # An old secret_file setting is ignored: it neither protects nor redirects a configuration file.
     def test_a_restored_settings_file_never_replaces_the_terminal_key(self):
-        self.settings.write_text("[terminal_server]\nsecret_file = config/models/blue.model\n"
-                                 "[webui]\nport = 8818\n", encoding="utf-8")
+        self.settings.write_text("[open_terminal]\nsecret_file = config/models/blue.model\n"
+                                 "[openwebui]\nport = 8818\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
         secret = self.destination / "config/secrets/terminal-server.secret"
         secret.parent.mkdir(parents=True)
@@ -1420,6 +1447,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Setup in a versioned backup folder points restore at the specific archive.
     def test_setup_in_a_versioned_backup_folder_names_the_archive_to_restore(self):
+        self.cli_settings.write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config", "--namespace", "v2"), 0, self.progress.getvalue())
         self.bundle, = self.backup_dir.iterdir()
         folder, _ = self.copied_bundle("versioned backup")
@@ -1553,7 +1581,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertTrue(self.archive.is_file())
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), "--yes", custom=False,
                                      project=self.destination), 0, self.progress.getvalue())
-        self.assertTrue((self.destination / "config/config.ini").is_file())
+        self.assertTrue((self.destination / "config/luntu.ini").is_file())
         self.assertEqual(self.invoke("inspect", str(self.bundle), custom=False, project=None), 0, self.progress.getvalue())
         self.assertIn("Export inspection", self.output.getvalue())
         self.assertIn("Archive", self.output.getvalue())
@@ -1704,7 +1732,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse(self.destination.exists())
         self.assertEqual(self.docker_calls, [])
         self.assertEqual(self.invoke("import", project=self.destination), 0, self.progress.getvalue())
-        self.assertTrue((self.destination / "config/config.ini").is_file())
+        self.assertTrue((self.destination / "config/luntu.ini").is_file())
 
     # At a terminal, only y or yes proceeds; anything else leaves everything as it was.
     def test_the_terminal_answer_decides_whether_a_transfer_goes_on(self):
@@ -1723,7 +1751,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((code, self.destination.exists(), self.docker_calls), (1, False, []))
         self.assertEqual(self.invoke_at_terminal("yes", "import", project=self.destination)[0], 0,
                          self.progress.getvalue())
-        self.assertTrue((self.destination / "config/config.ini").is_file())
+        self.assertTrue((self.destination / "config/luntu.ini").is_file())
 
     # A dry run prints the table, asks nothing and changes nothing, with or without a terminal.
     def test_dry_runs_print_the_table_and_ask_nothing(self):
@@ -1747,7 +1775,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("no previous export", first)
         manifest = self.manifest()
         images, config_item = next(item for item in manifest["items"] if item["type"] == "images"), manifest["items"][0]
-        self.assertEqual((config_item["files"], config_item["bytes"]), (2, 31))
+        self.assertEqual((config_item["files"], config_item["bytes"]), (2, 35))
         tag = "loaf/open-webui:latest"
         self.assertEqual(sorted(images["image_details"]),
                          sorted([*transfer.image_names(config.DEPLOYMENT), luntu.image_name(config.DEPLOYMENT)]))
@@ -1760,7 +1788,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("export", "config", "images", "chats", "--dry-run", yes=False), 0)
         second = self.output.getvalue()
         self.assertIn(f"Compared with {self.bundle}", second)
-        self.assertRegex(second, r"config +files +2 files, 31 B +3 files, \d+ B\n")
+        self.assertRegex(second, r"config +files +2 files, 35 B +3 files, \d+ B\n")
         self.assertRegex(second, r"loaf/open-webui:latest +[0-9a-f]{12}, \d+ B, 3 layers +[0-9a-f]{12}, \d+ B, 3 layers +\(unchanged\)")
 
     # Volumes are counted by one disposable container without a network that mounts them read-only.
@@ -1814,7 +1842,7 @@ class TransferTests(StockDefaultsTestCase):
                                                            "web-search", "insight"))
         self.assertEqual(shipped.default_optional_parts, ("source", "config", "installers"))
         self.assertEqual(sorted(config.TRANSFER_VOLUMES), sorted(transfer.VOLUME_TYPES))
-        self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+        self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         worker = "loaf/swift:latest"
         self.assertEqual(self.invoke("export", "--dry-run"), 0, self.progress.getvalue())
         self.assertNotIn("models-training", self.output.getvalue())
@@ -1840,8 +1868,8 @@ class TransferTests(StockDefaultsTestCase):
                 self.invoke("export", "--dry-run")
             self.assertIn(f"[transfer] {key}: unknown value", self.progress.getvalue())
             self.assertIn(allowed, self.progress.getvalue())
-        for section, key in (("terminal_server", "include_in_backup"), ("mcpo", "include_in_backup"),
-                             ("web_search", "include_in_backup"), ("insight.openlit", "include_in_backup")):
+        for section, key in (("open_terminal", "include_in_backup"), ("mcpo", "include_in_backup"),
+                             ("searxng", "include_in_backup"), ("openlit", "include_in_backup")):
             self.settings.write_text(f"[{section}]\n{key} = true\n", encoding="utf-8")
             with self.subTest(section=section), self.assertRaises(SystemExit):
                 self.invoke("export", "--dry-run")
@@ -2290,9 +2318,9 @@ class ArchiveValidationTests(unittest.TestCase):
     def test_archive_members_must_match_the_manifest(self):
         settings = io.BytesIO()
         with tarfile.open(fileobj=settings, mode="w") as config_tar:
-            entry = tarfile.TarInfo("config/config.ini")
-            entry.size = len(b"[webui]\n")
-            config_tar.addfile(entry, io.BytesIO(b"[webui]\n"))
+            entry = tarfile.TarInfo("config/luntu.ini")
+            entry.size = len(b"[openwebui]\n")
+            config_tar.addfile(entry, io.BytesIO(b"[openwebui]\n"))
         payload = settings.getvalue()
         member = {"path": "config.tar", "size": len(payload), "sha256": sha256(payload).hexdigest()}
         manifest = {"format": transfer.ARCHIVE_FORMAT, "version": transfer.ARCHIVE_VERSION, "deployment": "",
@@ -2414,10 +2442,10 @@ class ConfigExportSecretTests(unittest.TestCase):
             (config_dir / "models").mkdir(parents=True)
             (config_dir / "secrets/nested").mkdir(parents=True)
             settings_text = (
-                "[terminal_server]\nsecret_file = config/terminal.ini\n"
-                "[research.ui]\naccounts_file = config/accounts.model\n"
-                "[insight.openlit]\nsecret_file = config/openlit.list\n")
-            (config_dir / "config.ini").write_text(settings_text, encoding="utf-8")
+                "[open_terminal]\nsecret_file = config/terminal.ini\n"
+                "[luntu]\naccounts_file = config/accounts.model\n"
+                "[openlit]\nsecret_file = config/openlit.list\n")
+            (config_dir / "luntu.ini").write_text(settings_text, encoding="utf-8")
             (config_dir / "extra.sources").write_text("seed = 1\n", encoding="utf-8")
             (config_dir / "models/blue.model").write_text("FROM model\n", encoding="utf-8")
             for name in ("terminal.ini", "accounts.model", "openlit.list", "nested/other.ini"):
@@ -2425,17 +2453,17 @@ class ConfigExportSecretTests(unittest.TestCase):
             archive = Path(folder) / "config.tar"
             transfer.archive_config(config_dir, archive)
             with tarfile.open(archive) as saved:
-                self.assertEqual(saved.getnames(), ["config/config.ini", "config/extra.sources",
+                self.assertEqual(saved.getnames(), ["config/extra.sources", "config/luntu.ini",
                                                     "config/models/blue.model"])
 
             # The settings directory of another deployment keeps the same rule for its own folder.
             other = Path(folder) / "etc"
             (other / "secrets").mkdir(parents=True)
-            (other / "config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (other / "luntu.ini").write_text("[openwebui]\nport = 8818\n", encoding="utf-8")
             (other / "secrets/anything.ini").write_text("secret\n", encoding="utf-8")
             transfer.archive_config(other, archive)
             with tarfile.open(archive) as saved:
-                self.assertEqual(saved.getnames(), ["config/config.ini"])
+                self.assertEqual(saved.getnames(), ["config/luntu.ini"])
 
     # A configuration link into the secrets folder is refused instead of being archived.
     def test_config_archive_refuses_a_link_into_the_secrets_folder(self):
@@ -2572,7 +2600,7 @@ wait_for("measured")
             root = Path(folder)
             project = root / "project"
             (project / "config").mkdir(parents=True)
-            (project / "config/config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (project / "config/luntu.ini").write_text("[openwebui]\nport = 8818\n", encoding="utf-8")
             (project / "compose.yml").write_text("services: {}\n", encoding="utf-8")
             transfer.backup(project, root / "out" / "progress.tar.gz", lambda: None, types=("config",),
                             namespace=config.DEPLOYMENT, config_dir=project / "config",
@@ -2596,7 +2624,7 @@ wait_for("measured")
             root = Path(folder)
             source, target = root / "source", root / "target"
             (source / "config").mkdir(parents=True)
-            (source / "config/config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (source / "config/luntu.ini").write_text("[openwebui]\nport = 8818\n", encoding="utf-8")
             (source / "compose.yml").write_text("services: {}\n", encoding="utf-8")
             archive_path = root / "out" / "restore-progress.tar.gz"
             transfer.backup(source, archive_path, lambda: None, types=("config",), namespace=config.DEPLOYMENT,

@@ -34,7 +34,9 @@ def local_directory(path: Path) -> bool:
 def project_targets(project: Path, full: bool, *, system: bool = False) -> set[Path]:
     package = project / setup.PYTHON_PACKAGE_DIR
     source = local_directory(package) and (package / "src/loaf/__init__.py").is_file()
-    settings = (project / "config" / config.CONFIG_NAME).is_file()
+    config_dir = project / "config"
+    settings = any((config_dir / name).is_file()
+                   for name in (config.LUNTU_CONFIG_NAME, config.CLI_CONFIG_NAME, "models.ini"))
     if not (system or source or settings or transfer.is_bundle(project)):
         return set()
 

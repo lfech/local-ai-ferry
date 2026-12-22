@@ -1,9 +1,8 @@
 """Luntu's place in a deployment: its volume with the settings database and the secrets, its image and its services.
 
-Luntu always runs (CTL-1). Its first start creates the settings database from the settings files; from then on loaf reads
-settings and secrets there. Inside the command guard loaf opens the database itself, on the host a disposable container
-of the Luntu image answers (store.RemoteStore). Every change of a setting also writes a copy of the settings, never of a
-secret, beside the project, so that commands read them without a container, and previews without Docker.
+Luntu always runs (CTL-1). Its first start creates the settings database from the internal luntu.ini seed; from then on
+loaf reads settings and secrets there. Inside the command guard loaf opens the database itself, on the host a disposable
+read-only or writable container of the Luntu image answers (store.RemoteStore). There is no host-side settings copy.
 """
 
 from __future__ import annotations
@@ -145,52 +144,54 @@ def visible(project: Path, path: Path) -> bool:
     return not in_guard() or path.is_relative_to(project)
 
 
-# The copy of the database's settings, which tells loaf on the host that the files are no longer in charge.
-def copy_path(project: Path, namespace: str) -> Path:
-    return project / f".{namespace}-settings.ini"
+# Settings read from the Luntu backend, cached for one CLI process and cleared after a write.
+_SETTINGS_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
 
 
-COPY_HEADER = """# The settings of the deployment {namespace}, copied from the settings database in the Docker volume {volume}.
-# loaf writes this file after every change; editing it changes nothing. Change settings in Luntu or with 'loaf config'.
-# Only when the database is gone, such as after an import, Luntu's next start fills a new one from this file.
-"""
+def clear_settings_cache(project: Path | None = None, namespace: str | None = None) -> None:
+    if project is None:
+        _SETTINGS_CACHE.clear()
+    else:
+        _SETTINGS_CACHE.pop((str(Path(project).resolve()), namespace or config.DEPLOYMENT), None)
+
+
+def volume_exists(project: Path, namespace: str) -> bool:
+    return subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, check=False,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
 
 
 # The stored settings by name, such as ollama.context_length, or None while the deployment has no database.
 def stored_settings(project: Path, namespace: str) -> dict[str, str] | None:
+    key = (str(Path(project).resolve()), namespace)
+    if key in _SETTINGS_CACHE:
+        return _SETTINGS_CACHE[key]
     if in_guard():
-        return open_store(project, namespace).settings()
-    path = copy_path(project, namespace)
-    return {f"{section}.{key}": value for (section, key), value in config.read_ini(path).items()} if path.is_file() else None
+        result = open_store(project, namespace).settings()
+    elif not volume_exists(project, namespace):
+        result = None
+    else:
+        result = remote(project, namespace, readonly=True).stored()
+    _SETTINGS_CACHE[key] = result
+    return result
 
 
-# The text of the copy: INI sections with their settings.
-def copy_text(namespace: str, settings: Mapping[str, str]) -> str:
+# The INI snapshot of the database settings that an export carries in config/settings.ini.
+def settings_text(namespace: str, settings: Mapping[str, str]) -> str:
     sections: dict[str, list[str]] = {}
     for name, value in sorted(settings.items()):
         section, _, key = name.rpartition(".")
         sections.setdefault(section, []).append(f"{key} = {value}")
-    return COPY_HEADER.format(namespace=namespace, volume=volume_name(namespace)) + "".join(
+    header = f"# Settings of the deployment {namespace} from its settings database in the Docker volume {volume_name(namespace)}.\n"
+    return header + "".join(
         f"\n[{section}]\n" + "\n".join(lines) + "\n" for section, lines in sections.items())
 
 
-# Replace the copy in one step, so that a concurrent reader sees the old or the new one.
-def write_copy(project: Path, namespace: str, settings: Mapping[str, str]) -> None:
-    path = copy_path(project, namespace)
-    pending = path.with_name(f"{path.name}.{os.getpid()}.new")
-    try:
-        pending.write_text(copy_text(namespace, settings), encoding="utf-8")
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
-
-
-# Save settings in the database and renew the copy. With applied, the running services already use them.
+# Save settings in the database. With applied, the running services already use them.
 def save_settings(project: Path, namespace: str, changes: Mapping[str, str], *, applied: bool = False) -> None:
     target = open_store(project, namespace)
     try:
         target.save(changes, applied=applied)
-        write_copy(project, namespace, target.snapshot()["settings"])
+        clear_settings_cache(project, namespace)
     finally:
         close = getattr(target, "close", None)
         if callable(close):
@@ -209,12 +210,14 @@ def require_image(namespace: str, project: Path) -> None:
 
 
 # The database from the host: each call is one container of the Luntu image that has nothing but the settings folder.
-def remote(project: Path, namespace: str) -> store.RemoteStore:
+def remote(project: Path, namespace: str, *, readonly: bool = False) -> store.RemoteStore:
+    mount = f"{volume_name(namespace)}:/luntu" + (":ro" if readonly else "")
+
     def call(request: dict):
         result = subprocess.run(
             ["docker", "run", "--rm", "--interactive", "--pull", "never", "--network", "none", "--read-only",
              "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{USER}:{USER}",
-             "--volume", f"{volume_name(namespace)}:/luntu", "--env", f"{store.ENVIRONMENT}={store.DATABASE}",
+             "--volume", mount, "--env", f"{store.ENVIRONMENT}={store.DATABASE}",
              "--workdir", "/opt/loaf", "--entrypoint", "python3", image_name(namespace), "-m", "loaf.store"],
             cwd=project, input=json.dumps(request), capture_output=True, text=True, check=False)
         try:
@@ -234,11 +237,9 @@ def open_store(project: Path, namespace: str) -> store.Store | store.RemoteStore
     return store.Store(os.environ[store.ENVIRONMENT]) if in_guard() else remote(project, namespace)
 
 
-# Whether the deployment has its database: the copy exists and the volume was not removed since.
+# Whether the deployment has its settings database.
 def has_store(project: Path, namespace: str) -> bool:
-    return in_guard() or (copy_path(project, namespace).is_file() and subprocess.run(
-        ["docker", "volume", "inspect", volume_name(namespace)], cwd=project, check=False,
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0)
+    return in_guard() or stored_settings(project, namespace) is not None
 
 
 # --- The first start ---
@@ -403,10 +404,10 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
     settings = reload(stored["settings"])
     sources = training.ui_sources_dir(project, settings)
     if sources is not None and visible(project, sources) and not sources.is_dir():
-        raise LuntuError(f"[research.ui] sources_dir {sources} is not a folder.")
+        raise LuntuError(f"[luntu] sources_dir {sources} is not a folder.")
     if settings.online:
         training.ensure_online_network(project, namespace)
-    write_copy(project, namespace, stored["settings"])
+    clear_settings_cache(project, namespace)
     return Prepared(settings, replace(deployment, secrets=stored["secrets"], facts=stored["facts"]), password)
 
 

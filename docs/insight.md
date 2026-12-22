@@ -7,27 +7,21 @@ OpenLIT is the dashboard for Open WebUI's chat traces. The services run locally 
 
 | Service | Section | Role |
 | --- | --- | --- |
-| Telemetry collector | `[insight.telemetry]` | An OpenTelemetry Collector, service `insight-telemetry` in the `loaf/telemetry` image. It receives Open WebUI's chat traces and forwards them to OpenLIT. |
-| OpenLIT | `[insight.openlit]` | Traces and metrics in dashboards, with its ClickHouse store. |
+| Telemetry collector | `[openlit]` (`telemetry_enabled`) | An OpenTelemetry Collector, service `insight-telemetry` in the `loaf/telemetry` image. It receives Open WebUI's chat traces and forwards them to OpenLIT. |
+| OpenLIT | `[openlit]` (`enabled`) | Traces and metrics in dashboards, with its ClickHouse store. |
 
 ## Enable insight
 
-Each insight section has its own startup mode:
+`[openlit] enabled = true` starts OpenLIT and its ClickHouse database with `loaf run offline` or `loaf run online`;
+`false` keeps them off. `[openlit] telemetry_enabled = true` adds the collector that forwards Open WebUI's chat
+traces; it needs OpenLIT enabled. `loaf run insight` starts the enabled insight services, and `loaf stop insight`
+stops them while serving continues.
 
-| `enabled` | Startup |
-| --- | --- |
-| `false` | Off. |
-| `true` | Starts with `loaf run offline` or `loaf run online`. |
-| `manual` | Starts with `loaf run insight`, which starts only the insight services. |
-
-The telemetry collector needs OpenLIT. Luntu, the research web UI, is a research service: `loaf run research` starts it,
-see [Research](research.md#luntu-the-research-web-ui).
-
-1. Set `enabled` in the sections, then run `loaf setup insight-key` and `loaf build` on the connected preparation
-   host. The setup part creates OpenLIT's passwords and keys once.
-2. Start serving with `loaf run offline` or `loaf run online`; the services set to `true` start with it.
-3. Start the services set to `manual` with `loaf run insight`. `loaf stop insight` stops them while serving continues. A serving restart stops them first and starts the services set
-   to `true` again.
+1. Set `enabled` and, for chat traces, `telemetry_enabled`, then run `loaf setup insight-key` and `loaf build` on the
+   connected preparation host. The setup part creates OpenLIT's passwords and keys once.
+2. Start serving with `loaf run offline` or `loaf run online`.
+3. `loaf stop insight` stops the insight services while serving continues. A serving restart stops them first and
+   starts the enabled ones again.
 
 `loaf status` reports each service's state, the dashboard addresses and the collector's delivery counts.
 
@@ -44,13 +38,13 @@ The initial password applies once per database. Subsequent password changes use
 OpenLIT's account settings and survive restart. The collector uses a separate
 OTLP connection.
 
-The browser port and bind address are configurable in `[insight.openlit]`. Set the bind addresses to
+The browser port and bind address are configurable in `[openlit]`. Set the bind addresses to
 loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no
 published ports. OpenLIT disables upstream telemetry. Its browser service also joins a Docker bridge with IP
 masquerading disabled. [Settings](configuration.md#settings-and-shipped-defaults)
 
 The collector forwards chat traces to OpenLIT. The OTLP exporter queues up to 1000 requests and retries failed requests for
-`[insight.telemetry] retry_seconds`. An unavailable OpenLIT can lose its copy while serving and local runs
+`[openlit] telemetry_retry_seconds`. An unavailable OpenLIT can lose its copy while serving and local runs
 continue. `loaf status` reports trace delivery counts since the collector started. A run's `telemetry.json`
 records the collector handoff.
 
@@ -60,7 +54,7 @@ OpenLIT's sign-in redirects to the address in its settings, so OpenLIT behind a 
 public name:
 
 ```ini
-[insight.openlit]
+[openlit]
 url = https://dashboards.example.org
 ```
 
@@ -71,7 +65,7 @@ comment at the top instead. Sign in at the configured HTTPS address.
 
 ## Chat traces
 
-While `[insight.telemetry]` is enabled, loaf installs
+While `[openlit] telemetry_enabled` is on, loaf installs
 [OpenTelemetry Chat Traces](examples/functions/otel_chat_traces.py) in Open WebUI as an active global filter, and
 removes it again when telemetry is turned off. It sends one GenAI span per chat completion to the collector, which
 forwards it to OpenLIT. Prompts and answers stay in Open WebUI. The span carries timing, token

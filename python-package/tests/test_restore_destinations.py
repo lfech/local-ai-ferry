@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import transfer
-from tests import ROOT
+from loaf import luntu, transfer
+from tests import TESTS_DIR
 
 WHEELS = ("aiohttp-3.11.16", "httpx-0.28.1", "open_terminal-0.17.20")
 WHEEL_CACHE_CHECK = os.environ.get("RUN_OFFLINE_WHEEL_CHECK") == "1"
@@ -22,6 +22,10 @@ class RestoreDestinationTests(unittest.TestCase):
     # Build one small backup of a fake checkout holding settings, placeholder wheels and the pinned requirements.
     @classmethod
     def setUpClass(cls):
+        stored = patch.object(luntu, "stored_settings", return_value=None)
+        stored.start()
+        cls.addClassCleanup(stored.stop)
+        cls.addClassCleanup(luntu.clear_settings_cache)
         cls.folder = TemporaryDirectory(prefix="loaf-destinations-")
         cls.addClassCleanup(cls.folder.cleanup)
         cls.root = Path(cls.folder.name)
@@ -31,8 +35,8 @@ class RestoreDestinationTests(unittest.TestCase):
         (source / "python-package/tests/requirements.txt").write_text("aiohttp==3.11.16\n", encoding="utf-8")
         (source / "config/models").mkdir(parents=True)
         (source / "config/secrets").mkdir(parents=True)
-        (source / "config/config.ini").write_text(
-            "[ollama]\n[research.ui]\naccounts_file = config/accounts.model\n", encoding="utf-8")
+        (source / "config/luntu.ini").write_text(
+            "[ollama]\n[luntu]\naccounts_file = config/accounts.model\n", encoding="utf-8")
         (source / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
         (source / "config/secrets/accounts.model").write_text("alice:hash\n", encoding="utf-8")
         (source / "config/secrets/accounts.model.passwords").write_text("alice:plain\n", encoding="utf-8")
@@ -54,7 +58,7 @@ class RestoreDestinationTests(unittest.TestCase):
 
     # Assert where settings, wheels, the wheel record and the test requirements landed, without the accounts secret.
     def assert_restored(self, config_dir, install_cache):
-        for path in (config_dir / "config.ini", config_dir / "models/blue.model",
+        for path in (config_dir / "luntu.ini", config_dir / "models/blue.model",
                      install_cache / "tests/requirements.txt", install_cache / "wheels/.loaf-test-wheel-cache.json"):
             self.assertTrue(path.is_file(), path)
         for name in WHEELS:
@@ -96,14 +100,15 @@ class OfflineWheelRestoreTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr[-1000:])
 
     def test_restored_real_wheel_cache_resolves_offline(self):
-        with TemporaryDirectory(prefix="loaf-real-destinations-") as folder:
+        with TemporaryDirectory(prefix="loaf-real-destinations-") as folder, \
+                patch.object(luntu, "stored_settings", return_value=None):
             root = Path(folder)
             archive = root / "backup.tar.gz"
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
                     patch("loaf.transfer.toolkit_files", return_value=[]), \
                     patch("loaf.transfer.prepare_python_wheels", return_value=[]):
-                transfer.backup(ROOT, archive, lambda: None, types=("config", "installers"),
-                                config_dir=ROOT / "config")
+                transfer.backup(TESTS_DIR, archive, lambda: None, types=("config", "installers"),
+                                config_dir=TESTS_DIR / "fixtures/defaults")
             saved = transfer.open_archive(archive)
             for label, layout in (("source", "checkout"), ("standalone", "standalone"), ("debian", "system")):
                 with self.subTest(label=label):
@@ -122,7 +127,7 @@ class OfflineWheelRestoreTests(unittest.TestCase):
                         cache = project / "dist/install-cache"
                     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                         transfer.restore(project, saved, types=("config", "installers"), **options)
-                    self.assertTrue((config_dir / "config.ini").is_file())
+                    self.assertTrue((config_dir / "luntu.ini").is_file())
                     self.assertTrue((cache / "tests/requirements.txt").is_file())
                     self.resolve(cache)
 

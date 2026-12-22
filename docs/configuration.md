@@ -6,63 +6,72 @@ Run commands from the project directory unless a step says otherwise.
 
 ## Project configuration
 
-The source checkout's [config/](../config/) provides the default settings,
-model list and MCPO definition. The Python package data links to these files
-in the checkout. `loaf package` embeds them in the build.
+The source checkout's [config/](../config/) provides the internal configuration
+files, model list and MCPO definition. The Python package data links to these
+files in the checkout. `loaf package` embeds them in the build.
 [Build with packaged defaults](releases.md#build-with-packaged-defaults)
 
-Settings come in three layers. Later layers override individual keys of
-earlier ones, so the project has the final say:
+Deployment settings live in Luntu's settings database. Luntu's first start
+seeds that database from the packaged `luntu.ini`, then an optional
+`/etc/loaf/luntu.ini`, then an optional `config/luntu.ini`; later keys win.
+Afterward the database is authoritative: change settings in Luntu's
+Configuration pages. There is no user-facing settings file to edit and no
+CLI configuration write or sync. `loaf config list` only prints the settings
+and their source.
 
-1. the packaged defaults,
-2. the system settings, by default in `/etc/loaf/config.ini`,
-3. the project's `config/config.ini`.
+Two internal files carry the packaged defaults:
 
-`config.ini` holds the built-in defaults. Every layer may add a `config.local.ini` beside it: its keys override the
-same layer's `config.ini` key by key, and the file stays out of Git. `loaf config ui-2-cli` writes a higher-priority
-`config.local.ui` for the project from Luntu's settings database; `loaf config cli-2-ui` copies the local file
-settings into Luntu's database after showing every change and asking for confirmation. It holds what is particular to this
-installation, such as which services run. The model list has the same companion: `models.local.ini` beside
-`models.ini` appends this installation's own entries, which `loaf model import` writes. The checkout's
-[example](examples/config/config.local.ini) turns every optional service on.
+- `luntu.ini` is the initial seed of Luntu's settings database and holds every
+  deployment setting. Setup does not copy it into a project; the packaged
+  file, and an optional system or project copy, seed the database.
+- `cli.ini` holds only the CLI bootstrap and file-only settings:
+  `[launcher] namespace`, `[package]`, `[luntu] port`, and `[tests]`.
+  It never moves to the database.
 
-Only a project's `config.ini` can move the system layer with `[launcher]
-system_config = PATH`. Set it blank to skip the system settings. The model
-list comes from the highest layer that has `models.ini`: the project, then
-`/etc/loaf`, then the packaged list. `--config-dir PATH` selects the project's
-settings directory. `--project-dir PATH` selects its data directory. The
-Debian launcher defaults to the installed system paths. See the
+The model list keeps its own companion: `models.local.ini` beside `models.ini`
+appends this installation's own entries, which `loaf model import` writes.
+The model list comes from the selected settings layer if it has `models.ini`,
+otherwise the packaged list.
+
+Settings take the highest present layer, highest first: the project config
+directory, `/etc/loaf`, then the packaged defaults. The first layer detected
+is used; settings it does not provide take the built-in default rather than a
+value from a lower layer. `--config-dir PATH` selects the project's settings
+directory.
+`--project-dir PATH` selects its data directory. The Debian launcher defaults
+to the installed system paths. See the
 [deployment selection options](cli-help.md#global-options) for selecting a
 local project. `loaf` validates every layer before Docker starts.
-`loaf status` lists the settings files in use.
+`loaf status` lists the internal configuration files in use.
 
-`loaf setup` creates the project's settings when they are missing and keeps
-an existing file. `loaf setup config --force` replaces the files and prints
-the paths to the previous copies in private system temporary directories.
-The copies are named `config.ini.old`, `config.local.ini.old`,
+`loaf setup config` creates the model list in effect and an empty
+`models.local.ini`; it creates no settings file. Existing files stay.
+`loaf setup config --force` replaces them and prints the paths to the previous
+copies in a private system temporary directory. The copies are named
 `models.ini.old` and `models.local.ini.old`. System temporary file cleanup can
-remove them. Setup writes a `config.ini` with every key commented out, so system settings and later packaged defaults stay in effect, a copy
-of the model list in effect, from `/etc/loaf` or else the packaged one, and
-empty `config.local.ini` and `models.local.ini` files whose comments explain
-that this deployment's own settings and models go there. Luntu's first start
-fills a new settings database from `config.ini`, `config.local.ini` and the
-system layer. `loaf config` names its source: the Luntu settings database
-while Luntu's containers run, otherwise the local configuration files; while
-Luntu does not run, `loaf config set` writes `config.local.ini`. With running
-Luntu, edit the database in Luntu or with `loaf config`, or copy
-`config.local.ini` changes with `loaf config cli-2-ui`. With
-`--config-dir PATH`, setup writes the files into that directory. A copied
-`models.ini` keeps its selection when `/etc/loaf/models.ini` changes later. When
-`/etc/loaf` has settings and the project uses the same namespace, both
-operate the same Docker containers and volumes, which lets several
-installation channels control one deployment. Set `[launcher] namespace` in
-the project for a separate deployment. Tests replace the system directory with `LOAF_SYSTEM_CONFIG_DIR`.
+remove them. With `--config-dir PATH`, setup writes the files into that
+directory. A copied `models.ini` keeps its selection when
+`/etc/loaf/models.ini` changes later.
+
+Luntu's first start fills a new settings database from the packaged
+`luntu.ini`, the optional system layer and the optional project layer. On the
+host, `loaf config list` reads that database through a read-only Luntu
+backend container; there is no host-side copy (`config/settings.ini` appears
+only inside an export). When no database exists, it shows the seed defaults.
+With `--config-dir PATH`, it reads that project's files. When `/etc/loaf` has
+the same namespace, the system deployment and the project operate the same
+Docker containers and volumes, which lets several installation channels
+control one deployment. Set `[launcher] namespace` in the project's `cli.ini`
+for a separate deployment. Tests replace the system directory with
+`LOAF_SYSTEM_CONFIG_DIR` and the packaged defaults with
+`LOAF_PACKAGE_CONFIG_DIR`.
 
 A workspace without settings has no project configuration: run `loaf setup
 config` to create it.
 
-This example selects a separate deployment, a different model list and port,
-and an external export directory.
+`[launcher] namespace` is set in `config/cli.ini`; the other settings below
+are set in Luntu's Configuration page. This example selects a different model
+list and port, and an external export directory.
 
 ```ini
 [launcher]
@@ -70,14 +79,14 @@ namespace = v2
 models_file = model-examples/models.8gb.ini
 wait_timeout = 600
 
-[webui]
+[openwebui]
 port = 3100
 
 [transfer]
 backup_dir = /media/transfer
 ```
 
-Use bare values and put comments on separate lines. Paths are literal.
+Values are bare and paths are literal.
 `wait_timeout = 0` waits for readiness without a limit.
 For a relative `models_file`, `loaf` checks the override directory and then the
 packaged configuration directory. Leave it blank to select `models.ini`.
@@ -89,11 +98,11 @@ accepts. This release writes format 5. Older accepted archives import only their
 images and models; their volume types carry the previous names and are refused.
 Archives from earlier releases need the launcher in their export folder.
 
-`[terminal_server]` configures the Open Terminal service. [Terminal server](terminal-server.md)
+`[open_terminal]` configures the Open Terminal service. [Terminal server](terminal-server.md)
 
 `[mcpo]` configures the tool server, its definition path and its registry. [MCPO setup](mcpo.md)
 
-`[web_search]` configures the SearXNG backend that gives Open WebUI keyless
+`[searxng]` configures the SearXNG backend that gives Open WebUI keyless
 web search and its confirmation or banner disclosure.
 [Web search](web-search.md)
 
@@ -123,7 +132,7 @@ Use separate, dedicated absolute directories with no spaces or dot
 segments. To build the optional repository, first build the Open Terminal
 image for the selected namespace and run the package build on a connected
 host. To use the installed repository in chat workspaces, set
-`[terminal_server] apt_repository_dir` to its installed path.
+`[open_terminal] apt_repository_dir` to its installed path.
 
 [Build with packaged defaults](releases.md#build-with-packaged-defaults) ·
 [APT file repository test](terminal-server.md#apt-file-repository-test)
@@ -143,19 +152,19 @@ the check:
 
 `loaf setup signature-key` downloads the release's public key from
 `code_signature_key_url`, prints its SHA-256, and writes both
-`code_signature = authentication` and the hash into the deployment's
-`config.ini`: `/etc/loaf/config.ini` for the system deployment, or the
-project's. Compare the printed hash with the one the release's publisher
-gives on another channel. Setup refuses a key that did not sign the running
-installation, and replaces a different pinned key only with `--force`. On an
-offline host, copy the key file and set `code_signature_key_url` to its
-`file://` URL. Whoever builds and distributes loaf can point
-`code_signature_key_url` at their own key. Only the system and project
-`config.ini` decide these settings: the packaged defaults belong to the
-checked installation.
+`code_signature = authentication` and the hash into the deployment's file-only
+`cli.ini`: `/etc/loaf/cli.ini` for the system deployment, or the project's.
+Compare the printed hash with the one the release's publisher gives on another
+channel. Setup refuses a key that did not sign the running installation, and
+replaces a different pinned key only with `--force`. On an offline host, copy
+the key file and set `code_signature_key_url` to its `file://` URL. Whoever
+builds and distributes loaf can point `code_signature_key_url` at their own
+key; `%RELEASE%` in the value is replaced with the running release number each
+time the settings load. Only the system and project `cli.ini` decide these
+settings: the packaged defaults belong to the checked installation.
 
 A failed check warns and exits. Set `[package] code_signature_fail_allow =
-true` in the deployment's `config.ini` to continue after a warning.
+true` in the deployment's `cli.ini` to continue after a warning.
 [Release signatures](releases.md#release-signatures)
 
 ### Select an Ollama build recipe
@@ -163,7 +172,7 @@ true` in the deployment's `config.ini` to continue after a warning.
 Every `[images]` option names the upstream base image (`repository:tag`, without digest) that loaf's Dockerfile recipe
 patches. `<name>_image_hash` pins its SHA-256 digest (64 lowercase hex digits); empty leaves the moving tag unpinned,
 and a changed or unpinned base is yours to downgrade when it breaks. `<name>_mode` selects the recipe variant where one
-exists. Set `ollama_mode` in `config/config.ini`, then run `loaf build` on the connected preparation host. The packaged
+exists. Set `ollama_mode` in Luntu's Configuration page, then run `loaf build` on the connected preparation host. The packaged
 Compose project builds the selected recipe for both the downloader and the inference backend. The exported variables
 `OLLAMA_IMAGE` (tag and digest together) and `OLLAMA_MODE` take precedence; `OLLAMA_MODE=rocm` needs a `-rocm` `OLLAMA_IMAGE`; loaf checks only the settings.
 
@@ -178,9 +187,9 @@ Compose project builds the selected recipe for both the downloader and the infer
 `ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.18-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
 
 The compact recipes copy runtime files from Ollama 0.40.18. The first
-build can fetch the full upstream source image. The annotated sizes in
-`config.ini` refer to the resulting images. `loaf upgrade` refreshes the
-images used by the selected recipe.
+build can fetch the full upstream source image. The annotated sizes in the
+internal `luntu.ini` seed refer to the resulting images. `loaf upgrade`
+refreshes the images used by the selected recipe.
 
 [Overrides](#overrides) ·
 [Ollama Dockerfile](../python-package/src/loaf/data/docker/ollama/Dockerfile) ·
@@ -295,26 +304,26 @@ profile with new containers. To keep the stopped containers' logs, run
 
 ## Settings and shipped defaults
 
-The packaged `config.ini` preconfigures the full system: Open WebUI with the
-terminal server, MCPO tools and web search, so that one connected
-preparation gives models every tool offline. This table is the only place
-that gives each shipped value and the reason for it. The other guides
-describe what a setting does. Change a value in the system or project
-`config.ini`.
+The packaged `luntu.ini` seed carries the settings of the full system: Open
+WebUI plus the optional terminal server, MCPO tools, web search, research and
+insight services. Optional services start off; one connected preparation can
+then give models every tool offline. This table is the only place that gives
+each shipped value and the reason for it. The other guides describe what a
+setting does. Change a value in Luntu's Configuration page. The internal
+`cli.ini` keeps only the file-only bootstrap settings.
 
 | Setting | Shipped | Reason |
 | --- | --- | --- |
 | `[launcher] namespace` | blank | One deployment per host needs no name, so Docker resources use the namespace `loaf`. |
 | `[launcher] models_file` | blank | The `models.ini` of the highest settings layer applies. |
 | `[launcher] wait_timeout` | `300` | Covers a first start with model imports. `0` waits without a limit; at most one week, because Compose refuses longer waits. |
-| `[launcher] system_config` | not set | Projects inherit the Debian system settings from `/etc/loaf`. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
 | `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
 | `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
-| `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in `config.local.ini` for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
+| `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in Luntu's Configuration page for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
 | `[images] webui_image_hash` | `0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | Pins the Open WebUI base by digest. |
-| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[research.training]` or `[research.ui]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[luntu]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
 | `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
 | `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
 | `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
@@ -327,10 +336,10 @@ describe what a setting does. Change a value in the system or project
 | `[images] openlit_image_hash` | `ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e` | Pins the OpenLIT base by digest. |
 | `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.3.62.3` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
 | `[images] openlit_clickhouse_image_hash` | `de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a` | Pins the ClickHouse base by digest. |
-| `[images] telemetry_image` | `otel/opentelemetry-collector:0.166.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[insight.telemetry]`. A newer 0.x release may rename metrics that `loaf status` reads. |
+| `[images] telemetry_image` | `otel/opentelemetry-collector:0.166.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[openlit] telemetry_enabled`. A newer 0.x release may rename metrics that `loaf status` reads. |
 | `[images] telemetry_image_hash` | `5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334` | Pins the collector base by digest. |
 | `[images] mcpo_version` | `0.0.21` | The MCPO release. The shipped one builds from the lock inside loaf. Another one is locked with hashes once, online, by `loaf upgrade mcpo` (or Luntu's Images page), into `mcpo.lock` in the settings folder; the lock travels with the config export and later builds, also offline, reuse it. Offline without a lock the build refuses. |
-| `[images] dataprep_image` | `python:3.12-slim-trixie` | The Python base of the `loaf/dataprep` worker (`[research.ui] prepare`). It must stay Python 3.12, which the locks of Docling and Data-Juicer resolve for. |
+| `[images] dataprep_image` | `python:3.12-slim-trixie` | The Python base of the `loaf/dataprep` worker (`[luntu] prepare`). It must stay Python 3.12, which the locks of Docling and Data-Juicer resolve for. |
 | `[images] dataprep_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the dataprep Python base by digest. |
 | `[images] docling_version` | `2.159.1` | The Docling release of the worker. The shipped one builds from the lock inside loaf. Another one is locked with hashes once, online, by `loaf upgrade dataprep` (or Luntu's Images page), into `docling.lock` in the settings folder; the lock travels with the config export and later builds, also offline, reuse it. Offline without a lock the build refuses. A release may rename operators or models, and its dependencies must fit PyTorch 2.14.0, which loaf holds. |
 | `[images] datajuicer_version` | `1.6.4` | The Py-Data-Juicer release of the worker, locked like Docling into `datajuicer.lock`. The build checks that every operator of the recipe loads. |
@@ -341,23 +350,23 @@ describe what a setting does. Change a value in the system or project
 | `[ollama] gpu_platform` | `auto` | For `ollama_mode = rocm`: detects native Debian or WSL2 from the kernel. |
 | `[ollama] rocr_visible_devices` | blank | Ollama uses every AMD GPU. |
 | `[ollama] rocdxg_dir` | `/opt/rocm` | ROCm's own installation directory. |
-| `[webui] enabled` | `true` | Turns the chat interface on or off. Off, the terminal server, MCP tools and web search wait while keeping their settings. |
-| `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
-| `[webui] port` | `3000` | Open WebUI's usual port. |
-| `[webui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
-| `[webui] api_keys_enable` | `true` | Editor integrations use personal Open WebUI API keys. |
-| `[webui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
-| `[webui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
-| `[webui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
-| `[webui] subagents_background` | `false` | Subagents run only while their chat waits for them. |
-| `[webui] subagents_max_background` | `1` | Bounds background runs once they are allowed. |
-| `[webui] code_execution` | `true` | Pyodide runs Python in the browser, without a server or network. |
-| `[webui] image_generation` | `false` | Needs a provider that the administrator configures. |
-| `[webui] image_prompt_generation` | `true` | Ready once image generation has a provider. |
-| `[webui] video_generation` | `false` | Needs a provider that the administrator configures. |
-| `[webui] video_timeout` | `900` | Video jobs take minutes. |
-| `[webui] video_poll_interval` | `5` | Checks a job's state every few seconds. |
-| `[webui] disable_startup_config_sync` | `false` | `config.ini` stays the one source of these WebUI settings; each start replaces admin panel changes. |
+| `[openwebui] enabled` | `true` | Turns the chat interface on or off. Off, the terminal server, MCP tools and web search wait while keeping their settings. |
+| `[openwebui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
+| `[openwebui] port` | `3000` | Open WebUI's usual port. |
+| `[openwebui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
+| `[openwebui] api_keys_enable` | `true` | Editor integrations use personal Open WebUI API keys. |
+| `[openwebui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
+| `[openwebui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
+| `[openwebui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
+| `[openwebui] subagents_background` | `false` | Subagents run only while their chat waits for them. |
+| `[openwebui] subagents_max_background` | `1` | Bounds background runs once they are allowed. |
+| `[openwebui] code_execution` | `true` | Pyodide runs Python in the browser, without a server or network. |
+| `[openwebui] image_generation` | `false` | Needs a provider that the administrator configures. |
+| `[openwebui] image_prompt_generation` | `true` | Ready once image generation has a provider. |
+| `[openwebui] video_generation` | `false` | Needs a provider that the administrator configures. |
+| `[openwebui] video_timeout` | `900` | Video jobs take minutes. |
+| `[openwebui] video_poll_interval` | `5` | Checks a job's state every few seconds. |
+| `[openwebui] disable_startup_config_sync` | `false` | The Luntu settings database stays the one source of these WebUI settings; each start replaces admin panel changes. |
 | `[online] enabled` | `false` | One switch for the deployment: online allows internet access, downloads, image builds and upgrades; offline turns them off. Web search stays runnable offline but is then local network only. `loaf run online`/`offline` and Luntu's Overview switch it. |
 | `[transfer] backup_dir` | `exports` | Export folders stay in the project. |
 | `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, luntu, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
@@ -365,42 +374,42 @@ describe what a setting does. Change a value in the system or project
 | `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
 | `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes; older accepted formats import only their source, config, installers, images and models. |
-| `[terminal_server] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
-| `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
-| `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. System → Images has a “Use configured APT sources (Open Terminal)” build option for these two settings; it needs the terminal server enabled. |
-| `[terminal_server] apt_keep_default_sources` | `false` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
-| `[terminal_server] network` | `local` | Commands reach what the host reaches, such as package mirrors and LAN services. `isolated` suits untrusted input; `run` prints a note. |
-| `[terminal_server] webui_access` | `admins` | Administrators decide whether the other accounts get a terminal. |
-| `[terminal_server] tool_palette` | `standard` | Models get Open Terminal's file tools besides the command tool. |
-| `[terminal_server] cpus` | `2` | Builds have room without slowing Ollama. |
-| `[terminal_server] memory_mib` | `2048` | Compilers and test suites fit; a runaway command cannot exhaust the host. |
-| `[terminal_server] max_workspaces` | `45` | Bounds the running containers of all accounts together; idle ones stop and free their slots. |
-| `[terminal_server] subnet` | `198.19.0.0/20` | One range for all chat containers, from a benchmarking range that private networks do not use. |
-| `[terminal_server] max_workspaces_per_account` | `3` | One account, or a model that a prompt steers, cannot take every slot. |
-| `[terminal_server] root` | `false` | Commands run as the account's user; `sudo` allows only `apt`, `apt-get`, `apt-cache` and `dpkg`. Packages can still change the whole container, so this prevents mistakes, not a determined model. |
-| `[terminal_server] idle_seconds` | `900` | Idle containers stop after 15 minutes and keep their files. |
-| `[terminal_server] command_seconds` | `900` | Ends forgotten or runaway commands. |
-| `[terminal_server] command_wait_seconds` | `120` | Most commands return their output in the same tool call. |
-| `[terminal_server] volume_driver` | `local` | Docker's own driver. A quota-capable driver can limit the user volume. |
-| `[terminal_server] volume_options` | `{}` | Docker's own driver needs no options. |
+| `[open_terminal] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
+| `[open_terminal] apt_source_file` | blank | Chat containers use the image's own APT sources. |
+| `[open_terminal] apt_repository_dir` | blank | No local repository is mounted. System → Images has a “Use configured APT sources (Open Terminal)” build option for these two settings; it needs the terminal server enabled. |
+| `[open_terminal] apt_keep_default_sources` | `false` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
+| `[open_terminal] network` | `local` | Commands reach what the host reaches, such as package mirrors and LAN services. `isolated` suits untrusted input; `run` prints a note. |
+| `[open_terminal] webui_access` | `admins` | Administrators decide whether the other accounts get a terminal. |
+| `[open_terminal] tool_palette` | `standard` | Models get Open Terminal's file tools besides the command tool. |
+| `[open_terminal] cpus` | `2` | Builds have room without slowing Ollama. |
+| `[open_terminal] memory_mib` | `2048` | Compilers and test suites fit; a runaway command cannot exhaust the host. |
+| `[open_terminal] max_workspaces` | `45` | Bounds the running containers of all accounts together; idle ones stop and free their slots. |
+| `[open_terminal] subnet` | `198.19.0.0/20` | One range for all chat containers, from a benchmarking range that private networks do not use. |
+| `[open_terminal] max_workspaces_per_account` | `3` | One account, or a model that a prompt steers, cannot take every slot. |
+| `[open_terminal] root` | `false` | Commands run as the account's user; `sudo` allows only `apt`, `apt-get`, `apt-cache` and `dpkg`. Packages can still change the whole container, so this prevents mistakes, not a determined model. |
+| `[open_terminal] idle_seconds` | `900` | Idle containers stop after 15 minutes and keep their files. |
+| `[open_terminal] command_seconds` | `900` | Ends forgotten or runaway commands. |
+| `[open_terminal] command_wait_seconds` | `120` | Most commands return their output in the same tool call. |
+| `[open_terminal] volume_driver` | `local` | Docker's own driver. A quota-capable driver can limit the user volume. |
+| `[open_terminal] volume_options` | `{}` | Docker's own driver needs no options. |
 | `[mcpo] enabled` | `false` | Off in the shipped defaults. `true` gives models the prepared tools, by default the Time and Date tool. |
-| `[mcpo] config_file` | `mcpo.json` | The definition stays beside `config.ini`. |
+| `[mcpo] config_file` | `mcpo.json` | The definition stays in the selected configuration directory. |
 | `[mcpo] npm_registry` | `https://registry.npmjs.org/` | The public registry serves the preparation; a LAN mirror can replace it. |
-| `[web_search] enabled` | `false` | Off in the shipped defaults. `true` lets models search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
-| `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
-| `[web_search] language` | `all` | Results are not limited to one language. |
-| `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
-| `[research.ui] port` | `3002` | Host port of Luntu's sign-in gate, which listens on `127.0.0.1` only. |
-| `[research.ui] sources_dir` | `data/datasets` | The folder of dataset sources: each subfolder is one source, which Luntu lists at `/sources`, read-only, without a copy. Relative to the project (the system deployment: to its data directory, `/var/lib/loaf/datasets`); loaf creates the default folder when Luntu starts. Blank turns it off, and Luntu then takes only uploads. [Datasets](research.md#datasets) |
-| `[research.ui] prepare` | `false` | `true` builds the `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA) and lets Luntu prepare a source subfolder that holds documents, code or tables into a training corpus, offline: Docling converts, gitleaks drops files with secrets, Data-Juicer cleans. Needs `sources_dir`. [Prepare](research.md#prepare-a-source-folder) |
-| `[research.ui] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one training job at a time on them: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
-| `[insight.telemetry] enabled` | `false` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
-| `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
-| `[insight.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile. Switch it in Luntu under Configuration, General. |
-| `[insight.openlit] port` | `3001` | Host port for the OpenLIT UI. |
-| `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
-| `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
+| `[searxng] enabled` | `false` | Off in the shipped defaults. `true` lets models search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
+| `[searxng] confirmation` | `true` | Each search asks first, because its query leaves the host. |
+| `[searxng] language` | `all` | Results are not limited to one language. |
+| `[searxng] result_count` | `5` | Enough sources for an answer without filling the context. |
+| `[luntu] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
+| `[luntu] port` | `3002` | Host port of Luntu's sign-in gate, which listens on `127.0.0.1` only. |
+| `[luntu] sources_dir` | `data/datasets` | The folder of dataset sources: each subfolder is one source, which Luntu lists at `/sources`, read-only, without a copy. Relative to the project (the system deployment: to its data directory, `/var/lib/loaf/datasets`); loaf creates the default folder when Luntu starts. Blank turns it off, and Luntu then takes only uploads. [Datasets](research.md#datasets) |
+| `[luntu] prepare` | `false` | `true` builds the `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA) and lets Luntu prepare a source subfolder that holds documents, code or tables into a training corpus, offline: Docling converts, gitleaks drops files with secrets, Data-Juicer cleans. Needs `sources_dir`. [Prepare](research.md#prepare-a-source-folder) |
+| `[luntu] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one training job at a time on them: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
+| `[openlit] telemetry_enabled` | `false` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
+| `[openlit] telemetry_retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
+| `[openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile. Switch it in Luntu under Configuration, General. |
+| `[openlit] port` | `3001` | Host port for the OpenLIT UI. |
+| `[openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
+| `[openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] jobs` | `2` | Independent end-to-end suites that run at once; `1` runs sequentially. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
@@ -418,7 +427,7 @@ describe what a setting does. Change a value in the system or project
 | `[package] code_signature_fail_allow` | `false` | A changed or damaged installation does not run. |
 | `[package] code_signature` | `integrity` | Works with every build, also one signed with a temporary key. `loaf setup signature-key` switches to `authentication`. |
 | `[package] code_signature_key_sha256` | blank | `loaf setup signature-key` pins it. |
-| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/download/v0.12.2/loaf-signing-key.pem` | Each GitHub release publishes the public signing key of its own release there. |
+| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/download/v%RELEASE%/loaf-signing-key.pem` | Each GitHub release publishes the public signing key of its own release there; `%RELEASE%` is replaced with the current release number when settings load. |
 
 [Code signature checks](#code-signature-checks) ·
 [Terminal server network access](terminal-server.md#network-access) ·

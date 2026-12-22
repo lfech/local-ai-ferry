@@ -768,10 +768,12 @@ def _run_config_save(body: dict, runtime: Runtime, reporter: Reporter) -> None:
 def _run_config_apply(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     changes = body["changes"]
-    operands = ["apply"] if not changes else ["set", *(f"{key}={value}" for key, value in changes.items())]
     reporter.set_progress("Saving and applying settings")
-    cli.config_command(_args(mode="config"), scope, runtime.compose(scope), operands,
-                       timeout=scope.settings.wait_timeout)
+    with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+        cli.require_luntu(scope)
+        if changes:
+            luntu.save_settings(scope.project_dir, scope.namespace, changes)
+        cli.apply_settings(_args(mode="config"), scope, runtime.compose(scope), timeout=scope.settings.wait_timeout)
 
 
 # --- Secrets ---

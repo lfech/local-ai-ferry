@@ -189,7 +189,7 @@ class CommandDisplayTests(unittest.TestCase):
                     # A virtualenv outside a project selects nothing.
                     self.assertEqual(cli.default_project(), elsewhere)
                     (project / "config").mkdir()
-                    (project / "config/config.ini").touch()
+                    (project / "config/luntu.ini").touch()
                     self.assertEqual(cli.default_project(), project)
                     self.assertEqual(cli.next_command(project, None, None, "run"), "loaf run")
                     self.assertEqual(cli.next_command(elsewhere, None, None, "run"),
@@ -203,7 +203,7 @@ class CommandDisplayTests(unittest.TestCase):
                     self.assertEqual(cli.default_project(), elsewhere)
                 # A project in the current folder comes before the virtualenv's.
                 (elsewhere / "config").mkdir()
-                (elsewhere / "config/config.ini").touch()
+                (elsewhere / "config/luntu.ini").touch()
                 with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / ".venv")}):
                     self.assertEqual(cli.default_project(), elsewhere)
                     self.assertEqual(cli.next_command(elsewhere, None, None, "run"), "loaf run")
@@ -371,7 +371,11 @@ class CliTests(StockDefaultsTestCase):
         self.project = Path(folder.name).resolve()
         # setup's settings make a directory a project.
         (self.project / "config").mkdir(exist_ok=True)
-        (self.project / "config/config.ini").touch()
+        (self.project / "config/luntu.ini").touch()
+        (self.project / "config/cli.ini").write_text("[launcher]\nnamespace = fixture\n", encoding="utf-8")
+        stored = patch("loaf.cli.luntu.stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # Invoke the CLI against this test's project.
     def invoke(self, *arguments):
@@ -384,8 +388,9 @@ class CliTests(StockDefaultsTestCase):
         package = self.project / "python-package"
         package.mkdir()
         (package / "pyproject.toml").touch()
-        for name in ("models.ini", "mcpo.json"):
+        for name in ("luntu.ini", "models.ini", "mcpo.json"):
             (self.project / "config" / name).touch()
+        (self.project / "config/cli.ini").write_text("[launcher]\nnamespace = fixture\n", encoding="utf-8")
 
     # Package binary previews and builds the selected source directory.
     def test_package_binary_previews_and_builds_the_selected_source_directory(self):
@@ -489,7 +494,7 @@ class CliTests(StockDefaultsTestCase):
             with self.subTest(target=target, directory=directory):
                 settings = self.project / directory
                 settings.mkdir(exist_ok=True)
-                for name in ("config.ini", "models.ini", "mcpo.json"):
+                for name in ("luntu.ini", "cli.ini", "models.ini", "mcpo.json"):
                     (settings / name).touch()
 
                 with (
@@ -513,18 +518,18 @@ class CliTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            for name in ("config.ini", "models.ini", "mcpo.json"):
+            for name in ("luntu.ini", "cli.ini", "models.ini", "mcpo.json"):
                 (project / "config" / name).write_text(f"committed {name}\n", encoding="utf-8")
             git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", folder]
             for arguments in (("init", "-q"), ("add", "config"), ("commit", "-qm", "defaults")):
                 subprocess.run([*git, *arguments], check=True, env={**os.environ, **git_fixture_environment()})
-            (project / "config/config.ini").write_text("local experiment\n", encoding="utf-8")
+            (project / "config/luntu.ini").write_text("local experiment\n", encoding="utf-8")
 
             with tempfile.TemporaryDirectory() as staging:
                 directory, label = cli.package_defaults(project, None, Path(staging))
 
                 self.assertEqual(directory, (project / "config").resolve())
-                self.assertEqual((directory / "config.ini").read_text(encoding="utf-8"), "local experiment\n")
+                self.assertEqual((directory / "luntu.ini").read_text(encoding="utf-8"), "local experiment\n")
                 self.assertEqual(label, str((project / "config").resolve()))
                 self.assertEqual(cli.package_defaults(project, Path("config"), Path(staging)),
                                  ((project / "config").resolve(), str((project / "config").resolve())))
@@ -607,7 +612,7 @@ class CliTests(StockDefaultsTestCase):
     # Compose reads the project .env file only when enabled.
     def test_compose_reads_the_project_env_file_only_when_enabled(self):
         (self.project / '.env').write_text('OLLAMA_IMAGE=other\n', encoding='utf-8')
-        settings = self.project / 'config/config.ini'
+        settings = self.project / 'config/luntu.ini'
 
         for content, ignored in (('', True), ('[launcher]\ndocker_env_enable = true\n', False)):
             settings.write_text(content, encoding='utf-8')

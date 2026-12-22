@@ -45,7 +45,7 @@ class SigningTests(unittest.TestCase):
 
     # Run the signature check against the given INI text.
     def check(self, settings: str) -> tuple[bool, str]:
-        (self.config_dir / "config.ini").write_text(settings, encoding="utf-8")
+        (self.config_dir / "cli.ini").write_text(settings, encoding="utf-8")
         with redirect_stderr(io.StringIO()) as errors:
             result = signing.check("debian", project=self.config_dir.parent, config_dir=None, system=False)
         return result, errors.getvalue()
@@ -91,7 +91,7 @@ class SigningTests(unittest.TestCase):
 
     # Setup pins only the key that signed the installed tree and keeps comments.
     def test_setup_pins_only_the_key_that_signs_the_installation(self):
-        config_file = self.config_dir / "config.ini"
+        config_file = self.config_dir / "cli.ini"
         config_file.write_text("# Keep this comment.\n[package]\n# code_signature = integrity\n", encoding="utf-8")
         with patch.object(signing, "channel", return_value=None), \
                 self.assertRaisesRegex(setup.PartUnavailable, "carries no code signature"):

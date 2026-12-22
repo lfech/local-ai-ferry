@@ -8,8 +8,8 @@ shared between several images is counted once.
 
 ## Default settings
 
-The shipped [config.ini](../config/config.ini) enables only the offline chat service: Ollama and Open WebUI. Terminal
-server, MCPO, web search, insight and research are off.
+The shipped [luntu.ini](../config/luntu.ini) seed enables only the offline chat service: Ollama and Open WebUI.
+Terminal server, MCPO, web search, insight and research are off.
 
 | Part | Disk |
 | --- | --- |
@@ -28,14 +28,14 @@ Each switch builds its images with `loaf build` and adds the sizes below.
 
 | Switch | Images | Disk |
 | --- | --- | --- |
-| `[terminal_server] enabled` | `loaf/open-terminal` (shares its base with Open WebUI) | 0.4 GB |
+| `[open_terminal] enabled` | `loaf/open-terminal` (shares its base with Open WebUI) | 0.4 GB |
 | `[mcpo] enabled` | `loaf/mcpo` | 0.4 GB |
-| `[web_search] enabled` | `loaf/searxng` | 0.3 GB |
-| `[insight.telemetry]` and `[insight.openlit] enabled` | `loaf/telemetry`, `loaf/insight-openlit`, `loaf/insight-openlit-clickhouse` | 1.8 GB |
-| `[research.training] enabled` | `loaf/swift` with `swift_mode = cuda` (2.6 GB with `cpu`) | 26.8 GB |
-| `[research.training] enabled` | Research model of the default list, Qwen2.5 0.5B Instruct | 1.0 GB |
-| `[research.ui] enabled` | `loaf/luntu` | 0.15 GB |
-| `[research.ui] prepare` | `loaf/dataprep` (Docling, LibreOffice, Data-Juicer, gitleaks; CUDA) | 9.9 GB |
+| `[searxng] enabled` | `loaf/searxng` | 0.3 GB |
+| `[openlit] enabled` and `telemetry_enabled` | `loaf/telemetry`, `loaf/insight-openlit`, `loaf/insight-openlit-clickhouse` | 1.8 GB |
+| `[luntu] enabled` | `loaf/swift` with `swift_mode = cuda` (2.6 GB with `cpu`) | 26.8 GB |
+| `[luntu] enabled` | Research model of the default list, Qwen2.5 0.5B Instruct | 1.0 GB |
+| Luntu (always runs) | `loaf/luntu` | 0.15 GB |
+| `[luntu] prepare` | `loaf/dataprep` (Docling, LibreOffice, Data-Juicer, gitleaks; CUDA) | 9.9 GB |
 
 ## Everything enabled
 

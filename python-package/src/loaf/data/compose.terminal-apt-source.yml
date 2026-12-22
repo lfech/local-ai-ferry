@@ -1,4 +1,4 @@
-# [terminal_server] apt_source_file, which replaces the APT sources of chat containers.
+# [open_terminal] apt_source_file, which replaces the APT sources of chat containers.
 services:
   terminal-server:
     environment:

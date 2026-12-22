@@ -171,10 +171,11 @@ class RequirementContractTests(unittest.TestCase):
         self.assertRegex(compose, r"driver: nvidia")
         self.assertIn("devices: !reset []", (DATA / "compose.cpu.yml").read_text(encoding="utf-8"))
 
-    # CFG-6: dpkg replaces a changed /etc/loaf/config.ini only after asking; secrets live in Luntu's volume.
+    # CFG-6: the Debian package upgrades with apt without a config.ini conffile; secrets live in Luntu's volume.
     def test_the_debian_package_keeps_settings_and_the_terminal_key_over_upgrades(self):
         build = (ROOT / "scripts/build-deb.sh").read_text(encoding="utf-8")
-        self.assertIn('conffiles = [config_dir / "config.ini"]', build)
+        self.assertIn("conffiles = []", build)
+        self.assertNotIn("config.ini", build)
         self.assertIn('(root / "DEBIAN/conffiles").write_text(', build)
         self.assertNotIn("terminal-server.secret", build.split("conffiles")[1].split("DEBIAN/conffiles")[0])
         postinst = (DEBIAN / "postinst").read_text(encoding="utf-8")

@@ -1,4 +1,4 @@
-# compose.research-sources.yml - loaf adds this file when [research.ui] sources_dir is not blank.
+# compose.research-sources.yml - loaf adds this file when [luntu] sources_dir is not blank.
 # The host folder of dataset sources appears read-only at /sources in Luntu, without a copy; each of its subfolders is
 # one dataset source. Training workers never mount it: an import copies JSONL files into the research datasets volume
 # first, and only the prepare worker (compose.research-prepare.yml) reads one subfolder, read-only.

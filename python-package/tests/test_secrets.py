@@ -17,7 +17,8 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.project = Path(folder.name).resolve()
         self.config = self.project / "config"
         self.config.mkdir()
-        self.path = self.config / "config.ini"
+        self.path = self.config / "luntu.ini"
+        self.addCleanup(luntu.clear_settings_cache)
         self.database = store.Store(self.project / "loaf.db")
         self.addCleanup(self.database.close)
         self.has_store = True
@@ -35,6 +36,8 @@ class SecretsCommandTests(StockDefaultsTestCase):
         output, error = io.StringIO(), io.StringIO()
         with mock.patch.object(luntu, "has_store", return_value=self.has_store), \
                 mock.patch.object(luntu, "open_store", return_value=self.database), \
+                mock.patch.object(luntu, "stored_settings",
+                                  side_effect=lambda project, namespace: self.database.settings() if self.has_store else None), \
                 redirect_stdout(output), redirect_stderr(error), \
                 mock.patch("sys.stdin", stdin if stdin is not None else io.StringIO()):
             status = cli.main(["--project-dir", str(self.project), "--config-dir", str(self.config),
@@ -42,7 +45,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         return status, output.getvalue(), error.getvalue()
 
     def test_default_lists_native_service_credentials_without_values(self):
-        self.write("[insight.openlit]\nenabled = true\n[terminal_server]\nenabled = true\n")
+        self.write("[openlit]\nenabled = true\n[open_terminal]\nenabled = true\n")
         self.set_secrets({"openlit-password": "admin-password", "openlit-clickhouse": "database-secret",
                           "terminal-key": "terminal-key-value", "luntu-signing-key": "signing-secret"})
         status, output, _ = self.run_secrets()
@@ -61,7 +64,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
 
     # Verbose output on a pipe refuses to reveal values without explicit permission.
     def test_verbose_refuses_without_permission_on_a_pipe(self):
-        self.write("[insight.openlit]\nenabled = true\n")
+        self.write("[openlit]\nenabled = true\n")
         self.set_secrets({"openlit-password": "admin-password"})
         status, output, error = self.run_secrets("-v")
         self.assertEqual(status, 1)
@@ -69,7 +72,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertNotIn("admin-password", output)
 
     def test_verbose_with_permission_prints_the_used_secrets(self):
-        self.write("[insight.openlit]\nenabled = true\n")
+        self.write("[openlit]\nenabled = true\n")
         self.set_secrets({"openlit-password": "admin-password", "openlit-clickhouse": "database-secret",
                           "terminal-key": "terminal-key-value"})
         status, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
@@ -86,11 +89,12 @@ class SecretsCommandTests(StockDefaultsTestCase):
 
     # The printing permission is only valid together with verbose mode.
     def test_permission_without_verbose_is_refused(self):
-        self.write("[insight.openlit]\nenabled = true\n")
+        self.write("[openlit]\nenabled = true\n")
         self.set_secrets({"openlit-password": "admin-password"})
         output, error = io.StringIO(), io.StringIO()
         with mock.patch.object(luntu, "has_store", return_value=True), \
                 mock.patch.object(luntu, "open_store", return_value=self.database), \
+                mock.patch.object(luntu, "stored_settings", return_value=self.database.settings()), \
                 redirect_stdout(output), redirect_stderr(error), mock.patch("sys.stdin", io.StringIO()):
             status = cli.main(["--project-dir", str(self.project), "--config-dir", str(self.config),
                                "secrets", "--allow-secrets-printing"])
@@ -100,7 +104,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
 
     # Without a database, the listing names the first start that creates every secret.
     def test_without_a_database_points_to_the_first_start(self):
-        self.write("[insight.openlit]\nenabled = true\n")
+        self.write("[openlit]\nenabled = true\n")
         self.has_store = False
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)

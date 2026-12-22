@@ -1081,7 +1081,7 @@ class ControlCenterTests(ApiTestCase):
         self.assertEqual((await bad.json())["error"], "Unknown command.")
         self.assertEqual(await self.get("system/overview"), {"online": False, "cards": [], "groups": []})
         self.assertEqual(await self.get("system/config"), {"sections": [], "pending": []})
-        self.assertEqual(await self.post("system/config/check", {"changes": {"webui.port": "3000"}}, expect=200),
+        self.assertEqual(await self.post("system/config/check", {"changes": {"openwebui.port": "3000"}}, expect=200),
                          {"errors": {}, "recreates": [], "builds": []})
         self.assertEqual((await self.get("system/images"))["images"], [])
         digest = await self.post("system/images/digest", {"reference": "ollama:0.1"}, expect=200)

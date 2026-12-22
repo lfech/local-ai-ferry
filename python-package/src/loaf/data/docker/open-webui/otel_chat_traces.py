@@ -1,7 +1,7 @@
 """
 title: OpenTelemetry Chat Traces
 author: Local AI Ferry
-description: Sends timing, token counts, model and pseudonymous account metadata for each chat completion to loaf's insight telemetry collector. Conversation text stays in Open WebUI. loaf installs it as a global filter while [insight.telemetry] is enabled.
+description: Sends timing, token counts, model and pseudonymous account metadata for each chat completion to loaf's insight telemetry collector. Conversation text stays in Open WebUI. loaf installs it as a global filter while [openlit] is enabled.
 version: 0.4.0
 license: MIT
 """

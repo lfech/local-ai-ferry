@@ -57,14 +57,8 @@ settings = config.load(defaults)
 config_dir, data_dir = config.package_directories(settings)
 package_config = root / config_dir.relative_to("/")
 package_config.mkdir(parents=True)
-# Show the system deployment's own paths where they differ from the packaged project defaults.
-displayed = {}
-if settings.package_system_create_test_repository:
-    displayed[("terminal_server", "apt_repository_dir")] = str(data_dir / setup.TEST_REPOSITORY_DIR)
-(package_config / "config.ini").write_text(setup.config_template(setup.SYSTEM_CONFIG_HEADER, displayed),
-                                           encoding="utf-8")
 # CFG-6
-conffiles = [config_dir / "config.ini"]
+conffiles = []
 for name in ("models.ini", "mcpo.json"):
     if (defaults / name).is_file():
         shutil.copyfile(defaults / name, package_config / name)
@@ -86,7 +80,7 @@ for name, destination, mode in (
     target.chmod(mode)
 if settings.package_system_create_test_repository:
     setup.create_test_repository(transfer.image_names(config.namespace(settings.namespace_name),
-                                                      include_terminal=True)[-1], config_dir / "config.ini",
+                                                      include_terminal=True)[-1],
                                  directory=root / data_dir.relative_to("/") / setup.TEST_REPOSITORY_DIR)
 
 # Keep the tests and their fixtures root-owned, even though the deployment data directory is group-writable.

@@ -71,7 +71,8 @@ jobs:
           # The default parts would also install host packages on the runner; check the deployment parts.
           "$wheel_env/bin/loaf" setup --dry-run
           "$wheel_env/bin/loaf" setup config docs
-          test -f config/config.ini
+          test -f config/models.ini
+          test -f config/models.local.ini
           "$wheel_env/bin/python" -c "from loaf import assets; assert (assets.DATA_DIR / 'docker/terminal-server/provisioner.py').is_file()"
           "$wheel_env/bin/loaf" download --dry-run
           "$wheel_env/bin/loaf" run offline --cpu --dry-run

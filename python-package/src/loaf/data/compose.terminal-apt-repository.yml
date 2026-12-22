@@ -1,4 +1,4 @@
-# Generated source for [terminal_server] apt_repository_dir.
+# Generated source for [open_terminal] apt_repository_dir.
 services:
   terminal-server:
     labels:

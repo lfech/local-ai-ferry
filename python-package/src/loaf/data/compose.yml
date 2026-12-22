@@ -1,6 +1,6 @@
 # compose.yml - Model downloads and connected/offline inference on one store.
 # loaf stops other profiles before switching services that share the volumes.
-# loaf supplies settings from config.ini. Direct Compose calls use the fallbacks.
+# loaf supplies settings from the Luntu backend. Direct Compose calls use the fallbacks.
 name: loaf
 
 # Shared settings for the GPU-serving Ollama profiles.
@@ -83,7 +83,7 @@ x-webui: &webui
     SEARXNG_LANGUAGE: "${LOAF_WEB_SEARCH_LANGUAGE:-all}"
     WEB_SEARCH_RESULT_COUNT: "${LOAF_WEB_SEARCH_RESULT_COUNT:-5}"
     WEBUI_BANNERS: "${LOAF_WEBUI_BANNERS:-[]}"
-    # true while [insight.telemetry] is enabled: the startup sync installs loaf's chat trace filter, global and
+    # true while [openlit] is enabled: the startup sync installs loaf's chat trace filter, global and
     # active, and removes it again with false.
     LOAF_CHAT_TRACES: "${LOAF_CHAT_TRACES:-false}"
     # Keep the session signing key with the accounts, so that sign-ins survive new containers and profile
@@ -271,7 +271,7 @@ services:
       LOAF_TERMINAL_VOLUME_OPTIONS: ${LOAF_TERMINAL_VOLUME_OPTIONS:-}
       LOAF_TERMINAL_NETWORK: ${LOAF_TERMINAL_NETWORK:-local}
       LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES: "${LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES:-false}"
-      # [terminal_server] apt_repository_dir, which the provisioner mounts read-only in chat containers.
+      # [open_terminal] apt_repository_dir, which the provisioner mounts read-only in chat containers.
       LOAF_TERMINAL_APT_REPOSITORY_DIR: ${LOAF_TERMINAL_APT_REPOSITORY_DIR:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
@@ -322,7 +322,7 @@ services:
   # --- Insight services: enabled = true starts them with the chat services, manual with loaf run insight; loaf stop
   # insight stops them, and so does a stop or restart of the chat services. They are defined here, also when turned off,
   # so that a stop can remove them.
-  # [insight.telemetry]: forwards Open WebUI's chat traces to OpenLIT. compose.insight-telemetry.yml connects
+  # [openlit]: forwards Open WebUI's chat traces to OpenLIT. compose.insight-telemetry.yml connects
   # Open WebUI to it.
   insight-telemetry:
     scale: 1
@@ -355,7 +355,7 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
-  # [insight.openlit]: OpenLIT 2.2.0 with its ClickHouse. Its UI answers on [insight.openlit] port.
+  # [openlit]: OpenLIT 2.2.0 with its ClickHouse. Its UI answers on [openlit] port.
   insight-openlit-clickhouse:
     scale: 1
     profiles: [insight]
@@ -397,7 +397,7 @@ services:
       INIT_DB_PASSWORD: "${LOAF_SECRET_OPENLIT_CLICKHOUSE:-}"
       NEXTAUTH_SECRET: "${LOAF_SECRET_OPENLIT_SESSION:-}"
       LOAF_OPENLIT_ADMIN_PASSWORD: "${LOAF_SECRET_OPENLIT_PASSWORD:-}"
-      # The browser address: [insight.openlit] url behind a reverse proxy, else the published port.
+      # The browser address: [openlit] url behind a reverse proxy, else the published port.
       NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3001}"
       INIT_DB_HOST: insight-openlit-clickhouse
       INIT_DB_PORT: "8123"
@@ -658,7 +658,7 @@ services:
         VLLM_IMAGE: ${LOAF_INI_VLLM_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
         SWIFT_IMAGE: ${LOAF_INI_SWIFT_IMAGE:-python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
   # Builds loaf/dataprep, the optional worker that Luntu's Prepare job starts (RUI-15): Docling, LibreOffice,
-  # gitleaks and Data-Juicer. It never runs; loaf build names it only while [research.ui] prepare is true.
+  # gitleaks and Data-Juicer. It never runs; loaf build names it only while [luntu] prepare is true.
   research-dataprep:
     scale: 1
     profiles: [research-build]

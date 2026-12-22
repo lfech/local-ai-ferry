@@ -1,4 +1,4 @@
-# compose.research-prepare.yml - loaf adds this file when [research.ui] prepare = true and sources_dir is not blank.
+# compose.research-prepare.yml - loaf adds this file when [luntu] prepare = true and sources_dir is not blank.
 # Luntu learns that it may offer Prepare; the runner learns the dataprep image and the host path of the sources folder,
 # from which it mounts one subfolder, read-only, into a disposable worker without a network.
 services:

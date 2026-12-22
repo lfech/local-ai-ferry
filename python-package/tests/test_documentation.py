@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
 
-from tests import ROOT
+from tests import ROOT, TESTS_DIR
 
 
 # All Markdown guides under docs/.
@@ -137,7 +137,8 @@ class DocumentationTests(unittest.TestCase):
         from loaf import config
 
         shipped = ConfigParser(interpolation=None)
-        shipped.read(ROOT / "config/config.ini", encoding="utf-8")
+        shipped.read([TESTS_DIR / "fixtures/defaults/luntu.ini", TESTS_DIR / "fixtures/defaults/cli.ini"],
+                     encoding="utf-8")
         guide = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
         section = guide.split("\n## Settings and shipped defaults\n", 1)[1].split("\n## ", 1)[0]
         rows = {(name, key): value.strip()

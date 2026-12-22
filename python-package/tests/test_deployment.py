@@ -24,6 +24,9 @@ class DeploymentFilesTests(StockDefaultsTestCase):
         folder = tempfile.TemporaryDirectory(prefix="loaf-files-")
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # Render a verbose dry-run plan for the fixture project.
     def plan(self, *arguments):
@@ -34,7 +37,7 @@ class DeploymentFilesTests(StockDefaultsTestCase):
     # A project's settings trigger its deployment; its own compose.yml is ignored.
     def test_a_project_with_settings_uses_this_loafs_files_and_ignores_its_own(self):
         (self.project / "config").mkdir()
-        (self.project / "config/config.ini").touch()
+        (self.project / "config/luntu.ini").touch()
         # A Compose file in the project does not change the deployment files.
         (self.project / "compose.yml").write_text("services: {}\n", encoding="utf-8")
         code, output, _ = self.plan()
@@ -42,16 +45,29 @@ class DeploymentFilesTests(StockDefaultsTestCase):
         self.assertIn(f"--file {assets.DATA_DIR / 'compose.yml'}", output)
         self.assertNotIn(f"--file {self.project / 'compose.yml'}", output)
 
-    # Without config.ini a directory is not a project; --config-dir can supply settings.
+    # Without configuration files a directory is not a project; --config-dir can supply settings.
     def test_a_directory_without_settings_is_no_project(self):
         (self.project / "compose.yml").write_text("services: {}\n", encoding="utf-8")
         with self.assertRaises(SystemExit):
             self.plan()
         settings = self.project / "settings"
         settings.mkdir()
-        (settings / "config.ini").touch()
+        (settings / "luntu.ini").touch()
         # The settings of --config-dir count as well.
         self.assertEqual(self.plan("--config-dir", str(settings))[0], 0)
+
+    # A deployment is ready when it has any of its configuration files.
+    def test_project_ready_accepts_each_configuration_file(self):
+        for name in ("luntu.ini", "cli.ini", "models.ini", "mcpo.json"):
+            with self.subTest(name=name):
+                project = self.project / name.replace(".", "-")
+                (project / "config").mkdir(parents=True)
+                (project / "config" / name).touch()
+                self.assertTrue(cli.project_ready(project, project / "config"))
+        legacy = self.project / "legacy"
+        (legacy / "config").mkdir(parents=True)
+        (legacy / "config/config.ini").touch()
+        self.assertFalse(cli.project_ready(legacy, legacy / "config"))
 
 
 class BuildContextTests(unittest.TestCase):
@@ -78,7 +94,7 @@ class BuildContextTests(unittest.TestCase):
 
 
 # CFG-1, CFG-4
-class SettingsLayerTests(unittest.TestCase):
+class SettingsLayerTests(StockDefaultsTestCase):
     # Isolate system and project settings layers in a temporary root.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-layers-")
@@ -88,97 +104,107 @@ class SettingsLayerTests(unittest.TestCase):
         self.system.mkdir()
         self.project = self.root / "project"
         (self.project / "config").mkdir(parents=True)
-        (self.project / "config/config.ini").touch()
+        (self.project / "config/luntu.ini").touch()
         environment = patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(self.system)})
         environment.start()
         self.addCleanup(environment.stop)
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # Write config content into one settings layer.
-    def write(self, directory, text, name="config.ini"):
+    def write(self, directory, text, name="luntu.ini"):
         (directory / name).write_text(text, encoding="utf-8")
 
-    # Precedence is project over system over packaged defaults.
-    def test_project_settings_override_system_settings_which_override_defaults(self):
-        self.write(self.system, "[webui]\nport = 3100\nauth = false\n"
+    # The first present layer wins: the project config dir stops /etc/loaf, and missing values use packaged defaults.
+    def test_project_layer_stops_precedence_and_missing_values_use_defaults(self):
+        self.write(self.system, "[openwebui]\nport = 3100\nauth = false\n"
                                  "[launcher]\nwait_timeout = 400\n")
-        self.write(self.project / "config", "[webui]\nport = 3200\n")
-        layers = config.layers(assets.DATA_DIR / "config", self.project / "config")
-        self.assertEqual(layers, (assets.DATA_DIR / "config", self.system, self.project / "config"))
+        self.write(self.project / "config", "[openwebui]\nport = 3200\n")
+        layers = config.layers(assets.config_dir(), self.project / "config")
+        self.assertEqual(layers, (assets.config_dir(), self.project / "config"))
         settings = config.load(*layers)
-        self.assertEqual((settings.port, settings.auth, settings.wait_timeout), (3200, False, 400))
+        self.assertEqual((settings.port, settings.auth, settings.wait_timeout), (3200, True, 300))
 
-    # Only a project may move the system layer or drop it entirely.
-    def test_only_the_project_can_move_or_skip_the_system_settings(self):
-        other = self.root / "other"
-        other.mkdir()
-        self.write(other, "[webui]\nport = 3300\n")
-        self.write(self.system, "[webui]\nport = 3100\n")
-        defaults = assets.DATA_DIR / "config"
-        self.write(self.project / "config", f"[launcher]\nsystem_config = {other}\n")
-        self.assertEqual(config.load(*config.layers(defaults, self.project / "config")).port, 3300)
-        self.write(self.project / "config", "[launcher]\nsystem_config =\n")
-        self.assertEqual(config.layers(defaults, self.project / "config"), (defaults, self.project / "config"))
-        self.write(self.project / "config", "[launcher]\nsystem_config = relative\n")
-        with self.assertRaisesRegex(config.ConfigError, "absolute directory"):
-            config.layers(defaults, self.project / "config")
-        self.write(self.project / "config", "")
-        self.write(self.system, f"[launcher]\nsystem_config = {other}\n")
-        with self.assertRaisesRegex(config.ConfigError, "only in a project"):
-            config.layers(defaults, self.project / "config")
+    # When the project config dir is absent, /etc/loaf is detected; otherwise packaged defaults apply.
+    def test_system_layer_applies_only_without_a_project_config_dir(self):
+        defaults = assets.config_dir()
+        self.write(self.system, "[openwebui]\nport = 3100\nauth = false\n")
+        (self.project / "config" / "luntu.ini").unlink()
+        (self.project / "config").rmdir()
+        self.assertEqual(config.layers(defaults, self.project / "config"), (defaults, self.system))
+        settings = config.load(*config.layers(defaults, self.project / "config"))
+        self.assertEqual((settings.port, settings.auth), (3100, False))
+        (self.system / "luntu.ini").unlink()
+        self.system.rmdir()
+        self.assertEqual(config.layers(defaults, self.project / "config"), (defaults,))
+        settings = config.load(*config.layers(defaults, self.project / "config"))
+        self.assertEqual((settings.port, settings.auth), (3000, True))
 
-    # The highest layer that provides models.ini wins.
-    def test_models_come_from_the_highest_layer_with_a_list(self):
-        layers = config.layers(assets.DATA_DIR / "config", self.project / "config")
-        self.assertEqual(cli.select_models_file(layers, None, None), assets.DATA_DIR / "config/models.ini")
+    # The highest detected layer's models.ini wins; when it has none, the packaged list applies, not /etc/loaf.
+    def test_models_come_from_the_selected_layer_or_the_packaged_default(self):
+        defaults = assets.config_dir()
         self.write(self.system, "", "models.ini")
-        self.assertEqual(cli.select_models_file(layers, None, None), self.system / "models.ini")
+        layers = config.layers(defaults, self.project / "config")
+        self.assertEqual(layers, (defaults, self.project / "config"))
+        self.assertEqual(cli.select_models_file(layers, None, None), defaults / "models.ini")
         self.write(self.project / "config", "", "models.ini")
         self.assertEqual(cli.select_models_file(layers, None, None), self.project / "config/models.ini")
-
-    # Each layer's config.local.ini and models.local.ini belong to that layer: the local file wins within its layer only.
-    def test_local_files_belong_to_their_layer(self):
-        defaults = assets.DATA_DIR / "config"
-        self.write(self.system, "[webui]\nport = 3100\n")
-        self.write(self.system, "[webui]\nport = 3150\n", "config.local.ini")
+        (self.project / "config/models.ini").unlink()
+        (self.project / "config" / "luntu.ini").unlink()
+        (self.project / "config").rmdir()
         layers = config.layers(defaults, self.project / "config")
-        self.assertEqual(config.load(*layers).port, 3150)
-        self.write(self.project / "config", "[webui]\nport = 3200\n")
-        self.assertEqual(config.load(*layers).port, 3200)
-        self.write(self.project / "config", "[webui]\nport = 3250\n", "config.local.ini")
-        self.assertEqual(config.load(*layers).port, 3250)
-        # The list of the highest layer is read with its own local list, not with a lower layer's.
+        self.assertEqual(layers, (defaults, self.system))
+        self.assertEqual(cli.select_models_file(layers, None, None), self.system / "models.ini")
+
+    # The split seed and CLI files merge per selected layer, and models.local.ini appends only to its own list.
+    def test_split_files_merge_in_the_selected_layer_and_models_local_appends(self):
+        defaults = assets.config_dir()
+        self.write(self.system, "[openwebui]\nport = 3100\n")
+        self.write(self.system, "[launcher]\nnamespace = system\n", "cli.ini")
+        layers = config.layers(defaults, self.project / "config")
+        self.assertEqual((config.load(*layers).port, config.load(*layers).namespace_name), (3000, ""))
+        self.write(self.project / "config", "[openwebui]\nport = 3200\n")
+        self.write(self.project / "config", "[launcher]\nnamespace = project\n", "cli.ini")
+        self.assertEqual((config.load(*layers).port, config.load(*layers).namespace_name), (3200, "project"))
+        # The selected layer's list is read with its own local list, not with /etc/loaf's.
         self.write(self.system, "[models.chat.a]\nmodel_gguf = hf.co/o/r:Q4_K_M\nrevision_gguf = " + "a" * 40 + "\n", "models.ini")
         self.write(self.system, "[models.chat.b]\nmodel_gguf = hf.co/o/r:Q8_0\nrevision_gguf = " + "b" * 40 + "\n",
                    "models.local.ini")
+        self.write(self.project / "config", "[models.chat.c]\nmodel_gguf = hf.co/o/r:Q4_K_M\nrevision_gguf = " + "c" * 40 + "\n", "models.ini")
+        self.write(self.project / "config", "[models.chat.d]\nmodel_gguf = hf.co/o/r:Q8_0\nrevision_gguf = " + "d" * 40 + "\n",
+                   "models.local.ini")
         selected = cli.select_models_file(layers, None, None)
-        self.assertEqual(selected, self.system / "models.ini")
-        self.assertEqual([model.section for model in cli.models.read(selected).chat], ["a", "b"])
+        self.assertEqual(selected, self.project / "config/models.ini")
+        self.assertEqual([model.section for model in cli.models.read(selected).chat], ["c", "d"])
         # A local list with no list beside it would be ignored, so it is refused.
-        self.write(self.project / "config", "[models.chat.c]\n", "models.local.ini")
+        (self.project / "config/models.ini").unlink()
         with self.assertRaisesRegex(cli.models.ModelFileError, "has no .*models.ini to append to"):
             cli.select_models_file(layers, None, None)
 
-    # Status names every settings file in use, the local ones too.
-    def test_status_names_the_local_settings_files(self):
-        self.write(self.system, "[webui]\nport = 3100\n", "config.local.ini")
-        self.write(self.project / "config", "[webui]\nport = 3200\n", "config.local.ini")
+    # Status names the seed and CLI settings files of the selected layers.
+    def test_status_names_the_split_settings_files(self):
+        self.write(self.system, "[openwebui]\nport = 3100\n")
+        self.write(self.system, "[launcher]\nnamespace = system\n", "cli.ini")
+        self.write(self.project / "config", "[openwebui]\nport = 3200\n")
+        self.write(self.project / "config", "[launcher]\nnamespace = project\n", "cli.ini")
         with (
             patch.object(cli.readiness, "check", return_value=True), patch.object(cli.Compose, "execute"),
             redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "status"]), 0)
-        self.assertIn(f"packaged defaults, {self.system / 'config.local.ini'}, {self.project / 'config/config.ini'}, "
-                      f"{self.project / 'config/config.local.ini'}", output.getvalue())
+        self.assertIn(f"packaged defaults, {self.project / 'config/luntu.ini'}, "
+                      f"{self.project / 'config/cli.ini'}", output.getvalue())
 
     # Status and setup must not warn about a missing namespace.
     def test_status_names_the_settings_without_namespace_warnings(self):
-        self.write(self.system, "[webui]\nport = 3100\n")
+        self.write(self.system, "[openwebui]\nport = 3100\n")
         with (
             patch.object(cli.readiness, "check", return_value=True), patch.object(cli.Compose, "execute"),
             redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors,
         ):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "status"]), 0)
-            self.assertIn(f"packaged defaults, {self.system / 'config.ini'}", output.getvalue())
+            self.assertIn(f"packaged defaults, {self.project / 'config/luntu.ini'}", output.getvalue())
             self.assertNotIn("namespace", errors.getvalue())
         with (
             patch.object(setup, "check_checkout"), patch.object(setup, "prepare_docker"),
@@ -209,6 +235,7 @@ class SystemModeTests(StockDefaultsTestCase):
         for patcher in (
             patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(self.system_config)}),
             patch.object(assets, "system_directories", return_value=(self.system_config, self.state)),
+            patch.object(cli.luntu, "stored_settings", return_value=None),
             *self.host.values(),
         ):
             patcher.start()
@@ -226,7 +253,7 @@ class SystemModeTests(StockDefaultsTestCase):
 
     # System mode reads /etc/loaf settings and serves from /var/lib/loaf.
     def test_system_mode_uses_the_system_settings_and_state_directory(self):
-        (self.system_config / "config.ini").write_text("[webui]\nport = 3111\n", encoding="utf-8")
+        (self.system_config / "luntu.ini").write_text("[openwebui]\nport = 3111\n", encoding="utf-8")
         status, execute, _, errors = self.run_cli("--system", "run", "offline", "--dry-run")
         self.assertEqual(status, 0, errors)
         compose = execute.call_args.args[0]
@@ -236,10 +263,10 @@ class SystemModeTests(StockDefaultsTestCase):
 
     # A Debian install defaults to system mode unless a project is named explicitly.
     def test_debian_defaults_to_system_and_accepts_explicit_project_selection(self):
-        (self.system_config / "config.ini").write_text("[webui]\nport = 3111\n", encoding="utf-8")
+        (self.system_config / "luntu.ini").write_text("[openwebui]\nport = 3111\n", encoding="utf-8")
         project = self.root / "portable"
         (project / "config").mkdir(parents=True)
-        (project / "config/config.ini").write_text("[webui]\nport = 3222\n", encoding="utf-8")
+        (project / "config/luntu.ini").write_text("[openwebui]\nport = 3222\n", encoding="utf-8")
         (project / "compose.yml").touch()
         with patch.object(assets, "debian_package", return_value=True):
             for cwd, arguments, expected_project, port in (
@@ -265,7 +292,7 @@ class SystemModeTests(StockDefaultsTestCase):
         (checkout / cli.TESTS_DIR).mkdir(parents=True)
         (checkout / setup.TEST_REQUIREMENTS).touch()
         (checkout / "config").mkdir()
-        (checkout / "config/config.ini").touch()
+        (checkout / "config/luntu.ini").touch()
         environment = checkout / ".venv"
         python = setup.venv_python(environment)
         python.parent.mkdir(parents=True)
@@ -301,7 +328,7 @@ class SystemModeTests(StockDefaultsTestCase):
         (self.root / cli.TESTS_DIR).mkdir(parents=True)
         (self.root / "python-package/pyproject.toml").touch()
         (self.root / "config").mkdir()
-        (self.root / "config/config.ini").touch()
+        (self.root / "config/luntu.ini").touch()
         verification = self.root / "installed verification"
         tests = verification / cli.TESTS_DIR
         tests.mkdir(parents=True)
@@ -317,7 +344,7 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertEqual(command[-3:], [str(self.state / "tests")] * 2 + [str(self.state / "tests/test.log")])
             self.assertEqual(run.call_args.kwargs["cwd"], verification)
 
-            (self.system_config / "config.ini").write_text("[tests]\nlog_file = reports/run.log\n", encoding="utf-8")
+            (self.system_config / "cli.ini").write_text("[tests]\nlog_file = reports/run.log\n", encoding="utf-8")
             self.assertEqual(self.run_cli("test")[0], 0)
             self.assertEqual(run.call_args.args[0][-1], str(self.state / "reports/run.log"))
 
@@ -326,7 +353,7 @@ class SystemModeTests(StockDefaultsTestCase):
         (self.root / cli.TESTS_DIR).mkdir(parents=True)
         (self.root / setup.TEST_REQUIREMENTS).touch()
         (self.root / "config").mkdir()
-        (self.root / "config/config.ini").touch()
+        (self.root / "config/luntu.ini").touch()
         with (
             patch.object(assets, "debian_package", return_value=True),
             patch.object(setup, "install_test_packages") as install,
@@ -383,8 +410,8 @@ class SystemModeTests(StockDefaultsTestCase):
 
     # System setup prepares the deployment without creating secret files; Luntu's first start creates secrets.
     def test_system_setup_prepares_the_deployment_without_secret_files(self):
-        (self.system_config / "config.ini").write_text(
-            "[terminal_server]\nenabled = true\n[transfer]\narchive_version_min = 5\n", encoding="utf-8")
+        (self.system_config / "luntu.ini").write_text(
+            "[open_terminal]\nenabled = true\n[transfer]\narchive_version_min = 5\n", encoding="utf-8")
         status, _, output, errors = self.run_cli("--system", "setup")
         self.assertEqual(status, 0, errors)
         self.assertIn("prepared the system deployment", output)

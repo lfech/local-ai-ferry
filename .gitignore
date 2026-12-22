@@ -20,9 +20,6 @@ __pycache__/
 !.env.example
 /config/secrets/
 login.env
-# The copy of the settings database that loaf writes
-/.loaf*-settings.ini
-
 # Deployment backups and model exports
 /exports/
 local-ai-ferry.tar.gz
@@ -34,6 +31,5 @@ local-ai-ferry.tar.gz
 # Temporary release notes
 /release*.md
 
-# This installation's own settings and model entries (config.local.ini, models.local.ini)
-/config/config.local.ini
+# This installation's own model entries
 /config/models.local.ini

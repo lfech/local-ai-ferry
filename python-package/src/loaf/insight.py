@@ -32,23 +32,25 @@ class Component:
     # Volumes by Compose key, with the directory of each in a backup archive.
     volumes: tuple[str, ...] = ()
     profile: str = INSIGHT_PROFILE
+    # The prefix of this component's Settings fields, which can differ from the database section name.
+    settings_prefix: str = ""
 
-    # The prefix of the section's Settings fields, such as insight_openlit.
     @property
     def prefix(self) -> str:
-        return self.section.replace(".", "_")
+        return self.settings_prefix or self.section.replace(".", "_")
 
 
 # In start order: the destination first, then the collector that sends to it.
 COMPONENTS = (
-    Component("openlit", "insight.openlit", "OpenLIT", ("insight-openlit-clickhouse", "insight-openlit"),
+    Component("openlit", "openlit", "OpenLIT", ("insight-openlit-clickhouse", "insight-openlit"),
               ("insight-openlit-clickhouse", "insight-openlit"),
               ("loaf/insight-openlit-clickhouse", "loaf/insight-openlit"),
-              ("telemetry", "telemetry-dashboard")),
-    Component("telemetry", "insight.telemetry", "Telemetry collector", (COLLECTOR,), (COLLECTOR,), ("loaf/telemetry",)),
+              ("telemetry", "telemetry-dashboard"), settings_prefix="insight_openlit"),
+    Component("telemetry", "openlit", "Telemetry collector", (COLLECTOR,), (COLLECTOR,), ("loaf/telemetry",),
+              settings_prefix="insight_telemetry"),
     # Luntu's own image and volume; its services are not insight services.
-    Component("ui", "research.ui", "Luntu", (), (UI_SERVICE,), (training.UI_IMAGE,),
-              volumes=(training.STATE_VOLUME,), profile=LUNTU_PROFILE),
+    Component("ui", "luntu", "Luntu", (), (UI_SERVICE,), (training.UI_IMAGE,),
+              volumes=(training.STATE_VOLUME,), profile=LUNTU_PROFILE, settings_prefix="research_ui"),
 )
 COMPONENT = {component.name: component for component in COMPONENTS}
 # Display order for ready/status summaries: Luntu before the telemetry collector.
@@ -85,7 +87,7 @@ def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
     return tuple(f"{name}:{tag}" for name in dict.fromkeys(names))
 
 
-# The data-preparation image is a part of Research: built and offered only when [research.ui] prepare is true (SYS-5).
+# The data-preparation image is a part of Research: built and offered only when [luntu] prepare is true (SYS-5).
 def prepare_enabled(settings: config.Settings) -> bool:
     return settings.research_ui_prepare and training.enabled(settings)
 
@@ -106,12 +108,12 @@ def builders(settings: config.Settings) -> tuple[str, ...]:
 
 # Detect mutually incompatible insight settings before Compose starts anything.
 def problem(settings: config.Settings) -> str | None:
-    """Why the [insight.<service>] settings cannot work together, or None."""
+    """Why the openlit and luntu settings cannot work together, or None."""
     if enabled(settings, "telemetry") and not any(enabled(settings, name) for name in DASHBOARDS):
-        return "Chat traces ([insight.telemetry]) need Insight ([insight.openlit]): switch both on, or chat traces off."
+        return "Chat traces ([openlit] telemetry_enabled) need Insight ([openlit] enabled): switch both on, or chat traces off."
 
     if prepare_enabled(settings) and settings.research_ui_sources_dir is None:
-        return "Document preparation ([research.ui] prepare) needs a dataset sources folder ([research.ui] sources_dir)."
+        return "Document preparation ([luntu] prepare) needs a dataset sources folder ([luntu] sources_dir)."
 
     return None
 
@@ -187,7 +189,7 @@ def proxy_sites(settings: config.Settings) -> tuple[list[tuple[str, str, int]], 
 
         url = getattr(settings, f"insight_{name}_url")
         if url is None:
-            notes.append(f"{COMPONENT[name].label} is not included: set [insight.{name}] url = https://NAME, run loaf "
+            notes.append(f"{COMPONENT[name].label} is not included: set [openlit] url = https://NAME, run loaf "
                          "restart, then print this configuration again.")
             continue
 
@@ -206,9 +208,9 @@ def dashboards_notes(settings: config.Settings) -> list[tuple[str, str]]:
     if not off:
         return []
 
-    sections = [f"[{component.section}]" for component in off]
-    if not enabled(settings, "telemetry"):
-        sections.append("[insight.telemetry]")
+    sections = list(dict.fromkeys(f"[{component.section}]" for component in off))
+    if not enabled(settings, "telemetry") and "[openlit]" not in sections:
+        sections.append("[openlit]")
 
     labels = " and ".join(component.label for component in off)
     return [(f"{labels} {'is' if len(off) == 1 else 'are'} off. Switch Insight on in Luntu under Configuration, General.",

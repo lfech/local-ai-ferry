@@ -60,7 +60,7 @@ loaf download models --models-file docs/examples/models/models.terminal.ini
 ```
 
 To use it as the project's persistent model selection, set `[launcher]
-models_file = model-examples/models.terminal.ini` in `config/config.ini`.
+models_file = model-examples/models.terminal.ini` in Luntu's Configuration page.
 The list controls future downloads. Ollama makes the downloaded alias available
 alongside the models already installed. Select `Ministral-3B-Terminal` in
 Open WebUI. Use the context settings for the Ministral hardware profile.
@@ -148,8 +148,8 @@ The single-model profile selects Ministral-3B-Reasoning in Q4_K_M, a fast
 reasoning model with a vision projector. In the checkout, use
 `loaf download models --models-file docs/examples/models/models.6gb.ini`. To
 select it persistently, set `models_file = model-examples/models.6gb.ini`
-under `[launcher]` in `config/config.ini`. The launcher also finds the INI in
-the packaged configuration directory. Start with temperature `0.7`.
+under `[launcher]` in Luntu's Configuration page. The launcher also finds the
+INI in the packaged configuration directory. Start with temperature `0.7`.
 
 Ministral's weights and vision projector total about 3 GB. For one
 request at 16,384 tokens, the default 16-bit KV cache adds about 1.7 GB

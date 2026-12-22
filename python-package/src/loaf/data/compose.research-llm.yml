@@ -1,4 +1,4 @@
-# compose.research-llm.yml - loaf adds this file when [research.ui] is enabled (true or manual).
+# compose.research-llm.yml - loaf adds this file when [luntu] is enabled (true or manual).
 # The measurement worker of loaf research measure reaches the serving Ollama at http://ollama-offline:11434/v1,
 # over the internal research-llm network that has no route out. Only the serving Ollama services join it (the worker
 # is a disposable container that loaf starts on it), so Open WebUI, Luntu and the other services never reach it, and

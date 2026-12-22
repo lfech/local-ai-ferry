@@ -87,7 +87,7 @@ On a preparation machine without NVIDIA GPU access, use
 Test a chat on CPU and then back up the same deployment for the GPU target.
 
 Use `loaf upgrade` in place of `build` to refresh upstream images.
-Edit `config/config.ini` for deployment settings or `config/models.ini` for
+Change deployment settings in Luntu's web UI, or edit `config/models.ini` for
 the model selection.
 
 Open the printed WebUI address, which defaults to **http://localhost:3000**.

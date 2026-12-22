@@ -1472,74 +1472,34 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
             replacement.replace(destination)
 
 
-# Materialize recovered settings and pin values that the destination must keep.
+# Compute the effective settings of a restore and pin values that the destination must keep.
 def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: Path, namespace_name: str,
                         stored: dict[str, str] | None = None, *, disable_terminal: bool = False,
                         restore_mcpo: bool = False, disable_mcpo: bool = False,
                         disable_web_search: bool = False, system: bool = False) -> config.Settings:
-    """Load recovered settings as they will apply after restore and keep the backup's namespace.
+    """Load restored settings from the archived database over the seed defaults and pin required switches.
 
-    Changes edit single lines, so comments stay. stored holds the settings of the archived database; they apply over the
-    files, and what this function pins is changed there too. A backup made without the terminal server restores it
-    disabled.
+    stored holds the settings of the archived database; changes that restore requires are written there too.
+    A backup made without the terminal server restores it disabled.
     """
-    target = recovered / config.CONFIG_NAME
-    source = target if target.is_file() else destination / config.CONFIG_NAME
-    text = source.read_text(encoding="utf-8-sig") if source.is_file() else ""
-
-    # config.local.ini overrides config.ini key by key, so a value that it sets is pinned there.
-    local_target = recovered / config.LOCAL_CONFIG_NAME
-    local_source = local_target if local_target.is_file() else source.parent / config.LOCAL_CONFIG_NAME
-    local_text = local_source.read_text(encoding="utf-8-sig") if local_source.is_file() else None
-
-    # Load the recovered layer stack without losing the destination's lower layers.
-    def load(directory: Path) -> config.Settings:
-        # A recovered project can choose a different system layer than the destination did before restore.
-        directories = config.layers(lower[0], directory) if lower and not system else (*lower, directory)
-        return config.load(*directories, system=system, stored=stored)
-
-    # Write and reload so callers see the effective settings.
-    def write(content: str, local: str | None) -> config.Settings:
-        recovered.mkdir(parents=True, exist_ok=True)
-        target.unlink(missing_ok=True)
-        target.write_text(content, encoding="utf-8")
-        if local is not None:
-            local_target.unlink(missing_ok=True)
-            local_target.write_text(local, encoding="utf-8")
-        return load(recovered)
-
-    removal = {("launcher", "system_config"): None} if system else {}
-    current = config.edit_text(text, removal)
-    local_current = None if local_text is None else config.edit_text(local_text, removal)
-    settings = (write(current, local_current) if (current, local_current) != (text, local_text)
-                else load(source.parent))
-
-    # Pin only values that differ from the recovered settings.
+    directories = (*lower, destination, recovered)
+    settings = config.load(*directories, system=system, stored=stored)
     pinned = {}
-    if settings.namespace_name != namespace_name:
-        pinned[("launcher", "namespace")] = namespace_name
     if disable_terminal and settings.terminal_server_enabled:
-        pinned[("terminal_server", "enabled")] = "false"
+        pinned[("open_terminal", "enabled")] = "false"
     if restore_mcpo:
         pinned.update({("mcpo", "enabled"): "true", ("mcpo", "config_file"): mcpo.DEFINITION})
     if disable_mcpo and settings.mcpo_enabled:
         pinned[("mcpo", "enabled")] = "false"
     if disable_web_search and settings.web_search_enabled:
-        pinned[("web_search", "enabled")] = "false"
+        pinned[("searxng", "enabled")] = "false"
     if not pinned:
         return settings
     if stored is not None:
         stored.update({f"{section}.{key}": value for (section, key), value in pinned.items()
                        if config.in_database(f"{section}.{key}")})
-
-    # A key that config.local.ini sets is pinned there, since the file would override a pin in config.ini.
-    overriding = ConfigParser(interpolation=None)
-    if local_current is not None:
-        overriding.read_string(local_current)
-    local_pins = {key: value for key, value in pinned.items() if overriding.has_option(*key)}
-    main_pins = {key: value for key, value in pinned.items() if key not in local_pins}
-    return write(config.edit_text(current, main_pins),
-                 config.edit_text(local_current, local_pins) if local_current is not None else None)
+        return config.load(*directories, system=system, stored=stored)
+    return settings
 
 
 # Extract a validated checkout without following links or preserving ownership.
@@ -2649,7 +2609,7 @@ def backup(
             archive_config(config_dir, staging / "config.tar", mcpo_definition=mcpo_definition, on_advance=advance)
             if stored is not None:
                 (staging / SETTINGS).parent.mkdir()
-                text = luntu.copy_text(namespace, stored)
+                text = luntu.settings_text(namespace, stored)
                 (staging / SETTINGS).write_text(text, encoding="utf-8")
                 if advance is not None:
                     advance(len(text.encode("utf-8")))
@@ -3385,6 +3345,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         if ("config" in requested and configuration is not None) or restores_mcpo:
             lower, _, namespace_name = configuration or ((), config_dir, archive.namespace_name)
             stored = (checked.get(SETTINGS) if "config" in requested else None) or luntu.stored_settings(project, namespace)
+            stored = dict(stored or {})
             settings = restored_settings = stage_configuration(
                 files / "config", lower, config_dir, namespace_name, stored,
                 disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
@@ -3414,12 +3375,21 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         publish_checkout(checkout_entries, checkout_staging / "replaced")
         publish_project_files(config_targets, config_dir.stat().st_gid if system else None)
         publish_project_files(installer_targets, project.stat().st_gid if system else None)
-        if stored is not None:
+        if stored:
             if luntu.has_store(project, namespace):
                 with database_lock if database_lock is not None else nullcontext():
                     luntu.save_settings(project, namespace, stored)
             else:
-                luntu.write_copy(project, namespace, stored)
+                seed = config_dir / config.LUNTU_CONFIG_NAME
+                seed.parent.mkdir(parents=True, exist_ok=True)
+                pending = seed.with_name(f".{seed.name}.{os.getpid()}.new")
+                try:
+                    pending.write_text(luntu.settings_text(namespace, stored), encoding="utf-8")
+                    pending.chmod(0o600 if not system else 0o640)
+                    pending.replace(seed)
+                finally:
+                    pending.unlink(missing_ok=True)
+                luntu.clear_settings_cache(project, namespace)
         if tracker is not None and "files" in stage_index:
             if advance is not None:
                 advance(tracker.stages[stage_index["files"]]["total"])

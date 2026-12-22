@@ -101,7 +101,7 @@ terminal works in the Files tab but the model answers with instructions,
 check the model's Terminal capability, function calling mode and selected
 terminal, then follow the steps for small models. If one command shows as two
 **Ran command** entries, the first still running, the command ran longer
-than `[terminal_server] command_wait_seconds`; raise it up to 240. The entry
+than `[open_terminal] command_wait_seconds`; raise it up to 240. The entry
 shows a command's output only when it ends; follow it live in the
 **Sessions** strip below the Files tab's file browser.
 
@@ -115,7 +115,7 @@ folder button next to the terminal selector below the chat input.
 If that menu shows "Failed to load recent folders" or a selection reports
 "Failed to save recent folders", the account's container could not start.
 Open WebUI hides the terminal server's reason. Usually every container of the
-account still runs work, up to `[terminal_server] max_workspaces_per_account`:
+account still runs work, up to `[open_terminal] max_workspaces_per_account`:
 a container without a request, attached terminal stream or running process
 gives up its slot as soon as the account needs one. End a command that still
 runs, or raise the limit. `docker logs loaf-terminal-server-1` names other causes.
@@ -128,7 +128,7 @@ runs, or raise the limit. `docker logs loaf-terminal-server-1` names other cause
 ## Packages in the terminal
 
 Commands run as the account's user, so install packages with `sudo apt-get
-install`; with `[terminal_server] root = true`, commands run as root.
+install`; with `[open_terminal] root = true`, commands run as root.
 If `apt-get update` finds no package sources, check which sources the current
 terminal network mode enables. In `host` mode, check the mirror's listener
 address and port on the Docker host. [Terminal network modes](terminal-server.md#network-access) ·
@@ -157,7 +157,7 @@ their contexts.
 
 With `loaf build --with-apt-repos`, the configured `apt_repository_dir` is
 also a build context. If Buildx requests read access to that directory,
-check the path in `[terminal_server]`.
+check the path in `[open_terminal]`.
 
 [Package mirror](terminal-server.md#package-mirror-for-image-builds) ·
 [Compose build inputs](https://github.com/docker/compose/commit/43a5d5a253)
@@ -203,7 +203,7 @@ which services run.
 ## Command or project not found
 
 Run `loaf` from the checkout or from the deployment directory that
-`loaf setup` prepared, which holds `config/config.ini`. Use
+`loaf setup` prepared, which holds `config/models.ini`. Use
 `--project-dir PATH` to select either location.
 For a source checkout, activate `.venv` with `source .venv/bin/activate` or
 call `.venv/bin/loaf` directly.

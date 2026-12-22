@@ -721,7 +721,7 @@ Loaf:
 - [gate.py](../../../python-package/src/loaf/data/docker/luntu/gate.py),
   [training.py](../../../python-package/src/loaf/training.py),
   [terminal provisioner](../../../python-package/src/loaf/data/docker/terminal-server/provisioner.py),
-  [compose.yml](../../../python-package/src/loaf/data/compose.yml), [config.ini](../../../config/config.ini)
+  [compose.yml](../../../python-package/src/loaf/data/compose.yml), [luntu.ini](../../../config/luntu.ini)
 - MS-SWIFT 4.6.2 in `loaf/swift`: `swift/arguments/base_args/base_args.py:90-130` (plugins),
   `swift/ui/llm_train/llm_train.py:253` (train stage), `swift/ui/llm_train/dataset.py:69` (`max_length`),
   `swift/pipelines/infer/infer.py`, `swift/arguments/sampling_args.py`

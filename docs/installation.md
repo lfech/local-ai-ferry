@@ -184,8 +184,8 @@ current directory. It keeps its settings in
 them. The package carries the standalone executable that each export folder
 includes. The package creates the terminal server key
 `/etc/loaf/secrets/terminal-server.secret`; every secret file of the system deployment lives in `/etc/loaf/secrets`, readable by the `docker` group. Select a portable deployment directory with
-`loaf --project-dir PATH`. A portable deployment reads `/etc/loaf` below its
-own `config/config.ini`. In the system deployment, `loaf setup` prepares
+`loaf --project-dir PATH`. A portable deployment inherits `/etc/loaf` unless
+its own `config/cli.ini` selects or skips the system layer. In the system deployment, `loaf setup` prepares
 Docker and the NVIDIA toolkit, the user's test virtualenv with the test
 packages and, once the terminal image is built, the APT test repository under
 `/var/lib/loaf/dist/install-cache/`. From an activated virtualenv, use `/usr/bin/loaf`

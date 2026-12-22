@@ -1,6 +1,6 @@
 """Research training: the MS-SWIFT worker image, Luntu's support and the export of checkpoints to chat models.
 
-[research.training] enabled = true builds loaf/swift and turns on Luntu's Research section and loaf research export.
+[luntu] enabled = true builds loaf/swift and turns on Luntu's Research section and loaf research export.
 Luntu trains and evaluates through its runner, which starts MS-SWIFT workers; loaf only converts a checkpoint of the ui/
 folder to a GGUF file in one disposable worker container without a network, and registers that file with Ollama.
 luntu.py prepares and starts Luntu itself.
@@ -23,7 +23,7 @@ from . import assets, config, models
 IMAGE = "loaf/swift"
 # Luntu's image, shared by Luntu, the runner and the gate.
 UI_IMAGE = "loaf/luntu"
-# The optional data-preparation worker image (RUI-15), built by its own service while [research.ui] prepare is true.
+# The optional data-preparation worker image (RUI-15), built by its own service while [luntu] prepare is true.
 PREPARE_IMAGE = "loaf/dataprep"
 PREPARE_SERVICE = "research-dataprep"
 # Builds the worker image and never runs: a service of its own, because Luntu's service builds loaf/luntu.
@@ -210,7 +210,7 @@ def download_output(project: Path, namespace: str, path: str, target: Path, *, v
 # Refuse the commands while training is off.
 def require_enabled(settings: config.Settings) -> None:
     if not enabled(settings):
-        raise TrainingError("Research training is off. Set [research.training] enabled = true in config.ini and run "
+        raise TrainingError("Research training is off. Enable it in Luntu's Configuration page and run "
                             "loaf build.")
 
 
@@ -227,7 +227,7 @@ def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     run(command, project, verbose=verbose, what="Preparing the training volume")
 
 
-# The host folder of [research.ui] sources_dir, with one subfolder per dataset source, which Luntu mounts read-only at
+# The host folder of [luntu] sources_dir, with one subfolder per dataset source, which Luntu mounts read-only at
 # /sources; None when the setting is blank.
 def ui_sources_dir(project: Path, settings: config.Settings) -> Path | None:
     configured = settings.research_ui_sources_dir

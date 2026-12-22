@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from loaf import cli, commands, controls, luntu, services, store, system
+from tests import StockDefaultsTestCase
 
 
 PROJECT_LABEL = "com.docker.compose.project"
@@ -76,7 +77,7 @@ def image_data(identifier="sha256:image", size=1000):
     return {"Id": identifier, "Size": size, "Created": "2026-12-19T00:00:00Z", "Labels": {}}
 
 
-class CommandTests(unittest.TestCase):
+class CommandTests(StockDefaultsTestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="loaf-commands-")
         self.addCleanup(self.temp.cleanup)
@@ -292,7 +293,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(nocache["docker"], ["docker compose build --no-cache swift"])
         with self.assertRaisesRegex(commands.CommandError, "APT"):
             commands.build_preview("images.upgrade", {"type": "images.upgrade", "with_apt_repos": True}, self.view)
-        self.store.save({"terminal_server.enabled": "true"})
+        self.store.save({"open_terminal.enabled": "true"})
         apt_view = self.make_view()
         all_cache = commands.build_preview("images.upgrade", {"type": "images.upgrade", "no_cache": True,
                                                                "with_apt_repos": True}, apt_view)
@@ -416,11 +417,11 @@ class CommandTests(unittest.TestCase):
     # --- Configuration ---
     def test_config_validation_previews_and_save(self):
         preview = commands.build_preview("config.save",
-                                          {"type": "config.save", "changes": {"webui.port": "3001"}}, self.view)
+                                          {"type": "config.save", "changes": {"openwebui.port": "3001"}}, self.view)
         self.assertEqual((preview["title"], preview["text"], preview["docker"], preview["verb"]),
                          ("Save for later?", "1 settings are saved. Nothing restarts until you apply.", [], "Save"))
         apply = commands.build_preview("config.apply",
-                                       {"type": "config.apply", "changes": {"webui.port": "3001"}}, self.view)
+                                       {"type": "config.apply", "changes": {"openwebui.port": "3001"}}, self.view)
         self.assertEqual(apply["text"], "loaf recreates Open WebUI.")
         self.assertEqual(apply["docker"], ["docker compose up -d --no-build --pull never --wait (changed services)"])
         no_op = commands.build_preview("config.apply", {"type": "config.apply", "changes": {}}, self.view)
@@ -428,14 +429,13 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(commands.CommandError, "no such setting"):
             commands.build_preview("config.save", {"type": "config.save", "changes": {"nope": "1"}}, self.view)
         with self.assertRaises(commands.CommandError):
-            commands.build_preview("config.save", {"type": "config.save", "changes": {"webui.port": 3001}}, self.view)
+            commands.build_preview("config.save", {"type": "config.save", "changes": {"openwebui.port": 3001}}, self.view)
         with self.assertRaisesRegex(commands.CommandError, "whole number"):
-            commands.build_preview("config.save", {"type": "config.save", "changes": {"webui.port": "abc"}},
+            commands.build_preview("config.save", {"type": "config.save", "changes": {"openwebui.port": "abc"}},
                                    self.view)
-        commands.run("config.save", {"changes": {"webui.port": "3001"}}, self.runtime)
-        self.assertEqual(self.store.settings()["webui.port"], "3001")
-        copy = luntu.copy_path(self.project, "loaf")
-        self.assertIn("port = 3001", copy.read_text(encoding="utf-8"))
+        commands.run("config.save", {"changes": {"openwebui.port": "3001"}}, self.runtime)
+        self.assertEqual(self.store.settings()["openwebui.port"], "3001")
+        self.assertEqual(list(self.project.glob(".*-settings.ini")), [])
 
     # --- Secrets ---
     def test_secret_renew_requires_a_stored_renewable_secret(self):
@@ -683,7 +683,7 @@ class CommandTests(unittest.TestCase):
             with self.assertRaisesRegex(commands.CommandError, "bad archive"):
                 commands.build_preview("backup.verify", {"type": "backup.verify", "name": "backup-one"}, self.view)
         # Guard image builds pass the APT build flag to Compose as well as build_command.
-        self.store.save({"terminal_server.enabled": "true"})
+        self.store.save({"open_terminal.enabled": "true"})
         apt_view = self.make_view()
         body = commands.normalize("image.build", {"type": "image.build", "image": "terminal",
                                                   "with_apt_repos": True, "no_cache": True}, apt_view)
@@ -708,15 +708,17 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(commands.CommandError, "offline"):
             commands.build_preview("models.restore", {"type": "models.restore"}, self.view)
         view = self.online()
+        listed = view.default_models()
+        missing = [model.ollama_name for model in listed.chat] + [model.name for model in listed.research]
+        self.assertTrue(missing, "the shipped models.ini lists at least one default model")
         with mock.patch.object(system.View, "inventory", return_value=self.inventory()):
             preview = commands.build_preview("models.restore", {"type": "models.restore"}, view)
             self.assertEqual(preview["title"], "Restore the default models?")
-            self.assertEqual(preview["text"],
-                             "loaf downloads granite-4.0-h-350m:latest again.")
+            self.assertEqual(preview["text"], f"loaf downloads {' and '.join(missing)} again.")
         present = self.inventory(
-            chat=[{"name": "granite-4.0-h-350m:latest", "source": "hf", "size": 10, "time": None}],
-            research=[{"name": "qwen2.5-0.5b-instruct", "path": "/models/qwen2.5-0.5b-instruct", "source": "hf",
-                       "size": 20, "time": None}])
+            chat=[{"name": model.ollama_name, "source": "hf", "size": 10, "time": None} for model in listed.chat],
+            research=[{"name": model.name, "path": f"/models/{model.name}", "source": "hf", "size": 20, "time": None}
+                      for model in listed.research])
         with mock.patch.object(system.View, "inventory", return_value=present):
             with self.assertRaisesRegex(commands.CommandError, "No default model is missing"):
                 commands.build_preview("models.restore", {"type": "models.restore"}, view)
@@ -726,7 +728,7 @@ class CommandTests(unittest.TestCase):
                          "service.stop telemetry")
         self.assertEqual(commands.command_text("model.rename", {"kind": "chat", "name": "old", "new": "new"}),
                          "model.rename chat old new")
-        self.assertEqual(commands.command_text("config.save", {"changes": {"webui.port": "3001"}}), "config.save")
+        self.assertEqual(commands.command_text("config.save", {"changes": {"openwebui.port": "3001"}}), "config.save")
         self.assertEqual(commands.command_text("secret.show", {"secret": "luntu-guard-key"}),
                          "secret.show luntu-guard-key")
 

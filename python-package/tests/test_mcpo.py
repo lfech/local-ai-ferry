@@ -39,6 +39,11 @@ def webui_connections_module():
 
 # Definition validation and CLI/plan integration for MCPO (MCP-1).
 class McpoDefinitionTests(StockDefaultsTestCase):
+    def setUp(self):
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
+
     # Checked-in examples are valid and named as documented.
     def test_example_definitions_validate(self):
         examples = sorted((ROOT / "docs/examples/mcpo").glob("*.json"))
@@ -78,7 +83,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
+            (project / "config/luntu.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
             (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
             for arguments, prepares in (
                 (["download", "mcpo"], True),
@@ -98,7 +103,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
+            (project / "config/luntu.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
             (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
 
             # Simulate noisy npm output and report a generation.
@@ -706,7 +711,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             project = Path(folder)
             config_dir = project / "config"
             config_dir.mkdir()
-            (config_dir / "config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
+            (config_dir / "luntu.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
             definition = config_dir / "mcpo.json"
             definition.write_bytes(mcpo.json_bytes(example()))
             archive_file = project / "without-mcpo.tar.gz"
@@ -760,8 +765,8 @@ class McpoWorkflowTests(unittest.TestCase):
             }
             selected = config_dir / "alternate.json"
             selected.write_bytes(mcpo.json_bytes(definition))
-            (config_dir / "config.ini").write_text(
-                "[terminal_server]\nenabled = false\n[mcpo]\nenabled = true\nconfig_file = alternate.json\n"
+            (config_dir / "luntu.ini").write_text(
+                "[open_terminal]\nenabled = false\n[mcpo]\nenabled = true\nconfig_file = alternate.json\n"
             )
 
             start = cli.Step(("mcpo",), ("up", "-d", "--wait", "--wait-timeout", "45", "--no-build", "mcpo"))

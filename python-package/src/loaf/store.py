@@ -55,7 +55,7 @@ def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# One setting by its INI address, such as ollama.context_length or research.ui.port.
+# One setting by its INI address, such as ollama.context_length or luntu.port.
 def setting_name(section: str, key: str) -> str:
     return f"{section}.{key}"
 
@@ -69,9 +69,10 @@ class Store:
     """The open database. Every method takes and returns plain JSON values, so that RemoteStore can call it."""
 
     # The methods that RemoteStore may call.
-    REMOTE = ("snapshot", "fill", "save", "mark_applied", "set_secrets", "settings", "pending", "applied", "secrets",
-              "secret_times", "facts", "accounts", "add_account", "change_account", "remove_account", "set_facts",
-              "export_accounts", "imported_accounts", "restore_accounts", "write_files")
+    REMOTE = ("exists", "stored", "snapshot", "fill", "save", "mark_applied", "set_secrets", "settings", "pending",
+              "applied", "secrets", "secret_times", "facts", "accounts", "add_account", "change_account",
+              "remove_account", "set_facts", "export_accounts", "imported_accounts", "restore_accounts",
+              "write_files")
 
     def __init__(self, path: str | os.PathLike):
         # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file and its SQLite
@@ -106,6 +107,13 @@ class Store:
         self.db.close()
 
     # --- Settings and secrets ---
+    def exists(self) -> bool:
+        return Path(self.path()).is_file()
+
+    def stored(self) -> dict[str, str]:
+        """The stored settings for a host-side read-only probe."""
+        return self.settings()
+
     def settings(self) -> dict[str, str]:
         return {setting_name(row["section"], row["key"]): row["value"] for row in
                 self.db.execute("SELECT section, key, value FROM settings ORDER BY section, key")}
@@ -373,16 +381,45 @@ class RemoteStore:
         return lambda *arguments, **options: self.call({"method": name, "arguments": arguments, "options": options})
 
 
+def database_path() -> str:
+    return os.environ.get(ENVIRONMENT, DATABASE)
+
+
+def exists(path: str | os.PathLike | None = None) -> bool:
+    """Whether the database file exists, without opening or creating it."""
+    return Path(path or database_path()).is_file()
+
+
+def stored(path: str | os.PathLike | None = None) -> dict[str, str] | None:
+    """Read the settings without creating or modifying the database; None when it does not exist."""
+    database = Path(path or database_path())
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=20)) as reader:
+            reader.row_factory = sqlite3.Row
+            return {setting_name(row["section"], row["key"]): row["value"] for row in
+                    reader.execute("SELECT section, key, value FROM settings ORDER BY section, key")}
+    except sqlite3.Error as exc:
+        raise StoreError(f"Cannot read the settings database: {exc}") from exc
+
+
 # Answer one call of RemoteStore on standard input.
 def main() -> int:
     os.umask(0o002)
     request = json.load(sys.stdin)
-    if request["method"] not in Store.REMOTE:
+    method = request["method"]
+    if method not in Store.REMOTE:
         print(json.dumps({"error": "unknown method"}))
         return 1
     try:
-        with closing(Store(os.environ.get(ENVIRONMENT, DATABASE))) as store:
-            answer = getattr(store, request["method"])(*request["arguments"], **request["options"])
+        if method == "exists":
+            answer = exists()
+        elif method == "stored":
+            answer = stored()
+        else:
+            with closing(Store(database_path())) as store:
+                answer = getattr(store, method)(*request["arguments"], **request["options"])
     except (StoreError, sqlite3.Error, OSError) as exc:
         print(json.dumps({"error": str(exc)}))
         return 1

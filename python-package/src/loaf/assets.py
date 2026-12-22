@@ -25,8 +25,11 @@ SYSTEM_TEST_SOURCE = Path("/usr/share/loaf/verification")
 DISTRIBUTION = "local-ai-ferry"
 
 
-# Directory holding the packaged default configuration.
+# Directory holding the packaged default configuration; tests may point subprocesses at isolated defaults.
 def config_dir() -> Path:
+    if configured := os.environ.get("LOAF_PACKAGE_CONFIG_DIR"):
+        return Path(configured)
+
     return DATA_DIR / "config"
 
 

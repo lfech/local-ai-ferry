@@ -170,7 +170,7 @@ def download_body(config: Config, job: dict) -> dict:
 # RUI-10, RUI-15
 def prepare_body(config: Config, job: dict, *, gpu: bool) -> dict:
     """The data-preparation worker: the dataprep image, one subfolder of the dataset sources read-only at /source, the
-    new dataset's folder writable at /out, scratch space in memory, no network. The GPUs of `[research.ui] gpus` only
+    new dataset's folder writable at /out, scratch space in memory, no network. The GPUs of `[luntu] gpus` only
     when `gpu` is true."""
     if not config.prepare_image or (not job.get("source_volume") and not config.sources_host):
         raise ValueError("data preparation is not configured")

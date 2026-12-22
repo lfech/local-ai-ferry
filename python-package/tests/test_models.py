@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from loaf import cli, config, models, transfer
-from tests import DATA, ROOT, StockDefaultsTestCase
+from tests import DATA, ROOT, TESTS_DIR, StockDefaultsTestCase
 
 REV = "a" * 40
 OTHER = "b" * 40
@@ -107,7 +107,7 @@ class ModelFileTests(unittest.TestCase):
 
     # Every shipped list parses and pins its commits.
     def test_all_supplied_lists_parse(self):
-        for path in (DATA / "config/models.ini", *ROOT.glob("docs/examples/models/*.ini")):
+        for path in (TESTS_DIR / "fixtures/defaults/models.ini", *ROOT.glob("docs/examples/models/*.ini")):
             with self.subTest(path=path.name):
                 found = models.read(path)
                 self.assertTrue(found)
@@ -642,11 +642,14 @@ class CommandTests(StockDefaultsTestCase):
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
-        (self.project / "config/config.ini").write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
+        (self.project / "config/cli.ini").write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
         # No chat service runs unless a test says so.
         running = patch("loaf.cli.running_services", return_value=set())
         self.running = running.start()
         self.addCleanup(running.stop)
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     def invoke(self, *arguments):
         output, errors = io.StringIO(), io.StringIO()

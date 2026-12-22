@@ -903,7 +903,7 @@ def configuration(page, url: str, theme: str, out: pathlib.Path, failures: list[
     check(page, [t for t in names(page, "[data-testid^=config-group-]")] == ["Chats", "Research", "Insight"],
           "General groups its services as Chats, Research and Insight", failures)
     check(page, page.get_by_test_id("section-term").is_enabled(), "the section of a service that is on can be opened", failures)
-    terminal = page.locator("[data-key='terminal_server.enabled']")
+    terminal = page.locator("[data-key='open_terminal.enabled']")
     terminal.get_by_role("button", name="Off", exact=True).click()
     check(page, page.get_by_test_id("section-term").is_disabled() and "Stops when you apply" in terminal.inner_text(),
           "switching a service off greys its section and says what happens", failures)

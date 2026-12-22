@@ -55,19 +55,19 @@ SECTIONS = (
     Section("general", "General", "Switch services on and off. Ollama and Luntu are always on. The section of a "
             "service that is off is greyed out; chat tools wait while Chat (OpenWebUI) is off without losing their "
             "settings.", (), (
-        _switch("webui.enabled", "Chat (OpenWebUI)", "The chat interface. Turn it off to keep its settings while "
+        _switch("openwebui.enabled", "Chat (OpenWebUI)", "The chat interface. Turn it off to keep its settings while "
                 "the chat tools wait.", "Chats"),
-        _switch("terminal_server.enabled", "Terminal server (Open Terminal)", "Gives each chat its own Linux container.",
-                "Chats", "webui.enabled"),
+        _switch("open_terminal.enabled", "Terminal server (Open Terminal)", "Gives each chat its own Linux container.",
+                "Chats", "openwebui.enabled"),
         _switch("mcpo.enabled", "MCP tools (MCPO)", "Tools for chat models, such as a clock or a file search.",
-                "Chats", "webui.enabled"),
-        _switch("web_search.enabled", "Web search (SearXNG)", "Lets chats search the web. Offline, SearXNG runs on the local network only.",
-                "Chats", "webui.enabled"),
-        _switch("research.training.enabled", "Research (MS-SWIFT)", "Trains and evaluates models on this host.", "Research"),
-        _switch("research.ui.prepare", "Document preparation", "Turns documents into datasets. Part of Research; its image "
+                "Chats", "openwebui.enabled"),
+        _switch("searxng.enabled", "Web search (SearXNG)", "Lets chats search the web. Offline, SearXNG runs on the local network only.",
+                "Chats", "openwebui.enabled"),
+        _switch("luntu.enabled", "Research (MS-SWIFT)", "Trains and evaluates models on this host.", "Research"),
+        _switch("luntu.prepare", "Document preparation", "Turns documents into datasets. Part of Research; its image "
                 "takes about 10 GB.", "Research"),
-        _switch("insight.openlit.enabled", "Insight (OpenLIT)", "OpenLIT shows usage, speed and cost of the chats.", "Insight"),
-        _switch("insight.telemetry.enabled", "Chat traces (OpenTelemetry)", "Collects the traces that Insight shows.", "Insight"),
+        _switch("openlit.enabled", "Insight (OpenLIT)", "OpenLIT shows usage, speed and cost of the chats.", "Insight"),
+        _switch("openlit.telemetry_enabled", "Chat traces (OpenTelemetry)", "Collects the traces that Insight shows.", "Insight"),
         _number("launcher.wait_timeout", "Wait for services", "Seconds until a start counts as failed. 0 waits without a limit."),
     )),
     Section("ollama", "Ollama", "A change recreates Ollama.", ("ollama",), (
@@ -81,68 +81,68 @@ SECTIONS = (
         Row("ollama.rocdxg_dir", "ROCm folder", "Only for rocm in WSL2: the folder on this host with librocdxg."),
     )),
     Section("webui", "Chat (OpenWebUI)", "A change recreates Open WebUI. Chats stay.", ("webui",), (
-        Row("webui.bind_address", "Listen address", "127.0.0.1 keeps Open WebUI on this host."),
-        _number("webui.port", "Port"),
-        _switch("webui.auth", "Require sign-in", "Can be turned off only before the first account exists, and only on this host."),
-        _switch("webui.api_keys_enable", "Personal API keys", "For accounts that have the permission."),
-        _switch("webui.code_execution", "Code execution", "Runs Python in the browser."),
-        _switch("webui.subagents", "Subagents"),
-        _number("webui.subagents_max_concurrent", "Subagents at once"),
-        _switch("webui.subagents_background", "Background subagents"),
-        _number("webui.subagents_max_background", "Background subagents at once"),
-        _switch("webui.image_generation", "Image generation", "Choose the provider in Open WebUI's admin panel."),
-        _switch("webui.image_prompt_generation", "Improve image prompts", "The chat model rewrites the prompt first."),
-        _switch("webui.video_generation", "Video generation", "Choose the provider in Open WebUI's admin panel."),
-        _number("webui.video_timeout", "Video timeout", "Seconds."),
-        _number("webui.video_poll_interval", "Video polling", "Seconds between two questions for the result."),
-        Row("webui.mcpo_tools", "MCP tools in chats", "all, none, or the tool servers that every chat offers."),
-        _switch("webui.disable_startup_config_sync", "Keep settings of the admin panel",
+        Row("openwebui.bind_address", "Listen address", "127.0.0.1 keeps Open WebUI on this host."),
+        _number("openwebui.port", "Port"),
+        _switch("openwebui.auth", "Require sign-in", "Can be turned off only before the first account exists, and only on this host."),
+        _switch("openwebui.api_keys_enable", "Personal API keys", "For accounts that have the permission."),
+        _switch("openwebui.code_execution", "Code execution", "Runs Python in the browser."),
+        _switch("openwebui.subagents", "Subagents"),
+        _number("openwebui.subagents_max_concurrent", "Subagents at once"),
+        _switch("openwebui.subagents_background", "Background subagents"),
+        _number("openwebui.subagents_max_background", "Background subagents at once"),
+        _switch("openwebui.image_generation", "Image generation", "Choose the provider in Open WebUI's admin panel."),
+        _switch("openwebui.image_prompt_generation", "Improve image prompts", "The chat model rewrites the prompt first."),
+        _switch("openwebui.video_generation", "Video generation", "Choose the provider in Open WebUI's admin panel."),
+        _number("openwebui.video_timeout", "Video timeout", "Seconds."),
+        _number("openwebui.video_poll_interval", "Video polling", "Seconds between two questions for the result."),
+        Row("openwebui.mcpo_tools", "MCP tools in chats", "all, none, or the tool servers that every chat offers."),
+        _switch("openwebui.disable_startup_config_sync", "Keep settings of the admin panel",
                 "On, loaf only adds settings that Open WebUI does not have yet."),
-    ), switch="webui.enabled"),
+    ), switch="openwebui.enabled"),
         Section("terminal", "Terminal server (Open Terminal)", "A change recreates the terminal server. User folders stay.", ("terminal", "webui"), (
-        _choice("terminal_server.network", "Network of chat containers", "isolated: none, host: this host, local: whatever this "
+        _choice("open_terminal.network", "Network of chat containers", "isolated: none, host: this host, local: whatever this "
                 "host reaches. loaf does not check what your network reaches.", "isolated", "host", "local"),
-        _choice("terminal_server.webui_access", "Who may use it", "", "admins", "users"),
-        _choice("terminal_server.tool_palette", "Tools for models", "", "standard", "reduced"),
-        _number("terminal_server.cpus", "CPUs per container"),
-        _number("terminal_server.memory_mib", "Memory per container", "MiB."),
-        _switch("terminal_server.root", "Run as root", "Off, commands run as the account's user with sudo for APT."),
-        _number("terminal_server.max_workspaces", "Containers at once"),
-        _number("terminal_server.max_workspaces_per_account", "Containers per account"),
-        _number("terminal_server.idle_seconds", "Stop after idle", "Seconds."),
-        _number("terminal_server.command_seconds", "Longest command", "Seconds."),
-        _number("terminal_server.command_wait_seconds", "Wait for a command", "Seconds until the model gets an answer without the "
+        _choice("open_terminal.webui_access", "Who may use it", "", "admins", "users"),
+        _choice("open_terminal.tool_palette", "Tools for models", "", "standard", "reduced"),
+        _number("open_terminal.cpus", "CPUs per container"),
+        _number("open_terminal.memory_mib", "Memory per container", "MiB."),
+        _switch("open_terminal.root", "Run as root", "Off, commands run as the account's user with sudo for APT."),
+        _number("open_terminal.max_workspaces", "Containers at once"),
+        _number("open_terminal.max_workspaces_per_account", "Containers per account"),
+        _number("open_terminal.idle_seconds", "Stop after idle", "Seconds."),
+        _number("open_terminal.command_seconds", "Longest command", "Seconds."),
+        _number("open_terminal.command_wait_seconds", "Wait for a command", "Seconds until the model gets an answer without the "
                 "result. 0 answers at once."),
-        Row("terminal_server.subnet", "Addresses of chat containers", "An IPv4 network from /12 to /24."),
-        Row("terminal_server.apt_source_file", "APT source file", "A .list or .sources file of the project for apt in chats."),
-        Row("terminal_server.apt_repository_dir", "APT repository folder", "A folder of packages on this host."),
-        _switch("terminal_server.apt_keep_default_sources", "Keep the default APT sources"),
-        Row("terminal_server.volume_driver", "Driver of the user volume", "Only for a volume that does not exist yet."),
-        Row("terminal_server.volume_options", "Options of the user volume", "JSON, only for a volume that does not exist yet."),
-    ), switch="terminal_server.enabled"),
+        Row("open_terminal.subnet", "Addresses of chat containers", "An IPv4 network from /12 to /24."),
+        Row("open_terminal.apt_source_file", "APT source file", "A .list or .sources file of the project for apt in chats."),
+        Row("open_terminal.apt_repository_dir", "APT repository folder", "A folder of packages on this host."),
+        _switch("open_terminal.apt_keep_default_sources", "Keep the default APT sources"),
+        Row("open_terminal.volume_driver", "Driver of the user volume", "Only for a volume that does not exist yet."),
+        Row("open_terminal.volume_options", "Options of the user volume", "JSON, only for a volume that does not exist yet."),
+    ), switch="open_terminal.enabled"),
     Section("mcpo", "MCP tools (MCPO)", "A change prepares the tools again and recreates MCPO.", ("mcpo", "webui"), (
         Row("mcpo.config_file", "Definition of the tool servers", "A JSON file in the settings folder. mcpo.json ships with a "
             "clock, a memory and more."),
         Row("mcpo.npm_registry", "npm registry"),
     ), switch="mcpo.enabled"),
     Section("web-search", "Web search (SearXNG)", "A change recreates SearXNG and Open WebUI.", ("web-search", "webui"), (
-        _switch("web_search.confirmation", "Confirm each search"),
-        Row("web_search.language", "Language", "all, or a code such as en."),
-        _number("web_search.result_count", "Results per query", "1 to 20."),
-    ), switch="web_search.enabled"),
+        _switch("searxng.confirmation", "Confirm each search"),
+        Row("searxng.language", "Language", "all, or a code such as en."),
+        _number("searxng.result_count", "Results per query", "1 to 20."),
+    ), switch="searxng.enabled"),
     Section("research", "Research (MS-SWIFT)", "A change recreates Luntu and its job runner. Running jobs keep going.", ("luntu", "runner"), (
-        Row("research.ui.gpus", "GPUs for jobs", "all, none, or numbers such as 0,1."),
+        Row("luntu.gpus", "GPUs for jobs", "all, none, or numbers such as 0,1."),
         _choice("images.swift_mode", "Build the worker for", "Another value rebuilds the MS-SWIFT image. Only cuda can use vLLM.",
                 *config.SWIFT_MODES),
-        Row("research.ui.sources_dir", "Dataset sources folder", "A folder on this host, read in place; each subfolder is one "
+        Row("luntu.sources_dir", "Dataset sources folder", "A folder on this host, read in place; each subfolder is one "
             "source. Blank turns it off."),
-    ), switch="research.training.enabled"),
+    ), switch="luntu.enabled"),
     Section("insight", "Insight (OpenLIT)", "A change recreates OpenLIT and the collector.", ("openlit", "telemetry"), (
-        _number("insight.openlit.port", "Port"),
-        Row("insight.openlit.bind_address", "Listen address", "127.0.0.1 keeps OpenLIT on this host."),
-        Row("insight.openlit.url", "Public address", "https address of your reverse proxy. Blank uses this host."),
-        _number("insight.telemetry.retry_seconds", "Keep traces for", "Seconds to retry while OpenLIT does not answer."),
-    ), switch="insight.openlit.enabled"),
+        _number("openlit.port", "Port"),
+        Row("openlit.bind_address", "Listen address", "127.0.0.1 keeps OpenLIT on this host."),
+        Row("openlit.url", "Public address", "https address of your reverse proxy. Blank uses this host."),
+        _number("openlit.telemetry_retry_seconds", "Keep traces for", "Seconds to retry while OpenLIT does not answer."),
+    ), switch="openlit.enabled"),
     Section("transfer", "Export and import", "Defaults of loaf export. No service restarts.", (), (
         Row("transfer.backup_dir", "Backup folder", "In the project, or an absolute path."),
         _number("transfer.compression_level", "Compression", "gzip level, 0 to 9."),
@@ -171,8 +171,8 @@ def owner(key: str) -> Section | None:
 
 
 # Further services of a setting in General that has no section of its own.
-SWITCHED = {"webui.enabled": ("webui", "terminal", "mcpo", "web-search"),
-            "research.ui.prepare": ("luntu", "runner"), "insight.telemetry.enabled": ("telemetry", "webui")}
+SWITCHED = {"openwebui.enabled": ("webui", "terminal", "mcpo", "web-search"),
+            "luntu.prepare": ("luntu", "runner"), "openlit.telemetry_enabled": ("telemetry", "webui")}
 
 
 def recreated(changes: Sequence[str]) -> list[str]:
@@ -202,7 +202,7 @@ def check_changes(changes: Mapping[str, str], load: Callable[[Mapping[str, str]]
     for name, value in changes.items():
         section, _, key = name.rpartition(".")
         if not config.in_database(name) or key not in config.SECTIONS.get(section, {}):
-            errors[name] = ("change it in config.ini; it is not in the database" if name in config.FILE_SETTINGS
+            errors[name] = ("change it in cli.ini; it is not in the settings database" if name in config.FILE_SETTINGS
                             or section in config.FILE_SECTIONS else "there is no such setting")
             continue
         try:
@@ -224,9 +224,9 @@ def webui_problem(settings: config.Settings) -> str | None:
         return None
     for enabled, name in ((settings.terminal_server_enabled, "The terminal server"), (settings.mcpo_enabled, "MCPO")):
         if enabled:
-            return f"{name} requires [webui] auth = true."
+            return f"{name} requires [openwebui] auth = true."
     if not ip_address(settings.bind_address).is_loopback:
-        return f"[webui] auth = false requires a loopback [webui] bind_address, not {settings.bind_address}."
+        return f"[openwebui] auth = false requires a loopback [openwebui] bind_address, not {settings.bind_address}."
     return None
 
 

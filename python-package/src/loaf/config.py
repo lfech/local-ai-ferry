@@ -17,11 +17,10 @@ from urllib.parse import urlsplit
 from . import acceleration, assets
 
 
-CONFIG_NAME = "config.ini"
-# Beside config.ini in every layer: this installation's own values, overriding the file key by key and kept out of Git.
-LOCAL_CONFIG_NAME = "config.local.ini"
-# Settings copied from Luntu's database for CLI-only use; highest local precedence.
-LOCAL_UI_CONFIG_NAME = "config.local.ui"
+# The internal initial seed of Luntu's settings database.
+LUNTU_CONFIG_NAME = "luntu.ini"
+# The CLI bootstrap and file-only defaults.
+CLI_CONFIG_NAME = "cli.ini"
 # The default deployment's namespace. [launcher] namespace = NAME selects the namespace loaf-NAME.
 DEPLOYMENT = "loaf"
 # The system layer between the packaged defaults and a project's config/.
@@ -33,7 +32,7 @@ DEFAULT_COMPRESSION_LEVEL = 4
 ARCHIVE_VERSION = 5
 ARCHIVE_VERSION_MIN = 5
 # What an export without types takes: [transfer] default_volumes_included, default_images_included and
-# default_optional_parts. Each value is explained in config/config.ini.
+# default_optional_parts. Each value is explained in config/luntu.ini.
 TRANSFER_VOLUMES = ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
                     "luntu", "telemetry")
 TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
@@ -57,7 +56,7 @@ OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.2.0"
 OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
 OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
 OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
-# The Python base of the data-preparation worker, built only with [research.ui] prepare.
+# The Python base of the data-preparation worker, built only with [luntu] prepare.
 DATAPREP_IMAGE = "python:3.12-slim-trixie"
 DATAPREP_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
 # Packages and binaries that images build from by release, no image bases: the shipped locks are in packagelocks.py's
@@ -78,10 +77,12 @@ COMMAND_WAIT_MAX = 240
 # The longest readiness wait, one week. Compose rejects values beyond its own duration range.
 WAIT_TIMEOUT_MAX = 7 * 24 * 3600
 # The running release's public signing key; each release generates its own key, and loaf setup signature-key pins
-# its SHA-256.
+# its SHA-256. %RELEASE% in code_signature_key_url is replaced with the current release number when settings load.
+SIGNING_KEY_URL_TEMPLATE = "https://github.com/lfech/local-ai-ferry/releases/download/v%RELEASE%/loaf-signing-key.pem"
+
+
 def signing_key_url(version: str) -> str:
-    release = version.partition("+")[0]
-    return f"https://github.com/lfech/local-ai-ferry/releases/download/v{release}/loaf-signing-key.pem"
+    return SIGNING_KEY_URL_TEMPLATE.replace("%RELEASE%", version.partition("+")[0])
 
 
 SIGNING_KEY_URL = signing_key_url(assets.release_version())
@@ -98,14 +99,20 @@ class ConfigError(ValueError):
     """The project configuration could not be read or validated."""
 
 
-# The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research.training", "research.ui",
-                     "insight.telemetry", "insight.openlit", "package")
+# Settings fields whose names carry a service prefix instead of the section name.
+SECTION_FIELD_PREFIXES = {
+    "open_terminal": ("terminal_server",),
+    "mcpo": ("mcpo",),
+    "searxng": ("web_search",),
+    "luntu": ("research_training", "research_ui"),
+    "openlit": ("insight_openlit", "insight_telemetry"),
+    "package": ("package",),
+}
 
 
 # Attach the section, parser, key and Compose variable to a dataclass field (CFG-2).
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
-    """Declare a config.ini setting: its section, the parser that validates its text, its built-in default, its key
+    """Declare a configuration setting: its section, the parser that validates its text, its built-in default, its key
     when the field name does not give it, and the Compose variable that passes it on unchanged, if any."""
     return dataclasses.field(default=default, metadata={"section": section, "key": key, "parse": parse, "env": env})
 
@@ -131,7 +138,7 @@ def namespace_name(namespace: str) -> str:
     return "" if namespace == DEPLOYMENT else namespace.removeprefix(f"{DEPLOYMENT}-")
 
 
-# Validate a configured namespace while returning the text unchanged for config.ini editing.
+# Validate a configured namespace while returning the text unchanged for configuration editing.
 def namespace_value(value: str) -> str:
     namespace(value)
     return value
@@ -223,7 +230,7 @@ def choice_list(allowed: tuple[str, ...]):
     return parse
 
 
-# Use configparser's own boolean spellings so config.ini and Compose agree.
+# Use configparser's own boolean spellings so configuration and Compose agree.
 def boolean_value(value: str) -> bool:
     try:
         return ConfigParser.BOOLEAN_STATES[value.lower()]
@@ -262,14 +269,6 @@ def mcpo_path_value(value: str) -> Path:
 
 # Treat a blank value as "not configured" rather than as the current directory.
 def optional_path_value(value: str) -> Path | None:
-    return Path(value) if value else None
-
-
-# A relative system directory would silently resolve against the current directory.
-def system_config_value(value: str) -> Path | None:
-    if value and not Path(value).is_absolute():
-        raise ValueError("expected an absolute directory, or blank to skip the system configuration")
-
     return Path(value) if value else None
 
 
@@ -358,8 +357,9 @@ def key_sha256_value(value: str) -> str:
     return value
 
 
-# Allow only local files or HTTPS, since a key must not arrive over plain HTTP.
+# Allow only local files or HTTPS, since a key must not arrive over plain HTTP. %RELEASE% names the current release.
 def key_url_value(value: str) -> str:
+    value = value.replace("%RELEASE%", assets.release_version().partition("+")[0])
     url = urlsplit(value)
     if url.scheme not in ("https", "file") or any(character.isspace() for character in value):
         raise ValueError("expected an https:// or file:// URL")
@@ -526,7 +526,7 @@ def package_directories(settings: "Settings") -> tuple[Path, Path]:
 # Every deployment setting, declared once with its section, parser, default and Compose variable.
 @dataclass(frozen=True)
 class Settings:
-    """Every deployment setting, with its config.ini section, parser, default and Compose variable."""
+    """Every deployment setting, with its configuration section, parser, default and Compose variable."""
 
     namespace_name: str = setting("launcher", namespace_value, "", key="namespace")
     models_file: Path | None = setting("launcher", optional_path_value, None)
@@ -559,23 +559,23 @@ class Settings:
     rocr_visible_devices: str = setting("ollama", str, "")
     rocdxg_dir: Path = setting("ollama", absolute_path_value, Path("/opt/rocm"), env="LOAF_ROCDXG_DIR")
 
-    webui_enabled: bool = setting("webui", boolean_value, True, key="enabled", env="LOAF_WEBUI_ENABLED")
-    bind_address: str = setting("webui", address_value, "127.0.0.1", env="LOAF_WEBUI_BIND_ADDRESS")
-    port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")
-    auth: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_AUTH")
-    api_keys_enable: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_API_KEYS_ENABLE")
-    mcpo_tools: str = setting("webui", mcpo_tools_value, "all", env="LOAF_WEBUI_MCPO_TOOLS")
-    subagents: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_SUBAGENTS")
-    subagents_max_concurrent: int = setting("webui", positive_int, 2, env="LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT")
-    subagents_background: bool = setting("webui", boolean_value, False, env="LOAF_WEBUI_SUBAGENTS_BACKGROUND")
-    subagents_max_background: int = setting("webui", positive_int, 1, env="LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND")
-    code_execution: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_CODE_EXECUTION")
-    image_generation: bool = setting("webui", boolean_value, False, env="LOAF_WEBUI_IMAGE_GENERATION")
-    image_prompt_generation: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_IMAGE_PROMPT_GENERATION")
-    video_generation: bool = setting("webui", boolean_value, False, env="LOAF_WEBUI_VIDEO_GENERATION")
-    video_timeout: int = setting("webui", positive_int, 900, env="LOAF_WEBUI_VIDEO_TIMEOUT")
-    video_poll_interval: float = setting("webui", positive_float, 5.0, env="LOAF_WEBUI_VIDEO_POLL_INTERVAL")
-    disable_startup_config_sync: bool = setting("webui", boolean_value, False,
+    webui_enabled: bool = setting("openwebui", boolean_value, True, key="enabled", env="LOAF_WEBUI_ENABLED")
+    bind_address: str = setting("openwebui", address_value, "127.0.0.1", env="LOAF_WEBUI_BIND_ADDRESS")
+    port: int = setting("openwebui", port_value, 3000, env="LOAF_WEBUI_PORT")
+    auth: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_AUTH")
+    api_keys_enable: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_API_KEYS_ENABLE")
+    mcpo_tools: str = setting("openwebui", mcpo_tools_value, "all", env="LOAF_WEBUI_MCPO_TOOLS")
+    subagents: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_SUBAGENTS")
+    subagents_max_concurrent: int = setting("openwebui", positive_int, 2, env="LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT")
+    subagents_background: bool = setting("openwebui", boolean_value, False, env="LOAF_WEBUI_SUBAGENTS_BACKGROUND")
+    subagents_max_background: int = setting("openwebui", positive_int, 1, env="LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND")
+    code_execution: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_CODE_EXECUTION")
+    image_generation: bool = setting("openwebui", boolean_value, False, env="LOAF_WEBUI_IMAGE_GENERATION")
+    image_prompt_generation: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_IMAGE_PROMPT_GENERATION")
+    video_generation: bool = setting("openwebui", boolean_value, False, env="LOAF_WEBUI_VIDEO_GENERATION")
+    video_timeout: int = setting("openwebui", positive_int, 900, env="LOAF_WEBUI_VIDEO_TIMEOUT")
+    video_poll_interval: float = setting("openwebui", positive_float, 5.0, env="LOAF_WEBUI_VIDEO_POLL_INTERVAL")
+    disable_startup_config_sync: bool = setting("openwebui", boolean_value, False,
                                                 env="LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC")
 
     # The one switch of the whole deployment: no service has an online setting of its own (CTL-4).
@@ -591,45 +591,45 @@ class Settings:
     compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
     archive_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION_MIN)
 
-    terminal_server_enabled: bool = setting("terminal_server", boolean_value, False)
-    terminal_server_apt_source_file: Path | None = setting("terminal_server", apt_source_file_value, None)
-    terminal_server_apt_repository_dir: Path | None = setting("terminal_server", optional_path_value, None)
-    terminal_server_apt_keep_default_sources: bool = setting("terminal_server", boolean_value, False)
-    terminal_server_network: str = setting("terminal_server", terminal_network_value, "local",
+    terminal_server_enabled: bool = setting("open_terminal", boolean_value, False)
+    terminal_server_apt_source_file: Path | None = setting("open_terminal", apt_source_file_value, None)
+    terminal_server_apt_repository_dir: Path | None = setting("open_terminal", optional_path_value, None)
+    terminal_server_apt_keep_default_sources: bool = setting("open_terminal", boolean_value, False)
+    terminal_server_network: str = setting("open_terminal", terminal_network_value, "local",
                                            env="LOAF_TERMINAL_NETWORK")
     # Open WebUI accounts that may use the preset terminal connection: admins, or users for every account.
-    terminal_server_webui_access: str = setting("terminal_server", terminal_webui_access_value, "admins",
+    terminal_server_webui_access: str = setting("open_terminal", terminal_webui_access_value, "admins",
                                                 env="LOAF_TERMINAL_WEBUI_ACCESS")
-    terminal_server_tool_palette: str = setting("terminal_server", terminal_tool_palette_value, "standard",
+    terminal_server_tool_palette: str = setting("open_terminal", terminal_tool_palette_value, "standard",
                                                 env="LOAF_TERMINAL_TOOL_PALETTE")
-    terminal_server_cpus: int = setting("terminal_server", positive_int, 2, env="LOAF_TERMINAL_CPUS")
-    terminal_server_memory_mib: int = setting("terminal_server", positive_int, 2048, env="LOAF_TERMINAL_MEMORY_MIB")
-    terminal_server_max_workspaces: int = setting("terminal_server", positive_int, 45,
+    terminal_server_cpus: int = setting("open_terminal", positive_int, 2, env="LOAF_TERMINAL_CPUS")
+    terminal_server_memory_mib: int = setting("open_terminal", positive_int, 2048, env="LOAF_TERMINAL_MEMORY_MIB")
+    terminal_server_max_workspaces: int = setting("open_terminal", positive_int, 45,
                                                   env="LOAF_TERMINAL_MAX_WORKSPACES")
-    terminal_server_max_workspaces_per_account: int = setting("terminal_server", positive_int, 3,
+    terminal_server_max_workspaces_per_account: int = setting("open_terminal", positive_int, 3,
                                                               env="LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT")
     # One range for all chat containers; each container's own bridge takes eight addresses of it.
-    terminal_server_subnet: str = setting("terminal_server", terminal_subnet_value, "198.19.0.0/20",
+    terminal_server_subnet: str = setting("open_terminal", terminal_subnet_value, "198.19.0.0/20",
                                           env="LOAF_TERMINAL_SUBNET")
     # Whether model commands run as root in chat containers; otherwise as the account's user with sudo for APT.
-    terminal_server_root: bool = setting("terminal_server", boolean_value, False, env="LOAF_TERMINAL_ROOT")
-    terminal_server_idle_seconds: int = setting("terminal_server", positive_int, 900, env="LOAF_TERMINAL_IDLE_SECONDS")
-    terminal_server_command_seconds: int = setting("terminal_server", positive_int, 900,
+    terminal_server_root: bool = setting("open_terminal", boolean_value, False, env="LOAF_TERMINAL_ROOT")
+    terminal_server_idle_seconds: int = setting("open_terminal", positive_int, 900, env="LOAF_TERMINAL_IDLE_SECONDS")
+    terminal_server_command_seconds: int = setting("open_terminal", positive_int, 900,
                                                    env="LOAF_TERMINAL_COMMAND_SECONDS")
     # Seconds a model's command may run before run_command returns without its result; 0 returns at once.
-    terminal_server_command_wait_seconds: int = setting("terminal_server", command_wait_value, 120,
+    terminal_server_command_wait_seconds: int = setting("open_terminal", command_wait_value, 120,
                                                         env="LOAF_TERMINAL_COMMAND_WAIT_SECONDS")
-    terminal_server_volume_driver: str = setting("terminal_server", image_value, "local",
+    terminal_server_volume_driver: str = setting("open_terminal", image_value, "local",
                                                  env="LOAF_TERMINAL_VOLUME_DRIVER")
-    terminal_server_volume_options: str = setting("terminal_server", volume_options_value, "{}",
+    terminal_server_volume_options: str = setting("open_terminal", volume_options_value, "{}",
                                                   env="LOAF_TERMINAL_VOLUME_OPTIONS")
 
     mcpo_enabled: bool = setting("mcpo", boolean_value, False)
     mcpo_config_file: Path = setting("mcpo", mcpo_path_value, Path("mcpo.json"))
     mcpo_npm_registry: str = setting("mcpo", npm_registry_value, NPM_REGISTRY)
 
-    web_search_enabled: bool = setting("web_search", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
-    web_search_confirmation: bool = setting("web_search", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
+    web_search_enabled: bool = setting("searxng", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
+    web_search_confirmation: bool = setting("searxng", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
     web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE)
     web_search_image_hash: str = setting("images", image_hash_value, WEB_SEARCH_IMAGE_HASH)
     openlit_image: str = setting("images", image_value, OPENLIT_IMAGE)
@@ -644,32 +644,31 @@ class Settings:
     gitleaks_version: str = setting("images", release_value("gitleaks", "8.30.1"), GITLEAKS_VERSION)
     telemetry_image: str = setting("images", image_value, TELEMETRY_IMAGE)
     telemetry_image_hash: str = setting("images", image_hash_value, TELEMETRY_IMAGE_HASH)
-    web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
-    web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
+    web_search_language: str = setting("searxng", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
+    web_search_result_count: int = setting("searxng", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
 
-    # Luntu always runs, behind a sign-in gate on this host; [research.training] enabled turns its Research section on,
+    # Luntu always runs, behind a sign-in gate on this host; [luntu] enabled turns its Research section on,
     # which needs the MS-SWIFT worker image (CTL-1, RES-1).
-    research_training_enabled: bool = setting("research.training", boolean_value, False)
-    research_ui_port: int = setting("research.ui", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
+    research_training_enabled: bool = setting("luntu", boolean_value, False)
+    research_ui_port: int = setting("luntu", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
     # The folder of dataset sources: each subfolder is one source, which Luntu mounts read-only at /sources. Blank turns
     # it off. Whether the runner may prepare a source with the dataprep image, and the GPUs that it gives to jobs.
-    research_ui_sources_dir: Path | None = setting("research.ui", optional_path_value, SOURCES_DIR)
-    research_ui_prepare: bool = setting("research.ui", boolean_value, False)
-    research_ui_gpus: str = setting("research.ui", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
+    research_ui_sources_dir: Path | None = setting("luntu", optional_path_value, SOURCES_DIR)
+    research_ui_prepare: bool = setting("luntu", boolean_value, False)
+    research_ui_gpus: str = setting("luntu", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
 
-    # Each [insight.<service>] section switches its own service.
-    # The OpenTelemetry Collector that forwards Open WebUI's chat traces to OpenLIT, with a bounded queue and bounded retries.
-    insight_telemetry_enabled: bool = setting("insight.telemetry", boolean_value, False)
-    insight_telemetry_retry_seconds: int = setting("insight.telemetry", retry_seconds_value, 120,
+    # The [openlit] section switches OpenLIT and its OpenTelemetry Collector, with a bounded queue and bounded retries.
+    insight_telemetry_enabled: bool = setting("openlit", boolean_value, False, key="telemetry_enabled")
+    insight_telemetry_retry_seconds: int = setting("openlit", retry_seconds_value, 120, key="telemetry_retry_seconds",
                                                     env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
 
-    insight_openlit_enabled: bool = setting("insight.openlit", boolean_value, False)
-    insight_openlit_port: int = setting("insight.openlit", port_value, 3001, env="LOAF_INSIGHT_OPENLIT_PORT")
-    insight_openlit_bind_address: str = setting("insight.openlit", address_value, "127.0.0.1",
+    insight_openlit_enabled: bool = setting("openlit", boolean_value, False)
+    insight_openlit_port: int = setting("openlit", port_value, 3001, env="LOAF_INSIGHT_OPENLIT_PORT")
+    insight_openlit_bind_address: str = setting("openlit", address_value, "127.0.0.1",
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
-    insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
+    insight_openlit_url: str | None = setting("openlit", public_url_value, None)
 
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
@@ -755,22 +754,23 @@ def local_url(bind_address: str, port: int, *, numeric_loopback: bool = False) -
 
 # Build the parser table from the Settings fields and check the field names match their sections.
 def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
-    """The parser of each config.ini key by section, and the Settings field of each (section, key)."""
+    """The parser of each configuration key by section, and the Settings field of each (section, key)."""
     sections, fields = {}, {}
     for field in dataclasses.fields(Settings):
-        # Fields without a section have no config.ini key.
+        # Fields without a section have no configuration key.
         if "section" not in field.metadata:
             continue
         section = field.metadata["section"]
-        prefix = section.replace(".", "_") + "_" if section in PREFIXED_SECTIONS else ""
-        if not field.name.startswith(prefix):
-            raise AssertionError(f"Settings.{field.name} must start with {prefix}")
+        prefixes = SECTION_FIELD_PREFIXES.get(section)
+        if prefixes:
+            prefix = next((name + "_" for name in prefixes if field.name.startswith(name + "_")), None)
+            if prefix is None:
+                raise AssertionError(f"Settings.{field.name} must start with one of {prefixes}")
+        else:
+            prefix = ""
         key = field.metadata["key"] or field.name.removeprefix(prefix)
         sections.setdefault(section, {})[key] = field.metadata["parse"]
         fields[section, key] = field.name
-
-    # system_config selects the system layer of files and is not a deployment setting.
-    sections["launcher"]["system_config"] = system_config_value
 
     return sections, fields
 
@@ -787,19 +787,21 @@ RETIRED_SETTINGS = {
     ("transfer", "export_dir"): "Use [transfer] backup_dir; the setting was renamed.",
     ("transfer", "backup_version_min"): "Use [transfer] archive_version_min.",
     **{(section, "include_in_backup"): _INCLUDE_REPLACEMENT
-       for section in ("terminal_server", "mcpo", "web_search", "insight.openlit")},
+       for section in ("open_terminal", "mcpo", "searxng", "openlit", "terminal_server", "web_search", "insight.openlit")},
     ("online", "ollama_cloud"): _ONLINE_REPLACEMENT,
     ("online", "webui_downloads"): _ONLINE_REPLACEMENT,
     ("research.ui", "online"): _ONLINE_REPLACEMENT,
-    ("research.ui", "enabled"): "Luntu always runs. [research.training] enabled = true turns its Research section on.",
+    ("research.ui", "enabled"): "Luntu always runs. [luntu] enabled = true turns its Research section on.",
+    ("launcher", "system_config"): "Settings stop at the highest present layer: project config, /etc/loaf or packaged defaults.",
 }
 # The secret files of earlier releases. The settings database holds every secret now, so their paths mean nothing. They are
 # ignored instead of refused: the settings of an installed older package still name one, below every project of the host.
-SECRET_PATHS = {("terminal_server", "secret_file"), ("insight.openlit", "secret_file"), ("research.ui", "accounts_file")}
+SECRET_PATHS = {("terminal_server", "secret_file"), ("insight.openlit", "secret_file"), ("research.ui", "accounts_file"),
+                ("open_terminal", "secret_file"), ("openlit", "secret_file"), ("luntu", "accounts_file")}
 
 # What stays in the files: loaf needs it before it can read the settings database, or it guards that database (CFG-8).
 FILE_SECTIONS = ("package", "tests")
-FILE_SETTINGS = {"launcher.namespace", "launcher.system_config", "research.ui.port"}
+FILE_SETTINGS = {"launcher.namespace", "luntu.port"}
 
 
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
@@ -808,7 +810,7 @@ KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
 # Edit settings in place so comments and unrelated lines survive.
 def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
-    """Set settings in config.ini text by changing single lines; comments and all other lines stay.
+    """Set settings in configuration text by changing single lines; comments and all other lines stay.
 
     A value replaces the key's line in its section, or else the commented default (# key = ...), or else
     follows the section header; a missing section is appended. None removes an active setting.
@@ -872,16 +874,14 @@ def in_database(name: str) -> bool:
     return name not in FILE_SETTINGS and name.split(".")[0] not in FILE_SECTIONS
 
 
-# The text of every setting that belongs into the settings database, merged from the layers: its first content and the
-# defaults of later additions (CFG-1).
-def layer_texts(*directories: Path, system: bool = False, include_ui: bool = True) -> dict[str, str]:
+# The seed text of every setting that belongs into the settings database (CFG-1).
+def layer_texts(*directories: Path, system: bool = False) -> dict[str, str]:
     texts = {}
-    names = (CONFIG_NAME, LOCAL_CONFIG_NAME, LOCAL_UI_CONFIG_NAME) if include_ui else (CONFIG_NAME, LOCAL_CONFIG_NAME)
     for directory in dict.fromkeys(directories):
-        for name in names:
-            texts.update({f"{section}.{key}": value for (section, key), value in read_texts(directory / name).items()})
-    if system and texts.get("research.ui.sources_dir") == str(SOURCES_DIR):
-        texts["research.ui.sources_dir"] = str(SYSTEM_SOURCES_DIR)
+        texts.update({f"{section}.{key}": value
+                      for (section, key), value in read_texts(directory / LUNTU_CONFIG_NAME).items()})
+    if system and texts.get("luntu.sources_dir") == str(SOURCES_DIR):
+        texts["luntu.sources_dir"] = str(SYSTEM_SOURCES_DIR)
     return {name: value for name, value in texts.items() if in_database(name)}
 
 
@@ -903,8 +903,8 @@ def _stored_values(stored: Mapping[str, str]) -> dict:
         try:
             field, value = convert(section, key, text)
         except ValueError as exc:
-            raise ConfigError(f"[{section}] {key} in the settings database: {exc}. Correct it with "
-                              f"'loaf config set {name}=VALUE'.") from exc
+            raise ConfigError(f"[{section}] {key} in the settings database: {exc}. Correct it in "
+                              f"Luntu's Configuration page.") from exc
         values[field] = value
     return values
 
@@ -925,8 +925,6 @@ def load(*directories: Path, system: bool = False, stored: Mapping[str, str] | N
         stored_values["research_ui_sources_dir"] = SYSTEM_SOURCES_DIR
     values.update(stored_values)
 
-    # system_config selects a layer and is not a deployment setting.
-    values.pop("system_config", None)
     settings = Settings(**values)
     try:
         acceleration.check_image(settings.ollama_mode, settings.ollama_image)
@@ -946,29 +944,28 @@ def system_directory() -> Path | None:
     return Path(configured) if configured else None
 
 
-# Assemble the layer order and let only the project layer move or skip the system layer (CFG-1).
+# Assemble the effective layer order: packaged defaults and the highest detected local or system layer.
 def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
-    """Return the packaged defaults, the system configuration and the project's configuration.
+    """Return the packaged defaults and the highest detected of the project and system layers.
 
-    Later directories override earlier ones. Only the project's file can move or skip the system layer.
+    Precedence is the project config directory, then /etc/loaf, then the packaged defaults. The first layer that is
+    present becomes the override layer; values it does not provide come from the packaged defaults.
     """
     system = system_directory()
-    values = _layer_values(local)
+    if local.is_dir():
+        selected = local
+    elif system is not None and system.is_dir():
+        selected = system
+    else:
+        selected = None
 
-    if "system_config" in values:
-        system = values["system_config"]
-    for name in (CONFIG_NAME, LOCAL_CONFIG_NAME, LOCAL_UI_CONFIG_NAME):
-        if system is not None and "system_config" in _read_values(system / name):
-            raise ConfigError(f"{system / name}: set [launcher] system_config only in a project's {CONFIG_NAME}.")
-
-    return tuple(dict.fromkeys(directory for directory in (defaults, system, local) if directory is not None))
+    return (defaults,) if selected is None or selected == defaults else (defaults, selected)
 
 
-# One layer's values: config.ini, then the keys of config.local.ini beside it. Each file is read and checked alone, so an
-# error names the file that holds it.
+# One layer's values: the CLI bootstrap and file settings, then the Luntu seed settings. Each file is read and checked
+# alone, so an error names the file that holds it.
 def _layer_values(directory: Path) -> dict:
-    return {**_read_values(directory / CONFIG_NAME), **_read_values(directory / LOCAL_CONFIG_NAME),
-            **_read_values(directory / LOCAL_UI_CONFIG_NAME)}
+    return {**_read_values(directory / CLI_CONFIG_NAME), **_read_values(directory / LUNTU_CONFIG_NAME)}
 
 
 # Read one file's entries as text, by section and key.

@@ -1,4 +1,4 @@
-# The telemetry collector of [insight.telemetry]: the OpenTelemetry Collector's core distribution (Apache-2.0),
+# The telemetry collector of [openlit]: the OpenTelemetry Collector's core distribution (Apache-2.0),
 # pinned by digest (compose passes [images] telemetry_image), started by collector.py, which needs only Python's standard library.
 # The base matches MCPO's, so a backup's images share its layers.
 ARG TELEMETRY_IMAGE=otel/opentelemetry-collector:0.166.0@sha256:5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334

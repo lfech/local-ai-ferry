@@ -24,15 +24,16 @@ typed job. MS-SWIFT is used only as a command-line tool inside the worker image.
 | Keep a version | Luntu or terminal | In Publish to Chat press Keep version, or run `loaf research keep ferry v1` |
 | Remove a version | Terminal | `loaf model rm ferry:v1` |
 
-The shipped `config.ini` turns every optional service off. Set `[research.training]` to
-`enabled = true` in `config/config.local.ini`, which overrides `config.ini` key by key and stays out of Git
-([layers](configuration.md#project-configuration); [example](examples/config/config.local.ini) that turns everything on),
-then run `loaf build` and `loaf download models`. The first `loaf run` creates the account `admin`; `loaf secrets -v`
-shows the sign-in, and `loaf research ui-account NAME` adds more.
+The shipped `luntu.ini` seed turns every optional service off. Set
+`[luntu] enabled = true` in Luntu's Configuration page, then run
+`loaf build` and `loaf download models`. Other services are enabled the same
+way ([configuration](configuration.md#project-configuration)). The first
+`loaf run` creates the account `admin`; `loaf secrets -v` shows the sign-in,
+and `loaf research ui-account NAME` adds more.
 
 ## Enable research
 
-`[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
+`[luntu] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
 and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
 builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
 `swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. Luntu is described [below](#luntu-the-research-web-ui).
@@ -131,13 +132,13 @@ Luntu runs from the first `loaf run` on. `loaf stop luntu` stops it, and so does
 steps, follow the runs and release a checkpoint. It runs no commands. It has no route out and no Docker socket. Its
 runner, `luntu-runner`, is the only research service with the Docker socket, and it starts only typed jobs from fixed
 templates: a `train-pt` or `train-sft` job for the training workers, a `download` job for a download worker (see
-[Downloads](#downloads)), a `prepare` job for the data-preparation worker with `[research.ui] prepare = true` (see
+[Downloads](#downloads)), a `prepare` job for the data-preparation worker with `[luntu] prepare = true` (see
 [Prepare a source folder](#prepare-a-source-folder)) and an `export` job for the networkless conversion and the
 registration worker on `research-llm` (see [Export a checkpoint](#export-a-checkpoint)).
 
 | Part | Network | Sees |
 | --- | --- | --- |
-| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
+| `research-ui-gate` | Published on `127.0.0.1` at `[luntu] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
 | `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts or the settings database. |
 | `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key and actor key, the state volume read-only, the GPUs. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
 
@@ -147,7 +148,7 @@ Volume names carry the deployment prefix `loaf[-NAME]-`.
 
 | Storage | Holds | Archive type |
 | --- | --- | --- |
-| Host folder `[research.ui] sources_dir` | Your dataset sources, one subfolder each, in any format; Luntu reads them at `/sources`, read-only. Training workers never mount it; a prepare worker mounts one subfolder, read-only. | None: it is your data |
+| Host folder `[luntu] sources_dir` | Your dataset sources, one subfolder each, in any format; Luntu reads them at `/sources`, read-only. Training workers never mount it; a prepare worker mounts one subfolder, read-only. | None: it is your data |
 | `models-research` | The research models of `loaf model`, and `hub/` of the model downloads | `models-research` |
 | `research-datasets` | The processed datasets, each a folder with `dataset.json`: `accounts/ACCOUNT/ID/` (uploads, imports and prepared sources) and `hub/` (dataset downloads). Luntu mounts it at `/datasets`. | `research-datasets` |
 | `models-training` | Training outputs only: `ui/luntu/ACCOUNT/PROJECT/RUN/` (checkpoints, `train.log`, `manifest.json`) and the exports | `models-training` |
@@ -276,17 +277,17 @@ Luntu reads these kinds of dataset:
   open Research can then import or prepare. Links and paths outside the archive are refused, and the archive is not kept.
   The red trash can of such a source deletes its folder (not while it is being prepared); datasets already imported or
   prepared from it stay, and folders of `sources_dir` are never deleted;
-- the subfolders of `[research.ui] sources_dir`, listed read-only from `/sources` as dataset sources: one folder of JSONL
+- the subfolders of `[luntu] sources_dir`, listed read-only from `/sources` as dataset sources: one folder of JSONL
   files is imported as one dataset, any other folder is prepared into one (see below); a JSONL file directly in the
   folder is imported as it is;
 - the datasets that a download brought in (see [Downloads](#downloads)).
 
 Each subfolder of `sources_dir` is one dataset source. The default is `data/datasets` below the project (below
 `/var/lib/loaf` as `datasets` in the system deployment); loaf creates it when Luntu starts. Put a folder per dataset into
-it, or point `sources_dir` elsewhere in `config/config.local.ini` and apply it with `loaf config cli-2-ui`:
+it, or point `sources_dir` elsewhere in Luntu's Configuration page:
 
 ```ini
-[research.ui]
+[luntu]
 sources_dir = /path/to/my-sources
 ```
 
@@ -301,10 +302,10 @@ recorded with their SHA-256. Any other folder has a Prepare button.
 
 ### Prepare a source folder
 
-`[research.ui] prepare = true` builds the optional `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA; a
+`[luntu] prepare = true` builds the optional `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA; a
 second build is much faster) and lets Luntu turn a folder of documents, code and tables into a continued-pre-training
 (`pt`) corpus. Prepare queues a job like a training run: follow it in Runs, where it shares the queue with the training
-steps, uses the GPUs of `[research.ui] gpus` when the runner finds one and the CPU otherwise. The run and the Prepare button of
+steps, uses the GPUs of `[luntu] gpus` when the runner finds one and the CPU otherwise. The run and the Prepare button of
 the source show a progress bar with the phase (collecting, scanning for secrets, converting documents, cleaning, writing). The worker has no network
 and reads only that one subfolder, read-only. It
 
@@ -408,7 +409,7 @@ running run. Each run keeps its folder `ui/luntu/ACCOUNT/PROJECT/RUN/`, with its
 
 ### GPUs
 
-`[research.ui] gpus` decides which GPUs the runner gives to training jobs: `all` (default), `none` (training on the CPU) or
+`[luntu] gpus` decides which GPUs the runner gives to training jobs: `all` (default), `none` (training on the CPU) or
 the indices of the GPUs to use, such as `0,1`. The runner runs one training job at a time in total, on the GPUs it assigns to that job.
 
 On a Windows host with WSL, set the NVIDIA Control Panel's global setting "CUDA - Sysmem Fallback Policy" to "Prefer No
@@ -463,7 +464,7 @@ digest you chose beforehand. The models that loaf imported stay read-only.
 
 ## Measure an exported model through Ollama
 
-With `[research.ui]` enabled, the internal `research-llm` network, without a route out, connects the measurement and
+With `[luntu]` enabled, the internal `research-llm` network, without a route out, connects the measurement and
 export registration workers to the stock Ollama (`http://ollama-offline:11434` in both serving profiles; measurement uses
 `/v1`). The registration worker uses Ollama's HTTP API (`/api/blobs/sha256:...`, `/api/create`), and measurement uses
 its OpenAI-compatible API. Ollama has no sign-in of its own, so only the research services on that network reach it.
@@ -477,7 +478,7 @@ In Luntu, Publish to Chat shows each export's latest measurement and has a Measu
 type and limit choices. `loaf research measure` and the Luntu action read datasets from the loaded settings layers'
 `research/datasets/` folders, so the same `qa.jsonl` is available to both.
 
-The command holds the project lock, refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]
+The command holds the project lock, refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[luntu]
 enabled`, then `loaf run`). A disposable read-only worker without capabilities reads the dataset read-only and writes
 only `measure-<UTC time>/` into the export's folder: `measurement.json` (dataset and its SHA-256, chat model, GGUF
 SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` and Luntu's Publish to Chat page show the

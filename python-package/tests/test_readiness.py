@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, config, insight, readiness, transfer
+from loaf import cli, config, insight, luntu, readiness, transfer
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -138,6 +138,7 @@ class ReadinessTests(StockDefaultsTestCase):
             patch.dict(os.environ, {"DOCKER_HOST": "unix:///test.sock", "DOCKER_CONTEXT": ""}),
             patch.object(readiness, "docker_output", side_effect=output),
             patch.object(cli.Compose, "execute") as execute,
+            patch.object(luntu, "stored_settings", return_value=None),
             redirect_stdout(io.StringIO()) as status,
         ):
             options = ["status", "--project-dir", str(ROOT), "--config-dir", config_dir, "--namespace", "v2"]
@@ -222,7 +223,7 @@ class ReadinessTests(StockDefaultsTestCase):
 
             webui_running = True
             services["terminal-server"] = {"image": terminal}
-            (Path(config_dir) / "config.ini").write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
+            (Path(config_dir) / "luntu.ini").write_text("[open_terminal]\nenabled = true\n", encoding="utf-8")
             engine_version = "27.5.1"
             for terminal_built, expected, exit_code in ((True, "OK", 0), (False, "FAIL", 1)):
                 with self.subTest(terminal_built=terminal_built):

@@ -40,10 +40,10 @@ VOLUMES = {
     "research-ui-gate": ("Sign-ins", "the sign-ins to Luntu that are open now"),
 }
 # The services behind each switch of the General section, and the image that it needs besides theirs.
-SWITCHES = {"webui.enabled": ("webui",), "terminal_server.enabled": ("terminal",), "mcpo.enabled": ("mcpo",), "web_search.enabled": ("web-search",),
-            "research.training.enabled": ("runner",), "research.ui.prepare": (), "insight.openlit.enabled": ("openlit", "clickhouse"),
-            "insight.telemetry.enabled": ("telemetry",)}
-SWITCH_IMAGES = {"research.training.enabled": "swift", "research.ui.prepare": "dataprep"}
+SWITCHES = {"openwebui.enabled": ("webui",), "open_terminal.enabled": ("terminal",), "mcpo.enabled": ("mcpo",), "searxng.enabled": ("web-search",),
+            "luntu.enabled": ("runner",), "luntu.prepare": (), "openlit.enabled": ("openlit", "clickhouse"),
+            "openlit.telemetry_enabled": ("telemetry",)}
+SWITCH_IMAGES = {"luntu.enabled": "swift", "luntu.prepare": "dataprep"}
 
 
 # Docker writes times with nanoseconds and an offset.
@@ -189,7 +189,7 @@ class View:
             research, status = "The job runner is stopped. Start it in the Overview.", "Stopped"
         return {"online": self.settings.online, "mode": "online" if self.settings.online else "offline",
                 "chat": entry(services.SERVICE["webui"], "", "Chat"),
-                "insight": entry(services.SERVICE["openlit"], "insight.openlit.enabled", "Insight"),
+                "insight": entry(services.SERVICE["openlit"], "openlit.enabled", "Insight"),
                 "research": {"available": research is None, "reason": research, "status": status},
                 "models": {"available": True, "reason": None}, "command": command, "guard": True}
 
@@ -206,7 +206,7 @@ class View:
             return f"Building {' and '.join(busy)}", "accent"
         if not all(self.built(services.IMAGE[name]) for name in images):
             return "Image not built", "warn"
-        if key == "web_search.enabled" and not self.settings.online:
+        if key == "searxng.enabled" and not self.settings.online:
             return "Local network only", "muted"
         if not chosen:
             return "Ready", "ok"

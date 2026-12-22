@@ -259,11 +259,11 @@ class ComposeContractTests(unittest.TestCase):
     def test_ini_settings_reach_compose_and_environment_overrides_still_win(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
-            (project / "config.ini").write_text(
+            (project / "luntu.ini").write_text(
                 "[images]\nollama_image = registry.example/ollama:pinned\nollama_image_hash =\nollama_mode = cpu\n"
                 "webui_image = registry.example/webui:pinned\nwebui_image_hash =\n"
                 "[ollama]\ncontext_length = 8192\nstartup_timeout = 75\ncuda_visible_devices = 0\n"
-                "[webui]\nbind_address = ::1\nport = 3101\nauth = false\n"
+                "[openwebui]\nbind_address = ::1\nport = 3101\nauth = false\n"
                 "api_keys_enable = false\nmcpo_tools = none\n"
                 "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
                 "subagents_max_background = 2\ncode_execution = false\n"
@@ -594,7 +594,8 @@ class DockerTests(unittest.TestCase):
             project = Path(folder)
             # setup's settings make the directory a project with the packaged deployment files.
             (project / "config").mkdir()
-            (project / "config/config.ini").write_bytes((TESTS_DIR / "fixtures/defaults/config.ini").read_bytes())
+            for name in ("luntu.ini", "cli.ini"):
+                (project / "config" / name).write_bytes((TESTS_DIR / "fixtures/defaults" / name).read_bytes())
             # Every export folder carries a launcher; the fixture stands in for the standalone executable.
             (project / "dist").mkdir()
             (project / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
@@ -615,7 +616,8 @@ class DockerTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         project = Path(folder.name)
         (project / "config").mkdir()
-        (project / "config/config.ini").write_bytes((TESTS_DIR / "fixtures/defaults/config.ini").read_bytes())
+        for name in ("luntu.ini", "cli.ini"):
+            (project / "config" / name).write_bytes((TESTS_DIR / "fixtures/defaults" / name).read_bytes())
         version = f"loaf-stop-test-{uuid4().hex}"
         namespace = config.namespace(version)
         volume = f"{namespace}-models"

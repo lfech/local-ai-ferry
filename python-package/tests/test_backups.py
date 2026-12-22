@@ -761,7 +761,7 @@ class SettingsDatabaseRestoreTests(unittest.TestCase):
             ]), encoding="utf-8")
             with mock.patch.dict(os.environ, {store.ENVIRONMENT: str(path)}):
                 luntu.restore_accounts(Path(folder), "loaf")
-                luntu.save_settings(Path(folder), "loaf", {"webui.port": "3210"})
+                luntu.save_settings(Path(folder), "loaf", {"openwebui.port": "3210"})
 
             people = {row["name"]: row for row in db.accounts()}
             self.assertEqual(set(people), {"anna", "carol"})
@@ -773,7 +773,7 @@ class SettingsDatabaseRestoreTests(unittest.TestCase):
             self.assertEqual(db.sign_in("carol")[1], accounts.NO_ACCOUNT)
             self.assertIn(bob["id"], json.loads(db.facts()["retired_accounts"]))
             self.assertEqual(db.secrets(), {"luntu-guard-key": "guard-secret", "terminal-key": "terminal-secret"})
-            self.assertEqual(db.settings()["webui.port"], "3210")
+            self.assertEqual(db.settings()["openwebui.port"], "3210")
 
     def test_restoring_an_empty_or_invalid_account_list_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:

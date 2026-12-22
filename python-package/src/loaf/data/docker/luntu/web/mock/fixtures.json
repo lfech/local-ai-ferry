@@ -1133,7 +1133,7 @@
           "recreates": [],
           "settings": [
             {
-              "key": "webui.enabled",
+              "key": "openwebui.enabled",
               "label": "Chat (OpenWebUI)",
               "help": "The chat interface. Turn it off to keep its settings while the chat tools wait.",
               "kind": "switch",
@@ -1145,7 +1145,7 @@
               "group": "Chats"
             },
             {
-              "key": "terminal_server.enabled",
+              "key": "open_terminal.enabled",
               "label": "Terminal server",
               "help": "Gives each chat its own Linux container.",
               "kind": "switch",
@@ -1153,7 +1153,7 @@
               "default": "false",
               "applied": "true",
               "group": "Chats",
-              "depends": "webui.enabled"
+              "depends": "openwebui.enabled"
             },
             {
               "key": "mcpo.enabled",
@@ -1164,10 +1164,10 @@
               "default": "false",
               "applied": "false",
               "group": "Chats",
-              "depends": "webui.enabled"
+              "depends": "openwebui.enabled"
             },
             {
-              "key": "web_search.enabled",
+              "key": "searxng.enabled",
               "label": "Web search",
               "help": "Lets chats search the web while loaf is online.",
               "kind": "switch",
@@ -1175,10 +1175,10 @@
               "default": "false",
               "applied": "true",
               "group": "Chats",
-              "depends": "webui.enabled"
+              "depends": "openwebui.enabled"
             },
             {
-              "key": "research.enabled",
+              "key": "luntu.enabled",
               "label": "Research",
               "help": "Trains and evaluates models on this host.",
               "kind": "switch",
@@ -1188,7 +1188,7 @@
               "group": "Research"
             },
             {
-              "key": "research.prepare",
+              "key": "luntu.prepare",
               "label": "Document preparation",
               "help": "Turns documents into datasets. Part of Research.",
               "kind": "switch",
@@ -1198,7 +1198,7 @@
               "group": "Research"
             },
             {
-              "key": "insight.enabled",
+              "key": "openlit.enabled",
               "label": "Insight",
               "help": "OpenLIT shows usage, speed and cost of the chats.",
               "kind": "switch",
@@ -1208,7 +1208,7 @@
               "group": "Insight"
             },
             {
-              "key": "insight.telemetry",
+              "key": "openlit.telemetry_enabled",
               "label": "Chat traces",
               "help": "Collects the traces that Insight shows.",
               "kind": "switch",
@@ -1293,7 +1293,7 @@
           ],
           "settings": [
             {
-              "key": "open_webui.bind",
+              "key": "openwebui.bind",
               "label": "Listen address",
               "help": "127.0.0.1 keeps Open WebUI on this host.",
               "kind": "text",
@@ -1302,7 +1302,7 @@
               "applied": "127.0.0.1"
             },
             {
-              "key": "open_webui.port",
+              "key": "openwebui.port",
               "label": "Port",
               "help": "",
               "kind": "number",
@@ -1311,7 +1311,7 @@
               "applied": "3000"
             },
             {
-              "key": "open_webui.auth",
+              "key": "openwebui.auth",
               "label": "Require sign-in",
               "help": "Can be turned off only before the first account exists.",
               "kind": "switch",
@@ -1320,7 +1320,7 @@
               "applied": "true"
             },
             {
-              "key": "open_webui.api_keys",
+              "key": "openwebui.api_keys",
               "label": "Personal API keys",
               "help": "For accounts that have the permission.",
               "kind": "switch",
@@ -1329,7 +1329,7 @@
               "applied": "true"
             },
             {
-              "key": "open_webui.subagents",
+              "key": "openwebui.subagents",
               "label": "Subagents",
               "help": "",
               "kind": "switch",
@@ -1338,7 +1338,7 @@
               "applied": "true"
             },
             {
-              "key": "open_webui.background_subagents",
+              "key": "openwebui.background_subagents",
               "label": "Background subagents",
               "help": "",
               "kind": "switch",
@@ -1347,7 +1347,7 @@
               "applied": "true"
             },
             {
-              "key": "open_webui.code_execution",
+              "key": "openwebui.code_execution",
               "label": "Code execution",
               "help": "Runs Python in the browser.",
               "kind": "switch",
@@ -1356,7 +1356,7 @@
               "applied": "true"
             },
             {
-              "key": "open_webui.image_generation",
+              "key": "openwebui.image_generation",
               "label": "Image generation",
               "help": "Choose the provider in the Open WebUI admin panel.",
               "kind": "switch",
@@ -1365,7 +1365,7 @@
               "applied": "true"
             },
             {
-              "key": "open_webui.video_generation",
+              "key": "openwebui.video_generation",
               "label": "Video generation",
               "help": "Choose the provider in the Open WebUI admin panel.",
               "kind": "switch",
@@ -1440,7 +1440,7 @@
               "applied": "false"
             }
           ],
-          "switch": "terminal_server.enabled",
+          "switch": "open_terminal.enabled",
           "enabled": true
         },
         {
@@ -1509,7 +1509,7 @@
               "applied": "5"
             }
           ],
-          "switch": "web_search.enabled",
+          "switch": "searxng.enabled",
           "enabled": true
         },
         {
@@ -1521,7 +1521,7 @@
           ],
           "settings": [
             {
-              "key": "research.gpus",
+              "key": "luntu.gpus",
               "label": "GPUs for training",
               "help": "all, none, or numbers such as 0,1.",
               "kind": "text",
@@ -1530,7 +1530,7 @@
               "applied": "all"
             },
             {
-              "key": "research.src",
+              "key": "luntu.sources_dir",
               "label": "Dataset sources folder",
               "help": "A folder on this host, read in place.",
               "kind": "text",
@@ -1539,7 +1539,7 @@
               "applied": "data/datasets"
             }
           ],
-          "switch": "research.enabled",
+          "switch": "luntu.enabled",
           "enabled": true
         },
         {
@@ -1551,7 +1551,7 @@
           ],
           "settings": [
             {
-              "key": "insight.port",
+              "key": "openlit.port",
               "label": "Port",
               "help": "",
               "kind": "number",
@@ -1560,7 +1560,7 @@
               "applied": "3001"
             },
             {
-              "key": "insight.url",
+              "key": "openlit.url",
               "label": "Public address",
               "help": "https address of your reverse proxy. Blank uses this host.",
               "kind": "text",
@@ -1569,7 +1569,7 @@
               "applied": ""
             }
           ],
-          "switch": "insight.enabled",
+          "switch": "openlit.enabled",
           "enabled": true
         },
         {
@@ -1628,7 +1628,7 @@
         "name": "Terminal server",
         "info": "loaf/open-terminal",
         "service": "terminal-server",
-        "switch": "terminal_server.enabled",
+        "switch": "open_terminal.enabled",
         "image": "term"
       },
       {
@@ -1646,7 +1646,7 @@
         "name": "Web search",
         "info": "loaf/searxng",
         "service": "searxng",
-        "switch": "web_search.enabled",
+        "switch": "searxng.enabled",
         "image": "sx"
       },
       {
@@ -1655,7 +1655,7 @@
         "name": "Training runner",
         "info": "Starts the MS-SWIFT worker for each job",
         "service": "luntu-runner",
-        "switch": "research.enabled",
+        "switch": "luntu.enabled",
         "image": "swift",
         "needsImage": true
       },
@@ -1666,7 +1666,7 @@
         "info": "http://localhost:3001",
         "url": "http://localhost:3001",
         "service": "insight-openlit",
-        "switch": "insight.enabled",
+        "switch": "openlit.enabled",
         "image": "lit"
       },
       {
@@ -1675,7 +1675,7 @@
         "name": "ClickHouse",
         "info": "Database of OpenLIT",
         "service": "insight-openlit-clickhouse",
-        "switch": "insight.enabled",
+        "switch": "openlit.enabled",
         "image": "ch"
       },
       {
@@ -1684,7 +1684,7 @@
         "name": "Telemetry collector",
         "info": "loaf/telemetry",
         "service": "insight-telemetry",
-        "switch": "insight.telemetry",
+        "switch": "openlit.telemetry_enabled",
         "image": "tel"
       },
       {

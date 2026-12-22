@@ -26,7 +26,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from loaf import cli, config, luntu, transfer
+from loaf import assets, cli, config, luntu, transfer
 from loaf.testing import Precondition
 from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
@@ -82,15 +82,20 @@ KEY_FORMAT_CASES = (
 
 # Settings map terminal-server options onto Compose profiles and variables (TRM-1, TRM-4, TRM-6).
 class TerminalServerSettingsTests(StockDefaultsTestCase):
+    def setUp(self):
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
+
     # Selected profiles, terminal options and palette values reach Compose; secrets come from the settings database.
     def test_selected_profiles_and_settings(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text(
-                "[terminal_server]\nenabled=true\nsecret_file=private/terminal-server.key\ncpus=3\ntool_palette=reduced\n"
+            (project / "config/luntu.ini").write_text(
+                "[open_terminal]\nenabled=true\nsecret_file=private/terminal-server.key\ncpus=3\ntool_palette=reduced\n"
             )
-            settings = config.load(DATA / "config", project / "config")
+            settings = config.load(assets.config_dir(), project / "config")
             compose = cli.Compose(project, settings=settings)
             variables = compose.variables()
             self.assertNotIn("LOAF_TERMINAL_SECRET_FILE", variables)
@@ -122,14 +127,14 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             settings = Path(folder)
             for value in ("admins", "users"):
-                (settings / "config.ini").write_text(f"[terminal_server]\nwebui_access = {value}\n")
-                self.assertEqual(config.load(DATA / "config", settings).compose_variables()["LOAF_TERMINAL_WEBUI_ACCESS"],
+                (settings / "luntu.ini").write_text(f"[open_terminal]\nwebui_access = {value}\n")
+                self.assertEqual(config.load(assets.config_dir(), settings).compose_variables()["LOAF_TERMINAL_WEBUI_ACCESS"],
                                  value)
 
             # Any other value is a configuration error.
-            (settings / "config.ini").write_text("[terminal_server]\nwebui_access = everyone\n")
+            (settings / "luntu.ini").write_text("[open_terminal]\nwebui_access = everyone\n")
             with self.assertRaisesRegex(config.ConfigError, "webui_access: expected admins or users"):
-                config.load(DATA / "config", settings)
+                config.load(assets.config_dir(), settings)
 
     # The WebUI start script derives one terminal connection from the key file.
     def test_webui_start_script_presets_one_terminal_connection_from_the_key(self):
@@ -168,8 +173,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            settings = project / "config/config.ini"
-            settings.write_text("[terminal_server]\nenabled=true\n")
+            settings = project / "config/luntu.ini"
+            settings.write_text("[open_terminal]\nenabled=true\n")
             # Without a database, a dry run starts Luntu first and creates the key there; no host key is needed.
             with patch.object(cli.Compose, "execute") as execute, redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["run", "chat", "--project-dir", folder, "--dry-run"]), 0)
@@ -187,10 +192,10 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertNotIn(invalid, str(raised.exception))
 
             # The terminal requires WebUI authentication.
-            settings.write_text("[webui]\nauth=false\n[terminal_server]\nenabled=true\n")
+            settings.write_text("[openwebui]\nauth=false\n[open_terminal]\nenabled=true\n")
             with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(cli.main(["run", "chat", "--project-dir", folder, "--dry-run"]), 1)
-            self.assertIn("requires [webui] auth = true", errors.getvalue())
+            self.assertIn("requires [openwebui] auth = true", errors.getvalue())
             execute.assert_not_called()
 
     # A legacy terminal key file is imported only within the key length limits.
@@ -213,8 +218,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / "config/config.ini").write_text(
-                "[terminal_server]\nenabled=true\napt_source_file=config/missing.list\n",
+            (project / "config/luntu.ini").write_text(
+                "[open_terminal]\nenabled=true\napt_source_file=config/missing.list\n",
             )
 
             with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
@@ -227,7 +232,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            settings = project / "config/config.ini"
+            settings = project / "config/luntu.ini"
 
             # Capture status and both streams even when argparse exits.
             def invoke(*arguments):
@@ -251,14 +256,14 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
 
             # The keep-defaults flag maps directly onto its Compose variable.
             for keep in ("true", "false"):
-                settings.write_text(f"[terminal_server]\nenabled = true\napt_keep_default_sources = {keep}\n")
+                settings.write_text(f"[open_terminal]\nenabled = true\napt_keep_default_sources = {keep}\n")
                 status, output, errors = invoke("build", "--with-apt-repos", "--dry-run", "-vv")
                 self.assertEqual(status, 0, errors)
                 self.assertIn(f"LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES={keep}", output)
                 self.assertNotIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT", output)
                 self.assertNotIn("LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR", output)
 
-            settings.write_text("[terminal_server]\nenabled = true\napt_source_file = config/mirror.list\n")
+            settings.write_text("[open_terminal]\nenabled = true\napt_source_file = config/mirror.list\n")
             # A dry run refuses a missing source like a real build.
             status, _, errors = invoke("build", "--with-apt-repos", "--dry-run")
             self.assertEqual(status, 1)
@@ -273,11 +278,11 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             status, output, _ = invoke("build", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertNotIn("LOAF_TERMINAL_BUILD_APT", output)
-            self.assertIn("Add --with-apt-repos to build it with the [terminal_server] APT settings.", output)
+            self.assertIn("Add --with-apt-repos to build it with the [open_terminal] APT settings.", output)
             # A repository serves a build on its own, with the source that the launcher writes for it.
             (project / "mirror").mkdir()
             (project / "mirror/Packages").write_text("")
-            settings.write_text("[terminal_server]\nenabled = true\napt_repository_dir = mirror\n")
+            settings.write_text("[open_terminal]\nenabled = true\napt_repository_dir = mirror\n")
             status, output, _ = invoke("build", "--with-apt-repos", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertIn(f"LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR={project / 'mirror'}", output)
@@ -1557,11 +1562,12 @@ with urlopen(request, timeout=45) as response:
 
             # Write settings that select one source, repository and network mode.
             def configure(source, repository, network):
-                (settings_dir / "config.ini").write_text(
-                    f"[webui]\nport = {port}\n[research.ui]\nport = {luntu_port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
+                (settings_dir / "cli.ini").write_text(f"[luntu]\nport = {luntu_port}\n")
+                (settings_dir / "luntu.ini").write_text(
+                    f"[openwebui]\nport = {port}\n[open_terminal]\nenabled = true\nnetwork = {network}\n"
                     f"apt_source_file = {source}\napt_repository_dir = {repository}\napt_keep_default_sources = false\n"
-                    "[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
-                    "[insight.telemetry]\nenabled = false\n[insight.openlit]\nenabled = false\n"
+                    "[mcpo]\nenabled = false\n[searxng]\nenabled = false\n"
+                    "[openlit]\nenabled = false\ntelemetry_enabled = false\n"
                 )
 
             # Inspect a new workspace's read-only mounts and generated APT source.
@@ -1599,7 +1605,11 @@ with urlopen(request, timeout=45) as response:
                 first = check_chat("first", "first.list", "first")
                 # Saved settings reach new chat containers with the restart: sources format and local network.
                 configure("second.sources", "second", "local")
-                command([*loaf, "config", "cli-2-ui", "--yes", "--save-only"])
+                luntu.save_settings(project, namespace, {
+                    "open_terminal.apt_source_file": "second.sources",
+                    "open_terminal.apt_repository_dir": "second",
+                    "open_terminal.network": "local",
+                })
                 command([*loaf, "restart", "terminal", "--wait-timeout", "60"], timeout=300)
                 self.assertNotEqual(check_chat("second", "second.sources", "second"), first)
             finally:

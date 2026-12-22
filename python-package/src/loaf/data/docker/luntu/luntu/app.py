@@ -1749,7 +1749,7 @@ def make_app(luntu: Luntu) -> web.Application:
     async def prepare_source(request):
         account, source = request["account"], request.match_info["name"]
         if not settings.prepare:
-            fail("data preparation is not enabled ([research.ui] prepare = false)", 403)
+            fail("data preparation is not enabled ([luntu] prepare = false)", 403)
         data = await body(request)
         title, project = data.get("name"), data.get("project") or None
         if title is not None and not (isinstance(title, str) and NAME_TEXT.fullmatch(title.strip())):
@@ -2207,7 +2207,7 @@ def make_app(luntu: Luntu) -> web.Application:
             return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
         if kind == jobs.PREPARE_TYPE:
             if not settings.prepare:
-                fail("data preparation is not enabled ([research.ui] prepare = false)", 403)
+                fail("data preparation is not enabled ([luntu] prepare = false)", 403)
             source = run.get("repository")
             if not isinstance(source, str):
                 fail("this prepare step has no source", 400)

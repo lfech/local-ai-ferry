@@ -110,12 +110,12 @@ its password on a line of its own.
 | `wheels` | Caches the launcher wheel and its build requirements in the installer cache. [Python installation offline](installation.md#prepare-python-installation-offline) | Yes | No | No |
 | `editable` | Installs the checkout's launcher into `.venv` in editable mode from the cached wheels only. | Yes | No | No |
 | `test-packages` | Caches the pinned test packages as wheels and installs them for `loaf test`. [Test packages](installation.md#test-packages) | Yes | Yes | Yes |
-| `config` | Creates the project's settings: a `config.ini` with every key commented out, a copy of the model list in effect, and empty `config.local.ini` and `models.local.ini` files with comments for this deployment's own changes. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
+| `config` | Creates the model list in effect and an empty `models.local.ini` for this deployment's own model entries. It creates no settings file; deployment settings live in Luntu's web UI. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with an export folder, it takes the export's key, which the export's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
 | `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which exports carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
-| `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
+| `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's file-only `cli.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
 "Named" parts run only when named: the Debian package prepares the system
 settings and guides itself, and `signature-key` downloads. Naming a part that
@@ -320,7 +320,7 @@ Run and restart print a note for each way out of this host that serving
 opens, also while Open WebUI listens only on this host: chat containers with
 host or outbound access, web search, which sends queries to search engines,
 root commands in chat containers, and Open WebUI without sign-in. They refuse
-`[webui] auth = false` unless `bind_address` is a loopback address.
+`[openwebui] auth = false` unless `bind_address` is a loopback address.
 [Terminal network modes](terminal-server.md#network-access) ·
 [Shipped defaults](configuration.md#settings-and-shipped-defaults)
 
@@ -351,8 +351,8 @@ terminal server is recreated too, unless the other profile serves. Without a
 profile, restart restarts the profile that serves now and
 refuses when none or both have running containers; a dry run then cannot ask
 Docker and needs the profile. `restart PROFILE` stops the insight services and
-brings back those set to `true`. `loaf restart insight` recreates the insight
-services set to `true` or `manual` with their current settings.
+brings back those set to `true`. `loaf restart insight` recreates the
+enabled insight services with their current settings.
 
 Restart serves on CPU when the running Ollama serves on CPU, as after
 `loaf run offline --cpu`, so it keeps a CPU-only host serving. Use
@@ -434,7 +434,7 @@ how a real run decides.
 List, export and measure the checkpoints of Luntu's runs as chat models, keep versions, manage Luntu's accounts and
 call Luntu's workspace API. `loaf run research` and `loaf stop research` start and stop Luntu and its sign-in gate.
 
-`research export` needs `[research.training] enabled = true` and the worker image from `loaf build`. It runs one
+`research export` needs `[luntu] enabled = true` and the worker image from `loaf build`. It runs one
 disposable MS-SWIFT worker container without a network and takes `--dry-run`, `--config-dir PATH` and `--namespace NAME`.
 [Export a checkpoint](research.md#export-a-checkpoint)
 
@@ -442,7 +442,7 @@ disposable MS-SWIFT worker container without a network and takes `--dry-run`, `-
 | --- | --- |
 | `research export [CHECKPOINT] --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, by default the newest that can be exported, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. Luntu keeps running. The same CHAT again replaces the model of the earlier export; a kept version or any other model is never replaced. |
 | `research keep NAME VERSION` | Saves the current exported model `NAME:latest` as `NAME:VERSION`, which later exports leave alone. Ollama must run. [Update and keep versions](research.md#update-and-keep-versions) |
-| `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[research.ui] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
+| `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[luntu] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
 | `research list` | Lists the research models with what Luntu takes as the model, then the checkpoints of Luntu's runs below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the training logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
 | `research ui-account NAME` | Creates the Luntu account NAME, or gives it a new generated password, and prints the password. `loaf secrets -v` shows it again. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [Accounts](research.md#accounts) |
 | `research api METHOD PATH [JSON]` | Calls Luntu's JSON workspace API as a Luntu account (`--account NAME`, default the first administrator), with the account's signed headers and permissions: projects, datasets, source preparation, runs, checkpoints, presets, recipes, evaluations and the other `/api/` routes of [Luntu's API](proposals/llm-research/luntu.md#84-luntus-json-api-for-the-frontend). The JSON operand is the request body. `--file FIELD=PATH` uploads a file and `--field NAME=VALUE` adds multipart fields; any number of each may be given. `--dry-run` prints the request without Docker. A 4xx/5xx answer exits 1 with Luntu's error message. |
@@ -570,8 +570,8 @@ the saved model definitions.
 Run inside a copied export folder to make it the project; the folder moves to
 `exports/`. A missing project directory is created once the archive and the
 other checks have passed, so a mistyped `--project-dir` changes nothing. A
-project without settings gets the default `config.ini` and model list, as
-from `setup config`. Importing `source` over guides that standalone setup
+project without settings gets the model list in effect and an empty
+`models.local.ini`, as from `setup config`. Importing `source` over guides that standalone setup
 exported replaces them with the checkout's `docs/` as a whole. Import groups
 progress into archive checks and the stages that apply the selected data.
 **Next step** shows `setup terminal-server-key` when the terminal server is
@@ -711,23 +711,23 @@ that has an https `url`. Uses `--config-dir PATH`.
 
 ### config
 
-Show or change the settings of the deployment, as Luntu's Configuration page does. Settings come from Luntu's
-settings database while Luntu's containers run; otherwise they come from the local configuration files. The command
-prints the loaf version, Python version and installation channel (source checkout, standalone or Debian package),
-puts the first source entry on the `Settings source:` line, lists local source files aligned below it, then
-leaves an empty line before the output.
+Show the settings of the deployment, as Luntu's Configuration page does. The
+command prints the loaf version, Python version and installation channel
+(source checkout, standalone or Debian package), puts the first source entry
+on the `Settings source:` line, lists local source files aligned below it,
+then leaves an empty line before the output.
 
-- `list` prints every setting with its value.
-- `set KEY=VALUE …` validates and saves settings, then brings running services to them. While Luntu does not run it
-  writes `config.local.ini` instead. `--save-only` keeps the settings for the next apply.
-- `apply` brings the running services to the saved settings.
+- `list` prints every setting with its value. When the Luntu settings database
+  exists, a read-only Luntu backend container supplies the values; otherwise
+  the internal seed defaults do.
 
-`config ui-2-cli` copies Luntu's settings database into the local `config.local.ui` file (without secrets or accounts);
-`config cli-2-ui` copies the local config-file settings (without `config.local.ui`) into Luntu's database and brings the
-running services to them, unless `--save-only` is given. Both show every changed setting first and ask before writing.
-`--yes` confirms without a terminal; `--dry-run` only shows changes.
+`loaf config` has no `set`, `apply`, `ui-2-cli` or `cli-2-ui` subcommand, and
+`--save-only` is gone. Change settings in Luntu's web UI, which saves them to
+the settings database and applies them. The internal `luntu.ini` seeds that
+database on its first start; the file-only `cli.ini` holds only bootstrap
+settings.
 
-Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
+Uses `--config-dir PATH` and `--namespace NAME`.
 
 ### secrets
 

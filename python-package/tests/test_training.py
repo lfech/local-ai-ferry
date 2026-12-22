@@ -63,23 +63,23 @@ class FakeDocker:
 class SettingsTests(StockDefaultsTestCase):
     def load(self, text):
         with tempfile.TemporaryDirectory() as folder:
-            (Path(folder) / "config.ini").write_text(text)
+            (Path(folder) / "luntu.ini").write_text(text)
             return config.load(Path(folder))
 
     # The worker and its UI are off by default; the settings validate.
 
-    # [research.ui] gpus is all, none or a list of different indices; anything else is refused before Docker runs.
+    # [luntu] gpus is all, none or a list of different indices; anything else is refused before Docker runs.
     def test_gpus_setting(self):
         self.assertEqual(self.load("").research_ui_gpus, "all")
         self.assertEqual(self.load("").compose_variables()["LOAF_RESEARCH_UI_GPUS"], "all")
         for text, expected in (("none", "none"), ("ALL", "all"), ("0", "0"), ("0,1", "0,1"), (" 2 , 0 ", "2,0"), ("01,3", "1,3")):
             with self.subTest(text=text):
-                settings = self.load(f"[research.ui]\ngpus = {text}\n")
+                settings = self.load(f"[luntu]\ngpus = {text}\n")
                 self.assertEqual(settings.research_ui_gpus, expected)
                 self.assertEqual(settings.compose_variables()["LOAF_RESEARCH_UI_GPUS"], expected)
         for text in ("", "some", "-1", "0,", "0,0", "1;2", "0 1", "1.5", "all,0"):
-            with self.subTest(text=text), self.assertRaisesRegex(config.ConfigError, r"\[research.ui\] gpus"):
-                self.load(f"[research.ui]\ngpus = {text}\n")
+            with self.subTest(text=text), self.assertRaisesRegex(config.ConfigError, r"\[luntu\] gpus"):
+                self.load(f"[luntu]\ngpus = {text}\n")
 
     # RUI-5: the default sources folder is below the project (the system data directory in the system deployment),
     # loaf creates it when Luntu starts, and a blank value turns it off.
@@ -89,14 +89,14 @@ class SettingsTests(StockDefaultsTestCase):
             defaults, system = Path(folder, "defaults"), Path(folder, "system")
             for path in (defaults, system):
                 path.mkdir()
-            (defaults / "config.ini").write_text("[research.ui]\nsources_dir = data/datasets\n")
+            (defaults / "luntu.ini").write_text("[luntu]\nsources_dir = data/datasets\n")
             self.assertEqual(config.load(defaults, system, system=True).research_ui_sources_dir, Path("datasets"))
             self.assertEqual(config.load(defaults, system, system=True, stored={
-                "research.ui.sources_dir": "data/datasets"}).research_ui_sources_dir, Path("datasets"))
+                "luntu.sources_dir": "data/datasets"}).research_ui_sources_dir, Path("datasets"))
             self.assertEqual(config.load(defaults, system).research_ui_sources_dir, Path("data/datasets"))
-            (system / "config.ini").write_text("[research.ui]\nsources_dir = /srv/sources\n")
+            (system / "luntu.ini").write_text("[luntu]\nsources_dir = /srv/sources\n")
             self.assertEqual(config.load(defaults, system, system=True).research_ui_sources_dir, Path("/srv/sources"))
-            (system / "config.ini").write_text("[research.ui]\nsources_dir =\n")
+            (system / "luntu.ini").write_text("[luntu]\nsources_dir =\n")
             self.assertIsNone(config.load(defaults, system, system=True).research_ui_sources_dir)
 
     # RUI-16: the data-preparation image exists only with prepare = true (SYS-5) and travels with the swift images.
@@ -674,7 +674,7 @@ class MeasureTests(StockDefaultsTestCase):
             ("limit", {"options": {"limit": 0}}, "positive"),
             ("dataset", {"dataset": "other.jsonl"}, "no dataset of the settings layers: qa.jsonl"),
             ("traversal", {"dataset": "../qa.jsonl"}, "no dataset"),
-            ("no ollama", {"container": None}, r"No serving Ollama runs.*\[research.ui\]|No serving Ollama runs.*loaf run"),
+            ("no ollama", {"container": None}, r"No serving Ollama runs.*\[luntu\]|No serving Ollama runs.*loaf run"),
             ("replaced", {"digest": "b" * 64}, "no longer the model tuned:latest"),
             ("not imported", {"entry": {k: v for k, v in unserved.items() if k != "chat-import.json"}}, "not imported"),
             ("other network", {"networks": json.dumps({"loaf-v2_inference": {}})}, "not on the network loaf-v2_research-llm"),
@@ -1045,10 +1045,13 @@ class CommandLineTests(StockDefaultsTestCase):
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
-        self.write("[research.training]\nenabled = true\n[images]\nswift_mode = cpu\n")
+        self.write("[luntu]\nenabled = true\n[images]\nswift_mode = cpu\n")
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     def write(self, text):
-        (self.project / "config/config.ini").write_text(text)
+        (self.project / "config/luntu.ini").write_text(text)
 
     def invoke(self, *arguments):
         output, errors = io.StringIO(), io.StringIO()
@@ -1127,7 +1130,8 @@ class CommandLineTests(StockDefaultsTestCase):
             for arguments in (("export", CHECKPOINT, "--as", "t"), ("list",)):
                 code, _, errors = self.invoke("research", *arguments)
                 self.assertEqual(code, 1)
-                self.assertIn("[research.training] enabled = true", errors)
+                self.assertIn("Research training is off", errors)
+                self.assertIn("Luntu's Configuration page", errors)
         run.assert_not_called()
 
     # The export converts in the worker and registers through Ollama's HTTP API while chat serving keeps running.

@@ -39,7 +39,7 @@ const NAME_TEXT = 'Names use lower-case letters, digits, dot, hyphen and undersc
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
 const pass = () => `Pw-${randomBytes(8).toString('hex')}x7`;
 const trim = (s) => String(s ?? '').trim();
-const GENERAL = { 'webui.enabled': 'webui', 'terminal_server.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'web_search.enabled': 'web-search', 'research.enabled': 'runner', 'insight.enabled': 'openlit', 'insight.telemetry': 'telemetry' };
+const GENERAL = { 'openwebui.enabled': 'webui', 'open_terminal.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'searxng.enabled': 'web-search', 'luntu.enabled': 'runner', 'openlit.enabled': 'openlit', 'openlit.telemetry_enabled': 'telemetry' };
 const BUILDING = 'Building the image, step 14 of 22. Its settings can be changed meanwhile.';
 const LOCAL_ROOT = '/srv/ferry/project';
 
@@ -187,12 +187,12 @@ export function createSystem(getFx, later) {
 		};
 	};
 	const rowState = (s) => {
-		if (s.key === 'research.prepare') return !applied(s.key) ? ['Off', 'muted'] : imageState('prep') === 'building' ? [BUILDING, 'warn'] : ['Ready', 'ok'];
+		if (s.key === 'luntu.prepare') return !applied(s.key) ? ['Off', 'muted'] : imageState('prep') === 'building' ? [BUILDING, 'warn'] : ['Ready', 'ok'];
 		const svc = service(GENERAL[s.key]);
 		if (!svc) return [null, null];
 		if (!applied(s.key)) return ['Off', 'muted'];
 		if (imageState(svc.image) === 'building') return [BUILDING, 'warn'];
-		if (s.key === 'web_search.enabled' && !fx().online) return ['Local network only', 'muted'];
+		if (s.key === 'searxng.enabled' && !fx().online) return ['Local network only', 'muted'];
 		const [state, label] = serviceState(svc);
 		return state === 'missing' ? ['The worker image is not built', 'warn'] : [label, state === 'running' ? 'ok' : 'muted'];
 	};
@@ -219,7 +219,7 @@ export function createSystem(getFx, later) {
 			const sec = sys().config.sections.find((x) => x.settings.includes(s));
 			if (sec.id === 'general') { const svc = service(GENERAL[key]); if (svc) recreates.add(svc.name); } else sec.recreates.forEach((r) => recreates.add(r));
 			if (key === 'ollama.build_for') builds.add('Ollama');
-			if (key === 'web_search.enabled' && value === 'true' && imageState('sx') === 'missing') builds.add('SearXNG');
+			if (key === 'searxng.enabled' && value === 'true' && imageState('sx') === 'missing') builds.add('SearXNG');
 		}
 		return { errors, recreates: [...recreates], builds: [...builds] };
 	};
@@ -307,7 +307,7 @@ export function createSystem(getFx, later) {
 		if (b.no_cache !== undefined && typeof b.no_cache !== 'boolean') return 'no_cache must be true or false.';
 		if (b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean') return 'with_apt_repos must be true or false.';
 		if (b.with_apt_repos) {
-			if (!applied('terminal_server.enabled')) return 'Configured APT sources need the Open Terminal service switched on.';
+			if (!applied('open_terminal.enabled')) return 'Configured APT sources need the Open Terminal service switched on.';
 			if (!['term', 'terminal'].includes(b.image)) return 'Configured APT sources apply to the Open Terminal image.';
 		}
 		return null;
@@ -369,11 +369,11 @@ export function createSystem(getFx, later) {
 			preview: (b) => ({ title: `Delete the ${image(b.image)[1]} image?`, text: 'Its section in the left bar locks until you build it again. Offline you cannot build it.', docker: [`docker image rm loaf/${b.image}:latest`], verb: 'Delete', danger: true }),
 			run: (b) => { (sys().missing ??= []).push(b.image); } },
 		'images.build': { perm: 's.images',
-			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('terminal_server.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
+			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('open_terminal.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
 			preview: (b) => ({ title: 'Build all missing images?', text: 'Only images that enabled services need.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build${b.no_cache ? ' --no-cache' : ''} (missing images)`], verb: 'Build' }),
 			run: () => { for (const id of sys().missing ?? []) buildImage(id); }, seconds: 2 },
 		'images.upgrade': { perm: 's.images',
-			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('terminal_server.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
+			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('open_terminal.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
 			preview: (b) => ({ title: 'Upgrade all images?', text: 'loaf pulls the pinned bases again and rebuilds every image.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build --pull${b.no_cache ? ' --no-cache' : ''}`], verb: 'Upgrade all' }), run: () => {}, seconds: 2 },
 		'image.pin': { perm: 's.images', check: (b) => imgCheck(b) ?? (b.version ? (RELEASES[b.image]?.some(([k]) => k === b.version) && /^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 2.159.1.') : b.image === 'mcpo' ? (/^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 0.0.21.') : /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
 			preview: (b) => ({ title: 'Pin this version and rebuild?', text: 'A version that loaf did not test may not start. You can go back to the shipped one at any time.', docker: [`docker compose build --pull ${b.image}`], verb: 'Pin and rebuild' }),

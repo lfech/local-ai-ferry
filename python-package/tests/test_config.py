@@ -2,7 +2,6 @@
 
 import configparser
 from contextlib import redirect_stderr, redirect_stdout
-import dataclasses
 from hashlib import sha256
 import io
 import os
@@ -16,7 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from loaf import assets, cli, config, setup
-from tests import ROOT, StockDefaultsTestCase
+from tests import TESTS_DIR, StockDefaultsTestCase
 
 PIN = "a" * 40
 
@@ -30,8 +29,12 @@ class ConfigTests(StockDefaultsTestCase):
         self.project = Path(folder.name).resolve()
         self.config_dir = self.project / "config"
         self.config_dir.mkdir()
-        self.path = self.config_dir / "config.ini"
+        self.path = self.config_dir / config.LUNTU_CONFIG_NAME
+        self.cli_path = self.config_dir / config.CLI_CONFIG_NAME
         self.path.touch()
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # An empty project falls back to the documented built-in defaults.
     def test_missing_file_uses_built_in_defaults(self):
@@ -49,22 +52,17 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(assets.deployment_path(portable, Path("config/models.ini")),
                          (portable / "config/models.ini").resolve())
 
-    # Checkout packages must ship the same defaults as the working config.
-    def test_checkout_config_supplies_the_packaged_defaults(self):
-        for filename in ("config.ini", "models.ini", "mcpo.json"):
-            with self.subTest(filename=filename):
-                bundled = assets.DATA_DIR / "config" / filename
-                source = ROOT / "config" / filename
-                if bundled.is_symlink():
-                    self.assertEqual(bundled.resolve(), source)
-                else:
-                    self.assertEqual(bundled.read_bytes(), source.read_bytes())
-
     # The default signing key URL names the running release explicitly, since each release has its own key.
     def test_signing_key_url_names_the_current_release(self):
         version = assets.release_version().partition("+")[0]
         self.assertEqual(config.SIGNING_KEY_URL,
                          f"https://github.com/lfech/local-ai-ferry/releases/download/v{version}/loaf-signing-key.pem")
+        with patch.object(assets, "release_version", return_value="9.8.7+local"):
+            self.assertEqual(config.key_url_value(config.SIGNING_KEY_URL_TEMPLATE),
+                             "https://github.com/lfech/local-ai-ferry/releases/download/v9.8.7/loaf-signing-key.pem")
+            self.assertEqual(config.key_url_value("file:///srv/%RELEASE%/key.pem"), "file:///srv/9.8.7/key.pem")
+            with self.assertRaisesRegex(ValueError, "https:// or file://"):
+                config.key_url_value("http://example.test/%RELEASE%/key.pem")
 
     # Compose and Dockerfile fallbacks must equal the built-in image defaults.
     def test_compose_and_dockerfile_fallbacks_match_built_in_defaults(self):
@@ -129,10 +127,10 @@ class ConfigTests(StockDefaultsTestCase):
     def test_ini_reads_literal_paths_and_typed_values(self):
         self.path.write_text(
             "[launcher]\nmodels_file = lists/%demo $new.ini\nwait_timeout = 450\ndocker_env_enable = yes\n"
-            "[webui]\nbind_address = ::1\nport = 3100\n"
+            "[openwebui]\nbind_address = ::1\nport = 3100\n"
             "[online]\nenabled = yes\n"
             "[transfer]\ncompression_level = 0\n"
-            "[terminal_server]\ncommand_wait_seconds = 0\n",
+            "[open_terminal]\ncommand_wait_seconds = 0\n",
             encoding="utf-8-sig",
         )
         settings = config.load(self.config_dir)
@@ -147,26 +145,29 @@ class ConfigTests(StockDefaultsTestCase):
 
     # CFG-1, CFG-8: the settings database overrides files for database settings only, and refuses bad stored text.
     def test_settings_database_layers_over_files(self):
-        self.path.write_text("[launcher]\nnamespace = files\nmodels_file = files.ini\n"
-                             "[webui]\nport = 3100\n[research.ui]\nport = 3300\n")
-        stored = {"launcher.namespace": "database", "launcher.models_file": "stored.ini", "webui.port": "3200",
-                  "research.ui.port": "3400", "unknown.setting": "x", "webui.retired": "x"}
+        self.cli_path.write_text("[launcher]\nnamespace = files\n[luntu]\nport = 3300\n")
+        self.path.write_text("[launcher]\nmodels_file = files.ini\n[openwebui]\nport = 3100\n")
+        stored = {"launcher.namespace": "database", "launcher.models_file": "stored.ini", "openwebui.port": "3200",
+                  "luntu.port": "3400", "unknown.setting": "x", "webui.retired": "x"}
         settings = config.load(self.config_dir, stored=stored)
         self.assertEqual(settings.namespace_name, "files")
         self.assertEqual(settings.models_file, Path("stored.ini"))
         self.assertEqual(settings.port, 3200)
-        # File-only settings stay on their file values (CFG-8).
+        # File-only settings stay on their CLI file values (CFG-8) and never enter the seed texts.
         self.assertEqual(settings.research_ui_port, 3300)
-        self.assertNotIn("research.ui.port", config.layer_texts(self.config_dir))
-        with self.assertRaisesRegex(config.ConfigError, r"\[webui\] port in the settings database"):
-            config.load(self.config_dir, stored={"webui.port": "many"})
+        texts = config.layer_texts(self.config_dir)
+        self.assertNotIn("luntu.port", texts)
+        self.assertNotIn("launcher.namespace", texts)
+        with self.assertRaisesRegex(config.ConfigError,
+                                    r"\[openwebui\] port in the settings database: .*Luntu's Configuration page"):
+            config.load(self.config_dir, stored={"openwebui.port": "many"})
 
     # A sparse local file overrides only its own keys; package defaults fill the rest.
     def test_local_settings_keep_unset_package_defaults(self):
         defaults = self.project / "defaults"
         defaults.mkdir()
-        (defaults / "config.ini").write_text("[webui]\nport = 3201\nauth = true\n", encoding="utf-8")
-        self.path.write_text("[webui]\nauth = false\n", encoding="utf-8")
+        (defaults / config.LUNTU_CONFIG_NAME).write_text("[openwebui]\nport = 3201\nauth = true\n", encoding="utf-8")
+        self.path.write_text("[openwebui]\nauth = false\n", encoding="utf-8")
         settings = config.load(defaults, self.config_dir)
         self.assertEqual(settings.port, 3201)
         self.assertFalse(settings.auth)
@@ -176,7 +177,7 @@ class ConfigTests(StockDefaultsTestCase):
     def test_terminal_base_image_uses_the_images_section(self):
         defaults = self.project / "defaults"
         defaults.mkdir()
-        (defaults / "config.ini").write_text("[images]\nterminal_server_image=upstream:default\nterminal_server_image_hash=\n")
+        (defaults / config.LUNTU_CONFIG_NAME).write_text("[images]\nterminal_server_image=upstream:default\nterminal_server_image_hash=\n")
         settings = config.load(defaults, self.config_dir)
         self.assertEqual(settings.compose_variables()["LOAF_TERMINAL_BASE_IMAGE"], "upstream:default")
         with self.path.open("a") as source:
@@ -187,7 +188,7 @@ class ConfigTests(StockDefaultsTestCase):
     # Web search settings map to Compose variables and control the banner.
     def test_web_search_settings_and_environment(self):
         self.path.write_text("[images]\nweb_search_image = searxng/searxng:test\n\n"
-                             "[web_search]\nenabled = true\nconfirmation = false\n"
+                             "[searxng]\nenabled = true\nconfirmation = false\n"
                              "language = en-US\nresult_count = 8\n")
         settings = config.load(self.config_dir)
         self.assertTrue(settings.web_search_enabled)
@@ -201,7 +202,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(variables["LOAF_WEB_SEARCH_LANGUAGE"], "en-US")
         self.assertEqual(variables["LOAF_WEB_SEARCH_RESULT_COUNT"], "8")
         # The default keeps Open WebUI's per-request confirmation and adds no banner.
-        self.path.write_text("[web_search]\nenabled = true\n")
+        self.path.write_text("[searxng]\nenabled = true\n")
         settings = config.load(self.config_dir)
         self.assertTrue(settings.web_search_confirmation)
         self.assertEqual(settings.compose_variables()["LOAF_WEBUI_BANNERS"], "[]")
@@ -244,9 +245,9 @@ class ConfigTests(StockDefaultsTestCase):
     # Language tokens and result counts outside the allowed range fail loudly.
     def test_web_search_settings_are_validated(self):
         for source, message in (
-            ("[web_search]\nlanguage = has space\n", "language"),
-            ("[web_search]\nresult_count = 0\n", "positive integer"),
-            ("[web_search]\nresult_count = 21\n", "1 to 20"),
+            ("[searxng]\nlanguage = has space\n", "language"),
+            ("[searxng]\nresult_count = 0\n", "positive integer"),
+            ("[searxng]\nresult_count = 21\n", "1 to 20"),
         ):
             with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
                 self.path.write_text(source)
@@ -257,7 +258,7 @@ class ConfigTests(StockDefaultsTestCase):
         for source, message in (
             ("[tool_server]\nenabled=true\n", r"unknown section \[tool_server\]"),
             ("[terminal-server]\nenabled=true\n", r"unknown section \[terminal-server\]"),
-            ("[terminal_server]\nbase_image=upstream:test\n", "unknown setting.*base_image"),
+            ("[open_terminal]\nbase_image=upstream:test\n", "unknown setting.*base_image"),
             ("[tests]\nrun_tool_server_tests=true\n", "unknown setting.*run_tool_server_tests"),
         ):
             with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
@@ -279,18 +280,18 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(config.load(self.config_dir).terminal_server_network, "local")
         for value in ("isolated", "host", "local"):
             with self.subTest(value=value):
-                self.path.write_text(f"[terminal_server]\nnetwork = {value}\n")
+                self.path.write_text(f"[open_terminal]\nnetwork = {value}\n")
                 self.assertEqual(config.load(self.config_dir).compose_variables()["LOAF_TERMINAL_NETWORK"], value)
         for value in ("internet", "connected"):
             with self.subTest(value=value):
-                self.path.write_text(f"[terminal_server]\nnetwork = {value}\n")
+                self.path.write_text(f"[open_terminal]\nnetwork = {value}\n")
                 with self.assertRaisesRegex(config.ConfigError, "expected isolated, host or local"):
                     config.load(self.config_dir)
 
     # APT settings affect builds only when the build is told to include repositories.
     def test_builds_use_the_apt_settings_only_with_apt_repos(self):
         step = cli.Step(("terminal",), ("build", "terminal-server"))
-        self.path.write_text("[terminal_server]\nenabled = true\napt_source_file=config/local mirror.sources\n"
+        self.path.write_text("[open_terminal]\nenabled = true\napt_source_file=config/local mirror.sources\n"
                              "apt_repository_dir = mirror\n")
         settings = config.load(self.config_dir)
         # Without --with-apt-repos, a build reads neither setting, so missing files do not matter.
@@ -318,13 +319,13 @@ class ConfigTests(StockDefaultsTestCase):
         source.write_text("Types: deb\nURIs: http://modified.test/debian\nSuites: trixie\nComponents: main\n")
         self.assertNotEqual(compose.variables(step)["LOAF_TERMINAL_BUILD_APT_SOURCE_HASH"],
                             variables["LOAF_TERMINAL_BUILD_APT_SOURCE_HASH"])
-        self.path.write_text("[terminal_server]\napt_source_file=config/local.txt\n")
+        self.path.write_text("[open_terminal]\napt_source_file=config/local.txt\n")
         with self.assertRaisesRegex(config.ConfigError, "expected a Debian APT file"):
             config.load(self.config_dir)
 
     # Every start must apply current APT settings, but stop and build must not.
     def test_every_terminal_start_applies_the_current_apt_settings(self):
-        self.path.write_text("[terminal_server]\nenabled = true\napt_source_file = config/offline.sources\n"
+        self.path.write_text("[open_terminal]\nenabled = true\napt_source_file = config/offline.sources\n"
                              "apt_repository_dir = mirror\n")
         compose = cli.Compose(self.project, settings=config.load(self.config_dir))
         start = cli.Step(("terminal",), ("up", "--no-build", "--pull", "never", "terminal-server"))
@@ -373,7 +374,7 @@ class ConfigTests(StockDefaultsTestCase):
                             before["LOAF_TERMINAL_APT_REPOSITORY_HASH"])
         self.assertEqual(generated.read_text(), "# apt_source_file names this repository.\n")
         # The repository applies on its own, and the flag can keep the image's APT sources.
-        self.path.write_text("[terminal_server]\nenabled = true\napt_repository_dir = mirror\n"
+        self.path.write_text("[open_terminal]\nenabled = true\napt_repository_dir = mirror\n"
                              "apt_keep_default_sources = true\n")
         alone = cli.Compose(self.project, settings=config.load(self.config_dir))
         self.assertNotIn(overlay, alone.command(start))
@@ -386,7 +387,7 @@ class ConfigTests(StockDefaultsTestCase):
         # The current provisioner serves even without either APT setting.
         for network in ("isolated", "host", "local"):
             with self.subTest(network=network):
-                self.path.write_text(f"[terminal_server]\nenabled = true\nnetwork = {network}\n")
+                self.path.write_text(f"[open_terminal]\nenabled = true\nnetwork = {network}\n")
                 plain = cli.Compose(self.project, settings=config.load(self.config_dir))
                 self.assertNotIn(overlay, plain.command(start))
                 self.assertNotIn(repository_overlay, plain.command(start))
@@ -513,7 +514,7 @@ class ConfigTests(StockDefaultsTestCase):
         packaged = patch.object(cli.assets, "DATA_DIR", data)
         packaged.start()
         self.addCleanup(packaged.stop)
-        (defaults / "config.ini").write_text("[launcher]\nwait_timeout = 480\n", encoding="utf-8")
+        (defaults / config.LUNTU_CONFIG_NAME).write_text("[launcher]\nwait_timeout = 480\n", encoding="utf-8")
         (defaults / "models.ini").write_text(f"[models.chat.bundled]\nmodel_gguf = hf.co/example/bundled:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
         (defaults / "example.ini").write_text(f"[models.chat.example]\nmodel_gguf = hf.co/example/example:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
         args = ["--project-dir", str(self.project), "download", "--dry-run"]
@@ -538,10 +539,10 @@ class ConfigTests(StockDefaultsTestCase):
     def test_former_secret_file_settings_are_ignored(self):
         legacy = self.project / "etc"
         legacy.mkdir()
-        (legacy / "config.ini").write_text(
-            "[terminal_server]\nsecret_file = /srv/terminal-server.secret\n"
-            "[research.ui]\naccounts_file = /srv/accounts\n"
-            "[insight.openlit]\nsecret_file = /srv/insight-openlit.secret\n", encoding="utf-8")
+        (legacy / config.LUNTU_CONFIG_NAME).write_text(
+            "[open_terminal]\nsecret_file = /srv/terminal-server.secret\n"
+            "[luntu]\naccounts_file = /srv/accounts\n"
+            "[openlit]\nsecret_file = /srv/insight-openlit.secret\n", encoding="utf-8")
         self.assertEqual(config.load(legacy), config.Settings())
         self.assertEqual(config.layer_texts(legacy), {})
         for name in ("terminal_server_secret_file", "research_ui_accounts_file", "insight_openlit_secret_file"):
@@ -549,37 +550,40 @@ class ConfigTests(StockDefaultsTestCase):
 
     # edit_text updates keys in place and preserves unrelated comments and order.
     def test_edit_text_changes_single_lines_and_keeps_comments(self):
-        text = "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v1\n\n[terminal_server]\n# enabled = false\n"
-        edited = config.edit_text(text, {("launcher", "namespace"): "v2", ("terminal_server", "enabled"): "false",
-                                         ("webui", "port"): "3100"})
-        self.assertEqual(edited, "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v2\n\n[terminal_server]\n"
-                                 "enabled = false\n\n[webui]\nport = 3100\n")
+        text = "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v1\n\n[open_terminal]\n# enabled = false\n"
+        edited = config.edit_text(text, {("launcher", "namespace"): "v2", ("open_terminal", "enabled"): "false",
+                                         ("openwebui", "port"): "3100"})
+        self.assertEqual(edited, "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v2\n\n[open_terminal]\n"
+                                 "enabled = false\n\n[openwebui]\nport = 3100\n")
         with self.assertRaises(ValueError):
             config.edit_text("", {("launcher", "namespace"): "a\nb"})
 
     # Invalid INI values must stop the command before any Docker call.
     def test_bad_ini_stops_before_docker(self):
         for ini, error in (
-            ("[webui]\nport = 65536\n", "port from 1 to 65535"),
-            ("[webui]\nauth = maybe\n", "expected true or false"),
+            ("[openwebui]\nport = 65536\n", "port from 1 to 65535"),
+            ("[openwebui]\nauth = maybe\n", "expected true or false"),
             ("[ollama]\nstartup_timeout = 0\n", "positive integer"),
             ("[transfer]\ncompression_level = -1\n", "compression level from 0 to 9"),
             ("[online]\nenabled = maybe\n", "expected true or false"),
             ("[online]\nollama_cloud = true\n", "ollama_cloud has been removed"),
-            ("[research.ui]\nenabled = manual\n", "enabled has been removed"),
+            ("[luntu]\nenabled = manual\n", "expected true or false"),
             ("[transfer]\nbackup_version_min = 3\n", "backup_version_min has been removed"),
-            ("[webui]\nbind_address = example.org\n", "expected an IPv4 or IPv6 address"),
+            ("[openwebui]\nbind_address = example.org\n", "expected an IPv4 or IPv6 address"),
             ("[launcher]\nnamespace = Invalid.1\n", "expected a lowercase Compose name"),
             ("[launcher]\nwait_timeout = -1\n", "expected 0 to wait without a limit"),
             ("[launcher]\ndocker_env_enable = maybe\n", "expected true or false"),
-            ("[terminal_server]\ncommand_wait_seconds = 241\n", "expected 0 to return at once or at most 240 seconds"),
-            ("[terminal_server]\ncommand_wait_seconds = -1\n", "expected 0 to return at once or at most 240 seconds"),
-            ("[webui]\nprt = 3030\n", "unknown setting"),
+            ("[open_terminal]\ncommand_wait_seconds = 241\n", "expected 0 to return at once or at most 240 seconds"),
+            ("[open_terminal]\ncommand_wait_seconds = -1\n", "expected 0 to return at once or at most 240 seconds"),
+            ("[openwebui]\nprt = 3030\n", "unknown setting"),
             ("[web]\nport = 3030\n", "unknown section"),
-            ("[webui]\nport = 3030\nport = 3031\n", "already exists"),
+            ("[openwebui]\nport = 3030\nport = 3031\n", "already exists"),
         ):
             with self.subTest(ini=ini):
-                self.path.write_text(ini, encoding="utf-8")
+                self.path.write_text("", encoding="utf-8")
+                self.cli_path.write_text("", encoding="utf-8")
+                target = self.cli_path if "[launcher]\nnamespace" in ini else self.path
+                target.write_text(ini, encoding="utf-8")
                 with (
                     patch("loaf.cli.subprocess.run") as run,
                     redirect_stderr(io.StringIO()) as diagnostics,
@@ -588,13 +592,14 @@ class ConfigTests(StockDefaultsTestCase):
                     cli.main(["--project-dir", str(self.project), "run", "offline"])
                 run.assert_not_called()
                 self.assertEqual(result.exception.code, 2)
-                self.assertIn("config.ini", diagnostics.getvalue())
+                self.assertIn(target.name, diagnostics.getvalue())
                 self.assertIn(error, diagnostics.getvalue())
 
     # Configured model file and timeout apply, but command-line flags override them.
     def test_configured_deployment_model_file_and_timeout_can_be_overridden(self):
+        self.cli_path.write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
         self.path.write_text(
-            "[launcher]\nnamespace = v2\nmodels_file = model list.ini\nwait_timeout = 420\n",
+            "[launcher]\nmodels_file = model list.ini\nwait_timeout = 420\n",
             encoding="utf-8",
         )
         (self.config_dir / "models.ini").write_text(f"[models.chat.default]\nmodel_gguf = hf.co/example/default:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
@@ -623,7 +628,7 @@ class ConfigTests(StockDefaultsTestCase):
     # Serving forwards every WebUI setting under its LOAF_WEBUI_ prefix.
     def test_serving_applies_webui_settings(self):
         self.path.write_text(
-            "[webui]\nbind_address = ::1\nport = 3100\nauth = false\n"
+            "[openwebui]\nbind_address = ::1\nport = 3100\nauth = false\n"
             "api_keys_enable = false\nmcpo_tools = none\n"
             "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
             "subagents_max_background = 2\ncode_execution = false\n"
@@ -655,13 +660,13 @@ class ConfigTests(StockDefaultsTestCase):
             "image_prompt_generation = maybe", "video_timeout = 0", "video_poll_interval = nan",
         ):
             with self.subTest(line=line):
-                self.path.write_text(f"[webui]\n{line}\n", encoding="utf-8")
+                self.path.write_text(f"[openwebui]\n{line}\n", encoding="utf-8")
                 with self.assertRaisesRegex(config.ConfigError, line.split()[0]):
                     config.load(self.path.parent)
 
     # Environment flags win over INI test opt-ins; falsey GPU wins over docker.
     def test_verification_environment_overrides_ini_opt_ins(self):
-        self.path.write_text(
+        self.cli_path.write_text(
             "[launcher]\nnamespace = v2\n[tests]\nrun_docker_tests = true\nrun_gpu_tests = true\n"
             "allow_legacy_terminal_bridge = true\nuse_memory_tmp = true\n",
             encoding="utf-8",
@@ -698,83 +703,33 @@ class ConfigTests(StockDefaultsTestCase):
                          ["1", "1", "0"])
 
 
-# CFG-1/CTL-8: explicit synchronization between the Luntu database and local config files.
-class ConfigSyncTests(unittest.TestCase):
+# CFG-1, CFG-8, CTL-8: settings come from the Luntu backend or the internal seed, never a host-side mirror.
+class ConfigCommandTests(unittest.TestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="loaf sync ")
+        folder = tempfile.TemporaryDirectory(prefix="loaf config ")
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         self.config_dir = self.project / "config"
         self.config_dir.mkdir()
-        self.config_dir.joinpath("config.ini").write_text(
-            "[webui]\nport = 3000\n[online]\nenabled = false\n", encoding="utf-8")
+        self.config_dir.joinpath(config.LUNTU_CONFIG_NAME).write_text(
+            "[openwebui]\nport = 3300\n[online]\nenabled = false\n", encoding="utf-8")
+        self.config_dir.joinpath(config.CLI_CONFIG_NAME).write_text(
+            "[launcher]\nnamespace = demo\n", encoding="utf-8")
         self.layers = (assets.config_dir(), self.config_dir)
         self.settings = config.load(*self.layers)
         self.scope = cli.Scope(self.project, self.config_dir, None, self.layers, self.settings,
-                               "loaf", "loaf", False)
-        self.db = {name: value for name, value in config.layer_texts(*self.layers).items()
-                   if config.in_database(name)}
+                               "loaf-demo", "demo", False)
         self.compose = cli.Compose(self.project, settings=self.settings)
-        self.args = SimpleNamespace(dry_run=False, yes=True, save_only=True, wait_timeout=300)
+        self.args = SimpleNamespace()
+        clear = patch.object(cli.luntu, "clear_settings_cache")
+        clear.start()
+        self.addCleanup(clear.stop)
 
-    def make_store(self):
-        db = dict(self.db)
-        return SimpleNamespace(settings=lambda: db)
-
-    def test_ui_to_cli_writes_local_ui_file_after_showing_changes(self):
-        db = dict(self.db)
-        db["webui.port"] = "3100"
-        with (patch.object(cli.luntu, "has_store", return_value=True),
-              patch.object(cli.luntu, "open_store", return_value=SimpleNamespace(settings=lambda: db)),
-              patch.object(cli, "running_services", return_value={"luntu"}),
-              patch.object(cli, "require_luntu"), redirect_stdout(io.StringIO()) as output):
-            self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 0)
-        self.assertIn("webui.port: 3000 -> 3100", output.getvalue())
-        target = self.config_dir / config.LOCAL_UI_CONFIG_NAME
-        self.assertIn("port = 3100", target.read_text(encoding="utf-8"))
-        self.assertEqual(config.load(*self.layers).port, 3100)
-
-    def test_cli_to_ui_shows_database_changes_and_saves_them(self):
-        self.config_dir.joinpath("config.local.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
-        scope = cli.Scope(self.project, self.config_dir, None, self.layers, config.load(*self.layers),
-                          "loaf", "loaf", False)
-        saved = {}
-        with (patch.object(cli.luntu, "has_store", return_value=True),
-              patch.object(cli.luntu, "open_store", return_value=self.make_store()),
-              patch.object(cli, "running_services", return_value={"luntu"}),
-              patch.object(cli, "require_luntu"),
-              redirect_stdout(io.StringIO()) as output):
-            def capture(project, namespace, changes, **kw):
-                saved.update(changes)
-            with patch.object(cli.luntu, "save_settings", side_effect=capture):
-                self.assertEqual(cli.config_command(self.args, scope, self.compose, ["cli-2-ui"], timeout=300), 0)
-        self.assertIn("webui.port: 3000 -> 3300", output.getvalue())
-        self.assertEqual(saved.get("webui.port"), "3300")
-
-    def test_config_sync_requires_confirmation_without_yes(self):
-        db = dict(self.db)
-        db["webui.port"] = "3100"
-        args = SimpleNamespace(dry_run=False, yes=False, save_only=True, wait_timeout=300)
-        with (patch.object(cli.luntu, "has_store", return_value=True),
-              patch.object(cli.luntu, "open_store", return_value=SimpleNamespace(settings=lambda: db)),
-              patch.object(cli, "running_services", return_value={"luntu"}),
-              patch.object(cli, "require_luntu"), patch("sys.stdin.isatty", return_value=False),
-              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
-            self.assertEqual(cli.config_command(args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 1)
-        self.assertIn("Confirm in a terminal, or add --yes", errors.getvalue())
-        self.assertFalse((self.config_dir / config.LOCAL_UI_CONFIG_NAME).exists())
-
-    # The command line accepts every option that the help lists for both directions.
-    def test_the_command_line_takes_the_options_of_both_directions(self):
-        for command in (["ui-2-cli", "--yes"], ["cli-2-ui", "--yes", "--save-only", "--wait-timeout", "30"]):
-            with self.subTest(command=command), patch.object(cli, "config_command", return_value=0) as run:
-                self.assertEqual(cli.main(["--project-dir", str(self.project), "config", *command]), 0)
-                self.assertTrue(run.call_args.args[0].yes)
-
-    def test_list_names_the_local_files_when_luntu_is_not_running_and_ignores_a_stale_copy(self):
-        self.config_dir.joinpath("config.local.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
-        cli.luntu.write_copy(self.project, "loaf", {"webui.port": "3400"})
-        with patch.object(cli, "running_services", return_value=set()), redirect_stdout(io.StringIO()) as output:
+    def test_list_names_the_seed_and_cli_files_when_no_database_exists(self):
+        stale = self.project / ".loaf-settings.ini"
+        stale.write_text("[openwebui]\nport = 3400\n", encoding="utf-8")
+        with patch.object(cli.luntu, "stored_settings", return_value=None), \
+                redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["list"], timeout=300), 0)
         text = output.getvalue()
         lines = text.splitlines()
@@ -784,65 +739,67 @@ class ConfigSyncTests(unittest.TestCase):
                         lines[0])
         indent = " " * len("Settings source: ")
         self.assertEqual(lines[1], "Settings source: packaged defaults")
-        self.assertIn(indent + str(self.config_dir / "config.ini"), lines)
-        self.assertIn(indent + str(self.config_dir / "config.local.ini"), lines)
+        self.assertIn(indent + str(self.config_dir / config.LUNTU_CONFIG_NAME), lines)
+        self.assertIn(indent + str(self.config_dir / config.CLI_CONFIG_NAME), lines)
         blank = lines.index("")
         self.assertGreater(blank, 3)
         self.assertIn(" = ", lines[blank + 1])
-        self.assertIn("webui.port = 3300", text)
-        self.assertNotIn("webui.port = 3400", text)
+        self.assertIn("openwebui.port = 3300", text)
+        self.assertNotIn("openwebui.port = 3400", text)
+        self.assertFalse((self.project / "config/config.local.ini").exists())
+        self.assertFalse((self.project / "config/config.local.ui").exists())
 
-    def test_list_names_the_database_while_luntu_is_running(self):
-        self.config_dir.joinpath("config.local.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
-        cli.luntu.write_copy(self.project, "loaf", {"webui.port": "3400"})
-        with patch.object(cli, "running_services", return_value={"luntu"}), redirect_stdout(io.StringIO()) as output:
+    def test_list_names_the_database_source_when_it_exists(self):
+        stored = {"openwebui.port": "3400", "online.enabled": "false"}
+        with patch.object(cli.luntu, "stored_settings", return_value=stored), \
+                redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["list"], timeout=300), 0)
         text = output.getvalue()
         lines = text.splitlines()
-        self.assertEqual(lines[1], "Settings source: the Luntu settings database (volume loaf-luntu)")
+        self.assertEqual(lines[1], "Settings source: the Luntu settings database (volume loaf-demo-luntu)")
         self.assertEqual(lines[2], "")
-        self.assertIn("webui.port = 3400", text)
+        self.assertIn("openwebui.port = 3400", text)
+        self.assertNotIn("openwebui.port = 3300", text)
 
-    def test_set_before_luntu_started_writes_the_local_override_and_names_its_source(self):
-        args = SimpleNamespace(dry_run=False, yes=True, save_only=False, wait_timeout=300)
-        with patch.object(cli, "running_services", return_value=set()), redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.config_command(args, self.scope, self.compose, ["set", "webui.port=3300"],
-                                                timeout=300), 0)
-        text = output.getvalue()
-        self.assertIn("Settings source: packaged defaults\n", text)
-        local = self.config_dir / config.LOCAL_CONFIG_NAME
-        self.assertIn("port = 3300", local.read_text(encoding="utf-8"))
-        self.assertEqual(config.load(*self.layers).port, 3300)
+    def test_config_only_lists_and_rejects_editing(self):
+        for operands in (["set", "openwebui.port=3300"], ["apply"], ["ui-2-cli"], ["cli-2-ui"], ["list", "extra"]):
+            with self.subTest(operands=operands), redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(config.ConfigError, "Only 'loaf config list' is available"):
+                cli.config_command(self.args, self.scope, self.compose, operands, timeout=300)
 
-    def test_set_dry_run_before_luntu_started_names_the_local_file_without_writing(self):
-        args = SimpleNamespace(dry_run=True, yes=False, save_only=False, wait_timeout=300)
-        with patch.object(cli, "running_services", return_value=set()), redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.config_command(args, self.scope, self.compose, ["set", "webui.port=3300"],
-                                                timeout=300), 0)
-        self.assertIn("Save in " + str(self.config_dir / config.LOCAL_CONFIG_NAME), output.getvalue())
-        self.assertFalse((self.config_dir / config.LOCAL_CONFIG_NAME).exists())
+    def test_cli_refuses_removed_config_commands_and_options(self):
+        for command in (["config", "set", "openwebui.port=3300"], ["config", "apply"], ["config", "ui-2-cli"],
+                        ["config", "cli-2-ui"], ["config", "list", "--save-only"]):
+            with self.subTest(command=command), patch("loaf.cli.subprocess.run") as run, \
+                    redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as raised:
+                cli.main(["--project-dir", str(self.project), *command])
+            self.assertEqual(raised.exception.code, 2)
+            self.assertTrue(errors.getvalue())
+            run.assert_not_called()
 
 
-# --- CFG-1: config.local.ini beside config.ini in every layer ---
-class LocalSettingsTests(unittest.TestCase):
+# --- CFG-1, CFG-8: the packaged luntu.ini seed and cli.ini bootstrap split ---
+class PackagedDefaultsTests(unittest.TestCase):
     def folder(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf local ")
         self.addCleanup(folder.cleanup)
         return Path(folder.name).resolve()
 
-    # A layer holding only the checkout's config.ini, so that this installation's config.local.ini stays out.
+    # A layer holding both packaged default files.
     def packaged(self):
         directory = self.folder()
-        shutil.copy(ROOT / "config" / "config.ini", directory / "config.ini")
+        for name in (config.LUNTU_CONFIG_NAME, config.CLI_CONFIG_NAME):
+            shutil.copy(TESTS_DIR / "fixtures/defaults" / name, directory / name)
         return directory
 
-    # The packaged config.ini holds exactly the built-in default of every setting, and no other key.
-    def test_the_packaged_config_ini_equals_the_built_in_defaults(self):
-        path = ROOT / "config" / "config.ini"
+    # The packaged luntu.ini fixture holds exactly the built-in default of every database setting.
+    def test_the_packaged_luntu_ini_equals_the_built_in_defaults(self):
+        path = TESTS_DIR / "fixtures/defaults" / config.LUNTU_CONFIG_NAME
         parser = configparser.ConfigParser(interpolation=None)
         parser.read(path, encoding="utf-8")
         listed = {(section, key) for section in parser.sections() for key in parser[section]}
-        known = {(section, key) for section, keys in config.SECTIONS.items() for key in keys} - {("launcher", "system_config")}
+        known = {(section, key) for section, keys in config.SECTIONS.items() for key in keys
+                 if config.in_database(f"{section}.{key}")}
         self.assertEqual(listed, known)
         defaults = config.Settings()
         self.assertEqual(config.load(self.packaged()), defaults)
@@ -851,72 +808,111 @@ class LocalSettingsTests(unittest.TestCase):
             with self.subTest(setting=f"[{section}] {key}"):
                 self.assertEqual(config.SECTIONS[section][key](parser[section][key]), getattr(defaults, name))
 
-    # The example turns every optional service on, loads on top of the defaults and changes nothing else.
-    def test_the_example_local_settings_turn_every_optional_service_on(self):
-        local = self.folder()
-        shutil.copy(ROOT / "docs/examples/config/config.local.ini", local / "config.local.ini")
-        defaults = config.load(self.packaged())
-        settings = config.load(self.packaged(), local)
-        for name in ("terminal_server_enabled", "mcpo_enabled", "web_search_enabled", "research_training_enabled",
-                     "research_ui_prepare", "online", "insight_telemetry_enabled", "insight_openlit_enabled"):
-            with self.subTest(setting=name):
-                # The research and insight services take true, manual or false.
-                self.assertIn(getattr(defaults, name), (False, "false"))
-                self.assertIn(getattr(settings, name), (True, "true"))
+    # The packaged cli.ini fixture holds exactly the file-only settings, in the cli.ini layer.
+    def test_the_packaged_cli_ini_holds_the_file_only_defaults(self):
+        path = TESTS_DIR / "fixtures/defaults" / config.CLI_CONFIG_NAME
         parser = configparser.ConfigParser(interpolation=None)
-        parser.read(ROOT / "docs/examples/config/config.local.ini", encoding="utf-8")
-        listed = {config.FIELD_NAMES.get((section, key), key) for section in parser.sections() for key in parser[section]}
-        changed = {field.name for field in dataclasses.fields(config.Settings)
-                   if getattr(settings, field.name) != getattr(defaults, field.name)}
-        self.assertEqual(changed, listed)
+        parser.read(path, encoding="utf-8")
+        listed = {(section, key) for section in parser.sections() for key in parser[section]}
+        known = {(section, key) for section, keys in config.SECTIONS.items() for key in keys
+                 if not config.in_database(f"{section}.{key}")}
+        self.assertEqual(listed, known)
+        defaults = config.Settings()
+        self.assertEqual(config.load(self.packaged()), defaults)
+        for section, key in sorted(known):
+            name = config.FIELD_NAMES.get((section, key), key)
+            with self.subTest(setting=f"[{section}] {key}"):
+                value = config.SECTIONS[section][key](parser[section][key])
+                self.assertEqual(value, getattr(defaults, name))
 
-    # config.local.ini overrides the same layer's config.ini key by key; the other keys keep their value.
-    def test_the_local_file_overrides_its_layers_file_per_key(self):
+    # The two files merge in a layer; the seed text contains only luntu.ini database settings.
+    def test_the_split_files_merge_and_only_luntu_ini_seeds_the_database(self):
         project = self.folder()
-        (project / "config.ini").write_text("[webui]\nport = 3100\nauth = false\n[mcpo]\nenabled = true\n",
-                                            encoding="utf-8")
-        (project / "config.local.ini").write_text("[webui]\nport = 3200\n", encoding="utf-8")
+        (project / config.CLI_CONFIG_NAME).write_text(
+            "[launcher]\nnamespace = demo\n[luntu]\nport = 3300\n"
+            "[package]\ncode_signature_fail_allow = true\n", encoding="utf-8")
+        (project / config.LUNTU_CONFIG_NAME).write_text(
+            "[openwebui]\nport = 3100\nauth = false\n[mcpo]\nenabled = true\n", encoding="utf-8")
         settings = config.load(project)
-        self.assertEqual((settings.port, settings.auth, settings.mcpo_enabled), (3200, False, True))
-        # A later layer still wins over an earlier layer's local file.
-        upper = self.folder()
-        (upper / "config.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
-        self.assertEqual(config.load(project, upper).port, 3300)
-        (upper / "config.local.ini").write_text("[webui]\nauth = true\n", encoding="utf-8")
-        self.assertEqual((config.load(project, upper).port, config.load(project, upper).auth), (3300, True))
+        self.assertEqual((settings.namespace_name, settings.research_ui_port,
+                          settings.package_code_signature_fail_allow,
+                          settings.port, settings.auth, settings.mcpo_enabled),
+                         ("demo", 3300, True, 3100, False, True))
+        self.assertEqual(config.layer_texts(project),
+                         {"openwebui.port": "3100", "openwebui.auth": "false", "mcpo.enabled": "true"})
 
-    # A local file alone works, and an error names the local file, not config.ini.
-    def test_errors_in_the_local_file_name_it(self):
+        # A later seed layer wins; the removed override files are ignored.
+        upper = self.folder()
+        (upper / config.LUNTU_CONFIG_NAME).write_text("[openwebui]\nport = 3300\n", encoding="utf-8")
+        (upper / config.CLI_CONFIG_NAME).write_text("[luntu]\nport = 3400\n", encoding="utf-8")
+        self.assertEqual((config.load(project, upper).port, config.load(project, upper).research_ui_port),
+                         (3300, 3400))
+        (project / "config.ini").write_text("[openwebui]\nport = 8888\n", encoding="utf-8")
+        (project / "config.local.ini").write_text("[openwebui]\nport = 9999\n", encoding="utf-8")
+        self.assertEqual(config.load(project).port, 3100)
+
+    # An error names the split file that holds it.
+    def test_errors_in_each_split_file_name_it(self):
         project = self.folder()
-        (project / "config.ini").write_text("[webui]\nport = 3100\n", encoding="utf-8")
-        local = project / "config.local.ini"
-        for text, message in (("[webui]\nport = many\n", "port"), ("[webui]\nnope = 1\n", "unknown setting"),
-                              ("[nope]\nport = 1\n", "unknown section"), ("[webui\n", "")):
-            with self.subTest(text=text):
-                local.write_text(text, encoding="utf-8")
+        for name, text, message in (
+            (config.LUNTU_CONFIG_NAME, "[openwebui]\nport = many\n", "port"),
+            (config.LUNTU_CONFIG_NAME, "[openwebui]\nnope = 1\n", "unknown setting"),
+            (config.LUNTU_CONFIG_NAME, "[nope]\nport = 1\n", "unknown section"),
+            (config.LUNTU_CONFIG_NAME, "[webui\n", ""),
+            (config.CLI_CONFIG_NAME, "[luntu]\nport = 70000\n", "port"),
+            (config.CLI_CONFIG_NAME, "[package]\nunknown = 1\n", "unknown setting"),
+            (config.CLI_CONFIG_NAME, "[launcher]\nnamespace = Bad.Name\n", "lowercase Compose name"),
+        ):
+            with self.subTest(name=name, text=text):
+                (project / config.LUNTU_CONFIG_NAME).unlink(missing_ok=True)
+                (project / config.CLI_CONFIG_NAME).unlink(missing_ok=True)
+                target = project / name
+                target.write_text(text, encoding="utf-8")
                 with self.assertRaises(config.ConfigError) as caught:
                     config.load(project)
-                self.assertIn(str(local), str(caught.exception))
+                self.assertIn(str(target), str(caught.exception))
                 self.assertIn(message, str(caught.exception))
-        local.write_text("[webui]\nport = 3400\n", encoding="utf-8")
-        (project / "config.ini").unlink()
-        self.assertEqual(config.load(project).port, 3400)
 
-    # Only a project can move or skip the system layer, in its config.ini or its config.local.ini.
-    def test_system_config_is_the_projects_decision_in_either_file(self):
-        defaults, system, project = self.folder(), self.folder(), self.folder()
-        other = self.folder()
-        (other / "config.ini").write_text("[webui]\nport = 3500\n", encoding="utf-8")
-        (project / "config.local.ini").write_text(f"[launcher]\nsystem_config = {other}\n", encoding="utf-8")
-        (system / "config.ini").write_text("[webui]\nport = 3600\n", encoding="utf-8")
-        with patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(system)}):
-            self.assertEqual(config.layers(defaults, project), (defaults, other, project))
-            (project / "config.local.ini").unlink()
-            self.assertEqual(config.layers(defaults, project), (defaults, system, project))
-            for name in ("config.ini", "config.local.ini"):
-                with self.subTest(file=name):
-                    (system / name).write_text("[launcher]\nsystem_config =\n", encoding="utf-8")
-                    with self.assertRaisesRegex(config.ConfigError, f"{re.escape(str(system / name))}: set .*system_config"):
-                        config.layers(defaults, project)
-                    (system / name).unlink(missing_ok=True)
-                    (system / "config.ini").write_text("[webui]\nport = 3600\n", encoding="utf-8")
+    # Only the project's cli.ini can move or skip the system layer.
+    # The old system-layer selector is retired now that settings use the highest present layer.
+    def test_system_config_is_retired(self):
+        project = self.folder()
+        (project / config.CLI_CONFIG_NAME).write_text("[launcher]\nsystem_config = /srv/other\n", encoding="utf-8")
+        with self.assertRaisesRegex(config.ConfigError, "system_config has been removed"):
+            config.load(project)
+
+# The host reads the settings database through the read-only Luntu backend, never through a host mirror.
+class StoreBackendReadTests(unittest.TestCase):
+    def test_read_only_probe_does_not_create_a_database(self):
+        from loaf import store
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "loaf.db"
+            self.assertFalse(store.exists(path))
+            self.assertIsNone(store.stored(path))
+            self.assertFalse(path.exists())
+            database = store.Store(path)
+            try:
+                database.save({"openwebui.port": "3210"})
+            finally:
+                database.close()
+            self.assertTrue(store.exists(path))
+            self.assertEqual(store.stored(path), {"openwebui.port": "3210"})
+
+    def test_stored_settings_uses_the_read_only_backend_and_missing_volume_is_none(self):
+        from loaf import luntu
+        folder = tempfile.TemporaryDirectory(prefix="loaf store read ")
+        self.addCleanup(folder.cleanup)
+        project = Path(folder.name).resolve()
+        luntu.clear_settings_cache(project, "probe")
+        self.addCleanup(luntu.clear_settings_cache)
+        with patch.object(luntu, "volume_exists", return_value=False), \
+                patch.object(luntu, "remote") as remote:
+            self.assertIsNone(luntu.stored_settings(project, "probe"))
+            remote.assert_not_called()
+        luntu.clear_settings_cache(project, "probe")
+        with patch.object(luntu, "volume_exists", return_value=True), \
+                patch.object(luntu, "remote") as remote:
+            remote.return_value.stored.return_value = {"openwebui.port": "3210"}
+            self.assertEqual(luntu.stored_settings(project, "probe"), {"openwebui.port": "3210"})
+            remote.assert_called_once_with(project, "probe", readonly=True)
+            self.assertTrue(luntu.has_store(project, "probe"))

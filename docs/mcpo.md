@@ -1,10 +1,11 @@
 # MCPO tool server
 
 MCPO connects pinned npm and Python Model Context Protocol servers to Open WebUI as
-OpenAPI tools. The `[mcpo] enabled` setting selects whether it runs; the packaged settings enable it
+OpenAPI tools. The `[mcpo] enabled` setting selects whether it runs; the
+shipped defaults leave it off
 ([shipped defaults](configuration.md#settings-and-shipped-defaults)). To prepare a deployment, copy the
 [example definition](examples/mcpo/mcpo.code.json) into the configuration directory
-and enable MCPO in the same `config.ini`. MCPO requires Docker Engine 26
+and enable MCPO in Luntu's Configuration page. MCPO requires Docker Engine 26
 or newer and WebUI sign-in.
 
 The shipped `config/mcpo.json` contains only the **Time and Date** tool, the
@@ -61,7 +62,7 @@ removes its managed connections when WebUI next starts.
 
 ### Default tools in new chats
 
-With MCPO enabled, `[webui] mcpo_tools = all` preselects every enabled Loaf
+With MCPO enabled, `[openwebui] mcpo_tools = all` preselects every enabled Loaf
 MCPO connection for all models. Existing tool access grants apply. Set
 `mcpo_tools = none` and restart the deployment to clear those preselected
 tools. Users with access can still select MCPO tools for a chat. This works

@@ -37,10 +37,25 @@ COMMAND = (assets.SYSTEM_LAUNCHER if assets.debian_package() else
 
 # Run the installed command in disposable projects.
 class ProjectCase(unittest.TestCase):
-    # Run the installed command in a folder and capture its output.
+    # Copy the packaged fixtures with a namespace no host deployment uses.
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        folder = tempfile.TemporaryDirectory(prefix='loaf-package-defaults-')
+        cls.addClassCleanup(folder.cleanup)
+        defaults = Path(folder.name)
+        for name in ('luntu.ini', 'models.ini', 'mcpo.json'):
+            shutil.copy(TESTS_DIR / 'fixtures/defaults' / name, defaults / name)
+        cli_text = (TESTS_DIR / 'fixtures/defaults/cli.ini').read_text(encoding='utf-8')
+        (defaults / 'cli.ini').write_text(
+            config.edit_text(cli_text, {('launcher', 'namespace'): NAMESPACE}), encoding='utf-8')
+        cls.package_defaults = defaults
+
+    # Run the installed command in a folder and capture its output with isolated packaged defaults.
     def invoke(self, folder, *arguments):
         return subprocess.run(
             [str(COMMAND), *arguments], cwd=folder, capture_output=True, timeout=60,
+            env={**environ, "LOAF_PACKAGE_CONFIG_DIR": str(self.package_defaults)},
         )
 
     # Run with an explicit project directory for Debian packages.
@@ -54,12 +69,16 @@ class ProjectCase(unittest.TestCase):
     def project(self, folder, **settings):
         root = Path(folder)
         (root / 'config').mkdir()
-        text = (TESTS_DIR / 'fixtures/defaults/config.ini').read_text(encoding='utf-8')
+        texts = {name: (TESTS_DIR / 'fixtures/defaults' / name).read_text(encoding='utf-8')
+                 for name in ('cli.ini', 'luntu.ini')}
         for key, value in {'namespace': NAMESPACE, **settings}.items():
-            lines = [line for line in text.splitlines() if line.split('=')[0].strip() == key]
-            self.assertEqual(len(lines), 1, key)
-            text = text.replace(lines[0] + '\n', f'{key} = {value}\n')
-        (root / 'config/config.ini').write_text(text, encoding='utf-8')
+            matches = [(name, line) for name, text in texts.items()
+                       for line in text.splitlines() if line.split('=')[0].strip() == key]
+            self.assertEqual(len(matches), 1, key)
+            name, line = matches[0]
+            texts[name] = texts[name].replace(line + '\n', f'{key} = {value}\n')
+        for name, text in texts.items():
+            (root / 'config' / name).write_text(text, encoding='utf-8')
         (root / 'config/models.ini').write_text('[models.chat.cwd-selected]\nmodel_gguf = hf.co/test/cwd-selected:Q4_K_M\nrevision_gguf = ' + PIN + '\n', encoding='utf-8')
         return root
 
@@ -232,7 +251,7 @@ class PackageTests(ProjectCase):
             root = self.project(folder)
             alternate = root / "custom config"
             alternate.mkdir()
-            (alternate / "config.ini").write_text("[launcher]\nmodels_file = small.ini\n")
+            (alternate / "luntu.ini").write_text("[launcher]\nmodels_file = small.ini\n")
             (alternate / "small.ini").write_text("[models.chat.small]\nmodel_gguf = hf.co/test/small:Q4_K_M\nrevision_gguf = " + PIN + "\nname = Small-Chat\n")
             result = self.invoke(folder, '--config-dir', alternate.name, 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -260,7 +279,8 @@ class PackageTests(ProjectCase):
             result = self.invoke(folder, '--project-dir', '.', '-vv', 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"--file {DATA / 'compose.yml'}".encode(), result.stdout)
-            self.assertIn(models.read(DATA / 'config/models.ini').chat[0].source.encode(), result.stdout)
+            self.assertIn(models.read(TESTS_DIR / 'fixtures/defaults/models.ini').chat[0].source.encode(),
+                          result.stdout)
 
     # The old Docker project link command no longer exists.
     def test_there_is_no_docker_project_link_to_create(self):
@@ -303,7 +323,7 @@ class PackageTests(ProjectCase):
             root = Path(folder).resolve() / "project"
             root.mkdir()
             self.fixture_suite(root)
-            settings = self.project(root) / "config/config.ini"
+            settings = self.project(root) / "config/cli.ini"
             for path in (Path("reports/last run.log"), root.parent / "outside/test-report.txt"):
                 with self.subTest(path=path):
                     settings.write_text(f"[tests]\nlog_file = {path}\n", encoding="utf-8")

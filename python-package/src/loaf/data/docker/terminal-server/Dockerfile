@@ -6,7 +6,7 @@ ARG TERMINAL_APT_SOURCE_FORMAT
 ARG TERMINAL_APT_SOURCE_HASH
 ARG TERMINAL_APT_REPOSITORY_SOURCE_HASH
 ARG TERMINAL_APT_KEEP_DEFAULT_SOURCES=true
-# loaf build --with-apt-repos: the [terminal_server] APT settings serve this step as in chat containers, each in a
+# loaf build --with-apt-repos: the [open_terminal] APT settings serve this step as in chat containers, each in a
 # file named after its setting. Configured sources can be used alone or alongside the base image's sources.
 # The package repository uses the same mount path as chat containers. The finished image keeps its inherited sources.
 RUN --mount=type=secret,id=terminal-apt-source \

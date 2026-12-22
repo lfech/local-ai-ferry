@@ -230,7 +230,7 @@ class Compose:
                                        verbose=verbose > 0)
         self.settings = settings or config.Settings()
         self.verbose = verbose
-        # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
+        # loaf build --with-apt-repos: the [open_terminal] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
         # The folder and file of the hash lock of each release for a build, by lock id; unset builds the shipped one.
@@ -310,7 +310,7 @@ class Compose:
 
     # Choose build-time or serve-time APT variables for the terminal service.
     def terminal_apt_variables(self, step: Step) -> dict[str, str]:
-        """The [terminal_server] APT settings for a step: every start of the terminal server applies them, so a
+        """The [open_terminal] APT settings for a step: every start of the terminal server applies them, so a
         changed setting takes effect with loaf restart or loaf run. A build uses them only with --with-apt-repos."""
         keep_defaults = str(self.settings.terminal_server_apt_keep_default_sources).lower()
 
@@ -657,7 +657,7 @@ def print_ready(title: str, entries: Sequence[tuple[str, str]]) -> None:
 # Warn when chat containers are allowed to run commands as root.
 def root_terminal_notes(settings: config.Settings) -> list[tuple[str, str]]:
     if settings.terminal_server_enabled and settings.terminal_server_root:
-        return [("Models run chat container commands as root.", "[terminal_server] root = true")]
+        return [("Models run chat container commands as root.", "[open_terminal] root = true")]
 
     return []
 
@@ -671,11 +671,11 @@ def serving_notes(settings: config.Settings, mode: str) -> list[tuple[str, str]]
     notes = []
     network = settings.terminal_server_network
     if settings.terminal_server_enabled and network == "host":
-        notes.append((f"Chat containers reach Docker host services at {apt.HOST}.", "[terminal_server] network = host"))
+        notes.append((f"Chat containers reach Docker host services at {apt.HOST}.", "[open_terminal] network = host"))
     elif settings.terminal_server_enabled and network == "local":
-        notes.append(("Chat containers reach every address this host reaches.", "[terminal_server] network = local"))
+        notes.append(("Chat containers reach every address this host reaches.", "[open_terminal] network = local"))
     if settings.web_search_enabled:
-        notes.append(("SearXNG sends search queries to third-party search engines.", "[web_search] enabled = true"))
+        notes.append(("SearXNG sends search queries to third-party search engines.", "[searxng] enabled = true"))
     notes += root_terminal_notes(settings)
 
 
@@ -805,9 +805,9 @@ SETUP_NOTES = (
     "part that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
     "a failed part also shows the end of its output. --verbose shows the full output instead.\n"
-    "The config part copies the model selection in effect and creates empty config.local.ini and\n"
-    "models.local.ini files for this deployment's own settings and models. To skip inherited system settings,\n"
-    "add the line 'system_config =' under [launcher] in the project's config.ini.\n"
+    "The config part copies the model selection in effect and creates an empty models.local.ini.\n"
+    "Deployment settings live in Luntu's web UI. Settings use the highest present layer:\n"
+    "the project config directory, /etc/loaf, or the packaged defaults.\n"
     "'setup apt-repository' names the guide that explains the repository's settings.\n"
     "'setup signature-key' pins the release signing key of the Debian package or executable.\n"
     + ADOPT_NOTE.rstrip("\n")
@@ -868,7 +868,7 @@ COMMAND_HELP = {
         f"Names are {', '.join(services.NAMES)}. Without one,\n"
         "restart takes chat.",
     ),
-    "config": CommandHelp("Show or change the settings of the deployment, as Luntu's Configuration page does."),
+    "config": CommandHelp("Show the settings of the deployment, as Luntu's Configuration page does."),
     "status": CommandHelp("Check deployment readiness and list containers.", (*COMPOSE_OPTIONS, "--cpu")),
     "stop": CommandHelp(
         "Stop deployment services and remove their containers.", (*COMPOSE_OPTIONS, "--no-remove-containers"),
@@ -1053,27 +1053,10 @@ MODEL_OPERANDS = {"download": "SOURCE", "import": "PATH", "export": "NAME", "ren
 CONFIG_HELP = {
     "list": CommandHelp(
         "Print every setting with its value and where the settings come from.", ("--config-dir", "--namespace"),
-        "While Luntu's containers run, the settings database supplies the settings; otherwise the local\n"
-        "configuration files do. The header names the loaf version, Python, installation channel and source."),
-    "ui-2-cli": CommandHelp(
-        "Copy Luntu's settings database into the local config.local.ui file.",
-        (*DEPLOYMENT_OPTIONS, "--yes"),
-        "Shows every setting that differs from the local configuration, asks for confirmation and writes the full "
-        "database settings (without secrets or accounts) to config.local.ui."),
-    "cli-2-ui": CommandHelp(
-        "Copy the local configuration settings into Luntu's settings database.",
-        (*DEPLOYMENT_OPTIONS, "--save-only", "--yes", "--wait-timeout"),
-        "Shows every setting that differs from Luntu's database, asks for confirmation and saves the local file "
-        "values (without config.local.ui, secrets or accounts) as Luntu's active settings."),
-    "set": CommandHelp(
-        "Change settings and bring the services that run to them.", (*DEPLOYMENT_OPTIONS, "--save-only", "--wait-timeout"),
-        "SETTING=VALUE names a setting as 'loaf config list' shows it, such as ollama.context_length=8192. loaf checks\n"
-        "the values, builds images that they need and recreates only the services that they change. Before Luntu's\n"
-        "settings database exists, it writes the values into config.local.ini instead.\n"
-        "--save-only leaves the services as they are until 'loaf config apply'."),
-    "apply": CommandHelp("Bring the services that run to the saved settings.", (*DEPLOYMENT_OPTIONS, "--wait-timeout")),
+        "The Luntu settings database supplies the settings once it exists, read through the Luntu backend;\n"
+        "otherwise the internal seed defaults do. Change settings in Luntu's web UI."),
 }
-CONFIG_OPERANDS = {"list": "", "set": "SETTING=VALUE ...", "apply": "", "ui-2-cli": "", "cli-2-ui": ""}
+CONFIG_OPERANDS = {"list": ""}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP, "model": MODEL_HELP, "config": CONFIG_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
@@ -1153,13 +1136,12 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
-        help="Override the service readiness wait from config.ini. 0 waits without a limit.")
+        help="Override the service readiness wait. 0 waits without a limit.")
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
     add("--no-cache", action="store_true", help="Build every step again instead of taking it from Docker's build cache.")
-    add("--save-only", action="store_true", help="Save the settings without applying them to the running services.")
     add("--research", action="store_true", help="Name a research model instead of a chat model.")
     add("--with-apt-repos", action="store_true",
-        help="Apply the [terminal_server] APT settings to the terminal image build.")
+        help="Apply the [open_terminal] APT settings to the terminal image build.")
     add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one in the checkpoint's args.json.")
     add("--as", dest="as_name", metavar="NAME",
         help="Name of the new model: the Ollama chat model that a checkpoint export becomes, or the model list "
@@ -1475,11 +1457,10 @@ def version_report(project: Path | None = None, *, system: bool = False) -> str:
     return f"loaf {assets.release_version()}\n{details}\n"
 
 
-# The settings files of the layers that exist, packaged defaults first.
+# The seed and CLI files of the deployment layers that exist, packaged defaults excluded.
 def settings_files(layers: Sequence[Path]) -> list[str]:
-    # The packaged config.ini is named as such; every layer may add its config.local.ini.
-    names = [(directory, name) for position, directory in enumerate(layers)
-             for name in (config.CONFIG_NAME, config.LOCAL_CONFIG_NAME) if position or name == config.LOCAL_CONFIG_NAME]
+    names = [(directory, name) for position, directory in enumerate(layers) if position
+             for name in (config.LUNTU_CONFIG_NAME, config.CLI_CONFIG_NAME)]
     return [str(directory / name) for directory, name in names if (directory / name).is_file()]
 
 
@@ -1556,8 +1537,8 @@ def docker_resources(command: str, types: Sequence[str], namespace: str, lock_pa
         removed = resources.remove(namespace, types, verbose=verbose, status=status)
 
         if "volumes" in types:
-            # The settings went with their volume: the next first start reads the files again.
-            luntu.copy_path(lock_path.parent, namespace).unlink(missing_ok=True)
+            # The settings went with their volume: the next first start seeds them again.
+            luntu.clear_settings_cache(lock_path.parent, namespace)
 
     print(f"Removed {resources.quantity(removed, 'Docker resource')} of deployment {namespace}.")
     return 0
@@ -1575,8 +1556,10 @@ def command_failure(exc: subprocess.CalledProcessError) -> int:
 
 # Whether setup has made this directory a usable project.
 def project_ready(project: Path, config_dir: Path) -> bool:
-    """Whether the directory is a project: a source checkout, or a deployment with settings that setup created."""
-    return (project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file() or (config_dir / config.CONFIG_NAME).is_file()
+    """Whether the directory is a project: a source checkout, or a deployment with configuration files."""
+    names = (config.LUNTU_CONFIG_NAME, config.CLI_CONFIG_NAME, "models.ini", mcpo.DEFINITION)
+    return ((project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
+            or any((config_dir / name).is_file() for name in names))
 
 
 # --- Setup parts ---
@@ -1637,7 +1620,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             "editable": f"Install the checkout's launcher into {venv} in editable mode from the cached wheels.",
             "test-packages": (f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.\n" if system else "")
                              + f"Cache the test package wheels in {wheels} and install them into {test_target}.",
-            "config": f"Create {config_dir / config.CONFIG_NAME}, the model list in effect and the local override files"
+            "config": f"Create the model list in effect and models.local.ini in {config_dir}"
                       + (f", replacing existing files and saving NAME{setup.PREVIOUS_SUFFIX} in a private temporary directory."
                          if force else " if missing."),
             "docs": f"Write the guides for loaf {assets.release_version()} to {project / docs.EXPORT_DIR}"
@@ -1646,7 +1629,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                               f"{terminal_image} lacks into {repository_dir}"
                               + (", replacing it." if force else " if missing."),
             "signature-key": f"Download the release signing key from {settings.package_code_signature_key_url} and "
-                             f"pin it in {config_dir / config.CONFIG_NAME} with [package] code_signature = "
+                             f"pin it in {config_dir / config.CLI_CONFIG_NAME} with [package] code_signature = "
                              "authentication" + (", replacing a different pinned key." if force else "."),
         }
         for part in parts:
@@ -1669,12 +1652,13 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "wheels": lambda: setup.prepare_python_wheels(project, allow_downloads=True),
         "editable": lambda: setup.install_editable(project),
         "test-packages": lambda: setup.install_test_packages(project, system=system, allow_downloads=not offline),
-        "config": lambda: setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force,
-                                                      **({"system": True} if system else {})),
+        "config": lambda: setup.prepare_configuration(
+            config_dir, layer_dirs if not config_dir.is_dir() else (layer_dirs[0],), models_name, force=force,
+            **({"system": True} if system else {})),
         "docs": lambda: docs.export(project, force=force),
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
-            config_dir / config.CONFIG_NAME, settings.package_code_signature_key_url,
+            config_dir / config.CLI_CONFIG_NAME, settings.package_code_signature_key_url,
             settings.package_code_signature_key_sha256, force=force,
             group=config_dir.stat().st_gid if system else None),
     }
@@ -1800,7 +1784,7 @@ def package_or_clean_command(args, parser, *, project_dir: Path, system_mode: bo
         staging = TemporaryDirectory(prefix="loaf-package-defaults-")
         default_config_dir, defaults_label = package_defaults(project_dir, args.default_config_dir,
                                                               Path(staging.name))
-        for name in (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION):
+        for name in (config.LUNTU_CONFIG_NAME, config.CLI_CONFIG_NAME, "models.ini", mcpo.DEFINITION):
             if not (default_config_dir / name).is_file():
                 raise setup.SetupError(f"Package defaults file is missing: {default_config_dir / name}.")
 
@@ -1818,7 +1802,7 @@ def package_or_clean_command(args, parser, *, project_dir: Path, system_mode: bo
                     print(f"Include the APT test repository at {system_data / setup.TEST_REPOSITORY_DIR}.")
             if args.full_licenses:
                 print("Include the full license texts in the standalone's master LICENSE.txt.")
-            print(f"Embed config.ini, models.ini and mcpo.json from {defaults_label}.")
+            print(f"Embed luntu.ini, cli.ini, models.ini and mcpo.json from {defaults_label}.")
             return 0
 
         if "debian" in targets and shutil.which("dpkg-deb") is None:
@@ -2061,7 +2045,7 @@ def import_preview(args, scope: Scope, *, archive: transfer.Archive, selected: S
     if archive.skip_mcpo:
         actions.append("Disable MCPO in imported settings and remove its managed WebUI connections when selected")
     if not scope.system_mode and "config" not in selected and not project_ready(scope.project_dir, scope.config_dir):
-            actions.append(f"Create {scope.config_dir / config.CONFIG_NAME} and the model list in effect")
+            actions.append("Create the model list in effect")
 
 
     print("\nPlanned actions")
@@ -2080,13 +2064,13 @@ def import_command(args, scope: Scope, *, archive: transfer.Archive, components,
     with project_lock(scope.project_dir / PROJECT_LOCK):
         restored = transfer.restore(
             scope.project_dir, archive, components, namespace=scope.namespace, settings=scope.settings,
-            configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name), delete=args.delete,
+            configuration=(scope.layer_dirs[:1], scope.config_dir, scope.namespace_name), delete=args.delete,
             system=scope.system_mode, sha256_hex=args.sha256,
         )
 
         if not scope.system_mode and not project_ready(scope.project_dir, scope.config_dir):
             # A project without settings gets the default ones, like after standalone setup.
-            setup.prepare_configuration(scope.config_dir, scope.layer_dirs[:-1],
+            setup.prepare_configuration(scope.config_dir, scope.layer_dirs[:1],
                                         None if scope.settings.models_file is not None else "models.ini",
                                         hint=False)
 
@@ -2295,16 +2279,10 @@ def setting_texts(scope: Scope) -> dict[str, str]:
             **(luntu.stored_settings(scope.project_dir, scope.namespace) or {})}
 
 
-# The database settings and their source while Luntu's containers run, else the local files.
+# The database settings and their source, queried through the Luntu backend when a database exists.
 def settings_source(scope: Scope, compose: Compose) -> tuple[dict[str, str] | None, list[str]]:
-    try:
-        running = luntu.in_guard() or "luntu" in running_services(compose)
-    except (DockerQueryError, OSError):
-        running = False
-    if running:
-        stored = luntu.stored_settings(scope.project_dir, scope.namespace)
-        if stored is None:
-            stored = luntu.open_store(scope.project_dir, scope.namespace).settings()
+    stored = luntu.stored_settings(scope.project_dir, scope.namespace)
+    if stored is not None:
         return stored, [f"the Luntu settings database (volume {luntu.volume_name(scope.namespace)})"]
     return None, ["packaged defaults", *settings_files(scope.layer_dirs)]
 
@@ -2318,130 +2296,6 @@ def runtime_environment() -> str:
     return f"loaf {assets.release_version()} · Python {sys.version.split()[0]} · {channel}"
 
 
-# Validate changes against the local files, before Luntu's first start creates the database.
-def local_setting_changes(assignments: Mapping[str, str], scope: Scope, texts: Mapping[str, str]) -> dict[str, str]:
-    known = {f"{section}.{key}" for section, keys in config.SECTIONS.items() for key in keys}
-    errors = {}
-    for name, value in assignments.items():
-        if name not in known:
-            errors[name] = "there is no such setting"
-            continue
-        section, _, key = name.rpartition(".")
-        try:
-            config.convert(section, key, value)
-        except ValueError as exc:
-            errors[name] = str(exc).rstrip(".")
-    if errors:
-        raise controls.SettingError(errors)
-    changed = {name: value for name, value in assignments.items() if value != texts.get(name)}
-    scope.load({**texts, **changed})
-    return changed
-
-
-# Write local settings into config.local.ini, keeping its comments and other lines.
-def write_local_settings(scope: Scope, changes: Mapping[str, str]) -> Path:
-    target = scope.config_dir / config.LOCAL_CONFIG_NAME
-    current = target.read_text(encoding="utf-8-sig") if target.is_file() else setup.LOCAL_OVERRIDE_HEADER
-    edits = {tuple(name.rsplit(".", 1)): value for name, value in changes.items()}
-    pending = target.with_name(f"{target.name}.{os.getpid()}.new")
-    try:
-        pending.write_text(config.edit_text(current, edits), encoding="utf-8")
-        pending.chmod((target.stat().st_mode & 0o777) if target.is_file() else 0o600)
-        pending.replace(target)
-    finally:
-        pending.unlink(missing_ok=True)
-    return target
-
-
-# Print changes between two setting maps, then ask before a synchronization writes anything.
-def sync_changes(action: str, changes: list[tuple[str, str | None, str]], destination: str, *, yes: bool,
-                 dry_run: bool) -> bool:
-    for name, before, after in changes:
-        old = "(not set)" if before is None else before
-        print(f"  {name}: {old} -> {after}", flush=True)
-    if dry_run:
-        print(f"Would write {len(changes)} change(s) to {destination}.")
-        return False
-    if not changes:
-        print("No changes.")
-        return False
-    if not yes:
-        if not sys.stdin.isatty():
-            print("Error: Confirm in a terminal, or add --yes.", file=sys.stderr)
-            return False
-        try:
-            answer = input(f"\nApply these changes to {destination}? [y/N] ")
-        except EOFError:
-            answer = ""
-        if answer.strip().lower() not in ("y", "yes"):
-            print("Nothing changed.")
-            return False
-    return True
-
-
-def write_local_ui_config(path: Path, settings: Mapping[str, str]) -> None:
-    sections: dict[str, list[str]] = {}
-    for name, value in sorted(settings.items()):
-        section, _, key = name.rpartition(".")
-        if not config.in_database(name) or key not in config.SECTIONS.get(section, {}):
-            continue
-        sections.setdefault(section, []).append(f"{key} = {value}")
-    lines = ["# Settings copied from Luntu's settings database by 'loaf config ui-2-cli'.", ""]
-    for section in sorted(sections):
-        lines += [f"[{section}]", *sections[section], ""]
-    path.parent.mkdir(parents=True, exist_ok=True)
-    pending = path.with_name(f"{path.name}.{os.getpid()}.new")
-    try:
-        pending.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
-        pending.chmod(0o600)
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
-
-
-def config_sync(args, scope: Scope, compose: Compose, action: str, *, timeout: int) -> int:
-    if action == "ui-2-cli":
-        require_luntu(scope)
-        stored = luntu.open_store(scope.project_dir, scope.namespace).settings()
-        source = {name: value for name, value in stored.items()
-                  if config.in_database(name) and name.rpartition(".")[0] in config.SECTIONS
-                  and name.rpartition(".")[2] in config.SECTIONS[name.rpartition(".")[0]]}
-        if not source:
-            source = setting_texts(scope)
-        local = config.layer_texts(*scope.layer_dirs, system=scope.system_mode, include_ui=False)
-        changes = [(name, local.get(name), value) for name, value in sorted(source.items()) if local.get(name) != value]
-        target = scope.config_dir / config.LOCAL_UI_CONFIG_NAME
-        if not sync_changes(action, changes, str(target), yes=getattr(args, "yes", False), dry_run=args.dry_run):
-            if not args.dry_run and not changes and not target.is_file():
-                write_local_ui_config(target, source)
-            return 1 if not args.dry_run and changes and not getattr(args, "yes", False) and not sys.stdin.isatty() else 0
-        write_local_ui_config(target, source)
-        print(f"Wrote {target}.")
-        return 0
-
-    require_luntu(scope)
-    texts = luntu.open_store(scope.project_dir, scope.namespace).settings()
-    local = config.layer_texts(*scope.layer_dirs, system=scope.system_mode, include_ui=False)
-    # Changes are computed against the database, not against the UI-derived override layer.
-    changes_map = {name: value for name, value in sorted(local.items()) if texts.get(name) != value}
-    if changes_map:
-        validated = controls.check_changes(changes_map, scope.load, texts)
-    else:
-        validated = {}
-    changes = [(name, texts.get(name), value) for name, value in sorted(validated.items())]
-    if not sync_changes(action, changes, "the Luntu settings database", yes=getattr(args, "yes", False),
-                        dry_run=args.dry_run):
-        return 0
-    with project_lock(scope.project_dir / PROJECT_LOCK):
-        luntu.save_settings(scope.project_dir, scope.namespace, validated)
-        if args.save_only:
-            print("Saved. 'loaf config apply' applies it to the running services.", flush=True)
-            return 0
-        apply_settings(args, scope, compose, timeout=timeout)
-    print("The services use the saved settings.", flush=True)
-    return 0
-
-
 # Show a freshly generated password on the terminal without passing it through a logging call.
 def show_generated_password(*lines: str) -> None:
     payload = ("\n".join(lines) + "\n").encode("utf-8")
@@ -2452,9 +2306,11 @@ def show_generated_password(*lines: str) -> None:
         os.write(1, payload)
 
 
-# Show or change the settings from the database while Luntu runs, else from the local files; the source is always named.
+# Show the settings from the Luntu backend when the database exists, else from the internal seed; name the source.
 def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str], *, timeout: int) -> int:
     action, *assignments = operands or ("list",)
+    if action != "list" or assignments:
+        raise config.ConfigError("Only 'loaf config list' is available. Change settings in Luntu's web UI.")
     stored, source = settings_source(scope, compose)
     texts = {**config.layer_texts(*scope.layer_dirs, system=scope.system_mode), **(stored or {})}
     print(runtime_environment(), flush=True)
@@ -2463,42 +2319,8 @@ def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str]
     for entry in source[1:]:
         print(" " * len(prefix) + entry, flush=True)
     print(flush=True)
-    if action == "list":
-        for name, value in sorted(texts.items()):
-            print(f"{name} = {value}".rstrip(), flush=True)
-        return 0
-    if action in ("ui-2-cli", "cli-2-ui"):
-        return config_sync(args, scope, compose, action, timeout=timeout)
-
-    assignment_map = dict(assignment.partition("=")[::2] for assignment in assignments)
-    if stored is None and action == "set":
-        changes = local_setting_changes(assignment_map, scope, texts)
-        target = scope.config_dir / config.LOCAL_CONFIG_NAME
-        if args.dry_run:
-            for name, value in changes.items():
-                print(f"Set {name} = {value}")
-            print(f"Save in {target}.")
-            return 0
-        with project_lock(scope.project_dir / PROJECT_LOCK):
-            write_local_settings(scope, changes)
-        print(f"Saved {len(changes)} change(s) in {target}. Luntu's first start uses them.", flush=True)
-        return 0
-
-    changes = controls.check_changes(assignment_map, scope.load, texts)
-    if args.dry_run:
-        for name, value in changes.items():
-            print(f"Set {name} = {value}")
-        if not args.save_only:
-            print("Bring the running services to the saved settings.")
-        return 0
-    with project_lock(scope.project_dir / PROJECT_LOCK):
-        require_luntu(scope)
-        luntu.save_settings(scope.project_dir, scope.namespace, changes)
-        if args.save_only:
-            print("Saved. 'loaf config apply' applies it to the running services.", flush=True)
-            return 0
-        apply_settings(args, scope, compose, timeout=timeout)
-    print("The services use the saved settings.", flush=True)
+    for name, value in sorted(texts.items()):
+        print(f"{name} = {value}".rstrip(), flush=True)
     return 0
 
 
@@ -2566,7 +2388,7 @@ def deployment_scope(arguments: Sequence[str]) -> Scope:
     options = parser.parse_args(arguments)
     if options.system:
         config_dir, project_dir = assets.system_directories()
-        layer_dirs = (assets.config_dir(), config_dir)
+        layer_dirs = config.layers(assets.config_dir(), config_dir)
     else:
         project_dir = options.project_dir
         config_dir = options.config_dir or project_dir / "config"
@@ -2583,7 +2405,7 @@ def connect(compose: Compose, scope: Scope) -> None:
 
 # The folders and options that Luntu's command guard gets. The system layer lies below a project's own settings.
 def guarded_deployment(scope: Scope) -> luntu.Deployment:
-    system = next((folder for folder in scope.layer_dirs[1:-1] if folder.is_dir()), None)
+    system = next((folder for folder in scope.layer_dirs[1:] if folder.is_dir() and folder != scope.config_dir), None)
     return luntu.Deployment(scope.project_dir, scope.config_dir, scope.namespace, deployment_arguments(scope), system,
                             (scope.project_dir / scope.settings.backup_dir).resolve())
 
@@ -2862,7 +2684,7 @@ def build_command(args, scope: Scope, compose: Compose, names: Sequence[str]) ->
     elif services.IMAGE["terminal"] in chosen and (settings.terminal_server_apt_source_file
                                                    or settings.terminal_server_apt_repository_dir):
         print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
-              "it with the [terminal_server] APT settings.", flush=True)
+              "it with the [open_terminal] APT settings.", flush=True)
     prepare_locks(scope, compose, chosen)
     execute_plan(compose, [services.build_step(chosen, pull=args.mode == "upgrade", no_cache=args.no_cache)],
                  lock_path=scope.project_dir / PROJECT_LOCK, dry_run=args.dry_run)
@@ -3249,11 +3071,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         action, *assignments = config_operands
         if action not in CONFIG_HELP:
             parser.error(f"invalid config command. Use {', '.join(CONFIG_HELP)}.")
-        if not args.help and (action == "set") != bool(assignments):
-            parser.error(f"config {action} takes {CONFIG_OPERANDS[action] or 'no arguments'}. "
-                         f"See 'loaf config {action} --help'.")
-        if wrong := [assignment for assignment in assignments if "=" not in assignment]:
-            parser.error(f"{wrong[0]}: expected SETTING=VALUE, such as ollama.context_length=8192.")
+        if not args.help and assignments:
+            parser.error(f"config {action} takes no arguments. See 'loaf config {action} --help'.")
     elif args.mode == "secrets" and args.arguments:
         secret_operands = args.arguments
         if len(secret_operands) != 2 or secret_operands[0] != "renew":
@@ -3336,16 +3155,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--yes is only supported by export and import. Setup replaces files with --force.")
     if args.research and model_command not in ("rename", "rm"):
         parser.error("--research is only supported by model rename and model rm.")
-    if args.save_only and config_operands[:1] not in (["set"], ["cli-2-ui"]):
-        parser.error("--save-only is only supported by config set and config cli-2-ui.")
     if args.no_cache and args.mode not in ("build", "upgrade"):
         parser.error("--no-cache is only supported by build and upgrade.")
     if args.mode == "secrets" and args.dry_run:
         parser.error("secrets has no preview. Omit --dry-run.")
-    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm" and not args.remove \
-            and config_operands[:1] not in (["ui-2-cli"], ["cli-2-ui"]):
-        parser.error("--yes is only supported by export, import, model rm, research ui-account --remove, config ui-2-cli "
-                     "and config cli-2-ui.")
+    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm" and not args.remove:
+        parser.error("--yes is only supported by export, import, model rm and research ui-account --remove.")
 
     if args.remove and research_command != "ui-account":
         parser.error("--remove is only supported by research ui-account.")
@@ -3507,7 +3322,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if system_mode:
         # The system deployment's own settings are its top layer.
         config_dir = config.system_directory() or assets.system_directories()[0]
-        layer_dirs = (defaults_dir, config_dir)
+        layer_dirs = config.layers(defaults_dir, config_dir)
     else:
         config_dir = args.config_dir.resolve() if args.config_dir else project_dir / "config"
         layer_dirs = ()

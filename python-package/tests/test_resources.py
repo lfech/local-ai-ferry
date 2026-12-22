@@ -125,6 +125,9 @@ class ResourceTests(StockDefaultsTestCase):
         self.folder = TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.docker = FakeDocker()
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # Run a docker subcommand against the fake daemon with scripted input.
     def invoke(self, *arguments, answer=None, tty=True):

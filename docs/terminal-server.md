@@ -25,18 +25,18 @@ tools. Ollama continues to handle inference.
 
 ## Enable and connect
 
-Check these settings in `config/config.ini`. The checkout enables the
-service. Its `[terminal_server]` settings apply while it is enabled. The default base image is
+Check these settings in Luntu's Configuration page. Its `[open_terminal]`
+settings apply while it is enabled. The default base image is
 `ghcr.io/open-webui/open-terminal:0.17.20-slim`, configured as
 `[images] terminal_server_image`. The connection and model
 settings below were verified with Open WebUI v0.13.4. Set `[images] webui_image`
 to a fixed release or digest to reproduce the setup.
 
 ```ini
-[webui]
+[openwebui]
 auth = true
 
-[terminal_server]
+[open_terminal]
 enabled = true
 secret_file = config/secrets/terminal-server.secret
 ```
@@ -150,7 +150,7 @@ bundled image. It includes file edits, structured search and process control.
 Relative file paths use the chat's selected working directory, shared with the
 Files tab and shell commands.
 
-For a smaller tool list, set `tool_palette = reduced` under `[terminal_server]`.
+For a smaller tool list, set `tool_palette = reduced` under `[open_terminal]`.
 It gives the model `run_command`, `get_process_status`, `display_file`,
 `read_user_terminal` and `send_user_terminal_input`. The Files tab uses the
 same workspace APIs in both modes. Run `loaf restart` to apply a palette
@@ -285,7 +285,7 @@ Commands run as a user named after the Open WebUI account, derived from its
 username, display name or email address, or `user` when none of them gives a
 valid Linux name. This user may run `apt`, `apt-get`, `apt-cache` and `dpkg`
 as root with `sudo` and no password, and nothing else. With
-`[terminal_server] root = true`, commands run as root instead, and `apt`
+`[open_terminal] root = true`, commands run as root instead, and `apt`
 works without `sudo`. Packages run their install scripts as root, so a
 command that installs a crafted package still gains root in its container:
 `root = false` keeps everyday commands unprivileged, while the container and
@@ -318,14 +318,14 @@ APT sources, regardless of how you set `apt_source_file` and
 
 Set `apt_repository_dir` to a repository on the Docker host. Loaf generates
 the binary `deb` entries for `file:/run/loaf-apt/repository` that an enabled
-binary source in `apt_source_file` has yet to cover. Relative paths in
-`config.ini` start at the project directory. Loaf requires an APT index, such as `Packages` or one
+binary source in `apt_source_file` has yet to cover. Relative paths in these
+settings start at the project directory. Loaf requires an APT index, such as `Packages` or one
 of its compressed forms for a flat repository, or a suite under `dists/`.
 The following example uses a flat repository as the only source.
 See which sources each mode keeps enabled under [Network access](#network-access).
 
 ```ini
-[terminal_server]
+[open_terminal]
 apt_source_file = config/offline-mirror.list
 apt_repository_dir = /media/transfer/apt-mirror
 ```
@@ -349,8 +349,8 @@ read-only in every chat container.
 
 ## Workspace policy
 
-All settings below belong to `[terminal_server]` in `config/config.ini`. Their
-shipped values and the reasons for them are in
+All settings below belong to `[open_terminal]` in the Luntu settings
+database. Their shipped values and the reasons for them are in
 [settings and shipped defaults](configuration.md#settings-and-shipped-defaults).
 
 | Setting | Purpose |
@@ -453,7 +453,7 @@ steered model can do:
   `command_seconds` ends long commands.
 - `webui_access = admins` keeps the terminal with administrators. In Open
   WebUI, turn off a model's **Terminal** capability to keep it from the
-  terminal, and keep `[web_search] confirmation = true` to see each query.
+  terminal, and keep `[searxng] confirmation = true` to see each query.
 
 The container's capability set, resource limits and separate account folders
 apply in every mode.
@@ -461,7 +461,7 @@ apply in every mode.
 #### Docker host mirror
 
 Set `network = host` and `apt_source_file = config/host-mirror.list` in
-`[terminal_server]`. Use `host.docker.internal` in the source file.
+`[open_terminal]`. Use `host.docker.internal` in the source file.
 
 ```text
 deb http://host.docker.internal:8081/debian trixie main
@@ -487,7 +487,7 @@ image keeps the base image's APT sources. Verbose launcher output shows the
 source path and omits the contents passed to BuildKit.
 
 ```ini
-[terminal_server]
+[open_terminal]
 apt_source_file = config/offline-mirror.list
 ```
 
@@ -508,7 +508,7 @@ path in the project configuration. For example, place the file at
 `config/offline-mirror.sources` after restoring the project.
 
 ```ini
-[terminal_server]
+[open_terminal]
 apt_source_file = config/offline-mirror.sources
 ```
 
@@ -653,8 +653,8 @@ loaf setup apt-repository
 
 The command prints the repository directory and points to this section. A
 repeated run keeps an existing repository without downloading it again;
-`--force` downloads it again. In the project's `config.ini`, set
-`apt_repository_dir` under `[terminal_server]` to that directory. Loaf
+`--force` downloads it again. In Luntu's Configuration page, set
+`apt_repository_dir` under `[open_terminal]` to that directory. Loaf
 generates the matching source entry from that setting, so `apt_source_file`,
 which can name the `apt-test-repository.list` file inside it, is optional. For a test with only this local
 repository, leave `apt_source_file` blank and set `apt_keep_default_sources = false`.

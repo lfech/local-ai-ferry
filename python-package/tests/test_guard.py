@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from loaf import accounts, actor, commands, services, store, system
+from tests import stock_defaults
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
 if HAS_AIOHTTP:
@@ -90,6 +91,7 @@ def volume(key, project="loaf", size=123):
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the guard tests.")
 class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.enterContext(stock_defaults())
         self.temp = tempfile.TemporaryDirectory(prefix="loaf-guard-")
         self.project = Path(self.temp.name) / "project"
         self.project.mkdir()
@@ -369,17 +371,17 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(config_view["sections"])
         self.assertIn("pending", config_view)
         denied = await self.call("POST", "/system/config/check", account="viewer",
-                                 body={"changes": {"webui.port": "3001"}}, expect=403)
+                                 body={"changes": {"openwebui.port": "3001"}}, expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.config".')
         checked = await self.call("POST", "/system/config/check", account="operator",
-                                  body={"changes": {"webui.port": "3001"}})
+                                  body={"changes": {"openwebui.port": "3001"}})
         self.assertEqual(checked["errors"], {})
         self.assertIn("Open WebUI", checked["recreates"])
         invalid = await self.call("POST", "/system/config/check", account="operator",
-                                  body={"changes": {"webui.port": "abc"}})
-        self.assertIn("whole number", invalid["errors"]["webui.port"])
+                                  body={"changes": {"openwebui.port": "abc"}})
+        self.assertIn("whole number", invalid["errors"]["openwebui.port"])
         malformed = await self.call("POST", "/system/config/check", account="operator",
-                                    body={"changes": ["webui.port"]}, expect=400)
+                                    body={"changes": ["openwebui.port"]}, expect=400)
         self.assertIn("error", malformed)
 
         images = await self.call("GET", "/system/images", account="viewer")
@@ -428,9 +430,12 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         missing = await self.call("POST", "/system/secrets/missing/show", account="admin", expect=404)
         self.assertEqual(missing["error"], "No such secret.")
 
+        listed = self.runtime.view().default_models()
+        missing = [model.ollama_name for model in listed.chat] + [model.name for model in listed.research]
+        self.assertTrue(missing, "the shipped models.ini lists at least one default model")
         with mock.patch.object(system.View, "inventory", return_value={"chat": [], "research": []}):
             models = await self.call("GET", "/system/models", account="researcher")
-            self.assertEqual(models["missing_defaults"], ["granite-4.0-h-350m:latest"])
+            self.assertEqual(models["missing_defaults"], missing)
             self.assertTrue(models["online"])
             denied = await self.call("GET", "/system/models", account="nobody", expect=403)
             self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
@@ -612,13 +617,13 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             release.set()
 
         saved = await self.call("POST", "/system/commands", account="admin",
-                                body={"type": "config.save", "changes": {"webui.port": "3001"}}, expect=202)
+                                body={"type": "config.save", "changes": {"openwebui.port": "3001"}}, expect=202)
         entry = await self.wait_command(saved["id"], account="admin")
         self.assertEqual(entry["status"], "done")
         self.assertEqual(entry["command"], "config.save")
         self.assertEqual(entry["docker"], [])
         self.assertIn("no Docker command", entry["log"])
-        self.assertEqual(self.store.settings()["webui.port"], "3001")
+        self.assertEqual(self.store.settings()["openwebui.port"], "3001")
 
     async def test_luntu_stops_its_guard_only_after_the_activity_entry_is_done(self):
         order = []
@@ -677,7 +682,7 @@ if __name__ == "__main__":
 class GeneralSwitchTests(unittest.TestCase):
     def test_every_general_switch_with_a_service_reports_its_state(self):
         # The Configuration page's General section shows a running indicator for each service switch, Chat included.
-        self.assertEqual(system.SWITCHES["webui.enabled"], ("webui",))
+        self.assertEqual(system.SWITCHES["openwebui.enabled"], ("webui",))
         for key, names in system.SWITCHES.items():
             self.assertTrue(all(name in services.SERVICE for name in names), key)
 

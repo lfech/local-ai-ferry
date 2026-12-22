@@ -25,9 +25,13 @@ class IntegrationTests(StockDefaultsTestCase):
         self.project = Path(folder.name).resolve()
         self.config = self.project / "config dir"
         self.config.mkdir()
-        (self.config / "config.ini").write_text(
-            "[launcher]\nnamespace = demo\n[webui]\nbind_address = ::\nport = 3100\n", encoding="utf-8",
+        (self.config / "cli.ini").write_text("[launcher]\nnamespace = demo\n", encoding="utf-8")
+        (self.config / "luntu.ini").write_text(
+            "[openwebui]\nbind_address = ::\nport = 3100\n", encoding="utf-8",
         )
+        stored = patch.object(cli.luntu, "stored_settings", return_value=None)
+        stored.start()
+        self.addCleanup(stored.stop)
 
     # Render one integration and assert it never invokes Docker.
     def generate(self, mode, *options):
@@ -64,28 +68,28 @@ class IntegrationTests(StockDefaultsTestCase):
                 self.assertIn("Replace webui.example.invalid", site)
                 self.assertIn("/path/to/fullchain.pem", site)
                 self.assertIn("/path/to/privkey.pem", site)
-        (self.config / "config.ini").write_text("[webui]\nbind_address = 0.0.0.0\n", encoding="utf-8")
+        (self.config / "luntu.ini").write_text("[openwebui]\nbind_address = 0.0.0.0\n", encoding="utf-8")
         self.assertIn("proxy_pass http://127.0.0.1:3000;", self.generate("nginx"))
         self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", self.generate("nginx"))
         self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
 
     # Enabled dashboards with an https url get their own site; without one, a comment names the setting.
     def test_reverse_proxies_add_the_enabled_dashboards(self):
-        (self.config / "config.ini").write_text(
-            "[insight.openlit]\nenabled = true\nport = 3400\n", encoding="utf-8")
+        (self.config / "luntu.ini").write_text(
+            "[openlit]\nenabled = true\nport = 3400\n", encoding="utf-8")
         site = self.generate("nginx")
-        self.assertIn("# OpenLIT is not included: set [insight.openlit] url = https://NAME", site)
+        self.assertIn("# OpenLIT is not included: set [openlit] url = https://NAME", site)
         self.assertNotIn("3400", site)
-        (self.config / "config.ini").write_text(
-            "[insight.openlit]\nenabled = true\nbind_address = ::\nport = 3400\n"
+        (self.config / "luntu.ini").write_text(
+            "[openlit]\nenabled = true\nbind_address = ::\nport = 3400\n"
             "url = https://dashboards.example.org:8443\n", encoding="utf-8")
         site = self.generate("apache2")
         self.assertIn("<VirtualHost *:8443>\n    ServerName dashboards.example.org\n", site)
         self.assertIn('ProxyPass "/" "http://[::1]:3400/"', site)
         self.assertNotIn("is not included", site)
         # The dashboards follow their own sections.
-        (self.config / "config.ini").write_text(
-            "[insight.openlit]\nenabled = true\nurl = https://dashboards.example.org\n",
+        (self.config / "luntu.ini").write_text(
+            "[openlit]\nenabled = true\nurl = https://dashboards.example.org\n",
             encoding="utf-8")
         self.assertIn("server_name dashboards.example.org;", self.generate("nginx"))
         # The url names the proxy's https address, never a plain http one or a path.
@@ -111,7 +115,7 @@ class IntegrationTests(StockDefaultsTestCase):
     @unittest.skipUnless(sys.platform == "linux", "systemd integration requires Linux")
     def test_systemd_uses_project_and_pins_the_namespace_for_start_and_stop(self):
         (self.project / "config").mkdir(exist_ok=True)
-        (self.project / "config/config.ini").touch()
+        (self.project / "config/luntu.ini").touch()
         unit = self.generate("systemd")
         # The sections come in systemd's usual order.
         self.assertEqual(re.findall(r"(?m)^\[(\w+)\]$", unit), ["Unit", "Service", "Install"])
@@ -165,7 +169,7 @@ class IntegrationTests(StockDefaultsTestCase):
             f"[models.chat.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nrevision_gguf = {PIN}\nname = Chat\n"
             f"[models.chat.code]\nmodel_gguf = hf.co/owner/code:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8",
         )
-        with (self.config / "config.ini").open("a", encoding="utf-8") as settings:
+        with (self.config / "luntu.ini").open("a", encoding="utf-8") as settings:
             settings.write("\n[ollama]\ncontext_length = 8192\n")
 
         def parse(output):

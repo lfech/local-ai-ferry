@@ -205,7 +205,7 @@ archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[research.ui] prepare = true`) and OpenLIT images when available locally | The Docker image store |
+| `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[luntu] prepare = true`) and OpenLIT images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
 | `models-research` | The safetensors research models with their `loaf-model.json` manifests | A new or empty `models-research` volume, also in another namespace |
 | `research-datasets` | Luntu's processed datasets: the samples, the uploads and the imports from its data folder | A new or empty `research-datasets` volume, also in another namespace |
@@ -228,10 +228,6 @@ the same key. The archive then contains the key in plaintext. Chat containers,
 with their `/home/chat` folders and installed packages, stay on the source
 host.
 
-When importing `config` into a project, the archived `[launcher] system_config`
-selects the system settings layer used for preflight as well as for subsequent
-commands. A system deployment keeps its configured terminal key path.
-
 The `chats`, `terminals`, `tools` and `telemetry` types stop the deployment's services before
 saving their volumes. The `models-research`, `research-datasets`, `models-training` and `luntu` types stop nothing: the export
 refuses, before it asks, while Luntu uses them; run `loaf stop research` first. Telemetry archives carry credentials in plaintext, like the
@@ -250,14 +246,14 @@ set up accounts manually. [Upgrade](upgrade.md#remove-the-research-controller)
 
 ## Default selection
 
-Without type names, `loaf export` takes what `[transfer]` lists select in
-`config.ini`:
+Without type names, `loaf export` takes what the `[transfer]` lists select in
+the Luntu settings database:
 
 - `default_volumes_included` names the volumes. The shipped value leaves out
-  `models-training`, which is large. A `config.local.ini` beside `config.ini` can change it
-  ([layers](configuration.md#project-configuration)).
+  `models-training`, which is large. Change it in Luntu's Configuration page
+  ([settings](configuration.md#project-configuration)).
 - `default_images_included` names the image groups. The shipped value takes
-  every group except `swift`, the MS-SWIFT worker image and, with `[research.ui] prepare`, the data-preparation image.
+  every group except `swift`, the MS-SWIFT worker image and, with `[luntu] prepare`, the data-preparation image.
 - `default_optional_parts` names `source`, `config` and `installers`.
 
 An item is taken only when the deployment has it. `source` needs a checkout;
@@ -270,7 +266,7 @@ every image group. [Select parts](cli-help.md#select-command-parts)
 
 - `--no-terminal-server` leaves out the Open Terminal image and the
   `terminals` type with its user volume and bearer key. Import sets
-  `[terminal_server] enabled = false` in the restored settings and removes
+  `[open_terminal] enabled = false` in the restored settings and removes
   loaf's saved terminal connection from the restored WebUI data, so Open WebUI
   starts without a terminal. The removal runs Python in a network-disabled
   container from the local `loaf/open-webui` image; import `images` too where it is
@@ -300,7 +296,7 @@ still carry the selected definition when it is inside the configuration
 directory.
 
 Web search is included by default through the `web-search` image group when
-`[web_search] enabled` is true. The service has no volume.
+`[searxng] enabled` is true. The service has no volume.
 
 ## Transfer models between existing deployments
 
@@ -404,8 +400,10 @@ the Ollama or Open WebUI image. Nothing changes before all checks pass. Import
 applies the selected types in this order: `source`, `config`, `installers`,
 `images`, `models`, `models-research`, `research-datasets`, `chats`, `terminals`,
 `tools`, `models-training`, `luntu`, `telemetry`. Importing `config` keeps the export's
-namespace and changes only the lines it needs in `config.ini`, so comments
-and other settings stay. Importing `models` or `chats` creates a missing volume with the
+namespace and saves the archived settings into Luntu's database. When the
+database does not exist, it writes them as the initial `config/luntu.ini` seed;
+an archived `cli.ini`, when present, supplies the file-only bootstrap settings. Importing
+`models` or `chats` creates a missing volume with the
 labels that Compose gives its own volumes, so Compose later uses it without a
 warning. Importing `terminals` creates the user volume with its ownership
 labels and installs the archive's bearer key. A virtualenv import that
@@ -428,8 +426,8 @@ package's selected configuration and data paths. Cached installers and
 the optional test APT repository go under the system data directory. Import
 refuses archived files at the key's path.
 
-Import starts no service. A project without settings gets the default
-`config.ini` and model list, as from `loaf setup config`. Importing `source`
+Import starts no service. A project without settings gets the model list in
+effect and an empty `models.local.ini`, as from `loaf setup config`. Importing `source`
 into a project whose `docs/` holds the guides that standalone setup exported
 replaces them with the checkout's guides as a whole. On a recovered host, run the
 printed next command, normally `loaf run`, which starts Luntu; start serving
@@ -505,7 +503,7 @@ system deployment's `/var/lib/loaf/exports`, they are also readable by the
 directory's group.
 
 The default directory is `exports/` in the project. Set `[transfer]`
-`backup_dir` in `config.ini` for a persistent choice or pass
+`backup_dir` in Luntu's Configuration page for a persistent choice or pass
 `--backup-dir PATH` to either command. An explicit relative path resolves
 from the shell's current directory. Export names use local time.
 Import uses the folder it is run from or the folder containing the
@@ -514,8 +512,10 @@ directory for the requested namespace. Git ignores the default `exports/`
 directory and the generated names.
 
 Keep the transfer folder private. The archive contains WebUI data and may
-include Git history. `config` carries `config.ini`, so keep credentials in
-the applications or host settings that own them. The release executable supplies the packaged defaults and
+include Git history. `config` carries the model list, MCPO definition, internal
+bootstrap files and the settings snapshot `config/settings.ini`, not secrets;
+keep credentials in the applications or host settings that own them. The
+release executable supplies the packaged defaults and
 Docker files. Compose reads a project `.env` only with `[launcher]
 docker_env_enable = true`; copy such a file and other external data
 separately. The `config` type excludes the configured terminal key file. A
@@ -547,8 +547,8 @@ Debian packages on the destination.
 Export stages each member, records its size and SHA-256 hash, and publishes
 the folder only after the archive is complete. More than one export in a
 minute gets numbered suffixes such as `-2`. Archives use gzip level 4 by
-default. Set `compression_level` under `[transfer]` in `config/config.ini` to
-choose a level from 0 through 9. Export and import stage uncompressed
+default. Set `compression_level` under `[transfer]` in Luntu's Configuration
+page to choose a level from 0 through 9. Export and import stage uncompressed
 members in `/var/tmp` when it is available; the guard stages in its backup folder because its `/tmp` is a small
 tmpfs. Set `TMPDIR` to use a different temporary filesystem with enough free space. Allow additional space for the
 compressed archive at the export destination and for new blobs in the model

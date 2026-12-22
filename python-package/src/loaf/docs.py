@@ -211,10 +211,11 @@ def manual_page() -> str:
         ".SH SYNOPSIS", "\\fBloaf\\fR [\\fIGLOBAL OPTIONS\\fR] \\fICOMMAND\\fR [\\fIOPTIONS\\fR]",
         ".SH DESCRIPTION", roff(
             "loaf runs Ollama and Open WebUI with Docker Compose on Debian, prepares models while connected "
-            "and moves complete deployments to offline hosts. A deployment reads the packaged defaults, then "
-            "the system settings in /etc/loaf, then the project's config/config.ini. Later layers override "
-            "earlier ones. The Debian launcher defaults to the system deployment from any directory. "
-            "Use --project-dir or --config-dir to select a local project."
+            "and moves complete deployments to offline hosts. A deployment seeds its settings database from "
+            "the internal luntu.ini defaults; afterwards all user settings live in Luntu's web UI and the CLI "
+            "queries the Luntu backend. The internal cli.ini holds only bootstrap settings. The Debian launcher "
+            "defaults to the system deployment from any directory. Use --project-dir or --config-dir to select "
+            "a local project."
         ),
         ".SH COMMANDS",
     ]
@@ -230,9 +231,10 @@ def manual_page() -> str:
     lines += [".SH GLOBAL OPTIONS", *option_items(global_options)]
     lines += [
         ".SH FILES",
-        ".TP", "\\fI/etc/loaf/config.ini\\fR, \\fI/etc/loaf/models.ini\\fR", "System settings and model list.",
+        ".TP", "\\fI/etc/loaf/models.ini\\fR", "System model list.",
         ".TP", "\\fI/var/lib/loaf\\fR", "System deployment data, exports and lock.",
-        ".TP", "\\fIconfig/config.ini\\fR, \\fIconfig/models.ini\\fR", "A project's settings and model list.",
+        ".TP", "\\fIconfig/models.ini\\fR", "A project's model list.",
+        ".TP", "\\fIluntu.ini\\fR, \\fIcli.ini\\fR", "Internal packaged seed and CLI bootstrap defaults.",
         ".TP", "\\fI~/.local/share/loaf/runtime\\fR", "Runtime unpacked by the standalone executable.",
         ".SH SEE ALSO",
         roff("Run 'loaf docs' for the bundled guides, including installation, configuration and transfer."),

@@ -19,11 +19,10 @@ For email privacy, update the current commit's author and committer email before
 the first push.
 
 > ⚠️ **Version bump**\
-> Every release must update `version` in `python-package/pyproject.toml` **and**
-> `code_signature_key_url` in `config/config.ini` (and the matching row in
-> `docs/configuration.md`).
-> The tests compare the shipped config with the built-in default and fail when
-> only one side is bumped. Also update the version examples in this guide.
+> Every release must update `version` in `python-package/pyproject.toml`. The shipped
+> `code_signature_key_url` uses `%RELEASE%`, which is replaced with the running release
+> number when settings load, so it follows the version automatically. Also update the
+> version examples in this guide.
 
 1. Review and stage tracked changes. Untracked installer caches stay out.
 
@@ -81,8 +80,8 @@ release's program files and leaves deployment settings editable.
 
 Every release tag build publishes its public key as `loaf-signing-key.pem`,
 also listed in `SHA256SUMS`. Because each release has its own key, the
-default `[package] code_signature_key_url` names the running release
-explicitly, such as
+default `[package] code_signature_key_url` uses `%RELEASE%`, which is
+replaced with the running release number when settings load, such as
 `https://github.com/lfech/local-ai-ferry/releases/download/v0.12.2/loaf-signing-key.pem`.
 An installation therefore authenticates against the key of its own release,
 not a later one.
@@ -288,38 +287,38 @@ also sorts after the tagged package with the same base version.
 
 ### Build with packaged defaults
 
-`loaf package` takes `config.ini`, `models.ini` and `mcpo.json` from the source
-checkout's working `config/` directory at build time, including uncommitted
-changes. Release tag builds use the tag's files. The combined build publishes
-the standalone executable, Debian package and Python wheel with those defaults.
+`loaf package` takes `luntu.ini`, `cli.ini`, `models.ini` and `mcpo.json` from
+the source checkout's working `config/` directory at build time, including
+uncommitted changes. Release tag builds use the tag's files. The combined build
+publishes the standalone executable, Debian package and Python wheel with those
+defaults.
 
 ```bash
 loaf package
 ```
 
-The build embeds the selected INI, model list and MCPO definition as regular
-files. It uses the installation's own
-key path and omits the project-only `system_config` setting. Debian installs
-`config.ini` as a commented template and places editable copies of
-`models.ini` and `mcpo.json` beside it. The template comments out every
-setting of the embedded defaults, new ones included, with its default value;
-uncomment a line to change it. Where the defaults list commented alternatives
-of a key, such as other image recipes, a `# Packaged default` line marks the
-default. The template shows the system paths of the terminal key and, with
-`system_create_test_repository`, of the APT test repository. Choose the system paths and optional
-test repository with `[package]`. [Debian build settings](configuration.md#debian-package-build-settings)
+The build embeds the selected seed and bootstrap INIs, model list and MCPO
+definition as regular files. It uses the installation's own key path. The Debian package installs editable
+copies of `models.ini` and `mcpo.json`; it installs no settings template,
+because deployment settings live in Luntu's settings database, which starts
+from the embedded `luntu.ini` seed. The seed keeps every setting, new ones
+included, and commented alternatives of a key such as other image recipes mark
+the packaged default. The packaged `cli.ini` carries the system paths of the
+terminal key and, with `system_create_test_repository`, of the APT test
+repository. Choose them with `[package]`.
+[Debian build settings](configuration.md#debian-package-build-settings)
 Debian creates its terminal-server key at install time if needed. The Python
 wheel and standalone executable use the same packaged defaults in new projects.
 For local Python use, install the wheel from `data/dist/` in a virtualenv.
 [MCPO settings and protected values](mcpo.md#definition-fields)
 
 To package another set of defaults, for example an uncommitted one, copy the
-three files to a directory and pass it when building. An explicit directory
+four files to a directory and pass it when building. An explicit directory
 is used as it is.
 
 ```bash
 mkdir -p default-config
-cp config/config.ini config/models.ini config/mcpo.json default-config/
+cp config/luntu.ini config/cli.ini config/models.ini config/mcpo.json default-config/
 loaf package --default-config-dir default-config
 ```
 

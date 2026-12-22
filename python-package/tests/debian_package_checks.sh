@@ -37,9 +37,9 @@ done
 
 loaf run offline --cpu --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "system serving plan"
 
-# A local config.ini must apply only when a project or config directory is selected.
+# A local cli.ini must apply only when a project or config directory is selected.
 mkdir config
-printf '[launcher]\nnamespace = local-fixture\n' > config/config.ini
+printf '[launcher]\nnamespace = local-fixture\n' > config/cli.ini
 
 # The same modes must still use the system deployment unless a directory is explicit.
 for mode in status download stop; do
@@ -54,7 +54,7 @@ printf '%s\n' "$test_setup" | grep -Fq 'Try to install python3-aiohttp python3-h
     || fail "Debian test dependency preview"
 printf '%s\n' "$test_setup" | grep -Fq "install them into /var/lib/loaf/.test-venv-$(id -u)." \
     || fail "Debian test environment from a configured directory"
-rm config/config.ini
+rm config/cli.ini
 rmdir config
 
 # The package provides the guides and the documented installation permissions.
@@ -68,17 +68,14 @@ loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
 # CFG-5: the secrets live in Luntu's volume, so the package creates no secret file.
 [ ! -e /etc/loaf/secrets ] || fail "a secrets folder in the system configuration"
 
-# The system configuration is a template with no active settings.
-python3 - <<'PY'
-from configparser import ConfigParser
-
-settings = ConfigParser(interpolation=None)
-settings.read("/etc/loaf/config.ini")
-assert settings.sections() and all(not settings[section] for section in settings.sections())
-PY
+# CFG-6: the package ships no config.ini conffile; deployment settings live in Luntu's database.
+[ ! -e /etc/loaf/config.ini ] || fail "the package installed /etc/loaf/config.ini"
 
 # Packaged defaults must match the copies installed in the system deployment.
 defaults=/usr/lib/python3/dist-packages/loaf/data/config
+for name in luntu.ini cli.ini; do
+    [ -f "$defaults/$name" ] || fail "the packaged $name is missing"
+done
 cmp "$defaults/models.ini" /etc/loaf/models.ini || fail "system model list differs from the packaged default"
 if [ -f "$defaults/mcpo.json" ]; then
     cmp "$defaults/mcpo.json" /etc/loaf/mcpo.json || fail "system MCPO definition differs from the packaged default"
@@ -130,14 +127,14 @@ printf '\n# signature verification fixture\n' >> "$defaults/../compose.cpu.yml"
 
 # A project setting must not override the system signature policy.
 mkdir config
-printf '[package]\ncode_signature_fail_allow = true\n' > config/config.ini
+printf '[package]\ncode_signature_fail_allow = true\n' > config/cli.ini
 
 if loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr; then
     fail "the current directory overrode the system signature policy"
 fi
 
 grep -q 'code integrity check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
-sed -i '/^\[package\]$/a code_signature_fail_allow = true' /etc/loaf/config.ini
+printf '[package]\ncode_signature_fail_allow = true\n' > /etc/loaf/cli.ini
 
 # Only the system configuration may allow the explicit override.
 loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr || fail "signature override"
