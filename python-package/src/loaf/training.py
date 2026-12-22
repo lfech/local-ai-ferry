@@ -244,43 +244,12 @@ def ensure_sources_dir(project: Path, settings: config.Settings) -> None:
     folder.chmod(0o755 if os.getuid() != UI_USER else 0o700)
 
 
-# The settings layers' dataset files as one tar stream: every file read-only (0444) and owned by Luntu's user.
-def samples_archive(layer_dirs: Sequence[Path]) -> bytes:
-    import io
-    import tarfile
-
-    buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w") as archive:
-        for name, source in sorted(datasets(layer_dirs).items()):
-            entry = tarfile.TarInfo(name)
-            entry.size, entry.mode, entry.uid, entry.gid = source.stat().st_size, 0o444, UI_USER, UI_USER
-            with source.open("rb") as file:
-                archive.addfile(entry, file)
-    return buffer.getvalue()
-
-
-# A digest of the settings layers' dataset files, by name and content; it decides whether samples/ is up to date.
-def samples_digest(layer_dirs: Sequence[Path]) -> str:
-    digest = hashlib.sha256()
-    for name, source in sorted(datasets(layer_dirs).items()):
-        digest.update(f"{name}\0{hashlib.sha256(source.read_bytes()).hexdigest()}\n".encode())
-    return digest.hexdigest()
-
-
-# The Luntu workers of this deployment that run now, by container name: they may have samples/ mounted.
+# The Luntu workers of this deployment that run now, by container name; the export step avoids replacing a running one.
 def running_workers(project: Path, namespace: str) -> list[str]:
     result = subprocess.run(["docker", "ps", "--format", "{{.Names}}", "--filter", f"label={LABEL}=1",
                              "--filter", f"label={NAMESPACE_LABEL}={namespace}"], cwd=project, check=False,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     return result.stdout.split() if result.returncode == 0 else []
-
-
-# The digest that samples/ of the research datasets volume has now, or None. `image` is a local image with cat.
-def stored_samples_digest(project: Path, namespace: str, image: str) -> str | None:
-    result = subprocess.run([*base_command(user="0:0"), "-v", f"{namespace}-{DATASETS_VOLUME}:/datasets:ro", "--entrypoint",
-                             "cat", image, f"/datasets/{SAMPLES_DIGEST}"], cwd=project, check=False,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
-    return result.stdout.strip() if result.returncode == 0 else None
 
 
 # The Compose network of the download workers: it has a route out and no service joins it. Compose creates only the

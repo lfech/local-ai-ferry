@@ -181,7 +181,6 @@ export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
 const SOURCES: Record<string, string> = {
 	upload: 'upload',
 	import: 'imported',
-	samples: 'samples',
 	downloads: 'downloaded',
 	prepare: 'prepared',
 	generate: 'generated',

@@ -333,12 +333,11 @@ class Luntu:
     def sources(self) -> dict[str, dict]:
         """The read-only datasets: id -> {name, source, local, path, importable}.
 
-        `samples` and `hub` of the datasets volume are what the workers can mount; the JSONL files directly in /sources
-        are the owner's raw files, which a run can only use after Luntu imported a copy into the account's own folder;
-        the subfolders of /sources are dataset sources (`source_folders`)."""
+        `hub` of the datasets volume is what the workers can mount; the JSONL files directly in /sources are the owner's
+        raw files, which a run can only use after Luntu imported a copy into the account's own folder; the subfolders
+        of /sources are dataset sources (`source_folders`)."""
         found = {}
         for label, base, worker_root, importable in (
-                ("samples", Path(self.settings.datasets) / "samples", "/datasets/samples", False),
                 ("downloads", Path(self.settings.datasets) / "hub", "/datasets/hub", False),
                 ("sources", Path(self.settings.sources), None, True)):
             if not base.is_dir():

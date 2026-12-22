@@ -18,9 +18,10 @@ Run from the checkout root on `main` to release `v0.12.2` to the `github` remote
 For email privacy, update the current commit's author and committer email before
 the first push.
 
-> **Version bump:** every release must update `version` in
-> `python-package/pyproject.toml` **and** `code_signature_key_url` in
-> `config/config.ini` (and the matching row in `docs/configuration.md`).
+> ⚠️ **Version bump**\
+> Every release must update `version` in `python-package/pyproject.toml` **and**
+> `code_signature_key_url` in `config/config.ini` (and the matching row in
+> `docs/configuration.md`).
 > The tests compare the shipped config with the built-in default and fail when
 > only one side is bumped. Also update the version examples in this guide.
 

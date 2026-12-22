@@ -142,7 +142,7 @@ Volume names carry the deployment prefix `loaf[-NAME]-`.
 | --- | --- | --- |
 | Host folder `[research.ui] sources_dir` | Your dataset sources, one subfolder each, in any format; Luntu reads them at `/sources`, read-only. Training workers never mount it; a prepare worker mounts one subfolder, read-only. | None: it is your data |
 | `models-research` | The research models of `loaf model`, and `hub/` of the model downloads | `models-research` |
-| `research-datasets` | The processed datasets, each a folder with `dataset.json`: `samples/` (the settings layers' `research/datasets/*.jsonl`, copied in before each start, read-only for accounts), `accounts/ACCOUNT/ID/` (uploads, imports and prepared sources) and `hub/` (dataset downloads). Luntu mounts it at `/datasets`. | `research-datasets` |
+| `research-datasets` | The processed datasets, each a folder with `dataset.json`: `accounts/ACCOUNT/ID/` (uploads, imports and prepared sources) and `hub/` (dataset downloads). Luntu mounts it at `/datasets`. | `research-datasets` |
 | `models-training` | Training outputs only: `ui/luntu/ACCOUNT/PROJECT/RUN/` (checkpoints, `train.log`, `manifest.json`) and the exports | `models-training` |
 | `luntu` | Luntu's ledger of projects, dataset and run records, and its preferences | `luntu` |
 
@@ -242,8 +242,6 @@ Luntu reads these kinds of dataset:
   open Research can then import or prepare. Links and paths outside the archive are refused, and the archive is not kept.
   The red trash can of such a source deletes its folder (not while it is being prepared); datasets already imported or
   prepared from it stay, and folders of `sources_dir` are never deleted;
-- the sample files of the settings layers' `research/datasets/`, which loaf copies into `samples/` of the
-  `research-datasets` volume before each start, read-only for the accounts;
 - the subfolders of `[research.ui] sources_dir`, listed read-only from `/sources` as dataset sources: one folder of JSONL
   files is imported as one dataset, any other folder is prepared into one (see below); a JSONL file directly in the
   folder is imported as it is;

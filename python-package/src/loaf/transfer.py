@@ -78,7 +78,7 @@ MANAGED_VOLUMES = {
     "telemetry": {"telemetry": "clickhouse", "telemetry-dashboard": "data"},
     # The research models that loaf download models and loaf model import copy into their own folders.
     "models-research": {"models-research": "data"},
-    # The processed datasets of Luntu and the samples that loaf copies in from the settings layers.
+    # The processed datasets of Luntu.
     "research-datasets": {"research-datasets": "data"},
     # The training outputs of the MS-SWIFT workers: Luntu's runs and the exports.
     "models-training": {"models-training": "data"},

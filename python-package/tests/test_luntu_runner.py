@@ -141,27 +141,27 @@ class JobValidationTests(unittest.TestCase):
 
     def test_path_rules(self):
         bad_datasets = ["/etc/passwd", "relative.jsonl", "/datasets/accounts/../etc/passwd", "/datasets/accounts//x.jsonl", "/datasets/accounts/", "/data/x.jsonl",
-                        "/datasets/a.jsonl", "/datasets/samples/../x", "/datasets/samples//x", "/datasets/accountsx/file.jsonl", "/datasets/accounts/d0123456789ab/sub/f",
+                        "/datasets/a.jsonl", "/datasets/hub/../x", "/datasets/hub//x", "/datasets/accountsx/file.jsonl", "/datasets/accounts/d0123456789ab/sub/f",
                         "/datasets/accounts/d0123456789ab.jsonl", "/datasets/accounts/D1/data.jsonl", "/datasets/accounts/a/data.jsonl", "/datasets/accounts/d0123456789ab/we ird.jsonl",
                         "/datasets/accounts/d0123456789ab/../d9999999999ab/data.jsonl", None, 5]
         for dataset in bad_datasets:
             self.assertTrue(problems(train_job(datasets=[dataset])), dataset)
-        for dataset in ("/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/accounts/d0123456789ab/data.jsonl#100", "/datasets/samples/ferry-qa.jsonl",
+        for dataset in ("/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/accounts/d0123456789ab/data.jsonl#100", "/datasets/hub/ferry-qa.jsonl",
                         "/datasets/hub/o--n/train.jsonl", "/datasets/hub/o--n/data/train.jsonl"):
             self.assertEqual(problems(train_job(datasets=[dataset])), [], dataset)
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/etc/passwd"]})))
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/data/v.jsonl"]})))
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/datasets/accounts/d1/x"]})))
-        self.assertEqual(problems(train_job(arguments={"val_dataset": ["/datasets/samples/v.jsonl"]})), [])
+        self.assertEqual(problems(train_job(arguments={"val_dataset": ["/datasets/hub/v.jsonl"]})), [])
         self.assertTrue(problems(train_job(arguments={"resume_from_checkpoint": "/out/../etc"})))
         self.assertTrue(problems(train_job(arguments={"deepspeed": "/etc/ds.json"})))
         self.assertEqual(problems(train_job(arguments={"deepspeed": "zero2"})), [])
 
     def test_the_datasets_a_job_mounts(self):
-        job = train_job(arguments={"val_dataset": ["/datasets/accounts/d0000000000ab/data.jsonl", "/datasets/samples/v.jsonl"]})
+        job = train_job(arguments={"val_dataset": ["/datasets/accounts/d0000000000ab/data.jsonl", "/datasets/hub/v.jsonl"]})
         self.assertEqual(jobs.dataset_mounts(job), [("/datasets/accounts/d0123456789ab", "accounts/alice/d0123456789ab"),
                                                     ("/datasets/accounts/d0000000000ab", "accounts/alice/d0000000000ab"),
-                                                    ("/datasets/samples", "samples")])
+                                                    ("/datasets/hub", "hub")])
         self.assertEqual(jobs.dataset_mounts(train_job(datasets=["/datasets/hub/o--n/t.jsonl"])),
                          [("/datasets/hub", "hub")])
         # The account comes from the job, never from the path: a path cannot name another account's folder.
@@ -200,12 +200,12 @@ class JobValidationTests(unittest.TestCase):
         self.assertEqual(problems(train_job(autobatch=None)), [])
 
     def test_a_job_trains_on_several_datasets(self):
-        two = ["/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/samples/ferry-qa.jsonl"]
+        two = ["/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/hub/ferry-qa.jsonl"]
         self.assertEqual(problems(train_job(datasets=two)), [])
         self.assertEqual(jobs.swift_arguments(train_job(datasets=two))["dataset"], two)
         self.assertEqual(jobs.dataset_mounts(train_job(datasets=two)),
-                         [("/datasets/accounts/d0123456789ab", "accounts/alice/d0123456789ab"), ("/datasets/samples", "samples")])
-        for bad in ([], two[:1] * 2, two + ["/etc/passwd"], two * 9, "/datasets/samples/ferry-qa.jsonl", None):
+                         [("/datasets/accounts/d0123456789ab", "accounts/alice/d0123456789ab"), ("/datasets/hub", "hub")])
+        for bad in ([], two[:1] * 2, two + ["/etc/passwd"], two * 9, "/datasets/hub/ferry-qa.jsonl", None):
             self.assertTrue(problems(train_job(datasets=bad)), bad)
 
     def test_every_problem_is_listed_at_once(self):
@@ -263,14 +263,14 @@ class PromotionValidationTests(unittest.TestCase):
 
 class EvaluationValidationTests(unittest.TestCase):
     """RUI-7: EvalScope scores checkpoints on the job's own validation file, never on a named benchmark."""
-    SAMPLE = "/datasets/samples/ferry-qa.jsonl"
+    SAMPLE = "/datasets/hub/ferry-qa.jsonl"
 
     def test_the_evaluation_arguments_validate_and_mount_the_validation_file(self):
         arguments = {**train_job()["arguments"], **jobs.eval_arguments(self.SAMPLE)}
         job = train_job(arguments=arguments)
         self.assertEqual(problems(job), [])
         self.assertEqual(jobs.evaluation_files(arguments), [self.SAMPLE])
-        self.assertIn(("/datasets/samples", "samples"), jobs.dataset_mounts(job))
+        self.assertIn(("/datasets/hub", "hub"), jobs.dataset_mounts(job))
 
     def test_named_benchmarks_are_refused_because_they_would_download(self):
         for name in ("gsm8k", "mmlu", "general_mcq"):
@@ -524,21 +524,20 @@ class TemplateTests(unittest.TestCase):
             self.assertNotIn("docker.sock", mount["Source"])
 
     def test_shared_datasets_are_mounted_only_when_used(self):
-        job = train_job(datasets=["/datasets/samples/ferry-qa.jsonl"], arguments={"val_dataset": ["/datasets/hub/o--n/v.jsonl"]})
+        job = train_job(datasets=["/datasets/hub/ferry-qa.jsonl"], arguments={"val_dataset": ["/datasets/hub/o--n/v.jsonl"]})
         mounts = {m["Target"]: m for m in self.body(job)["HostConfig"]["Mounts"]}
-        self.assertEqual(set(mounts), {"/models", "/out", "/datasets/samples", "/datasets/hub"})
-        self.assertEqual((mounts["/datasets/samples"]["Source"], mounts["/datasets/samples"]["VolumeOptions"], mounts["/datasets/samples"]["ReadOnly"]),
-                         ("loaf-rx-research-datasets", {"Subpath": "samples"}, True))
-        self.assertEqual(mounts["/datasets/hub"]["VolumeOptions"], {"Subpath": "hub"})
+        self.assertEqual(set(mounts), {"/models", "/out", "/datasets/hub"})
+        self.assertEqual((mounts["/datasets/hub"]["Source"], mounts["/datasets/hub"]["VolumeOptions"], mounts["/datasets/hub"]["ReadOnly"]),
+                         ("loaf-rx-research-datasets", {"Subpath": "hub"}, True))
 
     def test_the_worker_is_offline_and_gets_the_evaluation_files(self):
-        arguments = {**train_job()["arguments"], **jobs.eval_arguments("/datasets/samples/ferry-qa.jsonl")}
+        arguments = {**train_job()["arguments"], **jobs.eval_arguments("/datasets/hub/ferry-qa.jsonl")}
         body = self.body(train_job(arguments=arguments))
         self.assertEqual(body["NetworkDisabled"], True)
         self.assertEqual(body["HostConfig"]["NetworkMode"], "none")
         env = dict(item.split("=", 1) for item in body["Env"])
         self.assertEqual((env["HF_HUB_OFFLINE"], env["HF_DATASETS_OFFLINE"]), ("1", "1"))
-        self.assertEqual(json.loads(env["LOAF_LUNTU_JOB"])["evaluation"], ["/datasets/samples/ferry-qa.jsonl"])
+        self.assertEqual(json.loads(env["LOAF_LUNTU_JOB"])["evaluation"], ["/datasets/hub/ferry-qa.jsonl"])
         self.assertEqual(json.loads(dict(item.split("=", 1) for item in self.body()["Env"])["LOAF_LUNTU_JOB"])["evaluation"], [])
 
     def test_a_chained_checkpoint_mounts_the_source_run_read_only(self):
@@ -2192,7 +2191,7 @@ class LuntuEndToEndCase:
         cls.docker("run", "--rm", "--user", "0:0", "--entrypoint", "sh", "-v", f"{cls.models_volume}:/m", "-v",
                    f"{cls.training_volume}:/t", "-v", f"{cls.state_volume}:/s", "-v", f"{cls.datasets_volume}:/d",
                    "-v", f"{cls.root / 'tiny'}:/src:ro", cls.luntu_image,
-                   "-c", "mkdir -p /m/tiny /m/hub /t/ui /d/samples /d/hub /d/accounts && cp -r /src/. /m/tiny/ "
+                   "-c", "mkdir -p /m/tiny /m/hub /t/ui /d/hub /d/accounts && cp -r /src/. /m/tiny/ "
                          "&& chown -R 1000:1000 /m /t /s /d")
         cls.signing_key = secrets.token_bytes(32)
         (cls.root / "signing").write_bytes(cls.signing_key)

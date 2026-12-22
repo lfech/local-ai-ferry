@@ -9,6 +9,14 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 01:35 CET — Removed neorv32 sample dataset
+
+- Removed `config/research/datasets/neorv32-qa.jsonl` from the repository defaults and deleted its installed copy and
+  current `/datasets/samples/neorv32-qa.jsonl` volume entry. Sample datasets are read-only copies of settings-layer
+  `research/datasets/*.jsonl` files, so Luntu cannot delete them from the UI; removing the source file and restarting
+  Luntu updates `samples/` via its digest.
+
+
 ## 2026-12-22 01:30 CET — Local packages use the working config defaults
 
 - `loaf package` and the local `build-release.sh` modes now embed `config/config.ini`, `models.ini` and `mcpo.json`

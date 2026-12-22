@@ -342,8 +342,8 @@ def fill(target, texts: Mapping[str, str], secrets_dir: Path) -> str | None:
     return password
 
 
-# Create the folders of Luntu's volumes with their owners, bring the sample datasets up to date and report the group of
-# the host's Docker socket. One root container without a network does it, and only with the capabilities for that.
+# Create the folders of Luntu's volumes with their owners and report the group of the host's Docker socket.
+# One root container without a network does it, and only with the capabilities for that.
 PREPARE = """set -eu
 cd /luntu
 mkdir -p settings ledger secrets/terminal secrets/luntu secrets/runner secrets/gate
@@ -354,39 +354,25 @@ mkdir -p /runs/{runs} /runs/{exports} /models/hub
 chown 1000:1000 /runs /runs/{runs} /runs/{exports}
 chown -R 1000:1000 /models
 cd /datasets
-if [ "$(cat {digest_file} 2>/dev/null || true)" = "$WANTED" ]; then
-    cat > /dev/null
-else
-    rm -rf .samples-new .samples-old; mkdir .samples-new
-    tar -xf - -C .samples-new --numeric-owner
-    chown -R 1000:1000 .samples-new; chmod 0555 .samples-new
-    if [ -e {samples} ]; then mv {samples} .samples-old; fi
-    mv .samples-new {samples}; rm -rf .samples-old
-    echo "$WANTED" > {digest_file}
-fi
+rm -rf samples .samples.sha256
 mkdir -p hub; chown 1000:1000 . hub
 stat -c %g {socket}
-""".replace("{runs}", training.UI_FOLDER).replace("{exports}", training.EXPORTS_FOLDER).replace(
-    "{samples}", training.SAMPLES_FOLDER).replace("{digest_file}", training.SAMPLES_DIGEST).replace("{socket}", SOCKET)
+""".replace("{runs}", training.UI_FOLDER).replace("{exports}", training.EXPORTS_FOLDER).replace("{socket}", SOCKET)
 
 
-def prepare_volumes(project: Path, namespace: str, layer_dirs: Sequence[Path], *, verbose: int = 0) -> str:
+def prepare_volumes(project: Path, namespace: str, *, verbose: int = 0) -> str:
     """Prepare Luntu's volumes and return the group ID of the Docker socket as containers see it."""
     from .transfer import ensure_compose_volume
 
     mounts = {VOLUME: "/luntu", training.VOLUME: "/runs", "models-research": "/models", training.DATASETS_VOLUME: "/datasets"}
     for key in mounts:
         ensure_compose_volume(project, namespace, key)
-    digest = training.samples_digest(layer_dirs)
-    if training.running_workers(project, namespace):
-        # A running worker may have the samples mounted: replacing the folder would leave it an empty one.
-        digest = training.stored_samples_digest(project, namespace, image_name(namespace)) or digest
     command = [*training.base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
-               "--cap-add", "FSETID", "--interactive", "--env", f"WANTED={digest}",
+               "--cap-add", "FSETID",
                *(option for key, path in mounts.items() for option in ("--volume", f"{namespace}-{key}:{path}")),
                "--volume", f"{SOCKET}:{SOCKET}", "--entrypoint", "sh", image_name(namespace), "-c", PREPARE]
     result = training.run(command, project, verbose=verbose, what="Preparing Luntu's volumes",
-                          input=training.samples_archive(layer_dirs), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     return result.stdout.decode().split()[-1]
 
 
@@ -406,7 +392,7 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
     project, namespace = deployment.project, deployment.namespace
     require_image(namespace, project)
     training.ensure_sources_dir(project, settings)
-    group = prepare_volumes(project, namespace, layer_dirs, verbose=verbose)
+    group = prepare_volumes(project, namespace, verbose=verbose)
     target = open_store(project, namespace)
     password = fill(target, texts, deployment.config_dir / SECRETS_FOLDER)
     if changes:

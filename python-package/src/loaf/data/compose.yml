@@ -465,8 +465,7 @@ services:
         target: /runs
         volume:
           subpath: ui
-      # The processed datasets: Luntu writes uploads and imports, and loaf copies the settings layers' datasets into
-      # samples/ before each start.
+      # The processed datasets: Luntu writes uploads and imports, and the online download jobs write hub/.
       - research-datasets:/datasets
       # Luntu's ledger of projects, datasets and runs. The settings database beside it is not in the mount.
       - type: volume

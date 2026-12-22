@@ -69,8 +69,7 @@ REFUSED_PREFIXES = ("hub_", "swanlab_")
 # no offline environment variable that stops it.
 MANAGED = ("model", "dataset", "output_dir", "check_model")
 # What a training worker sees of the research datasets volume below /datasets, each mount read-only: the job's account
-# dataset folders at /datasets/accounts/ID, the settings layers' samples at /datasets/samples and the downloaded
-# datasets at /datasets/hub.
+# dataset folders at /datasets/accounts/ID and the downloaded datasets at /datasets/hub.
 DATA_ROOTS = ("/datasets",)
 MAX_DATASETS = 16
 DATASET_ARGUMENTS = ("val_dataset", "cached_dataset", "cached_val_dataset", "custom_dataset_info")
@@ -122,8 +121,6 @@ def dataset_mounts(job: dict) -> list[tuple[str, str]]:
         path = SAMPLE_SUFFIX.sub("", value)
         if match := INPUT_FILE.fullmatch(path):
             mount = (f"/datasets/accounts/{match.group(1)}", f"accounts/{job['account']}/{match.group(1)}")
-        elif path.startswith("/datasets/samples/"):
-            mount = ("/datasets/samples", "samples")
         elif path.startswith("/datasets/hub/"):
             mount = ("/datasets/hub", "hub")
         else:
@@ -186,8 +183,8 @@ def check_dataset_path(value, label: str) -> str | None:
     if path.startswith("/datasets/accounts/"):
         if not INPUT_FILE.fullmatch(path):
             return f"{label} {value!r} must be /datasets/accounts/ID/FILE with a plain file name"
-    elif not path.startswith(("/datasets/samples/", "/datasets/hub/")):
-        return f"{label} {value!r} must lie in /datasets/accounts, /datasets/samples or /datasets/hub"
+    elif not path.startswith("/datasets/hub/"):
+        return f"{label} {value!r} must lie in /datasets/accounts or /datasets/hub"
     return None
 
 

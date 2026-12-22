@@ -9,6 +9,12 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 01:50 CET — Luntu sample dataset removal
+
+- `tests.test_luntu_backend` (167 OK) and `tests.test_luntu_runner` (124 OK, 5 skipped) pass after removing
+  `/datasets/samples`, the settings-layer dataset copy, sample mount/path rules and sample UI origin.
+
+
 ## 2026-12-22 00:50 CET — Guard/runner security mitigations
 
 - Full fast suite: `RUN_DOCKER_TESTS=0 .venv/bin/python -m unittest discover -s python-package/tests -t python-package -q`

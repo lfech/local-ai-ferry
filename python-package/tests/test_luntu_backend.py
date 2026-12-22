@@ -750,13 +750,13 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="luntu-api-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
-        for name in ("state", "runs", "models", "datasets/samples", "datasets/hub", "datasets/accounts", "sources", "web", "web/_app"):
+        for name in ("state", "runs", "models", "datasets/hub", "datasets/accounts", "sources", "web", "web/_app"):
             (self.folder / name).mkdir(parents=True)
         (self.folder / "web" / "index.html").write_text("<!doctype html><title>Luntu</title>", encoding="utf-8")
         (self.folder / "web" / "_app" / "app.js").write_text("console.log(1)", encoding="utf-8")
         (self.folder / "secret.txt").write_text("outside the web root", encoding="utf-8")
         self.make_model("tiny")
-        write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
+        write_jsonl(self.folder / "datasets" / "hub", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
         self.fake_guard = FakeCommandGuard()
         self.fake_guard.state_root = self.folder / "state"
         self.fake_guard.upload_root = self.folder / "sources"
@@ -1229,7 +1229,7 @@ class PrivacyTests(ApiTestCase):
         status, _ = await self.upload({"id": project["id"]}, account="bob")
         self.assertEqual(status, 404)
         checkpoint = (await self.get("models"))["checkpoints"][0]["path"]
-        plan = await self.post("runs/plan", self.plan_body(bob, "samples:ferry-qa.jsonl", model=checkpoint), "bob", 200)
+        plan = await self.post("runs/plan", self.plan_body(bob, "downloads:ferry-qa.jsonl", model=checkpoint), "bob", 200)
         self.assertTrue(any("your own checkpoints" in e for e in plan["errors"]), plan["errors"])
         self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
         self.assertEqual(len(self.runner.jobs), 1)
@@ -1328,7 +1328,7 @@ class DatasetApiTests(ApiTestCase):
         self.assertEqual(record["name"], "renamed")
         await self.api("POST", f"datasets/{first['id']}/rename", json_body={"name": "second"}, expect=409)
         await self.api("POST", f"datasets/{first['id']}/rename", "bob", json_body={"name": "x"}, expect=404)
-        await self.api("POST", "datasets/samples:ferry-qa.jsonl/rename", json_body={"name": "x"}, expect=404)
+        await self.api("POST", "datasets/downloads:ferry-qa.jsonl/rename", json_body={"name": "x"}, expect=404)
         await self.api("DELETE", f"datasets/{first['id']}", expect=200)
         self.assertFalse(self.luntu.dataset_folder("alice", first["id"]).exists())
         self.assertIsNone(self.luntu.store.dataset("alice", first["id"]))
@@ -1347,16 +1347,16 @@ class DatasetApiTests(ApiTestCase):
         write_jsonl(self.folder / "datasets" / "hub", "x.jsonl", [{"text": "h"}])
         (self.folder / "sources" / "skip.txt").write_text("x")
         items = {d["id"]: d for d in await self.get("datasets")}
-        qa = items["samples:ferry-qa.jsonl"]
+        qa = items["downloads:ferry-qa.jsonl"]
         self.assertEqual((qa["readonly"], qa["source"], qa["rows"], qa["format"], qa["project"], qa["importable"]),
-                         (True, "samples", 1, "query-response", None, False))
+                         (True, "downloads", 1, "query-response", None, False))
         raw = items["sources:d.jsonl"]
         self.assertEqual((raw["readonly"], raw["importable"], raw["source"]), (True, True, "sources"))
         self.assertEqual((await self.get("datasets/sources:d.jsonl"))["format"], "text")
         self.assertEqual(items["downloads:x.jsonl"]["source"], "downloads")
-        self.assertEqual(set(items), {"samples:ferry-qa.jsonl", "sources:d.jsonl", "downloads:x.jsonl"})
-        self.assertEqual((await self.get("datasets/samples:ferry-qa.jsonl"))["sample"], [{"query": "Q", "response": "A"}])
-        await self.api("GET", "datasets/samples:nothing.jsonl", expect=404)
+        self.assertEqual(set(items), {"downloads:ferry-qa.jsonl", "sources:d.jsonl", "downloads:x.jsonl"})
+        self.assertEqual((await self.get("datasets/downloads:ferry-qa.jsonl"))["sample"], [{"query": "Q", "response": "A"}])
+        await self.api("GET", "datasets/downloads:nothing.jsonl", expect=404)
 
 
 class ImportTests(ApiTestCase):
@@ -1380,7 +1380,7 @@ class ImportTests(ApiTestCase):
 
     async def test_only_raw_sources_can_be_imported_and_nothing_is_left_behind(self):
         self.raw()
-        for body in ({"id": "samples:ferry-qa.jsonl"}, {"id": "sources:nothing.jsonl"}, {"id": 5}, {}, {"id": "../x"},
+        for body in ({"id": "downloads:ferry-qa.jsonl"}, {"id": "sources:nothing.jsonl"}, {"id": 5}, {}, {"id": "../x"},
                      {"id": "sources:d.jsonl", "project": "pnone"}, {"id": "sources:d.jsonl", "name": "a\nb"}):
             response = await self.api("POST", "datasets/import", json_body=body)
             self.assertIn(response.status, (400, 404), body)
@@ -2087,30 +2087,30 @@ class PlanTests(ApiTestCase):
         self.assertEqual(plan["errors"], [])
         self.assertEqual(plan["arguments"]["learning_rate"], 1e-4)
 
-    async def test_samples_are_used_at_their_mount(self):
+    async def test_download_datasets_are_used_at_their_mount(self):
         project = await self.project()
-        plan = await self.post("runs/plan", self.plan_body(project, "samples:ferry-qa.jsonl"), expect=200)
+        plan = await self.post("runs/plan", self.plan_body(project, "downloads:ferry-qa.jsonl"), expect=200)
         self.assertEqual(plan["errors"], [])
-        self.assertEqual(plan["arguments"]["dataset"], ["/datasets/samples/ferry-qa.jsonl"])
+        self.assertEqual(plan["arguments"]["dataset"], ["/datasets/hub/ferry-qa.jsonl"])
 
     async def test_an_evaluation_dataset_turns_on_evalscope_on_the_validation_file(self):
         project, dataset = await self.setup_project()
-        plan = await self.post("runs/plan", self.plan_body(project, dataset, val_dataset="samples:ferry-qa.jsonl"),
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, val_dataset="downloads:ferry-qa.jsonl"),
                                expect=200)
         self.assertEqual(plan["errors"], [])
         arguments = plan["arguments"]
         self.assertEqual((arguments["val_dataset"], arguments["eval_use_evalscope"], arguments["eval_dataset"]),
-                         (["/datasets/samples/ferry-qa.jsonl"], True, ["general_qa"]))
+                         (["/datasets/hub/ferry-qa.jsonl"], True, ["general_qa"]))
         self.assertEqual(arguments["split_dataset_ratio"], 0)
-        run = await self.post("runs", self.plan_body(project, dataset, val_dataset="samples:ferry-qa.jsonl"), expect=201)
-        self.assertEqual(self.runner.jobs[-1]["arguments"]["val_dataset"], ["/datasets/samples/ferry-qa.jsonl"])
+        run = await self.post("runs", self.plan_body(project, dataset, val_dataset="downloads:ferry-qa.jsonl"), expect=201)
+        self.assertEqual(self.runner.jobs[-1]["arguments"]["val_dataset"], ["/datasets/hub/ferry-qa.jsonl"])
         self.assertEqual(run["status"], "queued")
 
     async def test_a_bad_evaluation_dataset_is_refused_and_nothing_is_created(self):
         project, dataset = await self.setup_project()
-        write_jsonl(self.folder / "datasets" / "samples", "notes.jsonl", [{"text": "only text"}])
+        write_jsonl(self.folder / "datasets" / "hub", "notes.jsonl", [{"text": "only text"}])
         write_jsonl(self.folder / "sources", "raw.jsonl", [{"query": "Q", "response": "A"}])
-        for chosen, reason in (("samples:notes.jsonl", "needs messages or query and response"),
+        for chosen, reason in (("downloads:notes.jsonl", "needs messages or query and response"),
                                ("sources:raw.jsonl", "import raw.jsonl first"), ("nope", "no such dataset")):
             plan = await self.post("runs/plan", self.plan_body(project, dataset, val_dataset=chosen), expect=200)
             self.assertTrue(any(reason in error for error in plan["errors"]), (chosen, plan["errors"]))

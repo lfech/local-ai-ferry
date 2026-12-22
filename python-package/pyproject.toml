@@ -51,7 +51,6 @@ loaf = [
     "data/compose.luntu-system.yml",
     "data/config/*.ini",
     "data/config/mcpo.json",
-    "data/config/research/datasets/*.jsonl",
     "data/docker/*/Dockerfile",
     "data/docker/*/.dockerignore",
     "data/docker/*/*.sh",
