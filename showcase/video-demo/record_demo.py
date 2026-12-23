@@ -1,5 +1,4 @@
 import asyncio, json, pathlib, shutil, sys, time
-sys.path.insert(0, '/tmp/kilo')
 from demo_env import DemoEnv
 from demo_driver import *
 from playwright.async_api import async_playwright
