@@ -394,7 +394,9 @@ class CostTests(unittest.TestCase):
 class RemoteTests(unittest.TestCase):
     def run_helper(self, answer: dict):
         run = mock.Mock(return_value=subprocess.CompletedProcess([], 1, json.dumps(answer), ""))
-        self.enterContext(mock.patch.object(luntu.subprocess, "run", run))
+        patcher = mock.patch.object(luntu.subprocess, "run", run)  # enterContext needs Python 3.11
+        patcher.start()
+        self.addCleanup(patcher.stop)
         return run
 
     def test_an_older_image_is_named_with_the_command_that_builds_it(self):
