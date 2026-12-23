@@ -84,16 +84,14 @@ class RequirementContractTests(unittest.TestCase):
     def test_insight_secrets_are_created_once(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            folder_secrets = root / "secrets"
-            folder_secrets.mkdir()
             database = store.Store(root / "loaf.db")
             self.addCleanup(database.close)
-            password = luntu.fill(database, {}, folder_secrets)
+            password = luntu.fill(database, {})
             first = database.secrets()
             self.assertTrue({secret.id for secret in luntu.SECRETS} <= set(first))
             self.assertIsNotNone(password)
             # A later start keeps every existing value, including the first password.
-            self.assertIsNone(luntu.fill(database, {}, folder_secrets))
+            self.assertIsNone(luntu.fill(database, {}))
             self.assertEqual(database.secrets(), first)
             self.assertEqual(database.secrets()[accounts.FIRST_PASSWORD], password)
 

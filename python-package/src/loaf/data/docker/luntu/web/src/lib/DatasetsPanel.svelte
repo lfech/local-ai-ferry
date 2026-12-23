@@ -3,8 +3,12 @@
 	import {
 		ACTIVE, api, type Dataset, type DatasetDetail, type Id, type Run, type Source, type Upload
 	} from './api';
-	import { app, can, fail, projectName } from './app.svelte';
+	import { app, can, Loader, projectName } from './app.svelte';
+	import { cancelRun } from './actions';
+	import { confirmAction, errorText } from './command.svelte';
 	import { bytes } from './util';
+	import Loading from './Loading.svelte';
+	import Modal from './Modal.svelte';
 	import DownloadBox from './DownloadBox.svelte';
 	import DatasetUpload from './DatasetUpload.svelte';
 	import DatasetGeneration from './DatasetGeneration.svelte';
@@ -21,16 +25,18 @@
 	let datasets = $state<Dataset[] | null>(null);
 	let sources = $state<Source[] | null>(null);
 	let target = $state<Record<string, string>>({});
-	let preview = $state<DatasetDetail | null>(null);
+	let preview = $state<{ id: Id; name: string } | null>(null);
+	let detail = $state<DatasetDetail | null>(null);
+	let previewError = $state('');
 	let editing = $state<string | null>(null);
 	let renameValue = $state('');
 	let busy = $state(false);
 	let acting = $state('');
-	let actionError = $state('');
-	let actionResult = $state<{ name: string; upload: Upload } | null>(null);
-	let queued = $state<{ name: string; run: Id } | null>(null);
+	// What the last action of a row did, shown in that row.
+	let note = $state<{ key: string; error?: string; upload?: Upload; run?: Id } | null>(null);
 
-	const load = () => api.datasets().then((d) => (datasets = d)).catch(fail);
+	const loader = new Loader(() => api.datasets().then((d) => (datasets = d)), () => datasets !== null);
+	const load = loader.run;
 	const loadSources = () => api.sources().then((s) => (sources = s)).catch(() => (sources = []));
 	const notify = async () => { if (onchanged) await onchanged(); };
 	const reloadAll = async () => { await Promise.all([load(), loadSources()]); await notify(); };
@@ -53,54 +59,67 @@
 		return () => clearInterval(timer);
 	});
 
+	// In a training its own datasets come first; every other valid dataset can be used in it too.
+	const groups = $derived.by(() => {
+		const list = datasets ?? [];
+		if (projectId === undefined) return [{ title: '', rows: list }];
+		const own = list.filter((d) => String(d.project ?? '') === String(projectId));
+		return [
+			{ title: 'This training', rows: own },
+			{ title: 'Other datasets, which this training can use too', rows: list.filter((d) => !own.includes(d)) }
+		].filter((g) => g.rows.length);
+	});
 	const project = (key: string) => projectId ?? (target[key] || undefined);
 	const location = (d: Dataset) => (d.importable || d.source === 'sources' ? 'Host folder' : 'Docker volume');
 	const types = (s: Source) => Object.entries(s.types).map(([k, v]) => `${k} ${v}`).join(', ');
 	const running = (s: Source) => !!s.prepared && ACTIVE.includes(s.prepared.status);
 	const removable = (s: Source) => s.storage === 'Docker volume' && can('r.run');
 
-	function removeSource(s: Source) {
-		if (!confirm(`Delete the uploaded source "${s.name}"? Datasets imported or prepared from it stay.`)) return;
-		void act(s.name, async () => {
-			await api.deleteSource(s.name);
-			await loadSources();
+	async function removeSource(s: Source) {
+		const ok = await confirmAction({
+			title: `Delete the source ${s.name}?`, text: 'The uploaded files are deleted. Datasets imported or prepared from them stay.',
+			verb: 'Delete', danger: true, run: () => api.deleteSource(s.name)
 		});
+		if (ok) await loadSources();
 	}
 
-	async function act(key: string, work: () => Promise<void>) {
+	/** Runs the action of a row; its result or its error shows in that row. */
+	async function act(key: string, work: () => Promise<{ upload?: Upload; run?: Id } | void>) {
 		acting = key;
-		actionError = '';
-		actionResult = queued = null;
+		note = null;
 		try {
-			await work();
+			const done = await work();
+			if (done) note = { key, ...done };
 		} catch (e) {
-			actionError = e instanceof Error ? e.message : String(e);
+			note = { key, error: errorText(e) };
 		} finally {
 			acting = '';
 		}
 	}
 	const importFile = (d: Dataset) =>
 		act(String(d.id), async () => {
-			actionResult = { name: d.name, upload: await api.importDataset(d.id, project(String(d.id))) };
+			const upload = await api.importDataset(d.id, project(String(d.id)));
 			await load(); await notify();
+			return { upload };
 		});
 	const importSource = (s: Source) =>
 		act(s.name, async () => {
-			actionResult = { name: s.name, upload: await api.importSource(s.name, project(s.name)) };
+			const upload = await api.importSource(s.name, project(s.name));
 			await Promise.all([load(), loadSources()]); await notify();
+			return { upload };
 		});
 	const prepare = (s: Source) =>
 		act(s.name, async () => {
-			queued = { name: s.name, run: (await api.prepareSource(s.name, project(s.name))).id };
+			const run = (await api.prepareSource(s.name, project(s.name))).id;
 			await loadSources(); await notify();
+			return { run };
 		});
-	const cancelPrepare = (s: Source) => {
+	const cancelPrepare = async (s: Source) => {
 		if (!s.prepared) return;
-		void act(s.name, async () => {
-			await api.cancel(s.prepared!.run);
-			queued = null;
-			await loadSources(); await notify();
-		});
+		const { run, status, progress } = s.prepared;
+		if (!(await cancelRun({ id: run, type: 'prepare', status, progress, repository: s.name }))) return;
+		note = null;
+		await loadSources(); await notify();
 	};
 
 	function startRename(d: Dataset) {
@@ -111,24 +130,48 @@
 		const name = renameValue.trim();
 		if (busy || !name || name === d.name) { editing = null; return; }
 		busy = true;
+		note = null;
 		try {
 			await api.renameDataset(d.id, name);
 			editing = null;
 			await load(); await notify();
-		} catch (e) { fail(e); } finally { busy = false; }
+		} catch (e) { note = { key: String(d.id), error: errorText(e) }; } finally { busy = false; }
 	}
 	async function removeDataset(d: Dataset) {
-		if (!confirm(`Delete dataset "${d.name}"?`)) return;
-		busy = true;
-		try {
-			await api.deleteDataset(d.id);
-			if (preview && String(preview.id) === String(d.id)) preview = null;
-			await load(); await notify();
-		} catch (e) { fail(e); } finally { busy = false; }
+		const ok = await confirmAction({
+			title: `Delete dataset ${d.name}?`,
+			text: `Its ${d.rows ?? ''} rows are deleted from Luntu. Jobs and checkpoints that used it stay, but a step cannot be repeated without it.`.replace('  ', ' '),
+			verb: 'Delete', danger: true, run: () => api.deleteDataset(d.id)
+		});
+		if (!ok) return;
+		await load(); await notify();
 	}
-	const showPreview = (d: Dataset) => api.dataset(d.id).then((x) => (preview = x)).catch(fail);
+	async function showPreview(d: { id: Id; name: string }) {
+		preview = { id: d.id, name: d.name };
+		detail = null;
+		previewError = '';
+		try {
+			const answer = await api.dataset(d.id);
+			if (preview?.id === d.id) detail = answer;
+		} catch (e) {
+			if (preview?.id === d.id) previewError = errorText(e);
+		}
+	}
 </script>
 
+{#snippet rowNote(key: string)}
+	{#if note?.key === key}
+		{#if note.error}<div class="error small" role="alert" data-testid="row-error">{note.error}</div><Offer text={note.error} onchanged={() => (note = null)} />
+		{:else if note.run !== undefined}<div class="small" role="status">Preparing. Follow it in <a href="#/jobs/{note.run}">Jobs</a>; the dataset appears here when it is done.</div>
+		{:else if note.upload}
+			<div class="small" role="status">
+				<span class="pill {note.upload.errors.length ? 'invalid' : 'succeeded'}">{note.upload.errors.length ? 'Needs fixes' : 'Imported'}</span>
+				{note.upload.rows} rows, format {note.upload.format}
+				{#if note.upload.errors.length}<ul class="error">{#each note.upload.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
+			</div>
+		{/if}
+	{/if}
+{/snippet}
 
 <div class="panel">
 	{#if can('m.download')}<DownloadBox kind="dataset" />{/if}
@@ -138,16 +181,18 @@
 	{/if}
 
 	{#if datasets === null || sources === null}
-		<div class="muted">Loading...</div>
+		<Loading {loader} />
 	{:else if !datasets.length && !sources.length}
-		<p class="muted">No datasets yet.</p>
+		<p class="muted">No datasets yet. Upload a JSONL file above{#if app.online}, or download one from Hugging Face{/if}.</p>
 	{:else}
 		<div data-testid="dataset-sources">
 		<div class="card table-card" style="padding:0;overflow-x:auto" data-testid="datasets-table">
 			<table class="mid">
 				<thead><tr><th>Name</th><th>Training</th><th>Rows</th><th>Format</th><th>Source</th><th></th></tr></thead>
 				<tbody>
-					{#each datasets as d (String(d.id))}
+					{#each groups as g (g.title)}
+					{#if g.title}<tr class="group-row" data-testid="dataset-group"><th colspan="6" scope="colgroup">{g.title}</th></tr>{/if}
+					{#each g.rows as d (String(d.id))}
 						<tr data-testid="dataset-row">
 							<td>
 								{#if editing === String(d.id)}
@@ -157,10 +202,11 @@
 									{d.name}{#if d.owner} <span class="muted small">{d.owner.name}</span>{/if} {#if d.readonly}<span class="pill">read-only</span>{/if}
 									{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}
 								{/if}
+								{@render rowNote(String(d.id))}
 							</td>
 							<td>
-								{#if projectId !== undefined}
-									<span class="muted">{projectName(projectId)}</span>
+								{#if projectId !== undefined && d.importable}
+									<span class="muted">This one, once imported</span>
 								{:else if d.importable && app.projects?.length}
 									<select aria-label="Training for {d.name}" bind:value={target[String(d.id)]}>
 										<option value="">No training</option>
@@ -172,7 +218,7 @@
 							</td>
 							<td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td>
 							<td class="nowrap"><span class="pill">{location(d)}</span></td>
-							<td><div class="btns">
+							<td class="keep"><div class="btns">
 								{#if editing === String(d.id)}
 									<button class="btn ghost icon-btn" aria-label="Save name" data-testid="dataset-rename-save" disabled={busy} onclick={() => saveRename(d)}><Icon name="check" /></button>
 									<button class="btn ghost icon-btn" aria-label="Cancel" data-testid="dataset-rename-cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
@@ -188,19 +234,22 @@
 							</div></td>
 						</tr>
 					{/each}
+					{/each}
+					{#if projectId !== undefined && sources.length}<tr class="group-row"><th colspan="6" scope="colgroup">Files to import or prepare for this training</th></tr>{/if}
 					{#each sources as s (s.name)}
 						<tr data-testid="source-row">
 							<td class="mono">{s.name}<div class="muted small">{s.files}{s.truncated ? '+' : ''} files, {bytes(s.size)}{#if types(s)}: {types(s)}{/if}</div>
 								{#if running(s) && s.prepared?.progress !== undefined}
 									<div class="prep" data-testid="prepare-progress">
 										<div class="bar" role="progressbar" aria-label="Preparing {s.name}" aria-valuenow={Math.round(s.prepared.progress * 100)} aria-valuemin="0" aria-valuemax="100"><i style="width:{Math.round(s.prepared.progress * 100)}%"></i></div>
-										{#if s.prepared.phase}<span class="muted small">{s.prepared.phase}{#if s.prepared.failed} · {s.prepared.failed} failed ({s.prepared.failed_percent ?? 0} % now, {s.prepared.failed_total_percent ?? 0} % total){/if}</span>{/if}
+										{#if s.prepared.phase}<span class="muted small">{s.prepared.phase}{#if s.prepared.failed}{' '}· {s.prepared.failed} failed ({s.prepared.failed_percent ?? 0} % now, {s.prepared.failed_total_percent ?? 0} % total){/if}</span>{/if}
 									</div>
 								{/if}
+								{@render rowNote(s.name)}
 							</td>
 							<td>
 								{#if projectId !== undefined}
-									<span class="muted">{projectName(projectId)}</span>
+									<span class="muted">This one</span>
 								{:else if app.projects?.length}
 									<select aria-label="Training for {s.name}" bind:value={target[s.name]}>
 										<option value="">No training</option>
@@ -208,9 +257,9 @@
 									</select>
 								{/if}
 							</td>
-							<td>{s.files}</td><td>{s.mode === 'import' ? 'JSONL' : 'text'}</td>
+							<td class="nowrap">{s.files}{s.truncated ? '+' : ''} files</td><td>{s.mode === 'import' ? 'JSONL' : 'text'}</td>
 							<td class="nowrap"><span class="pill">{s.storage ?? 'Host folder'}</span></td>
-							<td><div class="btns">
+							<td class="keep"><div class="btns">
 								{#if s.prepared}
 									<a href="#/jobs/{s.prepared.run}" class="pill {s.prepared.status}">{s.prepared.status}{#if running(s) && s.prepared.progress !== undefined}{' '}{Math.round(s.prepared.progress * 100)} %{/if}</a>
 								{/if}
@@ -234,28 +283,35 @@
 		</div>
 		</div>
 	{/if}
-	{#if actionError}<div class="error small" role="alert">{actionError}</div><Offer text={actionError} onchanged={() => (actionError = '')} />{/if}
-	{#if queued}<div class="small" role="status">Preparing {queued.name}. Follow it in <a href="#/jobs/{queued.run}">Jobs</a>; the dataset appears here when it is done.</div>{/if}
-	{#if actionResult}
-		<div class="small" role="status">
-			<span class="pill {actionResult.upload.errors.length ? 'invalid' : 'succeeded'}">{actionResult.upload.errors.length ? 'Needs fixes' : 'Imported'}</span>
-			{actionResult.name}: {actionResult.upload.rows} rows, format {actionResult.upload.format}
-			{#if actionResult.upload.errors.length}<ul class="error">{#each actionResult.upload.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
-		</div>
-	{/if}
 	{#if preview}
-		<div class="card" data-testid="dataset-preview"><div class="row"><strong class="grow">{preview.name}</strong><button class="btn ghost icon-btn" title="Close" aria-label="Close preview" data-testid="preview-close" onclick={() => (preview = null)}><Icon name="close" /></button></div>
-			{#if preview.report}<PrepareSummary report={preview.report} />{/if}
-			{#if preview.errors?.length}<ul class="error small">{#each preview.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
-			<pre class="mono" style="white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto">{(preview.sample ?? []).slice(0, 20).map((s) => JSON.stringify(s)).join('\n')}</pre></div>
+		<Modal label="Preview of {preview.name}" size={860} onclose={() => (preview = null)}>
+			<div class="preview" data-testid="dataset-preview">
+				<div class="row"><h2 class="grow">{preview.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close preview" data-testid="preview-close" onclick={() => (preview = null)}><Icon name="close" /></button></div>
+				{#if previewError}
+					<div class="error" role="alert">{previewError}</div>
+					<div><button class="btn" onclick={() => preview && showPreview(preview)}>Try again</button></div>
+				{:else if !detail}<div class="muted" role="status">Loading...</div>
+				{:else}
+					<div class="small muted">{detail.rows ?? '?'} rows, format {detail.format ?? 'unknown'}. The first rows:</div>
+					{#if detail.report}<PrepareSummary report={detail.report} />{/if}
+					{#if detail.errors?.length}<ul class="error small">{#each detail.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
+					<pre class="mono">{(detail.sample ?? []).slice(0, 20).map((s) => JSON.stringify(s)).join('\n')}</pre>
+				{/if}
+			</div>
+		</Modal>
 	{/if}
 </div>
 
 
 <style>
-	.panel { display: grid; gap: 18px; }
+	.panel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
 	.prep { display: grid; gap: 2px; margin-top: 4px; min-width: 120px; }
 	.bar { height: 4px; border-radius: 2px; background: var(--bg-sunk); overflow: hidden; }
 	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
+	table { min-width: 720px; }
+	td select { min-width: 150px; }
+	.group-row th { color: var(--muted); font-size: 12px; font-weight: 600; background: var(--bg-sunk); }
+	.preview { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 18px 20px 20px; }
+	.preview pre { margin: 0; background: var(--bg-sunk); border-radius: 8px; padding: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 50vh; overflow: auto; }
 	ul { margin: 4px 0 0; padding-left: 18px; }
 </style>

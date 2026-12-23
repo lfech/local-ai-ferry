@@ -1,6 +1,7 @@
 """Luntu's ledger: projects, datasets and runs per account in SQLite on the volume at /state.
 
-Every query names the account, so an account never sees another's objects (RUI-8).
+Every query names the account, so an account never sees another's objects (RUI-8). Only the `everyone` lists and `owner`
+serve the permission to see all research (`r.all`, Issue 33).
 """
 
 import json
@@ -33,6 +34,8 @@ CREATE TABLE IF NOT EXISTS presets (
 """
 JSON_COLUMNS = {"errors", "datasets", "arguments", "autobatch", "attempts", "hidden"}
 ACTIVE = ("queued", "running", "retrying")
+# A step that waits for an earlier one still needs its dataset, model and training.
+UNFINISHED = ("waiting", *ACTIVE)
 
 
 def now() -> str:
@@ -72,6 +75,25 @@ class Store:
 
     def many(self, sql: str, *args) -> list[dict]:
         return [self.row(row) for row in self.db.execute(sql, args)]
+
+    # --- Every account's items (Issue 33) ---
+    OWNED = ("projects", "datasets", "runs")
+
+    def owner(self, table: str, identifier) -> str | None:
+        """The account of a project, dataset or run by its ID, or None."""
+        if table not in self.OWNED or not isinstance(identifier, str):
+            return None
+        row = self.one(f"SELECT account FROM {table} WHERE id = ?", identifier)
+        return row["account"] if row else None
+
+    def everyone(self, table: str, project: str | None = None) -> list[dict]:
+        """The projects, datasets or runs of every account, ordered as the lists of one account."""
+        if table not in self.OWNED:
+            raise ValueError(table)
+        order = "created DESC, id" if table == "runs" else "created, id"
+        if project and table != "projects":
+            return self.many(f"SELECT * FROM {table} WHERE project = ? ORDER BY {order}", project)
+        return self.many(f"SELECT * FROM {table} ORDER BY {order}")
 
     # --- Projects ---
     def create_project(self, account: str, name: str, description: str) -> dict:

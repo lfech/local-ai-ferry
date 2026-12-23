@@ -1,6 +1,6 @@
 <script lang="ts">
 	import Icon from './Icon.svelte';
-	import { ask, errorText } from './command.svelte';
+	import { ask, dialogError } from './command.svelte';
 	import Modal from './Modal.svelte';
 
 	let busy = $state(false);
@@ -21,7 +21,7 @@
 			await q.run();
 			close(true);
 		} catch (e) {
-			error = errorText(e);
+			error = dialogError(e);
 		} finally {
 			busy = false;
 		}
@@ -57,7 +57,7 @@
 			{/if}
 			{#if error}<div class="error" role="alert" data-testid="confirm-error">{error}</div>{/if}
 			<div class="row end">
-				<button class="btn" data-testid="confirm-cancel" onclick={() => close()}>Cancel</button>
+				<button class="btn" data-testid="confirm-cancel" onclick={() => close()}>{q.keep ?? 'Cancel'}</button>
 				<button class="btn primary" class:danger={q.danger} data-testid="confirm-yes" disabled={busy} onclick={yes}>{q.verb}</button>
 			</div>
 		</div>

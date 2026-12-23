@@ -58,9 +58,9 @@ class CompletionScriptTests(unittest.TestCase):
     def test_candidates_follow_the_help_order(self):
         _, options, _ = completion.words()
         # Subcommands or positional words first, then the command's options, then the global options.
-        self.assertEqual(self.complete("run", ""), ["offline", "online", *services.NAMES, *options["run"]])
+        self.assertEqual(self.complete("run", ""), ["last", "offline", "online", *services.NAMES, *options["run"]])
         self.assertLess(options["run"].index("--cpu"), options["run"].index("--project-dir"))
-        self.assertEqual(self.complete("docker", ""), ["ps", "rm", *options["docker"]])
+        self.assertEqual(self.complete("docker", ""), ["ps", "rm", "prune", *options["docker"]])
         self.assertEqual(self.complete(""), [*cli.COMMAND_HELP, *options["."]])
         self.assertIn("compopt -o nosort", completion.script())
         # The options appear as in the command's help.
@@ -87,7 +87,7 @@ class CompletionScriptTests(unittest.TestCase):
             (("",), list(cli.COMMAND_HELP)),
             (("link",), []),
             (("doc",), ["docs", "docker"]),
-            (("docker", ""), ["ps", "rm"]),
+            (("docker", ""), ["ps", "rm", "prune"]),
             (("docker", "rm", ""), ["all", "containers", "images", "volumes", "networks"]),
             (("integration", "sys"), ["systemd"]),
             (("integration", ""), list(cli.INTEGRATION_HELP)),
@@ -96,8 +96,8 @@ class CompletionScriptTests(unittest.TestCase):
             (("package", ""), ["binary", "debian"]),
             (("download", ""), ["models", "mcpo"]),
             (("download", "mcpo", ""), ["models"]),
-            (("model", ""), ["import", "export", "download", "rename", "rm"]),
-            (("run", ""), ["offline", "online", *services.NAMES]),
+            (("model", ""), list(cli.MODEL_HELP)),
+            (("run", ""), ["last", "offline", "online", *services.NAMES]),
             (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),
             (("install", ""), ["all", *cli.SETUP_PARTS]),
@@ -125,7 +125,7 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("--models-file", self.complete("download", "--"))
         self.assertIn("--models-file", self.complete("model", "import", "--"))
         self.assertNotIn("--models-file", self.complete("import", "--"))
-        self.assertEqual(self.positionals("run", ""), ["offline", "online", *services.NAMES])
+        self.assertEqual(self.positionals("run", ""), ["last", "offline", "online", *services.NAMES])
         self.assertEqual(self.complete("stop", "on"), [])
         self.assertEqual(self.positionals("restart", ""), list(services.NAMES))
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))

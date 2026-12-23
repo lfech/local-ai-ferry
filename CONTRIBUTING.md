@@ -26,9 +26,9 @@ Use a Python virtual environment to install the launcher in editable form and
 run the Docker-free checks from the checkout root.
 
 ```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install --editable ./python-package
-.venv/bin/loaf test -v
+python3 -m venv data/.venv
+data/.venv/bin/python -m pip install --editable ./python-package
+data/.venv/bin/loaf test -v
 ```
 
 GitHub's Verify workflow runs these checks on Python 3.10 and 3.13 and tests

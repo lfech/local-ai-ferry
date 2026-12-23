@@ -17,8 +17,8 @@ OpenLIT is the dashboard for Open WebUI's chat traces. The services run locally 
 traces; it needs OpenLIT enabled. `loaf run insight` starts the enabled insight services, and `loaf stop insight`
 stops them while serving continues.
 
-1. Set `enabled` and, for chat traces, `telemetry_enabled`, then run `loaf setup insight-key` and `loaf build` on the
-   connected preparation host. The setup part creates OpenLIT's passwords and keys once.
+1. Set `enabled` and, for chat traces, `telemetry_enabled`, then run `loaf build` on the connected preparation host.
+   OpenLIT's passwords and keys are among the deployment's [secrets](configuration.md#secrets), which loaf creates.
 2. Start serving with `loaf run offline` or `loaf run online`.
 3. `loaf stop insight` stops the insight services while serving continues. A serving restart stops them first and
    starts the enabled ones again.
@@ -29,18 +29,21 @@ stops them while serving continues.
 
 | Destination | Data | First sign-in |
 | --- | --- | --- |
-| OpenLIT | Chat traces | Open `http://localhost:3001` and use the native OpenLIT sign-in. For a fresh deployment, the account is `user@openlit.io` and its initial password is `LOAF_OPENLIT_ADMIN_PASSWORD` in the OpenLIT secret file. Use `loaf setup insight-key` to create that file. |
+| OpenLIT | Chat traces | Open `http://localhost:3001` and use the native OpenLIT sign-in. For a fresh deployment, the account is `user@openlit.io` and its initial password is the `openlit-password` secret, which Luntu's Secrets page and `loaf secrets -v` show. [Secrets](configuration.md#secrets) |
 
 The loaf administrator maintains the OpenLIT account in the application.
 The pinned OpenLIT release supports one instance administrator. The dashboard
 gate checks that role on each protected request and blocks public registration.
 The initial password applies once per database. Subsequent password changes use
-OpenLIT's account settings and survive restart. The collector uses a separate
+OpenLIT's account settings and survive restart. Renewing the `openlit-password` secret sets the OpenLIT password to
+the new value, also over one that was changed inside OpenLIT. At each start OpenLIT also takes over the current
+`openlit-clickhouse` password for its stored connection to ClickHouse, which it would otherwise keep from its first start;
+that repairs it after a renewal or an import. Other database connections that you added stay. The collector uses a separate
 OTLP connection.
 
 The browser port and bind address are configurable in `[openlit]`. Set the bind addresses to
 loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no
-published ports. OpenLIT disables upstream telemetry. Its browser service also joins a Docker bridge with IP
+published ports. OpenLIT disables upstream telemetry: it sends nothing to its vendor. Its browser service also joins a Docker bridge with IP
 masquerading disabled. [Settings](configuration.md#settings-and-shipped-defaults)
 
 The collector forwards chat traces to OpenLIT. The OTLP exporter queues up to 1000 requests and retries failed requests for
@@ -76,5 +79,7 @@ filter's code. Without chats, OpenLIT's dashboards stay empty.
 
 ## Export and import
 
-The `telemetry` archive type carries OpenLIT's database volumes and credentials. If the destination already has credentials, they must match those in the archive. Keep the export
-private. [Archive types](transfer.md#select-archive-types)
+The `telemetry` archive type carries OpenLIT's database volumes without the deployment's secrets: the session key,
+OpenLIT's other generated keys, its database connection password and the administrator's password stay out. It holds
+OpenLIT's accounts and traces, so keep the export private. After an import, sign in with this deployment's
+`openlit-password`, which OpenLIT takes over at its start. [Archive types](transfer.md#select-archive-types)

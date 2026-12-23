@@ -28,11 +28,11 @@ the Compose project and configuration defaults. The test suite lives in
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf install
-source .venv/bin/activate
+source data/.venv/bin/activate
 loaf --help
 ```
 
-After source setup, run `source .venv/bin/activate` or call `.venv/bin/loaf`
+After source setup, run `source data/.venv/bin/activate` or call `data/.venv/bin/loaf`
 directly. Source setup runs
 under the checkout lock; run it as the checkout's owner, because the APT
 steps use `sudo`.
@@ -53,7 +53,7 @@ Docker access.
 ### Prepare Python installation offline
 
 On Debian, `loaf setup` or `loaf install` prepares the checkout's Python in
-three parts. `venv` creates `.venv` and caches the Debian packages that give
+three parts. `venv` creates `data/.venv` and caches the Debian packages that give
 the host Python its venv support in `data/install-cache/deb/python/`.
 `wheels` caches the launcher wheel and its declared build and runtime
 requirements in `data/install-cache/wheels/`. `editable` installs the
@@ -75,7 +75,7 @@ pip work offline.
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf install
-source .venv/bin/activate
+source data/.venv/bin/activate
 loaf --help
 ```
 
@@ -99,7 +99,7 @@ does not. Use the source checkout for host setup when installing from a wheel.
 The terminal server API tests need `aiohttp`, `httpx` and Open Terminal. The
 default setup prepares them with its `test-packages` part. Run
 `loaf setup test-packages` to refresh them alone: in a checkout it installs
-into the virtualenv that runs `loaf`, else into `.venv`.
+into the virtualenv that runs `loaf`, else into `data/.venv`.
 `/usr/bin/loaf setup venv test-packages` prepares the bundled Debian suite from
 any directory in the user's test virtualenv `/var/lib/loaf/.test-venv-UID`.
 Both require Python 3.11 or newer. The Debian launcher first tries to install
@@ -148,8 +148,8 @@ recreates the runtime after `loaf clean` and uses `flock` to coordinate
 cleanup with other invocations. Generated systemd units refer to the
 original executable.
 
-In a new deployment directory, `loaf setup` creates the settings, guides and
-terminal server key and prepares Docker, the NVIDIA toolkit and, with test
+In a new deployment directory, `loaf setup` creates the model list and guides
+and prepares Docker, the NVIDIA toolkit and, with test
 requirements from an imported export, the test packages.
 Import the export using the [Debian import guide](transfer.md#debian-import).
 
@@ -178,12 +178,12 @@ paths before building it. [Debian build settings](configuration.md#debian-packag
 
 The Debian launcher defaults to the system deployment regardless of the
 current directory. It keeps its settings in
-`/etc/loaf` and its data, exports and lock in `/var/lib/loaf`. Root, members of the
-`docker` group and the `loaf` systemd service can operate it. Its exports in
-`/var/lib/loaf/exports` are readable by that group, so any member can import
-them. The package carries the standalone executable that each export folder
-includes. The package creates the terminal server key
-`/etc/loaf/secrets/terminal-server.secret`; every secret file of the system deployment lives in `/etc/loaf/secrets`, readable by the `docker` group. Select a portable deployment directory with
+`/etc/loaf` and its data, exports and lock in
+`/var/lib/loaf`. Root, members of the `docker` group and the `loaf` systemd
+service can operate it. Its exports in `/var/lib/loaf/exports` are readable by that
+group, so any member can import them. The package carries the standalone executable that each export folder
+includes. The deployment's [secrets](configuration.md#secrets) are created by
+Luntu's first start, not by the package. Select a portable deployment directory with
 `loaf --project-dir PATH`. A portable deployment inherits `/etc/loaf` unless
 its own `config/cli.ini` selects or skips the system layer. In the system deployment, `loaf setup` prepares
 Docker and the NVIDIA toolkit, the user's test virtualenv with the test
@@ -194,9 +194,8 @@ from any directory. [Test command](cli-help.md#test)
 
 To import a copied export into the system deployment, run
 `sudo /usr/bin/loaf --system import --archive PATH` with the export folder. Settings in
-`/etc/loaf` need root. Imported settings, installers and the terminal server
-key stay readable by the `docker` group, and the key stays at
-`/etc/loaf/secrets/terminal-server.secret`.
+`/etc/loaf` need root. Imported settings and installers stay readable by the
+`docker` group.
 Start the deployment at
 boot after building or restoring the images:
 
@@ -204,15 +203,17 @@ boot after building or restoring the images:
 sudo systemctl enable --now loaf.service
 ```
 
-A deployment without a remembered run starts Luntu alone; later boots repeat
-the last explicit `loaf run offline`, `loaf run online` or `loaf run all`.
+Each boot repeats the most recent `loaf run` with names, such as `loaf run offline`, or starts
+Luntu alone when there was none.
 Start offline chat serving from Luntu, or with `loaf --system run offline`.
 
 `man loaf` and `loaf docs` show the documentation for the installed release.
 The package also installs Bash completion for `loaf`, which bash-completion
 loads in new shells.
-Purging the package removes the active key and empty directories. Exports,
-a previous key saved by import and Docker volumes with models and chats remain.
+Purging the package removes the lock file and empty directories. Exports, settings files that you
+added and the Docker volumes with models, chats, settings and secrets remain. To
+remove the deployment's containers, volumes and images too, run
+`loaf --system docker rm all` before you purge the package.
 
 [Docker installation](debian.md#install-docker-from-dockers-repository) ·
 [Local builds](releases.md#build-and-check-locally) ·

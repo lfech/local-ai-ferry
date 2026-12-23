@@ -38,38 +38,24 @@ auth = true
 
 [open_terminal]
 enabled = true
-secret_file = config/secrets/terminal-server.secret
 ```
 
-`loaf setup terminal-server-key` creates the key at the configured path with
-owner-only permissions and keeps an existing key unless `--force` replaces it;
-plain setup creates it too while the terminal server is enabled. After a replacement, the next Open WebUI start
-updates the key of the saved terminal connection automatically.
-Importing the `terminals` type brings the export's key instead. For a new
-deployment, run these commands while connected.
+Open WebUI and the provisioner share a bearer key, which is one of the deployment's
+[secrets](configuration.md#secrets): the first `loaf run` creates it, and there is no key file to set up.
+For a new deployment, run these commands while connected.
 
 ```bash
 loaf setup
-loaf setup terminal-server-key
 loaf build
 loaf download
 loaf run offline
 ```
 
-Set `secret_file` to another path if needed. Relative paths start at the
-project directory. The file holds one bearer key of 32–512 printable ASCII
-characters without spaces, optionally terminated by one LF or CRLF.
-Setup and import copy the archived bytes when creating a key from an export folder.
-Enter the characters before the line ending as the WebUI bearer credential.
-Both the launcher and the
-provisioner validate this format. Compose mounts the file
-only in the provisioner. Run `loaf status` to check the key under
-**Configuration** and the Open Terminal image under **Local images and GPU**
-or **Local images** with `--cpu`.
-The container list shows the provisioner's current health.
-Keep the file outside Git. Full exports can include the saved connection record
-in WebUI's own volume. To rotate the key, stop the deployment, replace the key
-file, start the deployment, and update the stored WebUI connection.
+Run `loaf status` to check the Open Terminal image under **Local images and GPU**
+or **Local images** with `--cpu`. The container list shows the provisioner's current health.
+To replace the key, run `loaf secrets renew terminal-key` or use Renew on Luntu's
+Secrets page. The provisioner and Open WebUI start again, and Open WebUI updates the
+key of its saved **Open Terminal** connection.
 
 Open WebUI starts with the connection already set up. With the terminal
 server enabled, loaf mounts the bearer key in the WebUI container, and its
@@ -88,8 +74,8 @@ and add the groups to the connection in the Open WebUI admin
 Afterwards Open WebUI keeps its stored connection, including changes made in
 its admin settings, and ignores the preset. Each start of WebUI only renames
 a stored connection that still has the earlier preset name **Terminal** to
-**Open Terminal**; a name chosen in the admin settings stays. After a key rotation, or for a
-WebUI that first started without the terminal server, add or update the
+**Open Terminal**; a name chosen in the admin settings stays. For a
+WebUI that first started without the terminal server, or for a connection that you added yourself, add or update the
 connection there: a direct connection to `http://terminal-server:8000` with
 **Bearer** authentication and the key. Verify and save it.
 
@@ -356,7 +342,6 @@ database. Their shipped values and the reasons for them are in
 | Setting | Purpose |
 | --- | --- |
 | `enabled` | Start the provisioner with `loaf run online` and `loaf run offline`. |
-| `secret_file` | Source for the Compose bearer secret. |
 | `apt_source_file` | Configure a `.list` or `.sources` file for chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
 | `apt_repository_dir` | Host directory for a `file:` repository, mounted read-only in chat containers. [Install packages in a chat](#install-packages-in-a-chat) |
 | `apt_keep_default_sources` | Keep the image's inherited APT sources alongside any configured sources. [Install packages in a chat](#install-packages-in-a-chat) |
@@ -431,7 +416,7 @@ APT addresses against the network mode. Apply a mode change with `loaf restart`.
 
 [Install packages in a chat](#install-packages-in-a-chat)
 
-`loaf run` and `loaf restart` print a note with `network = local` or `host`,
+`loaf run chat|all` and `loaf restart` print a note with `network = local` or `host`,
 also while Open WebUI listens only on this host, because chat containers
 reach beyond it.
 
@@ -539,9 +524,9 @@ the updated file the next time it starts. [Mount path and format changes](#insta
 
 ## Offline transfer and shutdown
 
-Exports carry the Open Terminal image, the user volume with every account's
-`/home/user` folder and the bearer key, as the
-[archive types](transfer.md#select-archive-types) describe; chat folders and
+Exports carry the Open Terminal image and the user volume with every account's
+`/home/user` folder, but not the bearer key: the importing deployment uses its own. As the
+[archive types](transfer.md#select-archive-types) describe, chat folders and
 installed packages stay behind. After an import of an export made with
 `--no-terminal-server`, enable the server again as described in
 [Enable and connect](#enable-and-connect). Import into the matching namespace,
@@ -549,8 +534,7 @@ so that the volume name and the WebUI account IDs match; the destination's
 `volume_driver` and `volume_options` decide how the user volume is created.
 
 For archives without the terminal image, save and load it separately before
-serving. Use the matching image tag for a separate namespace. If you also
-need to transfer the bearer key separately, copy it to `secret_file`.
+serving. Use the matching image tag for a separate namespace.
 
 ```bash
 docker image save -o open-terminal.tar loaf/open-terminal:latest

@@ -34,7 +34,7 @@ and `loaf research ui-account NAME` adds more.
 ## Enable research
 
 `[luntu] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
-and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
+and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 27 GB, uses the GPUs)
 builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
 `swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. Luntu is described [below](#luntu-the-research-web-ui).
 The training volume is the `models-training` export type; the worker image belongs to the `swift` image group.
@@ -128,7 +128,7 @@ model again whose saved definition still exists.
 
 Luntu stands for **Loaf Unified Training UI**.
 
-Luntu runs from the first `loaf run` on. `loaf stop luntu` stops it, and so does Stop on Luntu's row of the Overview, after a confirmation that names the host command that starts it again (`loaf … run luntu`); a running training job ends with it. The Activity page lists each command with a short description and opens its full request, Docker commands and output in a popup; the Images page's More info lists the untagged images and build cache that cleaning removes, with the disk space it frees, shared layers counted once. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
+Luntu runs from the first `loaf run` on. `loaf stop luntu` stops it, and so does Stop on Luntu's row of the Overview, after a confirmation that names the host command that starts it again (`loaf … run luntu`); a running training goes on without Luntu, and waiting and queued trainings stay. The next start of Luntu takes them over in their order, and you can cancel them there. Other queued jobs, such as downloads, are lost; start them again. The Activity page lists each command with a short description and opens its full request, Docker commands and output in a popup; the Images page's More info lists the untagged images and build cache that cleaning removes, with the disk space it frees, shared layers counted once. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
 steps, follow the runs and release a checkpoint. It runs no commands. It has no route out and no Docker socket. Its
 runner, `luntu-runner`, is the only research service with the Docker socket, and it starts only typed jobs from fixed
 templates: a `train-pt` or `train-sft` job for the training workers, a `download` job for a download worker (see
@@ -171,11 +171,19 @@ loaf research ui-account alice            # creates alice, or gives alice a new 
 loaf research ui-account alice --remove   # deletes alice
 ```
 
+Without a name, the command lists the accounts. It also changes an account's role or name and blocks or unblocks it;
+these changes keep the password. [Options](cli-help.md#research) `loaf activity` lists sign-ins and account changes
+together with the changes to the deployment, as Luntu's Activity page does. [Activity](cli-help.md#activity)
+
 The accounts live in the settings database of Luntu's volume with a name, permissions and a scrypt hash. loaf generates
 every password and shows it once; only the first password of `admin` is stored, and `loaf secrets -v` shows it until
 the account changes it. Passwords have 12 to 256 characters and at least three of lower-case letters, upper-case
 letters, digits and symbols. A new password signs the account out. A session lasts 12 hours, or until `/luntu/logout`.
 Exports carry no password or hash; give the accounts new passwords after an import.
+
+Luntu also asks the administrator to write the password of `admin` down and to enter it once more, which encrypts the
+deployment's other secrets with it. From then on that account's password opens them; replacing it without the old one
+ends the encryption until it is confirmed again. [Encrypt the secrets](configuration.md#encrypt-the-secrets)
 
 Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. Luntu is
 served below `/luntu/` so the gate's session cookie, scoped to that path, is not sent to the other local services; the
@@ -195,6 +203,10 @@ Each account sees only its own projects, datasets, runs and checkpoints. Reach L
 SSH tunnel to the port; do not publish it to a network.
 
 ### Projects and the workflow
+
+From the host, `loaf research jobs` lists an account's jobs, `loaf research wait ID` waits for one and exits with its
+result, and `loaf research cancel ID` cancels one, so that a script can follow a job that it started.
+[Commands](cli-help.md#research)
 
 The workspace API (`/api/projects`, `/api/datasets`, `/api/runs`, `/api/checkpoints`, `/api/sources`, `/api/presets`)
 is available to scripts through `loaf research api METHOD PATH [JSON]` on the host, signed for a Luntu account. The
@@ -292,7 +304,7 @@ sources_dir = /path/to/my-sources
 ```
 
 A blank `sources_dir` turns the folder off, and Luntu then takes only uploaded files. New folders and files appear
-at once. Changing `sources_dir` recreates Luntu, which stops a running training. User 1000 of the container must be able
+at once. Changing `sources_dir` recreates Luntu; a running training goes on and Luntu takes it over. User 1000 of the container must be able
 to read the files (the default folder is created readable for it). Symbolic links are never followed, and a folder name
 may use letters, digits, spaces, dots, hyphens and underscores.
 
@@ -371,9 +383,11 @@ settings; everything else has a default that is one click away in the Advanced d
 | Fine-tuning (SFT, QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, NF4 4-bit |
 | Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
 | Preference tuning (DPO, LoRA) | DPO adapters | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
+| Preference tuning (DPO, QLoRA) | DPO adapters on a 4-bit base | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1, NF4 4-bit |
 | Preference tuning (DPO, full) | DPO all weights | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-6, max length 1024, global batch 8, beta 0.1 |
 | Preference tuning (ORPO, LoRA) | ORPO adapters without a reference model | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
-| Preference tuning (SimPO, LoRA) | SimPO adapters with a preference margin | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 2.0 |
+| Preference tuning (SimPO, LoRA) | Pure SimPO adapters with a preference margin (gamma 0.5, CPO alpha 0) | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 2.0 |
+| Preference tuning (CPO, LoRA) | CPO adapters without a reference model | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1, CPO alpha 1 |
 | Preference tuning (KTO, LoRA) | KTO adapters on unpaired desirable/undesirable rows | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
 
 The picker lists recipes in their usual training-cycle order (continued pre-training, then supervised fine-tuning, then
@@ -381,6 +395,11 @@ preference tuning) and shows illustrative relative example stats, not measuremen
 records its recipe ID and recipe version in the job specification and the worker's `manifest.json`, so a run can be
 reproduced after recipes change. A draft step can be reordered with
 its grip handle; click the training type name beside the step number to choose another type without deleting the step.
+
+QLoRA recipes train LoRA adapters on a 4-bit base model, which needs far less GPU memory. They need bitsandbytes in the
+worker image: rebuild the image with `loaf build` after an upgrade from v0.13 (GPU variants only). Until then the recipe
+is listed as unavailable with that reason, and Luntu refuses to start it. A QLoRA adapter exports like any LoRA
+checkpoint.
 
 Full training needs several times the memory of LoRA. Runs log every 5 steps, save a checkpoint every `save_steps` steps
 (100 by default) and keep the last two checkpoints.
@@ -402,10 +421,55 @@ accepted, for safety: the external plugin, custom registration and remote-code s
 token settings, the Ray and device group settings, and every `hub_` and `swanlab_` field. The list appears in the
 drawer.
 
+**Before you start.** The plan shows what the step will do, from the dataset and the settings, so you can correct it
+first:
+
+- The reference of a preference step: the earlier adapter, the start model with its adapter switched off, or (full DPO and
+  KTO) a frozen copy of the start model, which counts in the memory estimate.
+- Rows longer than max length: how many are dropped or truncated, and the max length that keeps all of them. The numbers
+  are estimates without the tokenizer. When no row would be trained, the start is refused.
+- Steps, tokens, memory per GPU and, only when an earlier succeeded run of the same account with the same model and method
+  logged a speed, the time. Luntu never invents a duration.
+- The chat template. Luntu takes the one you choose, then the template of the checkpoint or earlier step, then the detected
+  one, and it warns when it differs from the model's own. When nothing decides it, choose one in the selector; the start is
+  refused until you do.
+- KTO needs a global batch of at least 2.
+
+**Early stopping.** Set "Stop early after" (`early_stop_interval`) to stop after that many evaluations in a row without a better
+evaluation loss. It needs an evaluation: hold out a share of the data or choose a validation dataset. The step then
+evaluates as often as it saves, so every checkpoint is scored and the best one can be found.
+
+**Presets.** The preset selector lists built-in presets first: DoRA, rsLoRA and, for fine-tuning only, NEFTune. They
+cannot be changed or deleted. Your own presets follow.
+
+**Several steps.** A step can be queued behind an earlier step of the same training that is queued, running, retrying, waiting or
+succeeded (`after`). With the model set to the result of the previous step, the step starts from that step's
+best checkpoint when it evaluated, else from its last one, and the run records which. This is how SFT then DPO runs
+unattended; the DPO step then uses the SFT adapter as its reference. The step waits (status `waiting`, no progress) and
+starts when the earlier step succeeds. If that step fails or is cancelled, the waiting step is cancelled with that reason.
+A waiting step survives a restart of Luntu and of the runner, and can be cancelled but not deleted. A waiting step is also
+cancelled when its account is blocked or loses the permission to run, or when its model or dataset is gone.
+
 **Runs.** "Start" queues the run. A run is queued, running, retrying or finished, and it lists its attempts. The live view
 shows the plots of MS-SWIFT's training log (loss with the evaluation loss, token accuracy, learning rate, gradient norm, GPU
 memory and speed; a plot without data is left out), the step, the progress and the log; Luntu keeps the last 2000 log lines. "Cancel" stops a queued or
 running run. Each run keeps its folder `ui/luntu/ACCOUNT/PROJECT/RUN/`, with its checkpoints.
+
+After a run ends:
+
+- **Best checkpoint.** The checkpoint with the best evaluation of the run is marked, and Release and the export offer it
+  first; without an evaluation the last checkpoint is offered.
+- **Resume.** A failed or cancelled training can be resumed: a new run trains with the same settings and continues the
+  steps, learning-rate schedule and data order from the newest checkpoint that holds the optimizer state. To change the
+  settings, start a new step from the checkpoint instead. Without such a checkpoint, repeat the run.
+- **Train again** repeats a training from its start as a new run with the same model, datasets and settings; the
+  checkpoints of the old run stay. For a step that never started (it was cancelled or failed while waiting), the button
+  is "Queue again": the step waits for the same earlier step again, or for its newest repetition. When that step failed,
+  train it again first.
+- **Notes.** Each run has a text note (up to 4000 characters) that its owner can edit. It is deleted with the run.
+- **Compare.** Tick two trainings in the Runs list and press Compare. The page shows them side by side: status, model, datasets, final and best
+  scores, notes, and only the settings that differ. With `r.all`, runs of other accounts can be compared, read only.
+- A dataset, project, run or checkpoint that a running or waiting step needs cannot be deleted: cancel the step first.
 
 ### GPUs
 
@@ -512,7 +576,7 @@ the worker image, then answers a chat request from the exported GGUF in a dispos
 model once at its pinned revision, so it needs Hugging Face access once:
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 .venv/bin/python -m unittest discover -s python-package/tests \
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 data/.venv/bin/python -m unittest discover -s python-package/tests \
     -t python-package -p 'test_docker_swift.py' -v
 ```
 

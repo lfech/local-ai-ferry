@@ -18,7 +18,7 @@ import threading
 from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
-from . import backups, cli, config, controls, deployment, luntu, models, resources, services, store as storage, system, training, transfer
+from . import backups, cli, config, controls, deployment, interrupts, luntu, models, resources, services, store as storage, system, training, transfer
 from .engine import Engine
 
 
@@ -283,12 +283,20 @@ def _luntu_stops() -> tuple[deployment.Step, deployment.Step]:
     return first, last
 
 
+# What a stop of Luntu or its runner leaves running, as a sentence for the confirmation.
+def _trainings_note(view) -> str:
+    return resources.trainings_note(view.namespace, [(entry.get("Labels") or {}, entry.get("State", ""))
+                                                     for entry in view.engine.containers()])
+
+
 def _preview_luntu_stop(body: dict, view) -> dict:
     first, last = _luntu_stops()
     return {"title": "Stop Luntu?",
             "text": "This web page and the sign-in become unavailable until Luntu is started again on the host. "
-                    "A running training job and the commands that wait in the queue end, and a command that runs "
-                    "now is the last that Luntu records. Chat, insight and your data stay.",
+                    "A running training goes on without Luntu, and waiting and queued trainings stay. Commands that "
+                    "wait in the queue end, and a command that runs now is the last that Luntu records. Chat, insight "
+                    "and your data stay."
+                    + (f" {note}" if (note := _trainings_note(view)) else ""),
             "docker": [f"docker compose stop {' '.join(first.arguments[1:])}",
                        f"docker compose stop {last.arguments[1]}"],
             "verb": "Stop Luntu", "danger": True, "reconnects": False, "stops_luntu": True,
@@ -300,7 +308,8 @@ def _preview_service_stop(body: dict, view) -> dict:
     if service.group == services.LUNTU:
         return _preview_luntu_stop(body, view)
     return {"title": f"Stop {service.name}?",
-            "text": "Its data stays. Its container is removed; you can start it again here.",
+            "text": "Its data stays. Its container is removed; you can start it again here."
+                    + (f" {note}" if service.id == "runner" and (note := _trainings_note(view)) else ""),
             "docker": [f"docker compose rm --stop --force {service.compose(view.settings.online)}"],
             "verb": "Stop", "danger": True}
 
@@ -324,7 +333,7 @@ def _preview_services_start(body: dict, view) -> dict:
 def _preview_services_stop(body: dict, view) -> dict:
     return {"title": "Stop all services?",
             "text": "Chat, research and insight stop and their containers are removed. Luntu keeps running, so you "
-                    "can start them again here.",
+                    "can start them again here." + (f" {note}" if (note := _trainings_note(view)) else ""),
             "docker": ["docker compose rm --stop --force (every service except Luntu)"], "verb": "Stop all",
             "danger": True}
 
@@ -340,8 +349,10 @@ def _run_luntu_stop(runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     compose = runtime.compose(scope)
     first, last = _luntu_stops()
+    if note := resources.trainings_note(scope.namespace, resources.luntu_workers(scope.namespace)):
+        reporter.log(note)
     reporter.set_progress("Stopping Luntu")
-    cli.execute_plan(compose, [first], lock_path=scope.project_dir / cli.PROJECT_LOCK)
+    cli.execute_plan(compose, [first], lock=scope.project_dir)
     reporter.add_docker(f"docker compose stop {last.arguments[1]}")
     # The guard stops itself last: the request that ends this process goes out after the activity entry is final.
     runtime.after.append(lambda: compose.execute(last))
@@ -634,24 +645,27 @@ def _run_image_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     if not tags:
         raise CommandError("The image is not built.")
     reporter.set_progress(f"Deleting {image.name}")
-    reporter.docker_run(["docker", "image", "rm", *tags], cwd=scope.project_dir)
+    with cli.project_lock(scope.project_dir):
+        reporter.docker_run(["docker", "image", "rm", *tags], cwd=scope.project_dir)
 
 
 def _apply_image_changes(runtime: Runtime, reporter: Reporter, scope, view, image: services.Image,
                          changes: Mapping[str, str], *, pull: bool) -> None:
-    old_texts = cli.setting_texts(scope)
-    old = {name: old_texts.get(name, "") for name in changes}
-    luntu.save_settings(scope.project_dir, scope.namespace, changes, applied=False)
-    try:
-        new_scope = runtime.scope()
-        reporter.set_progress(f"Building {image.name}")
-        with runtime.building_images([image.id]):
-            cli.build_command(_args(mode="upgrade" if pull else "build"), new_scope,
-                              runtime.compose(new_scope), [image.id])
-        luntu.save_settings(scope.project_dir, scope.namespace, changes, applied=True)
-    except BaseException:
-        luntu.save_settings(scope.project_dir, scope.namespace, old, applied=True)
-        raise
+    # One lock covers the settings, the build and the way back, so that no other launcher sees or changes them between.
+    with cli.project_lock(scope.project_dir):
+        old_texts = cli.setting_texts(scope)
+        old = {name: old_texts.get(name, "") for name in changes}
+        luntu.save_settings(scope.project_dir, scope.namespace, changes, applied=False)
+        try:
+            new_scope = runtime.scope()
+            reporter.set_progress(f"Building {image.name}")
+            with runtime.building_images([image.id]):
+                cli.build_command(_args(mode="upgrade" if pull else "build"), new_scope,
+                                  runtime.compose(new_scope), [image.id], locked=True)
+            luntu.save_settings(scope.project_dir, scope.namespace, changes, applied=True)
+        except BaseException:
+            luntu.save_settings(scope.project_dir, scope.namespace, old, applied=True)
+            raise
 
 
 def _run_image_pin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -738,7 +752,8 @@ def _run_volume_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None
         raise CommandError(f"In use: {row.get('reason')}.")
     scope = runtime.scope()
     reporter.set_progress(f"Deleting {row['volume']}")
-    reporter.docker_run(["docker", "volume", "rm", row["volume"]], cwd=scope.project_dir)
+    with cli.project_lock(scope.project_dir):
+        reporter.docker_run(["docker", "volume", "rm", row["volume"]], cwd=scope.project_dir)
 
 
 # --- Configuration ---
@@ -769,7 +784,7 @@ def _run_config_apply(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     changes = body["changes"]
     reporter.set_progress("Saving and applying settings")
-    with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+    with cli.project_lock(scope.project_dir):
         cli.require_luntu(scope)
         if changes:
             luntu.save_settings(scope.project_dir, scope.namespace, changes)
@@ -977,7 +992,7 @@ def _run_model_keep(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     source = models.chat_name(body["name"])
     target = models.chat_name(f"{source.partition(':')[0]}:{body['version']}")
     reporter.set_progress(f"Keeping {target}")
-    with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+    with cli.project_lock(scope.project_dir):
         kept = training.keep_version(scope.project_dir, scope.namespace, body["name"], body["version"], container)
     reporter.log(f"Kept {kept}. Later exports leave it alone.")
 
@@ -1030,7 +1045,7 @@ def _run_model_measure(body: dict, runtime: Runtime, reporter: Reporter) -> None
     _require_export_owner(body, scope, body["export"], by_chat=False)
     container = cli.running_ollama(compose)
     reporter.set_progress(f"Measuring {body['export']} on {body['dataset']}")
-    with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+    with cli.project_lock(scope.project_dir):
         measurement = training.measure_export(
             scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, body["export"], body["dataset"],
             {"type": body.get("dataset_type"), "limit": body.get("limit")}, container, dry_run=False)
@@ -1057,7 +1072,7 @@ def _check_model_import(body: Mapping, view) -> dict:
     name = name.strip()
     models_file = _model_choices_file(view)
     try:
-        models.local_entry(models_file, name, source)
+        models.new_entry(models_file, name, source)
     except (models.ModelError, ValueError, OSError) as exc:
         raise CommandError(str(exc)) from None
     return {"path": str(source), "name": name}
@@ -1122,27 +1137,16 @@ def _preview_resources_clean(body: dict, view) -> dict:
             "verb": "Clean up"}
 
 
-CLEANUP_CONTAINER_PURPOSES = ("compose",)
-CLEANUP_RESERVED_NETWORKS = ("research-online", "terminal-connected", "terminal-host", "terminal-workspace")
-
-
 def _run_resources_clean(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     reporter.set_progress("Removing stopped containers")
-    running = set(resources.docker_output(["ps", "--format", "{{.Names}}"]).split())
-    stopped = [resource.name for resource in resources.containers(scope.namespace)
-               if resource.name not in running and resource.purpose in CLEANUP_CONTAINER_PURPOSES]
-    if stopped:
-        reporter.docker_run(["docker", "container", "rm", *stopped], cwd=scope.project_dir)
-    removed = []
-    for resource in resources.networks(scope.namespace):
-        if resource.purpose in CLEANUP_RESERVED_NETWORKS:
-            continue
-        users = subprocess.run(["docker", "ps", "--all", "--quiet", "--filter", f"network={resource.name}"],
-                               cwd=scope.project_dir, capture_output=True, text=True, check=False)
-        if users.returncode == 0 and not users.stdout.strip():
-            reporter.docker_run(["docker", "network", "rm", resource.name], cwd=scope.project_dir)
-            removed.append(resource.name)
+    with cli.project_lock(scope.project_dir):
+        stopped = [resource.name for resource in resources.stopped_containers(scope.namespace)]
+        if stopped:
+            reporter.docker_run(["docker", "container", "rm", *stopped], cwd=scope.project_dir)
+        removed = [resource.name for resource in resources.unused_networks(scope.namespace)]
+        for name in removed:
+            reporter.docker_run(["docker", "network", "rm", name], cwd=scope.project_dir)
     reporter.log(f"Removed {len(stopped)} stopped container{'s' if len(stopped) != 1 else ''} and "
                  f"{len(removed)} unused network{'s' if len(removed) != 1 else ''}.")
 
@@ -1162,9 +1166,10 @@ def _check_backup_create(body: Mapping, view) -> dict:
         kinds, groups = backups.create_selection(scope, body.get("parts"))
     except backups.BackupError as exc:
         raise CommandError(str(exc)) from None
-    directory = backups.backup_dir(scope)
-    if not backups.writable(directory):
-        raise CommandError(f"Luntu cannot write to {directory}. Choose an export folder it can write.")
+    try:
+        backups.require_writable(backups.backup_dir(scope))
+    except backups.BackupError as exc:
+        raise CommandError(str(exc)) from None
     names = [*(name for name in kinds if name != "images"), *(backups.IMAGE_PREFIX + name for name in groups)]
     return {"parts": names}
 
@@ -1175,6 +1180,7 @@ def _check_backup_restore(body: Mapping, view) -> dict:
         folder = backups.folder_of(scope, body.get("name"))
         archive = backups.archive_of(folder, scope.settings.archive_version_min)
         kinds = backups.restore_selection(archive.manifest, body.get("parts"))
+        transfer.check_settings_release(archive, kinds)
     except (backups.BackupError, transfer.TransferError, OSError) as exc:
         raise CommandError(str(exc)) from None
     if archive.namespace_name != scope.namespace_name and not set(kinds) <= set(transfer.PORTABLE_TYPES):
@@ -1236,9 +1242,8 @@ def _preview_backup_restore(body: dict, view) -> dict:
         size = leaf.get("size") if leaf else None
         replaced.append({"label": label, "size": transfer.format_bytes(size) if isinstance(size, int) else None})
     plan, docker = _plan_text(kinds, view, restore=True)
-    kept = " The secrets of this deployment stay." if "luntu" in kinds else ""
-    text = (f"Restoring {body['name']} replaces the current data of the selected parts. The current data is moved aside "
-            f"once the archive has been checked and put back if the restore fails.{kept} {plan}")
+    text = (f"Restoring {body['name']} replaces the current data of the selected parts. "
+            f"{backups.replacement_text(kinds)} {plan}")
     return {"title": f"Restore {body['name']}?", "text": text, "replaces": replaced,
             "docker": [*docker, "docker run --rm (replace each restored volume)"], "verb": "Restore"}
 
@@ -1286,7 +1291,8 @@ def _services_stopped(runtime: Runtime, reporter: Reporter, scope, compose, stop
             cli.stop_command(_args(mode="stop"), scope, compose, running, remove_containers=False)
         yield running
     finally:
-        if running:
+        # Luntu itself is being stopped: a start now would outlive it or hold it back.
+        if running and not interrupts.requested():
             reporter.set_progress("Starting services again")
             cli.start_command(_args(mode="run"), scope, compose, running, timeout=scope.settings.wait_timeout)
 
@@ -1327,7 +1333,7 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
         stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
                                               backups.stops_services(kinds, restore=True)))
         _note(runtime, reporter, "Restoring " + backups.labels(kinds))
-        with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
+        with cli.project_lock(scope.project_dir):
             transfer.restore(scope.project_dir, archive, kinds, namespace=scope.namespace, settings=scope.settings,
                              configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name),
                              replace=True, system=scope.system_mode, luntu_lock=luntu_lock,

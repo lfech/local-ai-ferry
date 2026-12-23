@@ -3,7 +3,7 @@
 """The folders are real small archives whose first member is loaf.json; Docker answers come from fakes."""
 
 import asyncio
-from contextlib import ExitStack, contextmanager, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 import gzip
 import importlib.util
 import io
@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import accounts, actor, assets, backups, cli, commands, luntu, store, system, transfer
+from loaf import accounts, actor, assets, backups, cli, commands, config, locks, luntu, store, system, transfer
 from tests.test_commands import FakeEngine as CommandEngine, Recorder
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
@@ -61,6 +61,8 @@ class BackupFixture(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.project = Path(self.temp.name) / "project"
         self.project.mkdir()
+        (self.project / "config").mkdir()
+        (self.project / "config/luntu.ini").write_text("[transfer]\nbackup_dir = exports\n", encoding="utf-8")
         self.arguments = ["--project-dir", str(self.project), "--namespace="]
         self.scope = cli.deployment_scope(self.arguments)
         self.dir = backups.backup_dir(self.scope)
@@ -277,6 +279,14 @@ class TreeTests(BackupFixture):
         self.assertTrue(backups.stops_services(["models"], restore=True))
         self.assertTrue(backups.stops_services(["luntu"], restore=True))
         self.assertFalse(backups.stops_services(["config", "images"], restore=True))
+        # What is asked before a restore promises only what happens to these types.
+        self.assertIn("Chats is moved aside", backups.replacement_text(["chats"]))
+        for kinds in (["config"], ["images"], ["source", "models"]):
+            text = backups.replacement_text(kinds)
+            self.assertNotIn("moved aside", text)
+            self.assertIn("not put back", text)
+        text = backups.replacement_text(["luntu", "config"])
+        self.assertTrue("moved aside" in text and "not put back" in text and text.endswith("The secrets of this deployment stay."))
         self.assertTrue(backups.pauses_luntu(["luntu"]))
         self.assertFalse(backups.pauses_luntu(["models-research"]) or backups.pauses_luntu(["luntu"], restore=False))
         self.assertFalse(backups.pauses_luntu(["chats", "models"]))
@@ -334,8 +344,10 @@ class CommandTests(BackupFixture):
         for parts in ([], ["nope"], ["source"], None, "config"):
             with self.assertRaises(commands.CommandError, msg=str(parts)):
                 commands.normalize("backup.create", {"parts": parts}, self.view)
-        with mock.patch("os.access", return_value=False), self.assertRaises(commands.CommandError):
+        with mock.patch("os.access", return_value=False), self.assertRaises(commands.CommandError) as refused:
             commands.normalize("backup.create", body, self.view)
+        for text in (str(self.dir), "--backup-dir", "[transfer] backup_dir"):
+            self.assertIn(text, str(refused.exception))
 
     def test_the_preview_names_the_services_that_stop(self):
         self.engine.containers_data = [{"Labels": {"com.docker.compose.project": "loaf",
@@ -646,9 +658,9 @@ class TransferReplaceTests(unittest.TestCase):
             # A committed restore keeps the new data and removes the hidden folder.
             subprocess.run(["/bin/sh", "-c", script, "x", stash, "all", "ui"], check=True)
             (root / "ui" / "restored").write_text("r")
-            commit = transfer.COMMIT_VOLUME.replace("cd /volume", f"cd {folder}")
-            subprocess.run(["/bin/sh", "-c", commit, "x", stash], check=True)
-            self.assertFalse((root / stash).exists())
+            for step in (transfer.COMMIT_VOLUME, transfer.DROP_VOLUME):
+                subprocess.run(["/bin/sh", "-c", step.replace("cd /volume", f"cd {folder}"), "x", stash], check=True)
+            self.assertEqual([path.name for path in root.iterdir()], ["ui"])
             self.assertEqual((root / "ui" / "restored").read_text(), "r")
 
     def test_a_failed_luntu_restore_stashes_and_rolls_back_inside_the_luntu_lock(self):
@@ -682,6 +694,7 @@ class TransferReplaceTests(unittest.TestCase):
                 mock.patch.object(transfer, "check_mcpo_members", return_value=set()),
                 mock.patch.object(luntu, "has_store", return_value=False),
                 mock.patch.object(transfer, "ensure_compose_volume"),
+                mock.patch.object(transfer, "_stashes", return_value=[]),
                 mock.patch.object(transfer, "stash_volume", side_effect=stash),
                 mock.patch.object(transfer, "rollback_volume", side_effect=rollback),
                 mock.patch.object(transfer, "commit_volume"),
@@ -707,6 +720,7 @@ class TransferReplaceTests(unittest.TestCase):
                 mock.patch.object(transfer, "check_mcpo_members", return_value=set()),
                 mock.patch.object(luntu, "has_store", return_value=False),
                 mock.patch.object(transfer, "ensure_compose_volume"),
+                mock.patch.object(transfer, "_stashes", return_value=[]),
             ):
                 stack.enter_context(patcher)
 
@@ -719,7 +733,7 @@ class TransferReplaceTests(unittest.TestCase):
                                                   side_effect=transfer.TransferError("disk full")))
             with self.assertRaises(transfer.TransferError):
                 transfer.restore(Path(folder), archive, ("chats",), namespace="loaf", replace=True)
-            self.assertEqual(stash.call_args.args[1:], ("loaf", "loaf-chats", stash.call_args.args[3]))
+            self.assertEqual(stash.call_args.args[1:], ("loaf", "loaf-chats", stash.call_args.args[3], ()))
             self.assertEqual(rollback.call_args.args[1:], ("loaf", "loaf-chats", stash.call_args.args[3], ()))
             commit.assert_not_called()
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
@@ -727,12 +741,14 @@ class TransferReplaceTests(unittest.TestCase):
             stash = stack.enter_context(mock.patch.object(transfer, "stash_volume"))
             rollback = stack.enter_context(mock.patch.object(transfer, "rollback_volume"))
             commit = stack.enter_context(mock.patch.object(transfer, "commit_volume"))
+            drop = stack.enter_context(mock.patch.object(transfer, "drop_volume"))
             stack.enter_context(mock.patch.object(transfer, "docker_archive"))
             transfer.restore(Path(folder), archive, ("chats",), namespace="loaf", replace=True)
             self.assertTrue(stash.call_args.args[3].startswith(transfer.STASH_PREFIX))
-            self.assertEqual(stash.call_args.args[1:], ("loaf", "loaf-chats", stash.call_args.args[3]))
+            self.assertEqual(stash.call_args.args[1:], ("loaf", "loaf-chats", stash.call_args.args[3], ()))
             rollback.assert_not_called()
             self.assertEqual(commit.call_args.args[1:], ("loaf", "loaf-chats", stash.call_args.args[3]))
+            self.assertEqual(drop.call_args, commit.call_args)
 
     def test_a_replacing_restore_accepts_a_volume_with_data_and_a_normal_one_refuses_it(self):
         archive = mock.Mock(items={})
@@ -743,6 +759,88 @@ class TransferReplaceTests(unittest.TestCase):
             with self.assertRaises(transfer.TransferError):
                 transfer.require_empty_volume(Path("."), "loaf", "loaf-chats")
         del archive
+
+
+class ExportFolderTests(unittest.TestCase):
+    """[transfer] backup_dir starts at the data directory of each channel, also for Luntu's guard and the search of import."""
+
+    def test_the_folder_of_each_channel(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            checkout, portable, system = (root / name for name in ("checkout", "portable", "system"))
+            # A system deployment stays one, even with a source tree in its data directory.
+            for folder in (checkout, system):
+                (folder / "python-package").mkdir(parents=True)
+                (folder / "python-package/pyproject.toml").touch()
+            portable.mkdir()
+            default = config.Settings().backup_dir
+            self.assertEqual(default, Path("exports"))
+            with mock.patch.object(assets, "system_directories", return_value=(root / "etc", system)):
+                for project, data in ((checkout, checkout / "data"), (portable, portable / "data"), (system, system)):
+                    for configured, expected in ((default, data / "exports"), (Path("a/b"), data / "a/b"), (root / "disk", root / "disk")):
+                        with self.subTest(project=project.name, configured=configured):
+                            scope = mock.Mock(project_dir=project, settings=mock.Mock(backup_dir=configured))
+                            self.assertEqual(backups.backup_dir(scope), expected)
+                            with mock.patch.object(transfer, "latest_backup", return_value=None) as search:
+                                transfer.latest_project_backup(project, configured)
+                            self.assertEqual(search.call_args_list[0].args[0], expected)
+                    deployment = luntu.Deployment(project, project / "config", "loaf")
+                    self.assertEqual(deployment.variables()["LOAF_BACKUP_DIR"], str(data / "exports"))
+                # Every generated file goes to the data folder, which the first writer creates.
+                for project, data, dist in ((checkout, checkout / "data", ""), (portable, portable / "data", ""),
+                                            (system, system, "dist/")):
+                    self.assertEqual(assets.data_path(project, Path("dist/logs/a.log")), data / f"{dist}logs/a.log")
+                    self.assertEqual(transfer.import_note(project, "loaf"), data / ".loaf-import-loaf.json")
+                    with locks.project_lock(project):
+                        self.assertTrue((data / ".run.lock").is_file())
+                self.assertFalse((checkout / "exports").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX modes")
+    def test_the_data_folder_of_a_shared_project_belongs_to_its_group(self):
+        with tempfile.TemporaryDirectory() as name:
+            shared, private = Path(name, "shared"), Path(name, "private")
+            for folder, mode in ((shared, 0o2770), (private, 0o755)):
+                folder.mkdir()
+                folder.chmod(mode)
+            self.assertEqual(assets.prepare_storage(shared).stat().st_mode & 0o7777, 0o2770)
+            self.assertFalse(assets.prepare_storage(private).stat().st_mode & 0o2000)
+            with self.assertRaises(FileNotFoundError):
+                assets.prepare_storage(Path(name, "missing"))
+            self.assertFalse(Path(name, "missing").exists())
+
+
+class SettingsFolderTests(unittest.TestCase):
+    """loaf writes no lock, log or other generated file below a settings folder (CFG-9)."""
+
+    def test_a_command_in_or_on_a_settings_folder_is_refused_before_it_writes(self):
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name).resolve()
+            project, system = root / "project", root / "etc"
+            for folder in (project / "config/models", system / "sub", root / "own"):
+                folder.mkdir(parents=True)
+            for folder in (project / "config", root / "own"):
+                (folder / "luntu.ini").touch()
+            before = sorted(root.rglob("*"))
+            cases = ((project / "config", ()), (project / "config/models", ()), (system / "sub", ()), (root / "own", ()),
+                     (root, ("--project-dir", str(project / "config"))),
+                     (root, ("--project-dir", str(project), "--config-dir", str(project))))
+            for folder, options in cases:
+                with self.subTest(folder=folder, options=options), mock.patch.object(Path, "cwd", return_value=folder), \
+                        mock.patch.object(assets, "system_directories", return_value=(system, root / "var")), \
+                        mock.patch.object(assets, "debian_package", return_value=False), \
+                        mock.patch.object(cli, "active_virtualenv", return_value=False), \
+                        mock.patch.object(cli.subprocess, "run") as run, \
+                        redirect_stderr(io.StringIO()) as errors:
+                    with self.assertRaises(SystemExit) as stopped:
+                        cli.main(["docker", "rm", "containers", *options])
+                    self.assertEqual(stopped.exception.code, 2)
+                    self.assertIn("settings folder", errors.getvalue())
+                    self.assertIn("--project-dir", errors.getvalue())
+                    run.assert_not_called()
+            self.assertEqual(sorted(root.rglob("*")), before)
+            with mock.patch.object(assets, "system_directories", return_value=(system, root / "var")):
+                self.assertIsNone(cli.settings_folder_problem(project, project / "config"))
+                self.assertIsNone(cli.settings_folder_problem(root / "new", system))
 
 
 class SettingsDatabaseRestoreTests(unittest.TestCase):
@@ -831,15 +929,20 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(self.temp.cleanup)
         self.project = Path(self.temp.name) / "project"
         self.project.mkdir()
+        (self.project / "config").mkdir()
+        (self.project / "config/luntu.ini").write_text("[transfer]\nbackup_dir = exports\n", encoding="utf-8")
         self.store = store.Store(str(Path(self.temp.name) / "loaf.db"))
         self.addCleanup(self.store.close)
-        self.store.set_secrets({guard.GATE_KEY: "gate-secret", guard.GUARD_KEY: "guard-secret",
-                                guard.ACTOR_KEY: "actor-secret"})
+        keys = Path(self.temp.name) / "keys"
+        keys.mkdir()
+        for name, value in {guard.GATE_KEY: "gate-secret", guard.GUARD_KEY: "guard-secret",
+                            guard.ACTOR_KEY: "actor-secret"}.items():
+            (keys / name).write_text(value, encoding="utf-8")
         for name, permissions in {"admin": list(accounts.ALL), "viewer": ["s.view", "r.all"],
                                   "operator": ["s.view", "s.services"], "nobody": []}.items():
             self.store.add_account(name, accounts.hash_password(f"{name}-pass-123", n=1024), permissions)
         self.runtime = commands.Runtime(["--project-dir", str(self.project), "--namespace="], self.store, CommandEngine())
-        self.guard = guard.Guard(self.runtime)
+        self.guard = guard.Guard(self.runtime, keys)
         self.dir = backups.backup_dir(self.runtime.scope())
         self.dir.mkdir(parents=True)
         write_backup(self.dir)
@@ -876,8 +979,24 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         sources.mkdir(parents=True)
         source = sources / "upload.jsonl"
         source.write_text('{"text": "hello"}\n', encoding="utf-8")
-        answer = await self.call("POST", "/host/file", body={"path": str(source)})
+        # The guard does not mount Luntu's ledger folder: a helper container gets the content on standard input.
+        def helper(command, **options):
+            self.assertIn("loaf-luntu:/luntu", command)
+            self.assertTrue(command[-1].startswith("/luntu/ledger/host-uploads/"))
+            staged = Path(self.temp.name) / command[-1].removeprefix("/luntu/ledger/")
+            staged.parent.mkdir(exist_ok=True)
+            staged.write_bytes(options["stdin"].read())
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(luntu, "own_image", return_value="sha256:own"), \
+                mock.patch.object(luntu.subprocess, "run", side_effect=helper):
+            answer = await self.call("POST", "/host/file", body={"path": str(source)})
         self.assertEqual(answer.status, 200)
+        failed = subprocess.CompletedProcess([], 1, "", "no space left\n")
+        with mock.patch.object(luntu, "own_image", return_value="sha256:own"), \
+                mock.patch.object(luntu.subprocess, "run", return_value=failed):
+            broken = await self.call("POST", "/host/file", body={"path": str(source)})
+        self.assertEqual((broken.status, (await broken.json())["error"]), (400, "cannot read the host path: no space left"))
         data = await answer.json()
         self.assertEqual((data["name"], data["size"], data["source_path"]),
                          ("upload.jsonl", source.stat().st_size, str(source.resolve())))

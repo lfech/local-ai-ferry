@@ -20,6 +20,13 @@ LABEL_NAMESPACE = "loaf.luntu.namespace"
 LABEL_TYPE = "loaf.luntu.type"
 LABEL_ATTEMPT = "loaf.luntu.attempt"
 LABEL_ACCOUNT = "loaf.luntu.account"
+# T8: a training that waits for an earlier run or queues for the GPU is kept as a created, never started container whose
+# label holds the job, so that it survives a restart of the runner.
+LABEL_PARKED = "loaf.luntu.parked"
+# On the record of a queued training: when it joined the queue, in nanoseconds. A waiting step has no such label.
+LABEL_QUEUED = "loaf.luntu.queued"
+# On a training container: the checkpoint of the earlier step that it started from, as JSON.
+LABEL_RESULT = "loaf.luntu.result"
 SWIFT_FOLDER = "/opt/loaf-swift"
 EXPORT_QUANTIZATION = jobs.EXPORT_QUANTIZATION
 
@@ -143,6 +150,8 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
         mounts.append(volume_mount(config.datasets_volume, target, subpath=subpath, readonly=True))
     if jobs.uses_checkpoint(job):
         mounts.append(volume_mount(config.training_volume, "/ckpt", subpath=f"ui/{jobs.source_folder(job)}", readonly=True))
+    if job.get("resume"):
+        mounts.append(volume_mount(config.training_volume, "/resume", subpath=f"ui/{jobs.resume_folder(job)}", readonly=True))
     env = {"LOAF_LUNTU_JOB": json.dumps(spec), "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     if batch["nproc"] > 1:
         env["NPROC_PER_NODE"] = str(batch["nproc"])
@@ -152,6 +161,13 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: str(attempt)}
     return container_body(config, entrypoint="python3", command=["-I", "-c", source("train")], mounts=mounts,
                           labels=labels, env=env, device_ids=devices)
+
+
+def parked_body(config: Config, job: dict, queued: int | None = None) -> dict:
+    """The record of a waiting or queued job: a container that is never started, without mounts, network or devices."""
+    labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_PARKED: json.dumps(job, separators=(",", ":")),
+              LABEL_ACCOUNT: job["account"], **({LABEL_QUEUED: str(queued)} if queued is not None else {})}
+    return container_body(config, entrypoint="true", command=[], mounts=[], labels=labels, env={}, tmpfs="1m")
 
 
 def download_body(config: Config, job: dict) -> dict:

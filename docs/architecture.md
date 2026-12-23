@@ -30,11 +30,14 @@ flowchart LR
 - **Projects:** a project holds only settings and data; every channel runs Compose with its own deployment files.
   `loaf` uses the current directory, then the project of the activated virtualenv; `--project-dir`, `--config-dir` and `--system` select another.
 - **Settings:** Luntu's settings database holds user settings, seeded on first start from packaged `luntu.ini`, then
-  `/etc/loaf`, then an optional project `luntu.ini`; later layers win. The internal `cli.ini` holds file-only bootstrap
-  settings. Exported `OLLAMA_IMAGE`, `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`, `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_STARTUP_TIMEOUT`
+  from the highest present layer alone: the project's config directory, else `/etc/loaf`. The internal `cli.ini` holds
+  file-only bootstrap settings. Exported `OLLAMA_IMAGE`, `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`, `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_STARTUP_TIMEOUT`
   and `CUDA_VISIBLE_DEVICES` override them; a project `.env` counts only with `[launcher] docker_env_enable = true`.
 - **Namespace:** every Docker resource starts with the namespace, `loaf` or `loaf-NAME` (`--namespace`). Images are
   `loaf/<name>`, tagged `latest` or the namespace.
+
+- **Secrets:** generated on first start and kept in the settings database, encrypted once an administrator confirms
+  the Luntu password. Each service mounts only the folder with its own values. [Secrets](configuration.md#secrets)
 
 [Installation](installation.md) · [Settings layers](configuration.md#project-configuration) ·
 [Separate namespaces](launcher.md#run-a-separate-namespace)
@@ -111,7 +114,7 @@ flowchart LR
 ## Insight
 
 - The telemetry collector forwards Open WebUI's chat traces to OpenLIT, which keeps them in ClickHouse.
-- `enabled = true` starts a service with serving, `manual` with `loaf run insight`; `loaf stop insight` stops it.
+- `[openlit] enabled` starts OpenLIT with serving; `loaf run insight` and `loaf stop insight` control it alone.
 - OpenLIT has its own accounts; raw traces stay with its administrator. [Insight](insight.md)
 
 ## Research with MS-SWIFT
@@ -141,7 +144,7 @@ flowchart LR
   command guard and the runner verify it with the actor key, check the account and permissions themselves, confine host
   paths to the configured sources and backup folders, and keep an audit trail.
 - Chat and training share the GPU without a split; schedule heavy training apart from chat use.
-- A stop or restart of serving leaves a running Luntu alone; `loaf stop research` stops it.
+- A stop or restart of serving leaves a running Luntu alone; `loaf stop luntu` stops it.
 
 [Research](research.md)
 
@@ -154,9 +157,9 @@ flowchart LR
 | `terminals` | Account folders | Chat containers |
 | `tools` | Tools, state, bearer key | MCPO |
 | `models-research` | Safetensors models with `loaf-model.json` | Luntu and export, read-only |
-| `research-datasets` | `samples/`, `accounts/`, `hub/`: Luntu's processed datasets | Luntu, training workers read-only |
+| `research-datasets` | `accounts/`, `hub/`: Luntu's processed datasets | Luntu, training workers read-only |
 | `models-training` | `ui/` runs and checkpoints, exports with manifests | Luntu (`ui/` only), export |
-| `luntu` | Luntu's ledger of projects, datasets and runs | Luntu |
+| `luntu` | Luntu's settings database, the services' secret folders and the ledger of projects, datasets and runs | Luntu; each service its own secret folder |
 | `telemetry`, `telemetry-dashboard` | Traces, dashboards | OpenLIT |
 
 ## Export and import

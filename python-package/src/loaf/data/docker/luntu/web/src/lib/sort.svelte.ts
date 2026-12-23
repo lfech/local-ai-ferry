@@ -8,6 +8,7 @@ export class Sort<K extends string> {
 	constructor(key: K, first: Partial<Record<K, 1 | -1>> = {}) {
 		this.key = key;
 		this.first = first;
+		this.dir = first[key] ?? 1;
 	}
 	by(key: K) {
 		if (this.key === key) this.dir = this.dir === 1 ? -1 : 1;

@@ -2,6 +2,20 @@
 
 ### Problems to resolve (do not remove header)
 
+### Issue 34: Failed sign-ins record the typed name (2026-12-23)
+
+A failed sign-in records the name that was typed, and every account allowed to view the system sees it in Activity.
+A password typed into the name field by mistake would show there. This follows RUI-4. Options: keep it, record only
+known account names, or mask unknown names. Needs an author decision.
+
+### Issue 33: Permission to read all research shows only the own lists (2026-12-23)
+
+The permission `r.all` promises "Trainings, datasets and jobs of every account" (`accounts.py`) and CTL-10 says every
+account's research is visible. The backend serves another account's run, its curves and the compare page by ID, but
+the lists of projects, runs, datasets, checkpoints and evaluations hold only the account's own items, and other
+accounts' projects answer 404. Options: list other accounts' items read-only for `r.all`, or narrow the permission
+and CTL-10 to opening runs by ID. Needs an author decision.
+
 ### Issue 32: Command guard remains host-root equivalent by design (2026-12-22)
 
 The command guard must hold the Docker socket and writable project, config and backup mounts to run typed Compose,
@@ -21,21 +35,8 @@ administrator therefore leaves every restored administrator blocked with no usab
 previous accounts locks the deployment out of Luntu. Options: keep the current administrator until a new password is
 set, generate and display a password, or leave the current behaviour. Needs an author decision.
 
-Issues 27–30 were fixed on 2026-12-18.
-
 ### Deferred items
-
-+ [Deferred Ministral tool calls](../records/archive.tar.gz)
 
 ### Static analysis warnings
 
 ### Complexity audit
-
-+ `cli.main` (836 lines) parses, validates, plans and dispatches every mode in one block, with the research UI
-  preparation in two branches. Proposed: one handler per mode that receives Scope and Compose; locking in one wrapper.
-+ `cli.plan` (155 lines) combines three tri-state service flags with stop/recreate sets. Proposed: one
-  `OptionalServices` value computed once.
-+ `transfer.py` (3186 lines) mixes archive validation, Docker volume I/O and review tables. Proposed: split into three
-  modules.
-+ `training.py` runs three Python programs from strings in the Ollama image, and `checkpoint_kind` repeats
-  `export.py`'s checks. Proposed: ship them as files and share one checkpoint classifier with `export.py`.

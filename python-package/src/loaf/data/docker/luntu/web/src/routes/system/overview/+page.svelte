@@ -1,11 +1,13 @@
 <script lang="ts">
-	import { app, can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { app, can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { system, type Overview, type ServiceRow } from '../../../lib/system';
 
 	let data = $state<Overview | null>(null);
-	reloadOnCommand(() => system.overview().then((d) => (data = d)).catch(fail), 5000);
+	const loader = new Loader(() => system.overview().then((d) => (data = d)), () => data !== null);
+	reloadOnCommand(loader.run, 5000);
 
 	const tone = (state: string) =>
 		({ running: 'ok', starting: 'warn', unhealthy: 'bad', missing: 'warn' } as Record<string, string>)[state] ?? 'muted';
@@ -85,7 +87,7 @@
 				</div>
 			</section>
 		{/each}
-	{:else}<div class="muted">Loading...</div>{/if}
+	{:else}<Loading {loader} />{/if}
 </SystemPage>
 
 <style>

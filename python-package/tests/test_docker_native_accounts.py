@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-from loaf import cli, config, insight, luntu
+from loaf import cli, config, insight, luntu, transfer
 from loaf.testing import Precondition
 from tests import DATA
 from tests.docker_support import DOCKER_COMPOSE, DOCKER_TESTS, command, compose_command, local_image_precondition
@@ -46,6 +46,24 @@ def disposable_project(case, settings, images, tag, profile):
         case.addCleanup(command, ["docker", "image", "rm", fixture])
     case.addCleanup(compose_command, compose, cli.Step((profile,), ("down", "--volumes", "--timeout", "2")), timeout=90)
     return compose
+
+
+# Write files into the Luntu volume, their values on standard input.
+def write_luntu_files(compose, files):
+    command(["docker", "run", "--rm", "--interactive", "--pull", "never", "--network", "none",
+             "--volume", f"{compose.project_name}-luntu:/luntu", "--entrypoint", "sh", f"{OPENLIT.images[0]}:{OPENLIT_TAG}", "-c",
+             'mkdir -p /luntu/secrets/openlit /luntu/secrets/clickhouse; '
+             'while read -r name value; do printf %s "$value" > "/luntu/secrets/$name"; done'],
+            input="".join(f"{name} {value}\n" for name, value in files.items()))
+
+
+# The secret files of OpenLIT and ClickHouse, which Luntu's start writes in a real deployment. Returns the first password.
+def write_openlit_secrets(compose):
+    transfer.ensure_compose_volume(compose.project_dir, compose.project_name, "luntu")
+    values = {secret.id: secret.new() for secret in luntu.SECRETS}
+    write_luntu_files(compose, {f"{service}/{name}": values[secret] for service in ("openlit", "clickhouse")
+                                for name, secret in luntu.SECRET_FILES[service].items()})
+    return values["openlit-password"]
 
 
 # WUI-1, WUI-5, WUI-6
@@ -128,10 +146,8 @@ class OpenLITNativeAdministratorTests(unittest.TestCase):
         port = free_port()
         settings = config.Settings(insight_openlit_enabled="true", insight_openlit_port=port)
         compose = disposable_project(self, settings, OPENLIT.images, OPENLIT_TAG, "insight")
-        secrets_map = {secret.id: secret.new() for secret in luntu.SECRETS if secret.id.startswith("openlit-")}
-        compose.deployment = luntu.Deployment(compose.project_dir, compose.project_dir / "config", compose.namespace,
-                                              secrets=secrets_map)
-        credentials = {"LOAF_OPENLIT_ADMIN_PASSWORD": secrets_map["openlit-password"]}
+        password = write_openlit_secrets(compose)
+        compose.deployment = luntu.Deployment(compose.project_dir, compose.project_dir / "config", compose.namespace)
         step = cli.Step(("insight",), ("up", "-d", "--wait", *OPENLIT.services))
         compose_command(compose, step, timeout=240)
 
@@ -148,11 +164,70 @@ class OpenLITNativeAdministratorTests(unittest.TestCase):
             self.assertEqual(denied.exception.code, status)
         with browser.open(address + "/login", timeout=20) as page:
             self.assertEqual(page.status, 200)
+        self.sign_in(browser, address, password)
+        with browser.open(address + "/api/user/profile", timeout=20) as profile:
+            self.assertEqual(profile.status, 200)
+        self.assertTrue(self.database_answers(browser, address))
+
+        # A password changed inside OpenLIT stays, also with the marker of an earlier release; a renewal in loaf replaces it.
+        own = "Own-" + secrets.token_hex(12)
+        change = Request(address + "/api/user/profile", headers={"Content-Type": "application/json", "Origin": address},
+                         data=json.dumps({"currentPassword": password, "newPassword": own}).encode())
+        with browser.open(change, timeout=20) as changed:
+            self.assertEqual(changed.status, 200)
+        renewed = luntu.SECRET["openlit-password"].new()
+        marker = "/app/client/data/.loaf-admin-bootstrap"
+        for case, valid, refused in (("own password", own, password), ("marker without a hash", own, password),
+                                     ("renewed", renewed, own), ("renewed, next start", renewed, own)):
+            with self.subTest(case):
+                if case == "marker without a hash":
+                    self.in_openlit(compose, f"head -n 1 {marker} > {marker}.old && mv {marker}.old {marker}")
+                elif case == "renewed":
+                    # OpenLIT keeps the ClickHouse password of its first start in its own database.
+                    write_luntu_files(compose, {"openlit/openlit-password": renewed,
+                                                **dict.fromkeys(("openlit/openlit-clickhouse", "clickhouse/openlit-clickhouse"),
+                                                                luntu.SECRET["openlit-clickhouse"].new())})
+                chosen = OPENLIT.services if case == "renewed" else ("--no-deps", "insight-openlit")
+                compose_command(compose, cli.Step(step.profiles, (*step.arguments[:3], "--force-recreate", *chosen)), timeout=240)
+                browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()), NoRedirect())
+                self.sign_in(browser, address, valid)
+                self.assertTrue(self.database_answers(browser, address))
+                self.assertEqual([self.signs_in(address, entry) for entry in (valid, refused)], [True, False])
+                lines = self.in_openlit(compose, f"cat {marker}").splitlines()
+                self.assertEqual(len(lines), 2)
+                self.assertRegex(lines[1], r"^\$2b\$10\$")
+
+    @staticmethod
+    def database_answers(browser, address):
+        """Whether OpenLIT reaches its ClickHouse database, tables included, with the connection that it has stored."""
+        def ask(path, body):
+            request = Request(address + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json",
+                                                                                       "Origin": address})
+            with browser.open(request, timeout=30) as reply:
+                return json.load(reply)
+
+        period = {"start": "2026-01-01T00:00:00Z", "end": "2026-12-31T00:00:00Z", "type": "24H"}
+        return (ask("/api/clickhouse", {}).get("data") is True
+                and not ask("/api/metrics/request/total", {"operationType": "llm", "timeLimit": period}).get("err"))
+
+    @staticmethod
+    def in_openlit(compose, script):
+        return command(["docker", "exec", f"{compose.project_name}-insight-openlit-1", "sh", "-c", script])
+
+    def signs_in(self, address, password):
+        try:
+            self.sign_in(build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()), NoRedirect()), address, password)
+        except HTTPError as exc:
+            self.assertEqual(exc.code, 401)
+            return False
+        return True
+
+    def sign_in(self, browser, address, password):
         with browser.open(address + "/api/auth/csrf", timeout=20) as csrf:
             csrf_token = json.load(csrf)["csrfToken"]
         form = {
             "csrfToken": csrf_token, "email": "user@openlit.io",
-            "password": credentials["LOAF_OPENLIT_ADMIN_PASSWORD"], "json": "true",
+            "password": password, "json": "true",
         }
         request = Request(address + "/api/auth/callback/login", data=urlencode(form).encode("ascii"),
                           headers={"Content-Type": "application/x-www-form-urlencoded", "Origin": address})
@@ -160,5 +235,3 @@ class OpenLITNativeAdministratorTests(unittest.TestCase):
             self.assertEqual(signed_in.status, 200)
         with browser.open(address + "/api/auth/session", timeout=20) as session:
             self.assertIs(json.load(session)["user"]["isInstanceAdmin"], True)
-        with browser.open(address + "/api/user/profile", timeout=20) as profile:
-            self.assertEqual(profile.status, 200)

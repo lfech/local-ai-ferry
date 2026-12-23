@@ -13,6 +13,9 @@ from typing import Collection, Sequence
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 HASH = re.compile(r"scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)")
 PASSWORD_LENGTH = range(12, 257)
+# The cost of every new hash, and of the key that encrypts the secrets (vault.py): the cheaper one would be the way in.
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 16, 8, 1
+SCRYPT_MEMORY = 2 ** 27
 # The account of the first start. Its generated password is kept as this secret until the account changes it.
 FIRST_ACCOUNT = "admin"
 FIRST_PASSWORD = "luntu-admin-password"
@@ -34,6 +37,9 @@ GROUPS = (
     ("Research", (
         Permission("r.view", "Open Research", "See and keep own trainings, datasets and jobs"),
         Permission("r.all", "See all research", "Trainings, datasets and jobs of every account, read only"),
+        Permission("r.all.write", "Change all research",
+                   "Notes, renames, deletions and jobs on the research of every account; starting jobs needs Start jobs",
+                   "r.all"),
         Permission("r.run", "Start jobs", "Training, evaluation and dataset preparation on the GPU", "r.view"),
         Permission("r.publish", "Publish models to chat", "Export a checkpoint to Ollama", "r.view"))),
     ("System", (
@@ -114,6 +120,39 @@ def last_administrator(accounts: Sequence[dict], identifier: str) -> bool:
             if not account["blocked"] and set(account["permissions"]) == set(ALL)] == [identifier]
 
 
+# The permissions that a release added after an account list was written: an account that holds every permission of the
+# list and manages accounts was an Administrator and gets them, as at the guard's start (Issue 31).
+def grant_added(entries: Sequence[dict]) -> list[dict]:
+    known = {item for entry in entries for item in entry["permissions"]}
+    if not known or known >= set(ALL):
+        return [dict(entry) for entry in entries]
+    return [{**entry, "permissions": sorted(ALL)} if "x.users" in entry["permissions"] and known <= set(entry["permissions"])
+            else dict(entry) for entry in entries]
+
+
+# Whether an account may see the name that a failed sign-in typed and that matched no account: only admin (Issue 34).
+def sees_unknown_names(account: dict | None) -> bool:
+    return account is None or account.get("id") == FIRST_ACCOUNT
+
+
+# Activity without the names that failed sign-ins typed and that matched no account name: a password typed into the name
+# field would show there. Known account names stay.
+def redact_sign_ins(events: Sequence[dict]) -> list[dict]:
+    redacted = []
+    for event in events:
+        if event.get("kind") == "sign-in" and event.get("account_name") is None:
+            detail = {**(event.get("detail") or {}), "name": None}
+            event = {**event, "account": None, "detail": detail, "redacted": True}
+        redacted.append(event)
+    return redacted
+
+
+# The accounts that Luntu asks to encrypt the secrets: admin, or every administrator when admin cannot do it.
+def keepers(accounts: Sequence[dict]) -> list[dict]:
+    able = [account for account in accounts if not account["blocked"] and set(account["permissions"]) == set(ALL)]
+    return [account for account in able if account["id"] == FIRST_ACCOUNT] or able
+
+
 # Refuse a change that takes more rights than the actor has, or that leaves nobody in charge. actor is None for loaf on
 # the host, whose user has every right over the deployment.
 def check_change(actor: dict | None, target: dict | None, changes: dict, accounts: Sequence[dict], *,
@@ -134,9 +173,9 @@ def new_password() -> str:
 
 
 # scrypt with a random salt, as scrypt$N$r$p$SALT$HASH in base64.
-def hash_password(password: str, *, n: int = 2 ** 14, r: int = 8, p: int = 1) -> str:
+def hash_password(password: str, *, n: int = SCRYPT_N, r: int = SCRYPT_R, p: int = SCRYPT_P) -> str:
     salt = secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=SCRYPT_MEMORY)
     return f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
 
 
@@ -146,9 +185,16 @@ def verify_password(password: str, stored: str) -> bool:
         return False
     n, r, p = (int(match[index]) for index in (1, 2, 3))
     salt, expected = base64.b64decode(match[4]), base64.b64decode(match[5])
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=len(expected), maxmem=2 ** 27)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=len(expected), maxmem=SCRYPT_MEMORY)
     return hmac.compare_digest(digest, expected)
 
 
+# Whether a hash was made with a lower cost than today's; the next sign-in replaces it.
+def weak(stored: str) -> bool:
+    match = HASH.fullmatch(stored)
+    return bool(match) and int(match[1]) * int(match[2]) * int(match[3]) < SCRYPT_N * SCRYPT_R * SCRYPT_P
+
+
 # A hash that no password matches: checking it takes as long as a real one, so a sign-in does not tell which names exist.
-NO_ACCOUNT = hash_password(secrets.token_urlsafe(24))
+NO_ACCOUNT = (f"scrypt${SCRYPT_N}${SCRYPT_R}${SCRYPT_P}${base64.b64encode(secrets.token_bytes(16)).decode()}$"
+              f"{base64.b64encode(secrets.token_bytes(32)).decode()}")

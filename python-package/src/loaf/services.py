@@ -93,8 +93,7 @@ BY_NAME = {name: service for service in SERVICES for name in service.names}
 # Why a service cannot start with these settings, or None.
 def blocked(service: Service, settings: config.Settings) -> str | None:
     if not service.enabled(settings):
-        return f"{service.name} is off. Switch it on in Luntu under Configuration, General, or with 'loaf config set " \
-               f"{service.setting}=true'."
+        return f"{service.name} is off. Switch it on in Luntu under Configuration, General."
     if service.depends and not SERVICE[service.depends].enabled(settings):
         parent = SERVICE[service.depends]
         return f"{service.display_name} waits for {parent.display_name}. Switch it on under Configuration, General."

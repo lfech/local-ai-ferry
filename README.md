@@ -74,13 +74,13 @@ PYTHONPATH=python-package/src python3 -m loaf setup
 
 Setup runs every part that a checkout uses. On Debian 12 or 13 it installs
 Docker Engine, Compose and Buildx and the NVIDIA Container Toolkit when they
-are missing, installs `loaf` into `.venv`, caches the Python wheels and test
+are missing, installs `loaf` into `data/.venv`, caches the Python wheels and test
 packages, and creates the model list. The first `loaf run` creates the
 settings and every secret. Setup caches the
 installers under the Git-ignored `data/install-cache/` directory, which an
 export carries to the offline host. Leave out a part with `-PART`, for
 example `setup -toolkit`. Then activate the virtualenv with
-`source .venv/bin/activate` to run `loaf` from the checkout root. Configure
+`source data/.venv/bin/activate` to run `loaf` from the checkout root. Configure
 the NVIDIA container runtime before starting GPU inference.
 
 The checkout enables Open Terminal, which gives models a terminal in a
@@ -115,7 +115,7 @@ Once the test succeeds, create the transfer archive.
 loaf export
 ```
 
-Export saves a folder in `exports/` and prints the command that resumes
+Export saves a folder in `data/exports/` and prints the command that resumes
 serving.
 
 [Debian host setup](docs/debian.md) · [WSL2 setup](docs/debian.md#debian-in-wsl2) ·

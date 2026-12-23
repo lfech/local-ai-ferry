@@ -1,7 +1,16 @@
 // Small helpers: formatting and a minimal YAML subset for MS-SWIFT's flat argument files.
-import type { Run } from './api';
+import type { Metric, Run } from './api';
 
-// Generic run title by type; model and dataset names stay below the clickable name.
+const METHODS: Record<string, string> = { lora: 'LoRA', qlora: 'QLoRA', full: 'full parameters' };
+const trainingTitle = (kind: string, run: Pick<Run, 'recipe'>) => {
+	const method = METHODS[run.recipe?.split('-').pop() ?? ''];
+	return method ? `${kind} (${method})` : kind;
+};
+/** Training steps have a loss, checkpoints and settings; every other run is a job of its own kind. */
+export const isTraining = (run: Pick<Run, 'type'>) =>
+	!['download', 'prepare', 'generate', 'export', 'evaluate', 'promote'].includes(run.type ?? '');
+
+// Run title by type, a training with its method; model and dataset names stay below the clickable name.
 export function runTitle(run: Pick<Run, 'type' | 'title' | 'recipe' | 'kind'>): string {
 	switch (run.type) {
 		case 'export':
@@ -13,9 +22,9 @@ export function runTitle(run: Pick<Run, 'type' | 'title' | 'recipe' | 'kind'>): 
 		case 'download':
 			return run.kind === 'dataset' ? 'Download dataset' : 'Download model';
 		case 'pt':
-			return 'Continued pre-training';
+			return trainingTitle('Continued pre-training', run);
 		case 'sft':
-			return 'Fine-tuning';
+			return trainingTitle('Fine-tuning', run);
 		case 'evaluate':
 			return 'Evaluate checkpoint';
 		case 'promote':
@@ -33,9 +42,45 @@ export function runDetail(run: Run): string {
 	if (run.type === 'download') return run.repository ?? '';
 	if (run.type === 'evaluate') return (run.model?.split('/').pop() ?? '') + (run.datasets?.length ? ` · ${run.datasets.map((d) => d.name).join(', ')}` : '');
 	if (run.type === 'promote') return run.name ?? '';
-	const model = run.model?.split('/').pop() ?? '';
+	const model = run.model === '@result' ? 'result of the step before' : run.model?.split('/').pop() ?? '';
 	const datasets = (run.datasets ?? []).map((d) => d.name).filter(Boolean).join(', ');
 	return [model, datasets].filter(Boolean).join(' · ');
+}
+
+/** What a waiting step waits for. `step` is the number of the earlier step where the steps are numbered; a text about a
+ *  temporary problem stays as the server wrote it. */
+export function waitingText(run: Run, step?: number): string {
+	if (!run.waiting) return 'Starts when the step before it succeeds.';
+	return step && run.after && run.waiting === `Starts when step ${run.after.run} succeeds.` ? `Starts when step ${step} succeeds.` : run.waiting;
+}
+
+/** A checkpoint by its folder name; the full path belongs into the tooltip. */
+export const checkpointName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
+
+/** The query of a page behind the hash router: #/evaluation?run=ID. */
+export const hashQuery = () => new URLSearchParams(location.hash.split('?')[1] ?? '');
+
+/** Copies text; false when the browser offers no clipboard (plain HTTP on another host). */
+export async function copyText(text: string): Promise<boolean> {
+	try {
+		await navigator.clipboard.writeText(text);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Copies text that is still on its way. Call it directly in the handler of the click or submit: Firefox and Safari allow
+ *  writing to the clipboard only then. False when the browser refuses; a failure of `text` itself is thrown. */
+export async function copyLater(text: Promise<string>): Promise<boolean> {
+	try {
+		const blob = text.then((t) => new Blob([t], { type: 'text/plain' }));
+		blob.catch(() => {}); // reported by the await below
+		await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })]);
+		return true;
+	} catch {
+		return copyText(await text);
+	}
 }
 
 export function progressPercent(text: string | null | undefined): number | null {
@@ -77,6 +122,14 @@ export function when(iso: string | undefined): string {
 	return isNaN(+d) ? iso : d.toLocaleString();
 }
 
+/** Adds a metric of the event stream. MS-SWIFT logs a step more than once (training, then evaluation, then the final
+ *  summary): those are merged. */
+export function addMetric(metrics: Metric[], m: Metric) {
+	const i = metrics.findIndex((x) => x.step === m.step);
+	if (i >= 0) metrics[i] = { ...metrics[i], ...m, eval: { ...metrics[i].eval, ...m.eval } };
+	else metrics.push(m);
+}
+
 /** Parses JSON when possible and returns the raw text otherwise (event payloads). */
 export function payload(data: string): unknown {
 	try {
@@ -92,6 +145,7 @@ const LABELS: Record<string, string> = {
 	max_length: 'Max length',
 	lora_rank: 'LoRA rank',
 	lora_alpha: 'LoRA alpha',
+	global_batch_size: 'Global batch',
 	per_device_train_batch_size: 'Batch per GPU',
 	gradient_accumulation_steps: 'Accumulation',
 	max_steps: 'Max steps',

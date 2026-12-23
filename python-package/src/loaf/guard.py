@@ -3,8 +3,9 @@
 It runs as `python3 -m loaf.guard` in the Luntu image with LOAF_STORE, LOAF_GUARD_ARGUMENTS and LOAF_GUARD_PORT. The
 sign-in gate authenticates accounts through /auth/* with the `luntu-gate-key` secret; Luntu calls the account and System
 API with the `luntu-guard-key` secret, the acting account in `X-Loaf-Account: <account-id>` and its signed token in
-`X-Loaf-Actor` verified with the `luntu-actor-key` secret. Keys are read from the settings database on every request, so
-a renewed key takes effect without a restart. A blocked account is refused with 403 by app endpoints (the gate sees
+`X-Loaf-Actor` verified with the `luntu-actor-key` secret. The guard reads its three keys from its own secrets folder on
+every request, so a renewed key takes effect without a restart. Requests that carry a password or answer with a secret
+come from the gate alone, with its key and the actor token (/auth/password, /auth/secrets/*). A blocked account is refused with 403 by app endpoints (the gate sees
 `blocked` through /auth/accounts/{id} and ends its sessions); wrong credentials, unknown accounts and invalid actor
 tokens answer 401.
 
@@ -15,7 +16,7 @@ failed and refused command in the settings database and runs accepted commands o
 from __future__ import annotations
 
 import asyncio
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 import hmac
 import io
 import json
@@ -24,7 +25,6 @@ import os
 from pathlib import Path
 import queue
 import secrets
-import shutil
 import subprocess
 import sys
 import threading
@@ -33,7 +33,7 @@ from typing import Mapping
 
 from aiohttp import web
 
-from . import accounts, actor, backups, cli, commands, config, luntu, store as storage, training, transfer
+from . import accounts, actor, backups, cli, commands, config, interrupts, luntu, store as storage, training, transfer
 from .accounts import AccountError
 from .engine import Engine, EngineError
 
@@ -44,6 +44,15 @@ ACTOR_KEY = "luntu-actor-key"
 PORT_ENV = "LOAF_GUARD_PORT"
 DEFAULT_PORT = 8091
 LOG_LIMIT = 65536
+KEYS_ENV = "LOAF_GUARD_SECRETS"
+KEYS_FOLDER = "/run/secrets"
+# How long the stop of the guard waits for a running command; stop_grace_period in compose.yml is longer.
+STOP_WAIT = 50
+# Wrong passwords for one account until its password is refused for a while, and how many are checked at the same time:
+# each check takes 64 MiB.
+PASSWORD_FAILURES = 5
+PASSWORD_LOCK_SECONDS = 60
+PASSWORD_CHECKS = 4
 
 
 class ApiError(Exception):
@@ -83,6 +92,17 @@ async def _json_body(request) -> dict:
     return data
 
 
+def _password(body: Mapping, name: str) -> str:
+    value = body.get(name)
+    try:
+        if isinstance(value, str) and value and len(value) < accounts.PASSWORD_LENGTH.stop:
+            value.encode()
+            return value
+    except UnicodeEncodeError:
+        pass
+    raise ApiError("The password is missing or not usable.", 400)
+
+
 def _auth_account(account: Mapping) -> dict:
     return {"id": account["id"], "name": account["name"], "permissions": list(account["permissions"]),
             "blocked": bool(account["blocked"]), "revision": int(account["revision"])}
@@ -91,12 +111,18 @@ def _auth_account(account: Mapping) -> dict:
 class Guard:
     """The control center state: accounts, System views, the command queue and the activity log."""
 
-    def __init__(self, runtime: commands.Runtime):
+    def __init__(self, runtime: commands.Runtime, keys: Path | None = None):
         self.runtime = runtime
         self.store = runtime.store
+        self.keys = Path(keys or os.environ.get(KEYS_ENV) or KEYS_FOLDER)
+        self._checks = asyncio.Semaphore(PASSWORD_CHECKS)
+        self._failures: dict[str, list[float]] = {}
         self.lock = runtime.lock
         self._queue: queue.Queue[int | None] = queue.Queue()
         self._stop = threading.Event()
+        # Set while no command changes anything. The stop of the guard itself follows its command and must not wait for it.
+        self._idle = threading.Event()
+        self._idle.set()
         self._thread: threading.Thread | None = None
         self._start_lock = threading.Lock()
 
@@ -117,6 +143,8 @@ class Guard:
         if thread is not None:
             self._stop.set()
             self._queue.put(None)
+            # A restore puts the replaced data back first; compose.yml gives the container the time.
+            self._idle.wait(timeout=STOP_WAIT)
             thread.join(timeout=5)
 
     def _recover(self) -> None:
@@ -140,7 +168,27 @@ class Guard:
                         self.store.change_account(row["id"], {"permissions": sorted({*row["permissions"], *added})})
             self.store.set_facts({"known_permissions": json.dumps(sorted(accounts.ALL))})
 
+    def _undo_interrupted_restore(self) -> None:
+        """After a power failure or a kill: put back what a restore was replacing, before any command runs."""
+        try:
+            scope = self.runtime.scope()
+            if not transfer.import_note(scope.project_dir, scope.namespace).is_file():
+                return
+            with cli.project_lock(scope.project_dir), transfer.paused_services(commands.LUNTU_SERVICES):
+                transfer.recover_import(scope.project_dir, scope.namespace,
+                                        lambda: self.runtime.pause.hold("Undoing an interrupted restore"))
+            status, result = "done", "The data is as it was before the restore. Start the services again if they are stopped."
+        except Exception as exc:
+            LOG.exception("an interrupted restore could not be undone")
+            status, result = "failed", str(exc) or type(exc).__name__
+        self._add_command("loaf", "restore.undo", {}, "Undo an interrupted restore", [], status, result)
+
     def _work(self) -> None:
+        self._idle.clear()
+        try:
+            self._undo_interrupted_restore()
+        finally:
+            self._idle.set()
         while not self._stop.is_set():
             try:
                 identifier = self._queue.get(timeout=0.5)
@@ -158,6 +206,7 @@ class Guard:
             row = self.store.command(identifier)
         if row is None:
             return
+        self._idle.clear()
         kind = row["type"]
         started_at = time.monotonic()
         status, result, log_text = "failed", "The command could not run.", ""
@@ -184,6 +233,9 @@ class Guard:
             status = "done"
             result = f"done in {round(elapsed)} s"
             log_text = ""
+        except interrupts.Interrupted:
+            LOG.info("command %s (%s) was interrupted by the stop of Luntu", identifier, kind)
+            result = "Luntu was stopped. What the command had replaced is back. Start the services again if they are stopped."
         except Exception as exc:
             LOG.info("command %s (%s) failed: %s", identifier, kind, exc)
             status = "failed"
@@ -208,6 +260,7 @@ class Guard:
                     forget()
                 except Exception:
                     LOG.debug("Docker answers could not be forgotten", exc_info=True)
+            self._idle.set()
             # The guard's own stop, which ends this process, follows the final activity entry.
             try:
                 self.runtime.run_after()
@@ -235,8 +288,10 @@ class Guard:
 
     # --- Authentication and permissions ---
     def _secret(self, name: str) -> str | None:
-        with self.lock:
-            return self.store.secrets().get(name)
+        try:
+            return (self.keys / name).read_text(encoding="utf-8").strip() or None
+        except OSError:
+            return None
 
     def _audit(self, kind: str, account: str | None = None, **detail) -> None:
         """Record an audit event; a failure of the trail never breaks the request."""
@@ -258,8 +313,10 @@ class Guard:
         if request.path.startswith("/auth/"):
             if not _matches(token, self._secret(GATE_KEY)):
                 raise ApiError("The gate key is missing or invalid.", 401)
-            return
-        if not _matches(token, self._secret(GUARD_KEY)):
+            if (request.path in ("/auth/sign-in", "/auth/restore-status")
+                    or (request.method == "GET" and request.path.startswith("/auth/accounts/"))):
+                return
+        elif not _matches(token, self._secret(GUARD_KEY)):
             raise ApiError("The guard key is missing or invalid.", 401)
         identifier = request.headers.get("X-Loaf-Account", "").strip()
         if not identifier:
@@ -284,18 +341,115 @@ class Guard:
         if permission not in held and not any(item in held for item in alternatives):
             raise ApiError(f'This account lacks the permission "{permission}".', 403)
 
-    @staticmethod
-    def _present(account: Mapping, viewer: Mapping, all_accounts) -> dict:
+    def _present(self, account: Mapping, viewer: Mapping, all_accounts) -> dict:
         permissions = list(account["permissions"])
+        with self.lock:
+            key = self.store.vault()
         return {"id": account["id"], "name": account["name"], "permissions": permissions,
                 "role": accounts.role(permissions), "blocked": bool(account["blocked"]),
                 "created": account.get("created"), "me": account["id"] == viewer["id"],
-                "last_admin": accounts.last_administrator(all_accounts, account["id"])}
+                "last_admin": accounts.last_administrator(all_accounts, account["id"]),
+                "encrypts": key is not None and key["account"] == account["id"]}
 
     async def _view_call(self, action):
         def work():
             return action(self.runtime.view())
         return await asyncio.to_thread(work)
+
+    # --- Passwords and encrypted secrets ---
+    # Run a slow password check in a thread, a few at a time.
+    async def _derived(self, action, *arguments, **options):
+        async with self._checks:
+            return await asyncio.to_thread(action, *arguments, **options)
+
+    async def _with_password(self, target: str, kind: str, actor: Mapping, action, **detail):
+        """Run action(store) that checks the password of the account target. Repeated failures lock that password here,
+        whoever sends them. It has a connection of its own, because the derivation must not hold up the others."""
+        def work():
+            with closing(storage.Store(self.store.path())) as own:
+                return action(own)
+
+        async with self._checks:
+            failures = self._failures.get(target, [])
+            if failures and failures[-1] + PASSWORD_LOCK_SECONDS <= time.monotonic():
+                failures = self._failures[target] = []
+            if len(failures) >= PASSWORD_FAILURES:
+                raise ApiError("Too many wrong passwords. Try again in a minute.", 429)
+            try:
+                answer = await asyncio.to_thread(work)
+            except storage.WrongPassword as exc:
+                self._failures.setdefault(target, []).append(time.monotonic())
+                self._audit(kind, actor["id"], **detail, result="wrong password")
+                raise ApiError(str(exc), 400) from None
+            except storage.StoreError as exc:
+                raise ApiError(str(exc), 409) from None
+            self._failures.pop(target, None)
+            return answer
+
+    def _secrets_state(self, account: Mapping) -> dict:
+        """Whether the secrets are encrypted, whose password does or will do it, and whether this account shall be asked."""
+        with self.lock:
+            key, keepers = self.store.vault(), accounts.keepers(self.store.accounts())
+        if key is not None:
+            return {"sealed": True, "account": key["name"], "ask": False}
+        own = next((entry for entry in keepers if entry["id"] == account["id"]), None)
+        chosen = own or (keepers[0] if keepers else None)
+        return {"sealed": False, "account": chosen["name"] if chosen else None, "ask": own is not None}
+
+    async def seal_secrets(self, request):
+        account = request["account"]
+        password = _password(await _json_body(request), "password")
+        state = self._secrets_state(account)
+        if state["sealed"]:
+            raise ApiError(f"The secrets are encrypted already, with the password of {state['account']}.", 409)
+        if not state["ask"]:
+            raise ApiError(f"Only {state['account'] or 'an administrator'} can encrypt the secrets.", 403)
+
+        # Every service needs its own copy before the database forgets the plain values.
+        def copies():
+            scope = self.runtime.scope()
+            luntu.file_store(scope.project_dir, scope.namespace).write_files(luntu.SECRET_FILES)
+
+        await asyncio.to_thread(copies)
+        await self._with_password(account["id"], "secrets.seal", account, lambda own: own.seal(account["id"], password))
+        self._audit("secrets.seal", account["id"], result="ok")
+        return web.json_response({"secrets": self._secrets_state(account)})
+
+    async def show_secret(self, request):
+        account = request["account"]
+        self._require(account, "x.secrets")
+        identifier = request.match_info["id"]
+        secret = luntu.SECRET.get(identifier)
+        with self.lock:
+            stored, key = secret is not None and identifier in self.store.secret_times(), self.store.vault()
+        if not stored:
+            raise ApiError("No such secret.", 404)
+        body = await _json_body(request)
+        if key is None:
+            with self.lock:
+                value = self.store.show_secrets(names=[identifier])[identifier]
+        else:
+            if not body.get("password"):
+                raise ApiError(f"The secrets are encrypted. Enter the password of {key['name']}.", 400)
+            password = _password(body, "password")
+            value = (await self._with_password(key["account"], "secret.show", account,
+                                               lambda own: own.show_secrets(password, [identifier]),
+                                               secret=identifier))[identifier]
+        self._add_command(account["name"], "secret.show", {"secret": identifier},
+                          f"Show {secret.name}", [], "done", "shown, value not recorded")
+        return web.json_response({"value": value})
+
+    async def change_password(self, request):
+        account = request["account"]
+        body = await _json_body(request)
+        current, new = _password(body, "current"), body.get("new")
+        try:
+            await self._with_password(account["id"], "password.change", account,
+                                      lambda own: own.change_password(account["id"], current, new))
+        except AccountError as exc:
+            raise ApiError(str(exc), 400) from None
+        self._audit("password.change", account["id"], result="ok")
+        return web.json_response({"ok": True})
 
     # --- Health and gate authentication ---
     async def health(self, request):
@@ -309,17 +463,21 @@ class Guard:
         with self.lock:
             found = self.store.sign_in(name)
         if found is None:
-            await asyncio.to_thread(accounts.verify_password, password, accounts.NO_ACCOUNT)
+            await self._derived(accounts.verify_password, password, accounts.NO_ACCOUNT)
             self._audit("sign-in", name, name=name, result="failed")
             raise ApiError("The account or the password is wrong.", 401)
         account, stored = found
-        valid = await asyncio.to_thread(accounts.verify_password, password, stored)
+        valid = await self._derived(accounts.verify_password, password, stored)
         if not valid:
             self._audit("sign-in", account["id"], name=name, result="failed")
             raise ApiError("The account or the password is wrong.", 401)
         if account["blocked"]:
             self._audit("sign-in", account["id"], name=name, result="blocked")
             raise ApiError("This account is blocked.", 403)
+        if accounts.weak(stored):
+            stronger = await self._derived(accounts.hash_password, password)
+            with self.lock:
+                self.store.strengthen(account["id"], stored, stronger)
         self._audit("sign-in", account["id"], name=name, result="ok")
         return web.json_response(_auth_account(account))
 
@@ -336,34 +494,8 @@ class Guard:
         account = request["account"]
         return web.json_response({"account": account["id"], "name": account["name"],
                                   "permissions": list(account["permissions"]),
-                                  "role": accounts.role(account["permissions"])})
-
-    async def change_password(self, request):
-        body = await _json_body(request)
-        current, new = body.get("current"), body.get("new")
-        account = request["account"]
-        if not isinstance(current, str):
-            raise ApiError("The current password is wrong.", 400)
-        with self.lock:
-            fresh = self.store.account(account["id"])
-            found = self.store.sign_in(fresh["name"]) if fresh is not None else None
-        if fresh is None or found is None:
-            raise ApiError("No such account.", 401)
-        _, stored = found
-        valid = await asyncio.to_thread(accounts.verify_password, current, stored)
-        if not valid:
-            raise ApiError("The current password is wrong.", 400)
-        try:
-            accounts.check_password(new)
-        except AccountError as exc:
-            raise ApiError(str(exc), 400) from None
-        hashed = await asyncio.to_thread(accounts.hash_password, new)
-        with self.lock:
-            self.store.change_account(account["id"], {"hash": hashed})
-            if account["id"] == accounts.FIRST_ACCOUNT:
-                self.store.set_secrets({accounts.FIRST_PASSWORD: None})
-        self._audit("password.change", account["id"])
-        return web.json_response({"ok": True})
+                                  "role": accounts.role(account["permissions"]),
+                                  "secrets": self._secrets_state(account)})
 
     async def permissions(self, request):
         return web.json_response(accounts.catalog())
@@ -405,7 +537,7 @@ class Guard:
             except AccountError as exc:
                 raise ApiError(str(exc), 409) from None
         password = accounts.new_password()
-        hashed = await asyncio.to_thread(accounts.hash_password, password)
+        hashed = await self._derived(accounts.hash_password, password)
         with self.lock:
             try:
                 created = self.store.add_account(name, hashed, permissions)
@@ -486,14 +618,13 @@ class Guard:
             except AccountError as exc:
                 raise ApiError(str(exc), 409) from None
         password = accounts.new_password()
-        hashed = await asyncio.to_thread(accounts.hash_password, password)
+        hashed = await self._derived(accounts.hash_password, password)
+        # The account that encrypts the secrets is refused here, whoever asks (CFG-9): a reset would undo the encryption.
         with self.lock:
             try:
-                self.store.change_account(identifier, {"hash": hashed})
+                self.store.replace_password(identifier, hashed)
             except storage.StoreError as exc:
-                raise ApiError(str(exc), 404) from None
-            if identifier == accounts.FIRST_ACCOUNT:
-                self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+                raise ApiError(str(exc), 409) from None
         self._audit("account.password", actor["id"], id=target["id"], name=target["name"])
         return web.json_response({"password": password})
 
@@ -512,9 +643,11 @@ class Guard:
                 accounts.check_change(current, target, {}, all_accounts, delete=True)
             except AccountError as exc:
                 raise ApiError(str(exc), 409) from None
-            self.store.remove_account(identifier)
-            if identifier == accounts.FIRST_ACCOUNT:
-                self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        with self.lock:
+            try:
+                self.store.delete_account(identifier)
+            except storage.StoreError as exc:
+                raise ApiError(str(exc), 409) from None
         self._audit("account.delete", actor["id"], id=target["id"], name=target["name"])
         return web.json_response({"deleted": identifier})
 
@@ -605,18 +738,6 @@ class Guard:
     async def secrets(self, request):
         self._require(request["account"], "s.view", "x.secrets")
         return web.json_response(await self._view_call(lambda view: view.secrets()))
-
-    async def show_secret(self, request):
-        self._require(request["account"], "x.secrets")
-        identifier = request.match_info["id"]
-        secret = luntu.SECRET.get(identifier)
-        with self.lock:
-            value = self.store.secrets().get(identifier) if secret is not None else None
-        if secret is None or not value:
-            raise ApiError("No such secret.", 404)
-        self._add_command(request["account"]["name"], "secret.show", {"secret": identifier},
-                          f"Show {secret.name}", [], "done", "shown, value not recorded")
-        return web.json_response({"value": value})
 
     async def models(self, request):
         self._require(request["account"], "s.view", "m.edit", "m.download")
@@ -716,7 +837,7 @@ class Guard:
         return web.json_response(info)
 
     async def host_file(self, request):
-        """Stage a dataset file from the sources folder into Luntu's state volume read-only; Luntu copies and removes it."""
+        """Stage a dataset file from the sources folder in Luntu's ledger folder; Luntu copies and removes it."""
         self._require(request["account"], "r.run")
         body = await _json_body(request)
         raw = body.get("path")
@@ -725,12 +846,7 @@ class Guard:
         requested = Path(raw)
         if not requested.is_absolute():
             raise ApiError("path must be an absolute path.", 400)
-        token = secrets.token_hex(16)
-        database = Path(self.store.path())
-        # Luntu's /state is the ledger subfolder of the volume mounted at /luntu in the guard.
-        state_root = database.parent.parent / "ledger" if database.parent.name == "settings" else database.parent
-        relative = f"host-uploads/{token}"
-        staged = state_root / relative
+        relative = f"host-uploads/{secrets.token_hex(16)}"
 
         def work():
             scope = self.runtime.scope()
@@ -747,19 +863,13 @@ class Guard:
                 raise ApiError("path must name a file.", 400)
             if path.stat().st_size > 1 << 30:
                 raise ApiError("the file is larger than 1 GiB.", 413)
-            staged.parent.mkdir(parents=True, exist_ok=True)
-            staged.parent.chmod(0o2770)
-            shutil.copyfile(path, staged)
-            staged.chmod(0o660)
-            return {"key": relative, "name": path.name, "size": staged.stat().st_size, "source_path": str(path)}
+            size = path.stat().st_size
+            luntu.stage_file(scope.project_dir, scope.namespace, path, relative)
+            return {"key": relative, "name": path.name, "size": size, "source_path": str(path)}
 
         try:
             answer = await asyncio.to_thread(work)
-        except ApiError:
-            staged.unlink(missing_ok=True)
-            raise
         except OSError as exc:
-            staged.unlink(missing_ok=True)
             raise ApiError(f"cannot read the host path: {exc}", 400) from None
         return web.json_response(answer)
 
@@ -864,7 +974,31 @@ class Guard:
             raise ApiError("limit must be a whole number between 1 and 500.", 400)
         with self.lock:
             events = self.store.audit_events(limit)
+        if not accounts.sees_unknown_names(request["account"]):
+            events = accounts.redact_sign_ins(events)
         return web.json_response(events)
+
+    # --- Research of every account (Issue 33) ---
+    async def research_owners(self, request):
+        """The names of the accounts whose research `r.all` lists, by ID."""
+        self._require(request["account"], "r.all")
+        with self.lock:
+            rows = self.store.accounts()
+        return web.json_response({row["id"]: row["name"] for row in rows})
+
+    async def research_on_behalf(self, request):
+        """Luntu records a change that an account made to another account's research."""
+        actor_account = request["account"]
+        self._require(actor_account, "r.all.write")
+        body = await _json_body(request)
+        owner, action, item = body.get("owner"), body.get("action"), body.get("item")
+        if (not isinstance(owner, str) or not accounts.NAME.fullmatch(owner) or owner == actor_account["id"]
+                or not isinstance(action, str) or not 0 < len(action) <= 200
+                or not (item is None or isinstance(item, str) and 0 < len(item) <= 80)):
+            raise ApiError("owner, action and item are malformed.", 400)
+        self._audit("research.on-behalf", actor_account["id"], id=owner, action=action,
+                    **({"item": item} if item else {}))
+        return web.json_response({"ok": True})
 
     async def command_detail(self, request):
         account = request["account"]
@@ -900,6 +1034,8 @@ def make_app(guard: Guard) -> web.Application:
             return web.json_response({"error": str(exc)}, status=409)
         except storage.StoreError as exc:
             return web.json_response({"error": str(exc)}, status=500)
+        except luntu.LuntuError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
         except web.HTTPException as exc:
             message = "Not found." if exc.status == 404 else (exc.reason or "Request failed.")
             return web.json_response({"error": message}, status=exc.status)
@@ -913,13 +1049,16 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/health", guard.health)
     app.router.add_post("/auth/sign-in", guard.auth_sign_in)
     app.router.add_get("/auth/accounts/{id}", guard.auth_account)
+    app.router.add_post("/auth/password", guard.change_password)
+    # Answers with a password go to the gate, never through Luntu.
+    app.router.add_post("/auth/accounts", guard.create_account)
+    app.router.add_post("/auth/accounts/{id}/password", guard.renew_password)
+    app.router.add_post("/auth/secrets/seal", guard.seal_secrets)
+    app.router.add_post("/auth/secrets/{id}/show", guard.show_secret)
     app.router.add_get("/me", guard.me)
-    app.router.add_post("/me/password", guard.change_password)
     app.router.add_get("/permissions", guard.permissions)
     app.router.add_get("/accounts", guard.list_accounts)
-    app.router.add_post("/accounts", guard.create_account)
     app.router.add_post("/accounts/{id}", guard.update_account)
-    app.router.add_post("/accounts/{id}/password", guard.renew_password)
     app.router.add_delete("/accounts/{id}", guard.delete_account)
     app.router.add_get("/system/summary", guard.summary)
     app.router.add_get("/system/overview", guard.overview)
@@ -930,13 +1069,14 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_post("/system/images/digest", guard.image_digest)
     app.router.add_get("/system/volumes", guard.volumes)
     app.router.add_get("/system/secrets", guard.secrets)
-    app.router.add_post("/system/secrets/{id}/show", guard.show_secret)
     app.router.add_get("/system/models", guard.models)
     app.router.add_get("/system/exports", guard.exports)
     app.router.add_get("/system/backups", guard.backups)
     app.router.add_get("/system/backups/parts", guard.backup_parts)
     app.router.add_get("/system/backups/inspect", guard.backup_inspect)
     app.router.add_get("/system/audit", guard.audit)
+    app.router.add_get("/research/owners", guard.research_owners)
+    app.router.add_post("/research/on-behalf", guard.research_on_behalf)
     app.router.add_post("/host/file", guard.host_file)
     app.router.add_get("/pause", guard.pause_state)
     app.router.add_post("/pause/ack", guard.pause_ack)
@@ -949,9 +1089,15 @@ def make_app(guard: Guard) -> web.Application:
     async def startup(_app):
         guard.start()
 
+    async def shutdown(_app):
+        # A running restore puts the replaced data back.
+        interrupts.request()
+
     async def cleanup(_app):
         guard.close()
+        interrupts.resume()
 
+    app.on_shutdown.append(shutdown)
     app.on_startup.append(startup)
     app.on_cleanup.append(cleanup)
     return app

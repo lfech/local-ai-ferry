@@ -1,10 +1,14 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { api, ACTIVE, STAGES, type Checkpoint, type Dataset, type ExportCheck, type ExportInfo, type ExportOptions, type Models, type Project, type Recipe, type Run, type Stage } from '../../../lib/api';
-	import { can, fail, refreshProjects } from '../../../lib/app.svelte';
-	import { evalLabel, num } from '../../../lib/util';
+	import { api, ACTIVE, STAGES, type Dataset, type ExportCheck, type ExportInfo, type ExportOptions, type Models, type PlanBody, type Project, type Recipe, type Run, type Stage } from '../../../lib/api';
+	import { app, can, fail, Loader, refreshProjects } from '../../../lib/app.svelte';
+	import { deleteTraining } from '../../../lib/actions';
+	import { bestCheckpoint, newDraft, readDrafts, usable, writeDrafts, type Draft } from '../../../lib/drafts';
+	import { checkpointName, isTraining } from '../../../lib/util';
+	import CheckpointTable from '../../../lib/CheckpointTable.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import { Reorder } from '../../../lib/reorder.svelte';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
@@ -36,7 +40,7 @@
 		const value = String(run.id);
 		selectedRun = selectedRun === value ? null : value;
 	}
-	let drafts = $state<{ key: number; recipe: string }[]>([]);
+	let drafts = $state<Draft[]>([]);
 	let picking = $state(false);
 	let editingKey = $state<number | null>(null);
 	const order = new Reorder((from, to) => {
@@ -46,15 +50,15 @@
 	});
 	onDestroy(() => order.destroy());
 	let key = 0;
-	let loadedFor = '';
 	let ready = $state(false); // recipes, models and datasets are loaded
 	let titleValue = $state('');
 	let titleInput = $state<HTMLInputElement>();
 	let savingTitle = $state(false);
-	let deletingCheckpoint = $state<string | null>(null);
 
 	$effect(() => {
-		if (project) titleValue = project.name;
+		if (!project) return;
+		titleValue = project.name;
+		app.title = project.name;
 	});
 	async function saveTitle() {
 		if (!project) return;
@@ -76,20 +80,19 @@
 		}
 	}
 
-	async function load() {
-		try {
-			const p = await api.project(id);
-			if (id !== page.params.id) return;
-			const first = loadedFor !== id;
-			project = p;
+	const loader = new Loader(async () => {
+			const wanted = id;
+			const p = await api.project(wanted);
+			if (wanted !== page.params.id) return;
+			const first = !ready;
 			if (first) {
-				loadedFor = id;
 				let saved: string | null = null;
 				try { saved = localStorage.getItem(`luntu-stage-${id}`); } catch { /* private mode */ }
 				selectedRun = null;
-				drafts = [];
 				editingKey = null;
 				const [r, m, d, o] = await Promise.all([api.recipes(), api.models(), api.datasets(), api.exportOptions().catch(() => null)]);
+				if (wanted !== page.params.id) return;
+				project = p;
 				recipes = r;
 				models = m;
 				allDatasets = d;
@@ -101,22 +104,34 @@
 				view = saved && (STAGES as string[]).includes(saved)
 					? saved as Stage
 					: (p.stage === 'data' && usable ? 'train' : p.stage);
-				picking = !trainRuns.length && r.length > 0;
+				drafts = readDrafts(wanted, r);
+				key = Math.max(0, ...drafts.map((d) => d.key));
+				picking = !trainRuns.length && !drafts.length && r.length > 0;
 				ready = true;
-			} else if (!p.runs.some((x) => ACTIVE.includes(x.status))) {
-				api.models().then((m) => (models = m)).catch(() => {});
+			} else {
+				// A step that has just ended left checkpoints behind.
+				const ended = project?.runs.some((x) => ACTIVE.includes(x.status) && !p.runs.some((y) => y.id === x.id && y.status === x.status));
+				project = p;
+				if (ended || !p.runs.some((x) => ACTIVE.includes(x.status))) api.models().then((m) => (models = m)).catch(() => {});
 			}
-		} catch (e) {
-			fail(e);
-		}
-	}
+	}, () => ready);
+	const load = loader.run;
+	// The planned steps survive leaving the page: they are kept per training in this browser.
+	$effect(() => {
+		const list = $state.snapshot(drafts) as Draft[];
+		if (untrack(() => ready)) writeDrafts(id, list);
+	});
 
 	// Load when the project changes; poll while something is queued or running.
 	$effect(() => {
 		id;
-		project = null;
-		ready = false;
-		load();
+		untrack(() => {
+			project = null;
+			ready = false;
+			loader.error = '';
+			startErrors = {};
+			void load();
+		});
 	});
 	onMount(() => {
 		const t = setInterval(() => {
@@ -130,16 +145,18 @@
 		const set = (xs?: (string | number)[]) => new Set((xs ?? []).map(String));
 		return { train: set(h?.train), evaluate: set(h?.evaluate), release: set(h?.release) };
 	});
-	const trainRuns = $derived((project?.runs ?? []).filter(
-		(r) => !['download', 'prepare', 'generate', 'export', 'evaluate', 'promote'].includes(r.type ?? '')
-			&& !hidden.train.has(String(r.id))));
+	const trainRuns = $derived((project?.runs ?? []).filter((r) => isTraining(r) && !hidden.train.has(String(r.id))));
 	function closePicker() {
 		picking = false;
 		editingKey = null;
 	}
 	function chooseRecipe(id: string) {
-		if (editingKey !== null) drafts = drafts.map((d) => d.key === editingKey ? { ...d, recipe: id } : d);
-		else drafts = [...drafts, { key: ++key, recipe: id }];
+		if (editingKey === null) drafts = [...drafts, newDraft(++key, id)];
+		// Another kind of step keeps its model and the datasets that still fit; its settings start from the new recipe.
+		else drafts = drafts.map((d) => d.key !== editingKey || d.recipe === id ? d : {
+			...d, recipe: id, overrides: {}, preset: '', val: '',
+			datasets: d.datasets?.filter((x) => every.some((y) => String(y.id) === x && usable(recipeOf(id), y))) ?? null
+		});
 		closePicker();
 	}
 	const recipeOf = (rid: string) => recipes.find((r) => r.id === rid)!;
@@ -165,10 +182,97 @@
 	const checkpointsOf = (r: Run) => models.checkpoints.filter(
 		(c) => String(c.run_id) === String(r.id) && !hidden.evaluate.has(String(c.run_id)));
 
-	// A new step continues from the newest checkpoint of the step before it.
+	// A step starts from the result of the step before it, and trains on the same data when that fits its kind.
+	const every = $derived([...datasets.mine, ...datasets.other]);
 	const lastRun = $derived(trainRuns[trainRuns.length - 1]);
-	const defaultModel = $derived(lastRun?.status === 'succeeded' ? (checkpointsOf(lastRun).at(-1)?.path ?? '') : (models.models.find((m) => m.readable)?.path ?? ''));
-	const defaultDatasets = $derived(lastRun?.datasets?.map((d) => String(d.id)) ?? (project?.datasets[0] ? [String(project.datasets[0].id)] : []));
+	const firstBase = $derived.by(() => {
+		if (lastRun && ACTIVE.includes(lastRun.status)) return `@run:${lastRun.id}`;
+		if (lastRun?.status === 'succeeded') return bestCheckpoint(checkpointsOf(lastRun))?.path ?? '';
+		return models.models.find((m) => m.readable)?.path ?? '';
+	});
+	/** The base of the step at `i`. A choice that no longer exists, or that now comes after the step, follows the order again. */
+	function baseOf(i: number): string {
+		const chosen = drafts[i].base;
+		if (chosen?.startsWith('@draft:') && drafts.slice(0, i).some((d) => `@draft:${d.key}` === chosen)) return chosen;
+		if (chosen?.startsWith('@run:')) {
+			const run = trainRuns.find((r) => `@run:${r.id}` === chosen);
+			if (run && ACTIVE.includes(run.status)) return chosen;
+			if (run?.status === 'succeeded') return bestCheckpoint(checkpointsOf(run))?.path ?? firstBase;
+		}
+		if (chosen && !chosen.startsWith('@') && (models.models.some((m) => m.path === chosen) || models.checkpoints.some((c) => c.path === chosen))) return chosen;
+		return i > 0 ? `@draft:${drafts[i - 1].key}` : firstBase;
+	}
+	function datasetsOf(d: Draft): string[] {
+		const recipe = recipeOf(d.recipe);
+		const known = (id: string) => every.find((x) => String(x.id) === id);
+		if (d.datasets) return d.datasets.filter(known);
+		const last = (lastRun?.datasets ?? []).map((x) => String(x.id));
+		if (last.length && last.every((x) => known(x) && usable(recipe, known(x)!))) return last;
+		const own = datasets.mine.find((x) => usable(recipe, x));
+		return own ? [String(own.id)] : [];
+	}
+	/** The request of a step. A planned step before it has no run yet: until then the plan uses the model that one starts from. */
+	function bodyOf(i: number, started: Record<string, string> = {}): PlanBody | null {
+		const d = drafts[i];
+		const chosen = datasetsOf(d);
+		if (!recipeOf(d.recipe) || !chosen.length) return null;
+		let base = baseOf(i);
+		let template: unknown; // a chosen chat template goes on to the steps that build on it
+		while (base.startsWith('@draft:')) {
+			const before = base.slice('@draft:'.length);
+			if (started[before]) base = `@run:${started[before]}`;
+			else {
+				const n = drafts.findIndex((x) => String(x.key) === before);
+				template ??= drafts[n].overrides.template;
+				base = baseOf(n);
+			}
+		}
+		if (!base) return null;
+		const from = base.startsWith('@run:') ? { model: '@result', after: base.slice('@run:'.length) } : { model: base };
+		return { project: project!.id, recipe: d.recipe, ...from, datasets: chosen, overrides: { ...(template ? { template } : {}), ...$state.snapshot(d.overrides) } as Record<string, unknown>, ...(d.val ? { val_dataset: d.val } : {}) };
+	}
+	const numberOfRun = (id?: Run['id']) => trainRuns.findIndex((r) => String(r.id) === String(id)) + 1 || undefined;
+	const numberOf = (i: number) => trainRuns.length + order.place(i) + 1;
+	const stepsBefore = (i: number) => [
+		...trainRuns.flatMap((r, n) => (ACTIVE.includes(r.status) ? [{ value: `@run:${r.id}`, label: `Result of step ${n + 1} (${r.title ?? recipeTitle(r) ?? r.id}, ${r.status})` }] : [])),
+		...drafts.slice(0, i).map((d, n) => ({ value: `@draft:${d.key}`, label: `Result of step ${numberOf(n)} (${recipeOf(d.recipe)?.title}, planned)` }))
+	];
+	const pendingOn = (i: number) => {
+		const base = baseOf(i);
+		const n = drafts.findIndex((d) => `@draft:${d.key}` === base);
+		return n < 0 ? '' : `step ${numberOf(n)}`;
+	};
+	let readyKeys = $state<Record<number, boolean>>({});
+	let startErrors = $state<Record<number, string>>({});
+	let starting = $state<number | null>(null);
+	const canStartAll = $derived(starting === null && drafts.every((d) => readyKeys[d.key]));
+
+	/** Starts one planned step, or all of them in their order: a step that needs an earlier one waits in the queue for it. */
+	async function start(only?: number) {
+		if (starting !== null) return;
+		const started: Record<string, string> = {};
+		const list = drafts.map((d, i) => ({ key: d.key, i })).filter((x) => only === undefined || x.key === only);
+		startErrors = {};
+		// The page reloads while steps start: what follows the step before it is fixed now.
+		if (only === undefined) drafts = drafts.map((d, i) => ({ ...d, base: baseOf(i), datasets: datasetsOf(d) }));
+		for (const { key: k, i } of list) {
+			starting = k;
+			try {
+				started[k] = String((await api.start(bodyOf(i, started)!)).id);
+			} catch (e) {
+				startErrors[k] = errorText(e);
+				break;
+			}
+		}
+		// Steps that stay and build on a started one now name its job.
+		const rest = drafts.map((d, i) => ({ ...d, base: started[baseOf(i).replace('@draft:', '')] ? `@run:${started[baseOf(i).replace('@draft:', '')]}` : d.base }))
+			.filter((d) => !started[d.key]);
+		if (Object.keys(started).length) {
+			await load();
+			drafts = rest;
+		}
+		starting = null;
+	}
 
 	// ---- evaluate / release ----
 	const runIds = $derived(new Set(trainRuns.map((r) => String(r.id))));
@@ -204,11 +308,11 @@
 		if (view !== 'release') return;
 		if (!releasable.some((r) => String(r.id) === releaseId)) releaseId = String(releasable.at(-1)?.id ?? '');
 	});
-	// A chosen training run offers its checkpoints; the newest one is selected until the user picks another.
+	// A chosen training run offers its checkpoints; the best one, or else the newest, is selected until the user picks another.
 	$effect(() => {
 		if (view !== 'release') return;
 		const paths = releaseCheckpoints.map((c) => c.path);
-		if (!paths.includes(releaseCheckpoint)) releaseCheckpoint = paths.at(-1) ?? '';
+		if (!paths.includes(releaseCheckpoint)) releaseCheckpoint = bestCheckpoint(releaseCheckpoints)?.path ?? '';
 	});
 	// A selected releasable run offers its newest checkpoint and a default free model name.
 	$effect(() => {
@@ -291,39 +395,16 @@
 		}
 	}
 
-	async function repeatCheckpoint(cp: { run_id?: string | number }) {
-		if (cp.run_id === undefined) return;
-		try {
-			await api.repeat(cp.run_id);
-			await load();
-		} catch (e) {
-			fail(e);
-		}
-	}
-
-	async function removeCheckpoint(c: Checkpoint) {
-		if (!confirm(`Delete checkpoint ${c.path}?`)) return;
-		deletingCheckpoint = c.path;
-		try {
-			await api.deleteCheckpoint(c.path);
-			models = await api.models();
-			await load();
-		} catch (e) {
-			fail(e);
-		} finally {
-			deletingCheckpoint = null;
-		}
+	async function checkpointGone() {
+		models = await api.models().catch(() => models);
+		await load();
 	}
 
 	async function remove() {
-		if (!project || !confirm(`Delete training "${project.name}"? Its runs, checkpoints, datasets and exports stay on disk.`)) return;
-		try {
-			await api.deleteProject(id);
-			await refreshProjects();
-			goto('#/', { replaceState: true });
-		} catch (e) {
-			fail(e);
-		}
+		if (!project || !(await deleteTraining(id, project.name))) return;
+		writeDrafts(id, []);
+		await refreshProjects();
+		goto('#/', { replaceState: true });
 	}
 	// Trainings of other accounts are read only; starting jobs and publishing need their own permissions.
 	const ro = $derived(!!project?.read_only);
@@ -348,6 +429,7 @@
 		return count;
 	});
 	const activeTrain = $derived(trainRuns.filter((r) => ACTIVE.includes(r.status)));
+	const comparable = $derived(trainRuns.filter((r) => !['waiting', 'queued', 'missing'].includes(r.status)));
 	const succeededTrain = $derived(trainRuns.filter((r) => r.status === 'succeeded'));
 	const failedTrain = $derived(trainRuns.filter((r) => r.status === 'failed' || r.status === 'cancelled'));
 	const evaluated = $derived(checkpoints.filter((c) => c.eval && Object.keys(c.eval).length).length);
@@ -359,7 +441,7 @@
 	const activeEval = $derived(evalRuns.filter((r) => ACTIVE.includes(r.status)));
 	const runProgress = (r: Run) => ['succeeded', 'failed', 'cancelled', 'missing'].includes(r.status)
 		? 1
-		: r.status === 'queued' ? 0 : Math.min(1, Math.max(0, r.progress ?? 0));
+		: r.status === 'queued' || r.status === 'waiting' ? 0 : Math.min(1, Math.max(0, r.progress ?? 0));
 	const averageProgress = (runs: Run[]) => runs.length ? runs.reduce((sum, r) => sum + runProgress(r), 0) / runs.length : 0;
 	const releaseProgress = $derived(releasable.length && checkpoints.length ? averageProgress(exportRuns) : 0);
 	const stageInfo: Record<Stage, StageInfo> = $derived({
@@ -430,6 +512,7 @@
 					details: [
 						`${activeTrain.length} training step(s) are queued or running.`,
 						'Open the step card or its job page to follow the log, loss and checkpoint creation.',
+							'Add the next step now: it can wait in the queue for the result of this one.',
 					],
 				}
 				: failedTrain.length
@@ -440,7 +523,7 @@
 						minimal: 'The last training step failed or was cancelled.',
 						details: [
 							`${failedTrain.length} training step(s) failed or were cancelled.`,
-							'Open its job error, fix the model, dataset or settings, then repeat or add a new step.',
+							'Open its job error, fix the model, dataset or settings, then resume it, train again or add a new step.',
 						],
 					}
 					: {
@@ -479,7 +562,7 @@
 					details: [
 						`${evaluated} of ${checkpoints.length} checkpoint(s) have evaluation metrics.`,
 						'Compare train loss, token accuracy and evaluation scores in the table.',
-						'Repeat an evaluation or delete an unneeded checkpoint below.',
+						'Evaluate a checkpoint again on other data, or delete one that you do not need, below.',
 					],
 				}
 				: checkpoints.length
@@ -490,7 +573,7 @@
 						minimal: 'Checkpoints exist, but none has evaluation scores yet.',
 						details: [
 							`${checkpoints.length} checkpoint(s) are available and none has evaluation metrics.`,
-							'Use Repeat on a checkpoint to evaluate it; a validation split in a training step records scores automatically.',
+							'Use Evaluate on a checkpoint to score it; a training step with an evaluation records its scores by itself.',
 							'Evaluation scores appear here and can be repeated without retraining.',
 						],
 					}
@@ -523,7 +606,7 @@
 				minimal: 'A model export succeeded and is available in chat.',
 				details: [
 					`${succeededExport.length} export job(s) succeeded and ${exportRuns.length} are shown.`,
-					'Exported models are served in Chat (OpenWebUI) and can be inspected under System → Models.',
+					'Exported models are served in Chat (Open WebUI) and can be inspected under System → Models.',
 					'You can export another checkpoint or replace a previous model by name.',
 				],
 			}
@@ -561,7 +644,7 @@
 								? [
 									`${releasable.length} finished training step(s) have checkpoints that can be released.`,
 									'Choose a checkpoint, enter an Ollama model name and export it; the check warns about replacements.',
-									'Exported models appear in Chat (OpenWebUI).',
+									'Exported models appear in Chat (Open WebUI).',
 								]
 								: [
 									ro ? 'This training belongs to another account.' : 'This account may not publish models to chat.',
@@ -584,7 +667,7 @@
 
 <div class="page">
 	{#if !project || !ready}
-		<div class="muted">Loading...</div>
+		<Loading {loader} missing="This training does not exist any more, or it belongs to another account." back={{ href: '#/', text: 'Go to the start page' }} />
 	{:else}
 		<div class="row">
 			<div class="title-block">
@@ -635,10 +718,10 @@
 					<div class="run-entry">
 						{#if selectedRun === String(r.id)}
 							<div class="card selected-run" data-testid="selected-run">
-								<RunDetail runId={String(r.id)} embedded onchanged={load} onclose={() => (selectedRun = null)} />
+								<RunDetail runId={String(r.id)} waitsFor={numberOfRun(r.after?.run)} embedded onchanged={load} onclose={() => (selectedRun = null)} />
 							</div>
 						{:else}
-							<RunCard run={r} index={i + 1} onselect={toggleRun} onchanged={load} />
+							<RunCard run={r} index={i + 1} waitsFor={numberOfRun(r.after?.run)} onselect={toggleRun} onchanged={load} />
 						{/if}
 					</div>
 				{/each}
@@ -647,11 +730,13 @@
 						{#each drafts as d, i (d.key)}
 							<div class="slot" class:lifted={order.key === d.key} class:settling={order.settling} style:transform={order.transform(i)}>
 								{#if recipeOf(d.recipe)}
-									<TrainStep index={trainRuns.length + order.place(i) + 1} projectId={project.id} recipe={recipeOf(d.recipe)} {models} {datasets}
-										model={defaultModel} selected={defaultDatasets}
+									<TrainStep index={numberOf(i)} draft={d} recipe={recipeOf(d.recipe)} {models} {datasets}
+										base={baseOf(i)} chosen={datasetsOf(d)} steps={stepsBefore(i)} body={bodyOf(i)} pending={pendingOn(i)}
+										startError={startErrors[d.key] ?? ''} busy={starting !== null}
+										onupdate={(change) => Object.assign(d, change)} onready={(ok) => (readyKeys[d.key] = ok)}
+										onstart={() => start(d.key)} onwantdata={() => selectStage('data')}
 										ongrab={(e) => order.grab(e, d.key)} onnudge={(e) => order.nudge(e, i, drafts.length)}
 										onretype={() => { editingKey = d.key; picking = true; }}
-										onstarted={() => { drafts = drafts.filter((x) => x.key !== d.key); load(); }}
 										onremove={() => (drafts = drafts.filter((x) => x.key !== d.key))} />
 								{/if}
 							</div>
@@ -663,38 +748,29 @@
 						<div class="row"><span class="muted small">{editingKey === null ? 'Choose the kind of step' : 'Change the kind of step'}</span><span class="spacer"></span>
 							<button class="btn ghost" data-testid="picker-close" aria-label="Close" onclick={closePicker}><Icon name="close" /></button></div>
 						{#each recipes as r (r.id)}
-							<button class="opt" data-testid="recipe-{r.id}" onclick={() => chooseRecipe(r.id)}>
-								<span class="opt-text"><strong>{r.title}</strong><span class="muted small">{r.description ?? ''}</span></span>
+							<button class="opt" data-testid="recipe-{r.id}" disabled={r.available === false} onclick={() => chooseRecipe(r.id)}>
+								<span class="opt-text"><strong>{r.title}</strong><span class="muted small">{r.description ?? ''}</span>{#if r.available === false}<span class="small warn" data-testid="recipe-reason">Not available: {r.reason ?? 'the worker image cannot run it'}</span>{/if}</span>
 								{#if r.stats?.length}<span class="opt-stats" aria-label="Example relative stats">{#each r.stats as stat}<span class="pill stat">{stat}</span>{/each}</span>{/if}
 							</button>
 						{/each}
 					</div>
 				{:else if canRun}
-					<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>
+					<div class="row wrap">
+						<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>
+						{#if drafts.length > 1}
+							<button class="btn primary" data-testid="start-all" disabled={!canStartAll} onclick={() => start()}>{starting !== null ? 'Starting...' : `Start all ${drafts.length} steps`}</button>
+							<span class="muted small">{canStartAll || starting !== null ? 'They run one after the other; a step that uses the result of another waits for it.' : 'Every step needs a complete plan first; see the marked steps.'}</span>
+						{/if}
+						<span class="spacer"></span>
+						{#if comparable.length > 1}<a class="btn ghost" data-testid="compare-steps" href="#/compare?a={comparable.at(-2)!.id}&b={comparable.at(-1)!.id}"><Icon name="chart" /> Compare steps</a>{/if}
+					</div>
 				{/if}
 			</section>
 		{:else if view === 'evaluate'}
 			<section class="stack">
 				<h2>Evaluate</h2>
 				{#if checkpoints.length}
-					<div class="card flush">
-						<table>
-							<thead><tr><th>Checkpoint</th><th>Step</th><th>Epoch</th><th>Train loss</th><th>Train token acc</th><th>Learning rate</th><th>Grad norm</th><th>Evaluation</th><th>Evaluation data</th><th></th></tr></thead>
-							<tbody>
-								{#each checkpoints as c}
-									<tr>
-										<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.epoch ?? undefined)}</td>
-										<td>{num(c.train_loss ?? undefined)}</td><td>{num(c.token_acc ?? undefined)}</td>
-										<td>{num(c.lr ?? undefined)}</td><td>{num(c.grad_norm ?? undefined)}</td>
-										<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
-										<td class="small muted">{c.evaluation_source ?? ''}</td>
-										<td class="actions"><a href="#/jobs/{c.run_id}">Job</a> {#if canRun}<button class="btn ghost" data-testid="evaluation-repeat" onclick={() => repeatCheckpoint(c)}>Repeat</button>
-											<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					</div>
+					<CheckpointTable {checkpoints} ondeleted={checkpointGone} />
 				{:else}
 					<p class="muted">No checkpoint yet. Finish a training step first; evaluation scores that MS-SWIFT logs appear here.</p>
 				{/if}
@@ -715,7 +791,7 @@
 						{/if}
 						{#if releaseCheckpoints.length}
 							<label class="field"><span>Checkpoint</span>
-								<select bind:value={releaseCheckpoint} data-testid="export-checkpoint">{#each releaseCheckpoints as c (c.path)}<option value={c.path}>step {c.step ?? ''} · {c.path}</option>{/each}</select>
+								<select bind:value={releaseCheckpoint} data-testid="export-checkpoint">{#each releaseCheckpoints as c (c.path)}<option value={c.path} title={c.path}>{checkpointName(c.path)}{c.best ? ' (best)' : ''}</option>{/each}</select>
 							</label>
 						{/if}
 					</div>
@@ -787,7 +863,7 @@
 	{/if}
 </div>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape') { if (picking) closePicker(); if (infoStage) infoStage = null; if (selectedRun) selectedRun = null; } }} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) { if (picking) closePicker(); if (infoStage) infoStage = null; if (selectedRun) selectedRun = null; } }} />
 
 <style>
 	.stack { display: grid; gap: 12px; }
@@ -805,7 +881,6 @@
 	.title-block { min-width: 0; }
 	.title-row { gap: 4px; align-items: center; flex-wrap: wrap; }
 	.title-input { width: auto; flex: 0 1 auto; }
-	.flush { padding: 0; overflow-x: auto; }
 	.grow { flex: 1; min-width: 160px; }
 	.quant { flex: 0 1 120px; min-width: 100px; }
 	.template { flex: 0 1 190px; min-width: 150px; }
@@ -815,7 +890,9 @@
 	.opt-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
 	.opt-stats { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 42%; }
 	.opt-stats .stat { white-space: nowrap; }
-	.opt:hover { background: var(--bg-hover); }
+	.opt:disabled { cursor: not-allowed; background: var(--bg-sunk); }
+	.opt .warn { color: var(--warn); }
+	.opt:hover:not(:disabled) { background: var(--bg-hover); }
 	.export { display: grid; gap: 10px; }
 	.check { min-height: 18px; }
 	.job { display: grid; gap: 4px; }

@@ -7,7 +7,7 @@ import json
 import shlex
 import subprocess
 import sys
-from typing import Sequence
+from typing import Collection, Mapping, Sequence
 
 from . import statusline, training, transfer
 
@@ -34,6 +34,7 @@ TERMINAL_HELPER_LABEL = "loaf.terminal.helper"
 TERMINAL_CONNECTED_LABEL = "loaf.terminal.connected"
 # The runner puts the deployment's namespace on every training and download worker it starts.
 LUNTU_WORKER_LABEL = "loaf.luntu.namespace"
+LUNTU_JOB_LABEL, LUNTU_TYPE_LABEL, LUNTU_PARKED_LABEL = "loaf.luntu.job", "loaf.luntu.type", "loaf.luntu.parked"
 
 
 # A removable Docker object with its pre-rendered table row.
@@ -84,6 +85,37 @@ def labeled_ids(kind: str, labels: Sequence[str]) -> set[str]:
 # The labels that mark resources as belonging to this deployment.
 def owner_labels(namespace: str) -> tuple[str, ...]:
     return (f"{transfer.COMPOSE_PROJECT_LABEL}={namespace}", f"{transfer.WORKSPACE_PROJECT_LABEL}={namespace}")
+
+
+# The labels of Luntu's workers with their state. Empty when Docker does not answer: a stop must not fail for a note.
+def luntu_workers(namespace: str) -> list[tuple[Mapping[str, str], str]]:
+    try:
+        found = inspect("container", labeled_ids("container", (f"{LUNTU_WORKER_LABEL}={namespace}",)))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return []
+    return [(record["Config"]["Labels"] or {}, record["State"]["Status"]) for record in found]
+
+
+def trainings_note(namespace: str, workers: Sequence[tuple[Mapping[str, str], str]]) -> str:
+    """The trainings that outlive a stop of Luntu or its runner, by run; empty when there are none."""
+    running, waiting = set(), set()
+    for labels, state in workers:
+        kind = labels.get(LUNTU_TYPE_LABEL, "")
+        if labels.get(LUNTU_WORKER_LABEL) != namespace or not kind.startswith("train-"):
+            continue
+        name = f"{kind} {labels.get(LUNTU_JOB_LABEL, '')}".strip()
+        if labels.get(LUNTU_PARKED_LABEL):
+            waiting.add(name)
+        elif state == "running":
+            running.add(name)
+    waiting -= running
+    if not running and not waiting:
+        return ""
+    parts = [f"{quantity(len(names), noun)} ({', '.join(sorted(names))})" for names, noun in
+             ((running, "running training"), (waiting, "waiting training")) if names]
+    pronoun, stays = ("them", "stay") if len(running) + len(waiting) > 1 else ("it", "stays")
+    return (f"{' and '.join(parts)} {stays}: the next start of Luntu takes {pronoun} over, "
+            f"and you can cancel {pronoun} there.")
 
 
 # Describe a container's state, adding health only while it runs.
@@ -198,9 +230,9 @@ def inventory(namespace: str, kinds: Sequence[str] = KINDS) -> dict[str, list[Re
     return {kind: COLLECTORS[kind](namespace) for kind in KINDS if kind in kinds}
 
 
-def report(namespace: str, found: dict[str, list[Resource]]) -> str:
+def report(namespace: str, found: Mapping[str, Sequence[Resource]], *, title: str = "Docker resources of deployment") -> str:
     """Aligned tables of the found resources; the last column is never padded."""
-    lines = [f"Docker resources of deployment {namespace}"]
+    lines = [f"{title} {namespace}"]
 
     for kind, resources in found.items():
         lines.append("")
@@ -231,6 +263,100 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
 
     return check + [steps[kind] for kind in REMOVAL_ORDER if kind in kinds]
+
+
+# --- What docker prune and Luntu's cleanup remove ---
+# Networks that serve jobs and chat containers which come and go.
+RESERVED_NETWORKS = ("research-online", "terminal-connected", "terminal-host", "terminal-workspace")
+
+
+# The stopped containers of the deployment's Compose services. Chat containers hold their users' files, so they stay.
+def stopped_containers(namespace: str) -> list[Resource]:
+    running = set(docker_output(["ps", "--format", "{{.Names}}"]).split())
+    return [resource for resource in containers(namespace) if resource.purpose == "compose" and resource.name not in running]
+
+
+# The deployment's networks without a container. gone names the containers that are removed first.
+def unused_networks(namespace: str, gone: Collection[str] = ()) -> list[Resource]:
+    return [resource for resource in networks(namespace) if resource.purpose not in RESERVED_NETWORKS
+            and not set(docker_output(["ps", "--all", "--format", "{{.Names}}", "--filter",
+                                       f"network={resource.name}"]).split()) - set(gone)]
+
+
+# The untagged images that earlier builds of this deployment left.
+def untagged_images(namespace: str) -> list[Resource]:
+    listed = (json.loads(line) for line in docker_output([
+        "image", "ls", "--format", "{{json .}}", "--filter", "dangling=true", "--filter",
+        f"label={transfer.COMPOSE_PROJECT_LABEL}={namespace}"]).splitlines())
+    return [Resource(record["ID"], ("untagged", record["Size"], record["CreatedSince"],
+                                    record["ID"].removeprefix("sha256:")[:12])) for record in listed]
+
+
+# What docker prune removes.
+def leftovers(namespace: str) -> dict[str, list[Resource]]:
+    stopped = stopped_containers(namespace)
+    return {"containers": stopped, "images": untagged_images(namespace),
+            "networks": unused_networks(namespace, [resource.name for resource in stopped])}
+
+
+# Remove the listed leftovers. Docker keeps an image that a container or another image still needs, and says so.
+def prune(namespace: str, found: Mapping[str, Sequence[Resource]], *, cache: bool, verbose: bool, status: statusline.Steps) -> None:
+    for kind, noun in (("containers", "container"), ("networks", "network")):
+        if names := [resource.name for resource in found[kind]]:
+            status.run(f"Remove {quantity(len(names), noun)}", lambda: run([noun, "rm", *names], verbose=verbose))
+    if found["images"]:
+        status.run(f"Remove {quantity(len(found['images']), 'untagged image')}", lambda: run(
+            ["image", "prune", "--force", "--filter", f"label={transfer.COMPOSE_PROJECT_LABEL}={namespace}"], verbose=verbose))
+    if cache:
+        status.run("Clean Docker's build cache", lambda: run(["builder", "prune", "--force"], verbose=verbose))
+
+
+# --- Single resources by name: docker rm NAME ---
+# The named resources by kind, after every check that a removal of single resources needs.
+def select(namespace: str, names: Sequence[str]) -> dict[str, list[Resource]]:
+    found = inventory(namespace)
+    chosen = {kind: [resource for resource in resources if resource.name in names] for kind, resources in found.items()}
+    known = {resource.name for resources in chosen.values() for resource in resources}
+    if unknown := [name for name in names if name not in known]:
+        raise ValueError(f"Deployment {namespace} has no container, image, volume or network {unknown[0]}. "
+                         "'loaf docker ps' lists the names.")
+    protected = f"{namespace}-luntu"
+    if protected in names:
+        raise ValueError(f"{protected} holds the settings and secrets of the deployment. Only 'loaf docker rm volumes' or "
+                         "'loaf docker rm all' removes it, with everything else.")
+    removed = {resource.name for resource in chosen["containers"]}
+    for kind, filtered in (("images", "ancestor"), ("volumes", "volume"), ("networks", "network")):
+        for resource in chosen[kind]:
+            lines = [line.split(maxsplit=1) for line in docker_output(
+                ["ps", "--all", "--format", "{{.Names}} {{.Image}}", "--filter", f"{filtered}={resource.name}"]).splitlines()]
+            # Removing a tag does not touch the containers of another tag of the same image.
+            users = [name for name, image in lines if name not in removed and (kind != "images" or image == resource.name)]
+            if users:
+                raise ValueError(f"{resource.name} is in use by {', '.join(users[:3])}"
+                                 + (f" and {len(users) - 3} more" if len(users) > 3 else "")
+                                 + ". Stop the service or remove the container first.")
+    return {kind: resources for kind, resources in chosen.items() if resources}
+
+
+def data_warning(chosen: Mapping[str, Sequence[Resource]]) -> str:
+    """What is lost for good with the chosen volumes and chat containers; empty when loaf can create everything again."""
+    lost = [f"{resource.name} ({resource.row[0]})" for resource in chosen.get("volumes", ())]
+    lost += [f"{resource.name} (what this chat installed or wrote outside its saved folder)"
+             for resource in chosen.get("containers", ()) if resource.row[0] == "terminal-chat"]
+    return f"This deletes: {', '.join(lost)}. It cannot be undone." if lost else ""
+
+
+# Remove the resources that select() returned.
+def remove_selected(chosen: Mapping[str, Sequence[Resource]], *, verbose: bool, status: statusline.Steps) -> int:
+    for kind in REMOVAL_ORDER:
+        if names := [resource.name for resource in chosen.get(kind, ())]:
+            if running := [resource.name for resource in chosen[kind] if resource.service_running]:
+                status.run(f"Stop {quantity(len(running), 'service container')}",
+                           lambda: run(["container", "stop", *running], verbose=verbose))
+            noun = kind.removesuffix("s")
+            status.run(f"Remove {quantity(len(names), noun)}",
+                       lambda: run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
+    return sum(map(len, chosen.values()))
 
 
 # Run a Docker command quietly, echoing it when verbose.

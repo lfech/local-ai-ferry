@@ -15,7 +15,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
-from typing import Sequence
+from typing import Mapping, Sequence
 
 from . import assets, config, models
 
@@ -894,6 +894,13 @@ def describe_models(entries: Sequence[dict]) -> list[str]:
             "downloaded in Luntu; research export refuses its checkpoints") for entry in entries]
 
 
+# What an export was made from: a checkpoint of a training, or a research model as it was downloaded.
+def export_origin(manifest: Mapping) -> str:
+    if checkpoint := manifest.get("checkpoint"):
+        return f"checkpoint {printable(checkpoint['path'])}"
+    return f"research model {printable((manifest.get('model') or {}).get('name') or 'unknown')}"
+
+
 # One line per export folder.
 def describe_outputs(entries: Sequence[dict]) -> list[str]:
     lines = []
@@ -905,7 +912,7 @@ def describe_outputs(entries: Sequence[dict]) -> list[str]:
         chat = record["chat"] if record else "not imported"
         chat += " (kept)" if record and record.get("kept") else ""
         served = "served by Ollama" if entry["served"] else "not served by Ollama" if record else ""
-        lines.append(f"  {entry['name']}  checkpoint {manifest['checkpoint']['path']}  chat {chat}  "
+        lines.append(f"  {entry['name']}  {export_origin(manifest)}  chat {chat}  "
                      f"GGUF {manifest['gguf']['sha256'][:12]}  {served}".rstrip())
         if measurement := entry.get("measurement"):
             lines.append(f"    measured {measurement['score']:.4f} on {measurement['dataset']['name']} "
@@ -1034,9 +1041,10 @@ def checkpoint_kind(entry: dict) -> str:
 def describe_checkpoints(found: Sequence[dict], exports: Sequence[dict]) -> list[str]:
     exported: dict[str, list[tuple[str, str | None]]] = {}
     for entry in exports:
-        if manifest := entry.get("export-manifest.json"):
-            state = manifest["checkpoint"].get("files", {}).get("trainer_state.json", {}).get("sha256")
-            exported.setdefault(manifest["checkpoint"]["path"], []).append((entry["name"], state))
+        # The export of a research model has no checkpoint.
+        if checkpoint := (entry.get("export-manifest.json") or {}).get("checkpoint"):
+            state = checkpoint.get("files", {}).get("trainer_state.json", {}).get("sha256")
+            exported.setdefault(checkpoint["path"], []).append((entry["name"], state))
     lines = []
     for entry in found:
         parts = [printable(entry["path"]), checkpoint_kind(entry), f"base {printable(entry['model'] or 'unknown')}"]

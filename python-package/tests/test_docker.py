@@ -346,6 +346,19 @@ class OptionalServiceContractTests(unittest.TestCase):
         return [(mount["source"], mount["target"], mount.get("read_only"), mount.get("volume", {}).get("subpath"))
                 for mount in service.get("volumes", ()) if mount.get("source") == "luntu" or mount["target"] == "/run/secrets"]
 
+    # OpenLIT, its database and the command guard get their secrets from their own folders and none from the environment.
+    def test_insight_and_the_guard_mount_only_their_own_secrets(self):
+        settings = config.Settings(insight_openlit_enabled="true")
+        services = compose_config(profiles=(*cli.PROFILES, "insight", "luntu"), settings=settings)["services"]
+        own = {name: [("luntu", "/run/secrets", True, f"secrets/{folder}")] for name, folder in {
+            "insight-openlit": "openlit", "insight-openlit-clickhouse": "clickhouse", "research-ui-gate": "gate"}.items()}
+        own["luntu-guard"] = [("luntu", "/luntu/settings", None, "settings"), ("luntu", "/run/secrets", True, "secrets/guard")]
+        for name, mounts in own.items():
+            with self.subTest(name):
+                self.assertEqual(self.secret_mounts(services[name]), mounts)
+                self.assertNotRegex(json.dumps(services[name]["environment"]), r'"[A-Z_]*(PASSWORD|SECRET)":')
+        self.assertNotIn("insight-telemetry", {name for name, service in services.items() if self.secret_mounts(service)})
+
     # Web search adds an internal SearXNG with no published ports.
     def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
         settings = config.Settings(web_search_enabled=True, online=True)
@@ -597,8 +610,8 @@ class DockerTests(unittest.TestCase):
             for name in ("luntu.ini", "cli.ini"):
                 (project / "config" / name).write_bytes((TESTS_DIR / "fixtures/defaults" / name).read_bytes())
             # Every export folder carries a launcher; the fixture stands in for the standalone executable.
-            (project / "dist").mkdir()
-            (project / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
+            (project / "data/dist").mkdir(parents=True)
+            (project / "data/dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             launcher = [sys.executable, "-m", "loaf"]
             command([*launcher, "--namespace", source, "export", "models", "--backup-dir", "archives", "--yes"], cwd=project)
             bundle, = (project / "archives").iterdir()

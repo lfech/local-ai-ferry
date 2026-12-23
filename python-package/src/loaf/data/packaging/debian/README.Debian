@@ -5,9 +5,9 @@ The Debian launcher defaults to the system deployment from any directory.
 It uses settings in @SYSTEM_CONFIG_DIR@ and data, exports and the lock in
 @SYSTEM_DATA_DIR@. Use --project-dir or --config-dir to select a local project.
 Deployment settings live in Luntu's web UI and its settings database. On
-Luntu's first start the database is seeded from the packaged luntu.ini, then an
-optional @SYSTEM_CONFIG_DIR@/luntu.ini, then a selected portable deployment's
-config/luntu.ini; later layers override earlier ones. An optional
+Luntu's first start the database is seeded from one optional luntu.ini over the
+packaged one: that of a selected portable deployment's config folder, otherwise
+@SYSTEM_CONFIG_DIR@/luntu.ini. The two are not merged. An optional
 @SYSTEM_CONFIG_DIR@/cli.ini, and a portable deployment's config/cli.ini, hold
 only the file-only bootstrap settings, such as the namespace, package paths and
 test switches. The package installs no config.ini conffile.
@@ -19,16 +19,13 @@ Root, members of the docker group and the loaf systemd service can operate the
 system deployment. Exports in @SYSTEM_DATA_DIR@/exports are readable by that group,
 so any member can import them. Each export folder includes the standalone
 executable that the package carries, so it imports on hosts without loaf. Importing settings into @SYSTEM_CONFIG_DIR@ needs root:
-'sudo /usr/bin/loaf --system import --archive PATH'. Imported settings, installers and the
-terminal server key stay readable by the docker group; all secret files of the deployment are in
-@SYSTEM_CONFIG_DIR@/secrets. The terminal server key
-is @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.
-When import replaces it, the previous key is kept as
-@SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.old.
+'sudo /usr/bin/loaf --system import --archive PATH'. Imported settings and installers
+stay readable by the docker group. Luntu's first start creates every secret in
+its settings database in the Docker volume loaf-luntu, which exports leave out.
 
-Start Luntu at boot after building or importing the images; a deployment
-without a remembered run starts Luntu alone, and later boots repeat the last
-explicit 'loaf run offline', 'loaf run online' or 'loaf run all':
+Start the deployment at boot after building or importing the images; each
+boot repeats the most recent 'loaf run' with names, or starts Luntu alone
+when there was none:
 
   sudo systemctl enable --now loaf.service
 
@@ -50,6 +47,7 @@ NVIDIA driver 580 or newer, which NVIDIA's repository provides. The CUDA 12
 build, ollama_mode = cuda12, needs driver 550 or newer, such as
 Debian 13's own nvidia-driver package.
 
-Purging the package removes the terminal server key and empty directories.
-Exports in @SYSTEM_DATA_DIR@/exports and the Docker volumes with models and chats
-remain.
+Purging the package removes the lock file and empty directories. Exports in @SYSTEM_DATA_DIR@/exports and settings files that
+you added remain, and so do the Docker volumes with models, chats, settings and
+secrets. To remove the containers, volumes and images too, run
+'loaf --system docker rm all' before you purge the package.

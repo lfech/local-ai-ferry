@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
+	import { deleteTraining } from './actions';
 	import { api } from './api';
 	import { app, can, fail, mayOpen, refreshProjects, systemPages } from './app.svelte';
 	import type { Entry } from './system';
@@ -79,17 +80,9 @@
 		event.preventDefault();
 		event.stopPropagation();
 		trainingMenu = null;
-		if (!confirm(`Delete training "${name}"? Generated runs, checkpoints, datasets and exports stay.`)) return;
-		busy = true;
-		try {
-			await api.deleteProject(id);
-			await refreshProjects();
-			if (page.params.id === id) await goto('#/');
-		} catch (e) {
-			fail(e);
-		} finally {
-			busy = false;
-		}
+		if (!(await deleteTraining(id, name))) return;
+		await refreshProjects();
+		if (page.params.id === id) await goto('#/');
 	}
 
 	const resources = [
@@ -106,11 +99,22 @@
 		}
 		if (trainingMenu) trainingMenu = null;
 	}
+	// The entry of the open page can lie below the fold: bring it into view, without moving a list that shows it already.
+	let nav: HTMLElement;
+	$effect(() => {
+		page.route.id; page.params.id; app.loaded; app.projects.length; sub.length; research.available;
+		const t = setTimeout(() => nav?.querySelector('.item.on')?.scrollIntoView({ block: 'nearest' }), 260); // after the folding
+		return () => clearTimeout(t);
+	});
 	// The route id (for example /runs/[id]) is stable under the hash router; url.pathname is not.
 	const here = (p: string) => (page.route.id ?? '') === p || (page.route.id ?? '').startsWith(p + '/');
 
 	const research = $derived<Entry>(app.summary?.research ?? { available: true, reason: null });
-	const sub = $derived(systemPages.filter((p) => p.id !== 'overview' && p.see()));
+	// Models alone is no System section: a Researcher reaches that page through Resources (RUI-20).
+	const sub = $derived.by(() => {
+		const pages = systemPages.filter((p) => p.id !== 'overview' && p.see());
+		return pages.length === 1 && pages[0].id === 'models' && !can('m.edit') ? [] : pages;
+	});
 	function shortStatus(entry: Entry): string {
 		if (entry.status) return entry.status;
 		const reason = entry.reason ?? '';
@@ -147,7 +151,7 @@
 	);
 </script>
 
-<nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main">
+<nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main" bind:this={nav}>
 	<div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" onpointerdown={startResize}></div>
 
 	<div class="scroll">
@@ -169,7 +173,7 @@
 				{#if app.summary}<span class="pill mode" class:ok={app.summary.online}>{app.summary.online ? 'Online' : 'Offline'}</span>{/if}
 			</a>
 		{/if}
-		{@render outside('chat', 'Chat (OpenWebUI)', app.summary?.chat)}
+		{@render outside('chat', 'Chat (Open WebUI)', app.summary?.chat)}
 		{@render outside('insight', 'Insight (OpenLIT)', app.summary?.insight)}
 
 		{#if can('r.view') || can('r.all')}

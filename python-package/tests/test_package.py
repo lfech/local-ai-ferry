@@ -186,7 +186,7 @@ class PackageTests(ProjectCase):
             self.assertTrue(any(b'--profile offline up' in line for line in commands))
             self.assertTrue(any(b'--no-build' in line for line in commands))
             self.assertTrue(any(b'exec -T open-webui python3 -c ' in line for line in commands))
-            self.assertFalse((root / '.run.lock').exists())
+            self.assertFalse((root / 'data/.run.lock').exists())
 
     # An explicit project directory works from another directory.
     def test_explicit_project_directory_works_from_another_directory(self):
@@ -200,9 +200,9 @@ class PackageTests(ProjectCase):
     def test_part_selection_accepts_signed_names_with_interspersed_options(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            (root / "dist").mkdir()
-            (root / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
-            result = self.invoke_project(folder, "export", "+project", "--dry-run", "-installers")
+            (root / "data/dist").mkdir(parents=True)
+            (root / "data/dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
+            result = self.invoke_project(folder, "export", "+project", "--dry-run", "-installers", "--backup-dir", "exports")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"Contents    config\n", result.stdout)
             result = self.invoke_project(folder, "download", "-mcpo", "--dry-run", "+models")
@@ -243,7 +243,7 @@ class PackageTests(ProjectCase):
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(message, result.stderr)
                     self.assertEqual(result.stdout, b'')
-            self.assertFalse((root / '.run.lock').exists())
+            self.assertFalse((root / 'data/.run.lock').exists())
 
     # The config directory can be selected independently of the project.
     def test_config_directory_can_be_selected_independently(self):
@@ -298,7 +298,7 @@ class PackageTests(ProjectCase):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
             result = self.invoke_project(folder, 'test')
-            path = Path(folder).resolve() / "dist/tests/test.log"
+            path = Path(folder).resolve() / "data/tests/test.log"
             log = path.read_text(encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b'Ran 2 tests', result.stderr)
@@ -324,14 +324,15 @@ class PackageTests(ProjectCase):
             root.mkdir()
             self.fixture_suite(root)
             settings = self.project(root) / "config/cli.ini"
+            data = root / "data"
             for path in (Path("reports/last run.log"), root.parent / "outside/test-report.txt"):
                 with self.subTest(path=path):
                     settings.write_text(f"[tests]\nlog_file = {path}\n", encoding="utf-8")
                     result = self.invoke_project(root, "test")
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(f"Detailed test log at {root / path}".encode(), result.stderr)
-                    self.assertIn("FixtureTests.test_example ... PASS", (root / path).read_text(encoding="utf-8"))
-                    self.assertFalse((root / "dist/tests/test.log").exists())
+                    self.assertIn(f"Detailed test log at {data / path}".encode(), result.stderr)
+                    self.assertIn("FixtureTests.test_example ... PASS", (data / path).read_text(encoding="utf-8"))
+                    self.assertFalse((root / "data/tests/test.log").exists())
 
     # The test worker override must be a positive integer.
     def test_test_jobs_environment_must_be_positive(self):
@@ -350,7 +351,7 @@ class PackageTests(ProjectCase):
             result = self.invoke_project(folder, "test")
             self.assertEqual(result.returncode, 0, result.stderr)
 
-            timing = Path(folder) / "dist/tests/runtime_measurements.json"
+            timing = Path(folder) / "data/tests/runtime_measurements.json"
             case = "tests.test_fixture.FixtureTests.test_"
             first_times = json.loads(timing.read_text())
             self.assertGreaterEqual(first_times[case + "example"], 0)
@@ -387,7 +388,7 @@ class PackageTests(ProjectCase):
                 class CatalogTests(unittest.TestCase):
                     def test_manifest(self): pass
                 '''), encoding="utf-8")
-            timing = Path(folder) / "dist/tests/runtime_measurements.json"
+            timing = Path(folder) / "data/tests/runtime_measurements.json"
             timing.parent.mkdir(parents=True)
             measured = "tests.test_fixture.FixtureTests.test_example"
             optional = "tests.test_catalog.CatalogTests.test_manifest"
@@ -507,7 +508,7 @@ class PackageTests(ProjectCase):
                     self.assertIn(b'test_skipped ... SKIP (fixture skip)', result.stderr)
                     self.assertEqual(result.stdout, b'')
                     self.assertNotIn(b'fixture stderr', result.stderr)
-            self.assertFalse((Path(folder) / "dist/tests/test.log").exists())
+            self.assertFalse((Path(folder) / "data/tests/test.log").exists())
 
     # Test failures keep their status, traceback and log details.
     def test_test_command_preserves_failure_status_and_traceback(self):
@@ -523,7 +524,7 @@ class PackageTests(ProjectCase):
                     self.assertEqual(result.stderr.count(b'fixture stdout'), 1)
                     self.assertEqual(result.stderr.count(b'fixture stderr'), 1)
                     if not options:
-                        log = (Path(folder) / "dist/tests/test.log").read_text(encoding="utf-8")
+                        log = (Path(folder) / "data/tests/test.log").read_text(encoding="utf-8")
                         self.assertIn("test_example ... FAIL\n", log)
                         self.assertIn("Traceback (most recent call last):", log)
                         self.assertEqual(log.count("fixture stdout"), 1)
@@ -532,7 +533,7 @@ class PackageTests(ProjectCase):
                         diagnostics = result.stderr.split(b'test_example ... FAIL\n', 1)[1]
                         trace, _, progress = diagnostics.partition(b'Total [')
                         self.assertIn(b'Stderr:\n    | fixture stderr', trace)
-                        self.assertIn(b'Full output: dist/tests/test.log', trace)
+                        self.assertIn(b'Full output: data/tests/test.log', trace)
                         self.assertTrue(progress)
                         self.assertNotRegex(trace, rb'\[[#-]{10}\]')
 
@@ -767,7 +768,7 @@ class PackageTests(ProjectCase):
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"failed subtest", result.stderr)
             self.assertEqual(result.stderr.count(b"tests.test_fixture.FixtureTests.test_failure"), 1)
-            log = (Path(folder) / "dist/tests/test.log").read_text(encoding="utf-8")
+            log = (Path(folder) / "data/tests/test.log").read_text(encoding="utf-8")
             self.assertIn("Traceback (most recent call last):", log)
             # unittest can include stdout in the indented traceback or a separate log block.
             self.assertRegex(log, r"(?m)^[ \t]*(?:\|[ \t]*)?Stdout:\n[ \t]*(?:\|[ \t]*)?output after a failure$")
@@ -859,10 +860,10 @@ class WorkflowPreviewTests(ProjectCase):
                 self.assertIn(str(assets.STANDALONE_EXECUTABLE).encode(), result.stdout)
             else:
                 self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "dist/loaf"}'.encode(),
+                self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "data/dist/loaf"}'.encode(),
                               result.stderr)
             (root / 'dist').mkdir()
-            (root / 'dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
+            (root / 'data/dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             previews = {
                 mode: workers.submit(
                     self.invoke_project, folder, mode, *(('offline',) if mode == 'run' else ()), '--dry-run',
@@ -876,7 +877,7 @@ class WorkflowPreviewTests(ProjectCase):
                     self.assertIn(str(root.resolve()), result.stdout.decode('utf-8'))
             self.assertRegex(previews['export'].result().stdout.decode(), r'config +files +no previous export +2 files')
             self.assertNotIn(b'images', previews['export'].result().stdout)
-            self.assertFalse((root/'.run.lock').exists())
+            self.assertFalse((root/'data/.run.lock').exists())
 
 
 # GEN-3

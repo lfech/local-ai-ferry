@@ -7,7 +7,9 @@ destination. The folder holds the archive and a standalone Linux amd64
 fallback launcher. The installed Debian launcher can import directly from
 the copied folder or its original media.
 
-Treat the export folder as sensitive: it contains credentials and WebUI data.
+Treat the export folder as sensitive: it contains WebUI data and can contain credentials that applications keep in
+their own data. The deployment's [secrets](configuration.md#secrets) are not in it. Export also leaves out the terminal key that Open WebUI saves in its database, OpenLIT's session key, its database
+password and the hash of its administrator's password, and ClickHouse's preprocessed configuration files, which hold the database password; the importing deployment writes its own.
 Restrict access to it and use an encrypted channel when transferring it.
 `loaf export` prints the same reminder before its next-step suggestions.
 
@@ -91,7 +93,7 @@ cd ~/loaf
 
 The first setup or import in an export folder makes it the project. It moves
 the archive and the launcher unchanged to
-`exports/YYYYMMDD-HHMM_local-ai-ferry/` and keeps a copy of `loaf` in the
+`data/exports/YYYYMMDD-HHMM_local-ai-ferry/` and keeps a copy of `loaf` in the
 folder. The archive's name gives the directory name, even if you renamed the
 folder. Imports find the newest export of the namespace in the settings.
 Setup and import end with the command to run next. After setup, it includes
@@ -120,7 +122,7 @@ archive has a directory, or the reverse, stops the import before any
 change. If moving the files into place fails, import puts back the files
 it replaced. Exports leave the host-specific virtualenv behind. Run
 `PYTHONPATH=python-package/src python3 -m loaf setup` in the project to
-rebuild `.venv` from the restored wheels when you develop there.
+rebuild `data/.venv` from the restored wheels when you develop there.
 
 ```bash
 loaf import --project-dir ~/src/local-ai-ferry
@@ -138,7 +140,7 @@ loaf export --verify --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 
 Verification checks every member against `loaf.json` and runs the same
 content checks as import: paths and links, model manifests and their blobs,
-volume payloads, image tags and the bearer key. It lists the types and their
+volume payloads and image tags. It lists the types and their
 sizes and reports the operating system and architecture of any saved images.
 For an export folder, it reports whether the launcher matches the hash that
 `loaf.json` records. It performs no Docker operations and needs no temporary disk
@@ -189,6 +191,9 @@ its creation time, archive size, launcher and parts:
 loaf inspect /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 ```
 
+`loaf inspect` without a path lists the exports in the export directory. `loaf export --remove --archive NAME`
+deletes one of them. [Command reference](cli-help.md#export)
+
 The same inspection is available in Luntu's System API through the command
 guard. `loaf backup` runs `loaf export`, and `loaf restore` runs `loaf import`.
 
@@ -202,19 +207,19 @@ archive.
 
 | Type | Contents | Imported to |
 | --- | --- | --- |
-| `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
+| `source` | Git history and working files of a source checkout, without settings, generated files, exports or untracked files in the export folder | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
-| `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
+| `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/`, or `dist/install-cache/` in the Debian system deployment |
 | `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[luntu] prepare = true`) and OpenLIT images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
 | `models-research` | The safetensors research models with their `loaf-model.json` manifests | A new or empty `models-research` volume, also in another namespace |
-| `research-datasets` | Luntu's processed datasets: the samples, the uploads and the imports from its data folder | A new or empty `research-datasets` volume, also in another namespace |
+| `research-datasets` | Luntu's processed datasets: the uploads and the imports from its data folder | A new or empty `research-datasets` volume, also in another namespace |
 | `chats` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty `chats` volume |
-| `terminals` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty `terminals` volume and the configured key file |
+| `terminals` | The user volume with each account's `/home/user` folder | A new or empty `terminals` volume |
 | `tools` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty `tools` volume and `mcpo.json` in the selected configuration directory |
 | `models-training` | Luntu's runs (`ui/`) and the exports of the worker | A new or empty `models-training` volume, also in another namespace |
 | `luntu` | Luntu's ledger of projects, datasets and runs | A new or empty `luntu` volume of the same deployment only |
-| `telemetry` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty `telemetry` and `telemetry-dashboard` volumes and the configured credentials file |
+| `telemetry` | OpenLIT's ClickHouse data, accounts and dashboard layouts | New or empty `telemetry` and `telemetry-dashboard` volumes |
 
 | Alias | Types |
 | --- | --- |
@@ -223,19 +228,19 @@ archive.
 
 `source` exists only in a source checkout. `terminals` always brings `chats`,
 which owns the accounts that the folders belong to. Open WebUI saves its
-terminal connection with the bearer key in `chats`, so a restored WebUI needs
-the same key. The archive then contains the key in plaintext. Chat containers,
+terminal connection with the bearer key in `chats`; export leaves the key out of
+that copy, and Open WebUI fills in the importing deployment's key when it starts. Chat containers,
 with their `/home/chat` folders and installed packages, stay on the source
 host.
 
 The `chats`, `terminals`, `tools` and `telemetry` types stop the deployment's services before
 saving their volumes. The `models-research`, `research-datasets`, `models-training` and `luntu` types stop nothing: the export
-refuses, before it asks, while Luntu uses them; run `loaf stop research` first. Telemetry archives carry credentials in plaintext, like the
-terminal key. Import keeps matching credentials or installs the archived file.
+refuses, before it asks, while Luntu uses them; run `loaf stop luntu` first. Telemetry archives hold OpenLIT's own
+accounts, without loaf's secrets. [Insight exports](insight.md#export-and-import)
 When a volume of these types fails to import, import removes the volumes of
 those types it created in that run, so a retry finds them new again. A volume
 that existed before the import stays; import names it, because it can hold
-part of the archive and needs `docker volume rm` before the next attempt.
+part of the archive and needs `loaf docker rm NAME` before the next attempt.
 [Research exports](research.md#export-and-import) · [Insight exports](insight.md#export-and-import)
 
 Import refuses the retired types of earlier releases: `login`, `vllm`, and the
@@ -288,6 +293,13 @@ archive contains. An export that includes `chats` or `terminals` stops the
 project services. An export of `models` alone stops only the downloader.
 Importing Docker types without `images` requires the matching local
 `loaf/ollama-online` helper image.
+
+Import merges `models` and asks for new or empty volumes for most other data. `loaf import --replace` instead replaces
+the current data of every imported type, stops the services that run for that and starts them again, and puts the
+earlier data back if the import fails or is interrupted. While it runs, a note file `.loaf-import-NAMESPACE.json` in the data folder
+names the volumes it changes; after a power failure or a kill the next `import`, `run`, `restart` or `export`, or the next
+start of Luntu, uses it to put the data back. Models, `source`, `config`, `installers` and image tags are replaced directly
+and do not come back. [Interrupted import](troubleshooting.md#interrupted-import) · [Command reference](cli-help.md#import)
 
 A `tools` export can include prepared tools even when the default leaves it
 out. Importing `tools` enables the recovered definition. Import `chats` as
@@ -406,34 +418,24 @@ an archived `cli.ini`, when present, supplies the file-only bootstrap settings. 
 `models` or `chats` creates a missing volume with the
 labels that Compose gives its own volumes, so Compose later uses it without a
 warning. Importing `terminals` creates the user volume with its ownership
-labels and installs the archive's bearer key. A virtualenv import that
-replaces the configured key saves the previous value beside it as
-`terminal-server.secret.old`. A standalone executable requires a missing or
-matching key. Imported settings and installers have owner-only permissions
+labels. Imported settings and installers have owner-only permissions
 in a project.
 
 In the system deployment, imported settings in `/etc/loaf` and installers
 in `/var/lib/loaf` are readable by the group of those directories, which is
-the `docker` group, and new directories are open to that group. The bearer
-key keeps its own rule: like the key from `loaf --system setup`, it is
-readable by root and the `docker` group and never by others. Importing
-`config` keeps the key at `/etc/loaf/secrets/terminal-server.secret`, even when the
-archive's settings name another path. Writing `/etc/loaf` needs root, so run
-the system import with `sudo`. A successful replacement saves the old key
-as `terminal-server.secret.old` beside it in `/etc/loaf/secrets`, with
-the same restricted access as the active key. A system import uses the
+the `docker` group, and new directories are open to that group. Writing `/etc/loaf` needs root, so run
+the system import with `sudo`. A system import uses the
 package's selected configuration and data paths. Cached installers and
-the optional test APT repository go under the system data directory. Import
-refuses archived files at the key's path.
+the optional test APT repository go under the system data directory.
 
 Import starts no service. A project without settings gets the model list in
-effect and an empty `models.local.ini`, as from `loaf setup config`. Importing `source`
+effect, as from `loaf setup config`. Importing `source`
 into a project whose `docs/` holds the guides that standalone setup exported
 replaces them with the checkout's guides as a whole. On a recovered host, run the
 printed next command, normally `loaf run`, which starts Luntu; start serving
 with `loaf run offline` or `loaf run online` to replay the saved Modelfiles.
-Open the printed address to sign in or create the first account. When the imported settings enable the terminal server but its
-key is missing, the next command is `loaf setup terminal-server-key`. An
+Open the printed address to sign in or create the first account. An export carries no
+secrets: a new deployment creates its own on its first `loaf run`, and an existing one keeps its own. An
 imported `apt_repository_dir` setting needs its repository directory. Copy it
 to the configured path, or use `loaf setup apt-repository` to create a test
 repository and apply the settings it prints.
@@ -450,7 +452,7 @@ Each export is a folder named `YYYYMMDD-HHMM_local-ai-ferry`. Use
 `--archive PATH` to select a specific export folder or archive file.
 
 ```text
-exports/YYYYMMDD-HHMM_local-ai-ferry/
+data/exports/YYYYMMDD-HHMM_local-ai-ferry/
   loaf
   YYYYMMDD-HHMM_local-ai-ferry.tar.gz
 ```
@@ -470,15 +472,15 @@ later builds reuse the downloads cached in `data/install-cache/python/`.
 before any payload, so it can refuse an unsupported archive or a missing type
 without unpacking the rest. Then each type has one plain tar member.
 `terminals` has two: `terminals/users.tar` with the user volume, absent before
-any account used the terminal, and `terminals/terminal-server.key`. An export
+any account used the terminal. An export
 made with `--no-terminal-server` adds `"skip_terminal_server": true`.
 
 ```json
 {
   "format": "loaf-archive",
-  "version": 4,
+  "version": 5,
   "created": "2026-12-14T18:30:00+01:00",
-  "loaf": "0.12.0",
+  "loaf": "0.14.0",
   "deployment": "",
   "launcher": {"size": 22501263, "sha256": "…"},
   "items": [
@@ -489,27 +491,24 @@ made with `--no-terminal-server` adds `"skip_terminal_server": true`.
 }
 ```
 
-`deployment` is the export's namespace name, `[launcher] namespace`. The bearer key stays
-out of `loaf.json`. Import accepts archive format 4, which records file counts,
-sizes and image identities for the export and import tables. Format 3 imports
-only its source, config, installers, images and models, with `unknown` in those columns;
-its volume types carry the previous names and are refused
-([Move data to the renamed volumes](upgrade.md#move-data-to-the-renamed-volumes)). `[transfer] archive_version_min` names the
-oldest accepted format. Releases before v1.0.0 read only their own format.
-Import an older export with the launcher in its folder.
+`deployment` is the export's namespace name, `[launcher] namespace`. Import accepts archive format 5, which loaf 0.12
+and newer write, and records file counts, sizes and image identities for the export and import tables. Import an older
+format with the launcher in its export folder. Settings that loaf 0.12 saved are not read:
+[Exports of loaf 0.12](upgrade.md#upgrade-from-loaf-012-or-013).
 
 Exports are readable only by their owner. In a setgid directory, such as the
 system deployment's `/var/lib/loaf/exports`, they are also readable by the
 directory's group.
 
-The default directory is `exports/` in the project. Set `[transfer]`
-`backup_dir` in Luntu's Configuration page for a persistent choice or pass
+The default directory is `exports` in the [data folder](configuration.md#data-folder): `data/exports/` of a source checkout or
+`<project>/data/exports/` of the standalone executable, and `/var/lib/loaf/exports` of the Debian package. Set `[transfer]`
+`backup_dir` in Luntu's Configuration page for a persistent choice; a relative path there starts at the data folder too. Or pass
 `--backup-dir PATH` to either command. An explicit relative path resolves
 from the shell's current directory. Export names use local time.
 Import uses the folder it is run from or the folder containing the
 executable. It can also select the latest export from the configured
-directory for the requested namespace. Git ignores the default `exports/`
-directory and the generated names.
+directory for the requested namespace. Git ignores the
+`data/` folder of a checkout.
 
 Keep the transfer folder private. The archive contains WebUI data and may
 include Git history. `config` carries the model list, MCPO definition, internal
@@ -518,11 +517,10 @@ keep credentials in the applications or host settings that own them. The
 release executable supplies the packaged defaults and
 Docker files. Compose reads a project `.env` only with `[launcher]
 docker_env_enable = true`; copy such a file and other external data
-separately. The `config` type excludes the configured terminal key file. A
+separately. A
 link in `config/` stays a link when it points, relatively, to another
 configuration file there; export refuses any other link and names it. Open
-WebUI's saved connection and its credential are part of `chats`. Import
-`terminals` with `chats`, or update the saved connection to the destination's key.
+WebUI's saved connection and its credential are part of `chats`.
 
 Source checkout exports prepare the launcher wheel, dependency wheels and wheel
 cache record for `installers`. Export reuses a current cache and refreshes it

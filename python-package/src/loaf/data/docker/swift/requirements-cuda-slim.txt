@@ -18,6 +18,7 @@
 # fastapi-cloud-cli, sentry-sdk. No system CUDA toolkit.
 # Kept although optional upstream, because vLLM's CUDA warmup and MS-SWIFT's vLLM plugin import them: torchvision,
 # nvidia-cutlass-dsl (+ libs-base/core/cu13, `import cutlass`), cuda-python and quack-kernels (`import quack`).
+# bitsandbytes 0.51.0 (MIT) is added for QLoRA (quant_method bnb); it needs only torch, numpy and packaging.
 absl-py==2.5.1 \
     --hash=sha256:286e71c82c1a38e75bbcf185f9b37d0305ad7786535107cb49bf4df9ff2e1f95 \
     --hash=sha256:721200f2f0e9960f2ca9dc3a2a706b201f5f75d812c158f059cbbe29eeafbdb8
@@ -265,6 +266,12 @@ attrs==26.1.0 \
 binpacking==2.0.1 \
     --hash=sha256:c3e95c6cdc661d3d00e48da5f317a111531267069f2b4a288d74401b83779ffd \
     --hash=sha256:f274a60486543e2def108d05e7ae81a83e045d7bf872ae830f1582629e53ebdf
+bitsandbytes==0.51.0 \
+    --hash=sha256:3b9afa68cbcc62336bb4395af91f5ca4f8fd08ffdf8aee09891063411c761eda \
+    --hash=sha256:93134af58ea791c372a9f6cfc63b63ca375d88956e21b87ed15ea61c37540a5f \
+    --hash=sha256:9ba3e1fdb5744408447501cdd47f65a348fe32701f4e93dc15e4896bff678fe4 \
+    --hash=sha256:e4b144f135cdab7d3bb0ca9deca9522d1a5736f636091352d5f1e0f30202c037 \
+    --hash=sha256:e512a66bf8d0f9854a8e579c43be8e427a8097bd5c3cb04abb8bbf1dee907064
 blake3==1.0.12 \
     --hash=sha256:036abc02074f5e041d02c72222f9d0692f8923dee4836c379687afa1bd436fde \
     --hash=sha256:069c2a58d6dcaa53ecd036e6e0959dcb6aacfb46f430e45357d4f04ecaf10c26 \

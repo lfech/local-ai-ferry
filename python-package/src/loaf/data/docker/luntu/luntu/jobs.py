@@ -42,10 +42,10 @@ REFUSED = ("external_plugins", "custom_register_path", "trust_remote_plugins", "
            "advantage_estimator", "advantage_reweight", "async_generate", "center_rewards_coefficient", "chord_enable_phi_function", "chord_mu_decay_steps",
            "chord_mu_peak", "chord_mu_valley", "chord_mu_warmup_steps", "chord_sft_dataset", "chord_sft_per_device_train_batch_size", "cliprange",
            "cliprange_value", "completion_length_limit_scope", "cosine_max_len", "cosine_max_len_value_correct", "cosine_max_len_value_wrong", "cosine_min_len_value_correct",
-           "cosine_min_len_value_wrong", "cpo_alpha", "delta", "desirable_weight", "discopop_tau", "dynamic_sample",
+           "cosine_min_len_value_wrong", "delta", "discopop_tau", "dynamic_sample",
            "enable_flattened_weight_sync", "epsilon", "epsilon_high", "fipo_clip_high_only", "fipo_clip_range", "fipo_decay_rate",
            "fipo_safety_threshold", "gamma", "generation_batch_size", "gkd_logits_topk", "gym_env", "importance_sampling_level",
-           "kl_coef", "kl_in_reward", "label_smoothing", "lam", "ld_alpha", "lmbda",
+           "kl_coef", "kl_in_reward", "lam", "ld_alpha", "lmbda",
            "local_rollout_forward_batch_size", "log_completions", "log_entropy", "log_rollout_offpolicy_metrics", "loss_weights", "max_completion_length",
            "max_resample_times", "max_turns", "min_p", "missing_eos_penalty", "move_model_batches", "multi_turn_scheduler",
            "num_generations", "num_generations_eval", "num_iterations", "num_mini_batches", "num_ppo_epochs", "num_sample_generations",
@@ -54,10 +54,10 @@ REFUSED = ("external_plugins", "custom_register_path", "trust_remote_plugins", "
            "repetition_max_penalty", "repetition_n_grams", "response_length", "reward_adapters", "reward_funcs", "reward_model",
            "reward_model_plugin", "reward_model_revision", "reward_model_type", "reward_template", "reward_weights", "rlsd_lambda",
            "rlsd_lambda_decay_steps", "rlsd_lambda_warmup_steps", "rlsd_negative_only", "rlsd_reweight_clip_range", "rollout_importance_sampling_mode", "rollout_importance_sampling_threshold",
-           "rpo_alpha", "scale_rewards", "sdar_gate_beta", "sdar_loss_coef", "seq_kd", "sft_alpha",
-           "simpo_gamma", "sleep_level", "soft_cache_length", "soft_max_length", "steps_per_generation", "sync_ref_model",
+           "scale_rewards", "sdar_gate_beta", "sdar_loss_coef", "seq_kd", "sft_alpha",
+           "sleep_level", "soft_cache_length", "soft_max_length", "steps_per_generation", "sync_ref_model",
            "tau_neg", "tau_pos", "teacher_adapters", "teacher_deepspeed", "teacher_kl_coef", "teacher_model",
-           "teacher_model_revision", "teacher_model_server", "teacher_model_type", "teacher_tag_key", "top_entropy_quantile", "undesirable_weight",
+           "teacher_model_revision", "teacher_model_server", "teacher_model_type", "teacher_tag_key", "top_entropy_quantile",
            "use_gym_env", "use_vllm", "vf_coef", "vllm_data_parallel_size", "vllm_disable_cascade_attn", "vllm_disable_custom_all_reduce",
            "vllm_enable_expert_parallel", "vllm_enable_lora", "vllm_enable_prefix_caching", "vllm_enforce_eager", "vllm_engine_kwargs", "vllm_gpu_memory_utilization",
            "vllm_limit_mm_per_prompt", "vllm_max_lora_rank", "vllm_max_model_len", "vllm_max_num_seqs", "vllm_mm_processor_cache_gb", "vllm_mode",
@@ -66,6 +66,15 @@ REFUSED = ("external_plugins", "custom_register_path", "trust_remote_plugins", "
            "wandb_log_unique_prompts", "whiten_rewards"
            )
 REFUSED_PREFIXES = ("hub_", "swanlab_")
+# Numeric arguments that are accepted only within sane bounds: the preference-loss weights of CPO, SimPO, KTO and RPO,
+# DPO's label smoothing, NEFTune's noise and the patience of early stopping (in evaluations).
+BOUNDS = {"simpo_gamma": (0, 10), "cpo_alpha": (0, 10), "desirable_weight": (0, 10), "undesirable_weight": (0, 10),
+          "rpo_alpha": (0, 10), "label_smoothing": (0, 0.5), "early_stop_interval": (1, 1000),
+          "neftune_noise_alpha": (0, 100)}
+# The reference adapter that Luntu sets for DPO and KTO from a LoRA checkpoint; `ref_adapters` itself stays refused.
+REFERENCE_TYPES = ("dpo", "kto")
+# The placeholder of "the result of the run named in `after`" (T8); the runner replaces it with that run's checkpoint.
+RESULT = "/ckpt/@result"
 # Arguments that the job itself sets; the form must not contain them.
 # `check_model` is off: with it MS-SWIFT asks www.modelscope.cn whether the local model is the latest (about 8 s of
 # retries in a worker without network, and a lookup that is no business of an offline worker). ModelScope 1.37.1 has
@@ -85,6 +94,7 @@ NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 JOB_ID = re.compile(r"[a-z0-9]{4,40}")
 MODEL_PATH = re.compile(r"/models/(?:hub/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 CHECKPOINT_PATH = re.compile(r"/ckpt/checkpoint-\d+")
+CHECKPOINT_NAME = re.compile(r"checkpoint-\d+")
 INPUT_FILE = re.compile(r"/datasets/accounts/([a-z0-9]{4,40})/[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 SAMPLE_SUFFIX = re.compile(r"#\d+$")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -159,7 +169,7 @@ def export_pending(name: str) -> str:
 
 
 def uses_checkpoint(job: dict) -> bool:
-    values = [job.get("model")]
+    values = [job.get("model"), job.get("reference")]
     for name in ("adapters", "resume_from_checkpoint"):
         value = (job.get("arguments") or {}).get(name)
         values.extend(value if isinstance(value, list) else [value])
@@ -273,6 +283,11 @@ def validate_arguments(arguments, fields: dict[str, dict]) -> tuple[dict, list[s
             if name == "eval_dataset" and not set(checked if isinstance(checked, list) else [checked]) <= set(EVAL_DATASETS):
                 errors.append(f"eval_dataset must be {' or '.join(EVAL_DATASETS)}: named benchmarks need a download")
                 continue
+            if name in BOUNDS and isinstance(checked, (int, float)) and not isinstance(checked, bool):
+                low, high = BOUNDS[name]
+                if not low <= checked <= high:
+                    errors.append(f"{name} must be between {low:g} and {high:g}")
+                    continue
             typed[name] = checked
             if name in PATH_ARGUMENTS:
                 for item in checked if isinstance(checked, list) else [checked]:
@@ -382,21 +397,28 @@ def validate_export(job: dict) -> list[str]:
 
 
 def validate_evaluate(job: dict) -> list[str]:
-    """An evaluation names a checkpoint of the job's own account and research models to score it and its base model."""
+    """An evaluation names a checkpoint of the job's own account, or a research model with `target_kind` model, and what
+    to score: that target, its base model or both."""
     errors = []
-    account = job.get("account")
-    checkpoint = job.get("checkpoint")
-    pattern = (rf"luntu/{re.escape(account)}/[a-z0-9]{{4,40}}/[a-z0-9]{{4,40}}/checkpoint-\d+"
-               if isinstance(account, str) and NAME.fullmatch(account) else None)
-    if not isinstance(checkpoint, str) or pattern is None or not re.fullmatch(pattern, checkpoint):
-        errors.append("checkpoint must be luntu/ACCOUNT/PROJECT/RUN/checkpoint-N of the job's account")
+    account, checkpoint, target = job.get("account"), job.get("checkpoint"), "checkpoint"
+    if job.get("target_kind") == "model":
+        target = "model"
+        if checkpoint is not None:
+            errors.append("an evaluation of a research model names no checkpoint")
+        if not isinstance(job.get("model"), str) or not MODEL_PATH.fullmatch(job["model"]):
+            errors.append("model must be /models/NAME or /models/hub/NAME")
+    else:
+        pattern = (rf"luntu/{re.escape(account)}/[a-z0-9]{{4,40}}/[a-z0-9]{{4,40}}/checkpoint-\d+"
+                   if isinstance(account, str) and NAME.fullmatch(account) else None)
+        if not isinstance(checkpoint, str) or pattern is None or not re.fullmatch(pattern, checkpoint):
+            errors.append("checkpoint must be luntu/ACCOUNT/PROJECT/RUN/checkpoint-N of the job's account")
     base = job.get("base_model")
     if base is not None and (not isinstance(base, str) or not MODEL_PATH.fullmatch(base)):
         errors.append("base_model must be /models/NAME or /models/hub/NAME")
     models = job.get("models")
     if (not isinstance(models, list) or not 1 <= len(models) <= 2 or len(set(models)) != len(models)
-            or any(item not in ("checkpoint", "base") for item in models)):
-        errors.append("models must list checkpoint, base or both")
+            or any(item not in (target, "base") for item in models)):
+        errors.append(f"models must list {target}, base or both")
     elif "base" in models and base is None:
         errors.append("base_model is needed to evaluate the base model")
     limit = job.get("limit")
@@ -441,8 +463,23 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
     if command is None:
         return errors + [f"type must be one of {', '.join([*TRAIN_TYPES, DOWNLOAD_TYPE, PREPARE_TYPE, GENERATE_TYPE, EXPORT_TYPE, EVALUATE_TYPE, PROMOTE_TYPE])}"]
     model = job.get("model")
-    if not isinstance(model, str) or not (MODEL_PATH.fullmatch(model) or CHECKPOINT_PATH.fullmatch(model)):
+    after = job.get("after")
+    if after is not None and not (isinstance(after, str) and JOB_ID.fullmatch(after) and after != job.get("id")):
+        errors.append("after must be the id of another run")
+        after = None
+    if not isinstance(model, str) or not (MODEL_PATH.fullmatch(model) or CHECKPOINT_PATH.fullmatch(model)
+                                          or (after and model == RESULT)):
         errors.append("model must be /models/NAME, /models/hub/NAME or /ckpt/checkpoint-N")
+    if any(value == RESULT for value in result_values(job)):
+        if not after:
+            errors.append("the result of an earlier run needs after")
+        elif not (isinstance(job.get("source"), dict) and job["source"].get("run") == after):
+            errors.append("the result of an earlier run must come from the run named in after")
+    if any(RESULT in (value if isinstance(value, list) else [value]) for name, value in
+           (job["arguments"] if isinstance(job.get("arguments"), dict) else {}).items() if name != "adapters"):
+        errors.append("only the model, its adapters and the reference can be the result of an earlier run")
+    errors += validate_reference(job)
+    errors += validate_resume(job)
     if uses_checkpoint(job):
         source = job.get("source")
         if not (isinstance(source, dict) and all(isinstance(source.get(k), str) and JOB_ID.fullmatch(source[k])
@@ -471,6 +508,87 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
                                                            and batch["row_tokens"] > 0):
             errors.append("autobatch.row_tokens must be a positive whole number")
     return errors
+
+
+def validate_reference(job: dict) -> list[str]:
+    """The reference adapter of a DPO or KTO step on a LoRA checkpoint: /ckpt/checkpoint-N (or the result placeholder)."""
+    reference = job.get("reference")
+    if reference is None:
+        return []
+    arguments = job.get("arguments") if isinstance(job.get("arguments"), dict) else {}
+    if job.get("type") != "train-rlhf" or arguments.get("rlhf_type", "dpo") not in REFERENCE_TYPES \
+            or arguments.get("tuner_type", "lora") == "full":
+        return ["a reference adapter applies only to DPO and KTO with LoRA"]
+    if not isinstance(reference, str) or not (CHECKPOINT_PATH.fullmatch(reference) or reference == RESULT):
+        return ["reference must be /ckpt/checkpoint-N"]
+    return []
+
+
+def validate_resume(job: dict) -> list[str]:
+    """A resumed training names the checkpoint of an earlier run of the same account: {project, run, checkpoint}."""
+    resume = job.get("resume")
+    if resume is None:
+        return []
+    if not (isinstance(resume, dict) and set(resume) == {"project", "run", "checkpoint"}
+            and all(isinstance(resume[k], str) and JOB_ID.fullmatch(resume[k]) for k in ("project", "run"))
+            and isinstance(resume["checkpoint"], str) and CHECKPOINT_NAME.fullmatch(resume["checkpoint"])):
+        return ["resume must name the project, run and checkpoint-N of an earlier run"]
+    if isinstance(job.get("arguments"), dict) and job["arguments"].get("resume_from_checkpoint") is not None:
+        return ["resume and resume_from_checkpoint exclude each other"]
+    if resume["run"] == job.get("id"):
+        return ["a run cannot resume itself"]
+    return []
+
+
+def resume_folder(job: dict) -> str:
+    """The run folder of the same account that holds the checkpoint mounted at /resume."""
+    return f"luntu/{job['account']}/{job['resume']['project']}/{job['resume']['run']}"
+
+
+def result_values(job: dict) -> list:
+    """The values of a training job that may name the result placeholder: the model, the reference and the adapters."""
+    adapters = (job.get("arguments") or {}).get("adapters") if isinstance(job.get("arguments"), dict) else None
+    return [job.get("model"), job.get("reference"), *(adapters if isinstance(adapters, list) else [])]
+
+
+def located_inputs(job: dict) -> dict[str, str]:
+    """Every model and dataset file of a training job, by its path in the worker, with its path in a probe that mounts
+    the whole models volume at /models and the whole research datasets volume at /datasets."""
+    values = [job.get("model"), *(job.get("datasets") or [])]
+    for name in DATASET_ARGUMENTS:
+        value = (job.get("arguments") or {}).get(name)
+        values.extend(value if isinstance(value, list) else [value])
+    found = {}
+    for value in values:
+        path = SAMPLE_SUFFIX.sub("", value) if isinstance(value, str) else ""
+        if match := INPUT_FILE.fullmatch(path):
+            found[path] = path.replace("/datasets/accounts/", f"/datasets/accounts/{job['account']}/", 1)
+        elif path.startswith(("/datasets/hub/", "/models/")):
+            found[path] = path
+    return found
+
+
+def input_name(path: str) -> str:
+    """A model's or dataset's name for a message, not its place in the volumes."""
+    path = str(path)
+    if path.startswith("/datasets/accounts/"):
+        return path.split("/")[-2]
+    return path.rsplit("/", 1)[-1]
+
+
+def with_result(job: dict, checkpoint: str) -> dict:
+    """The job with the result placeholder replaced by /ckpt/CHECKPOINT of the run named in `after`."""
+    if not isinstance(checkpoint, str) or not CHECKPOINT_NAME.fullmatch(checkpoint):
+        raise ValueError("the result must be a checkpoint-N folder")
+    path = f"/ckpt/{checkpoint}"
+
+    def swap(value):
+        return path if value == RESULT else [swap(item) for item in value] if isinstance(value, list) else value
+    arguments = {name: swap(value) for name, value in (job.get("arguments") or {}).items()}
+    changed = {**job, "model": swap(job.get("model")), "arguments": arguments}
+    if job.get("reference") is not None:
+        changed["reference"] = swap(job["reference"])
+    return changed
 
 
 def yaml_scalar(value) -> str:
@@ -531,6 +649,10 @@ def swift_arguments(job: dict, batch: dict | None = None) -> dict:
     """The complete arguments of a training job: the user's, the job's fixed ones and the batch values."""
     arguments = dict(job.get("arguments") or {})
     arguments.update(model=job["model"], dataset=list(job["datasets"]), output_dir="/out", check_model=False)
+    if job.get("reference"):
+        arguments["ref_adapters"] = [job["reference"]]
+    if job.get("resume"):
+        arguments["resume_from_checkpoint"] = f"/resume/{job['resume']['checkpoint']}"
     if batch:
         arguments.update(per_device_train_batch_size=batch["per_device_batch"],
                          gradient_accumulation_steps=batch["grad_accum"])

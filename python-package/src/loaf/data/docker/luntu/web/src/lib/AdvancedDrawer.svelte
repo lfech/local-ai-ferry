@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api, type Plan, type Schema, type SchemaField } from './api';
 	import { parseYaml, same, toYaml } from './util';
+	import { confirmAction, errorText } from './command.svelte';
 	import Icon from './Icon.svelte';
 	import { deletePreset, loadPresets, presetState, savePreset } from './presets.svelte';
 	import baked from './baked-schema.json';
@@ -36,11 +37,14 @@
 	let presetError = $state('');
 	let presetBusy = $state(false);
 	const storedPresets = $derived(presetState.byCommand[command] ?? []);
-	const existingPreset = $derived(storedPresets.some((p) => p.name === presetName.trim()));
+	const namedPreset = $derived(storedPresets.find((p) => p.name === presetName.trim()));
+	const existingPreset = $derived(!!namedPreset && !namedPreset.builtin);
+	const builtinName = $derived(!!namedPreset?.builtin);
 
 	onMount(() => {
 		dlg.showModal();
-		presetName = selectedPreset;
+		// A built-in preset cannot be changed, so its name is not offered for saving.
+		presetName = storedPresets.find((p) => p.name === selectedPreset)?.builtin ? '' : selectedPreset;
 		api.schema(command).then((s) => { schema = s; loadError = ''; }).catch((e) => {
 			loadError = schema ? 'Using the baked schema; live refresh failed: ' + (e instanceof Error ? e.message : String(e)) : (e instanceof Error ? e.message : String(e));
 		});
@@ -61,27 +65,24 @@
 			onpreset?.(name);
 			dlg.close();
 		} catch (e) {
-			presetError = e instanceof Error ? e.message : String(e);
+			presetError = errorText(e);
 		} finally {
 			presetBusy = false;
 		}
 	}
 	async function removeCurrentPreset() {
 		const name = presetName.trim();
-		if (!name || !existingPreset || !confirm(`Delete preset "${name}"?`)) return;
-		presetBusy = true;
+		if (!name || !existingPreset || presetBusy) return;
 		presetError = '';
 		presetMessage = '';
-		try {
-			await deletePreset(command, name);
-			presetMessage = `Deleted preset "${name}".`;
-			presetName = '';
-			onpreset?.(null);
-		} catch (e) {
-			presetError = e instanceof Error ? e.message : String(e);
-		} finally {
-			presetBusy = false;
-		}
+		const deleted = await confirmAction({
+			title: `Delete the preset "${name}"?`, text: 'Steps that use it keep their settings.', verb: 'Delete', danger: true,
+			run: () => deletePreset(command, name)
+		});
+		if (!deleted) return;
+		presetMessage = `Deleted preset "${name}".`;
+		presetName = '';
+		onpreset?.(null);
 	}
 
 	// ---- form ----
@@ -236,9 +237,10 @@
 				<label class="field grow"><span>Save advanced settings as preset</span>
 					<input bind:value={presetName} placeholder="e.g. long-context" data-testid="preset-name" />
 				</label>
-				<button class="btn" type="button" onclick={saveCurrentPreset} data-testid="preset-save" disabled={presetBusy || !presetName.trim()}>{existingPreset ? 'Update preset' : 'Save preset'}</button>
+				<button class="btn" type="button" onclick={saveCurrentPreset} data-testid="preset-save" disabled={presetBusy || builtinName || !presetName.trim()}>{existingPreset ? 'Update preset' : 'Save preset'}</button>
 				{#if existingPreset}<button class="btn ghost icon-btn danger" type="button" title="Delete preset" aria-label="Delete preset" onclick={removeCurrentPreset} data-testid="preset-delete" disabled={presetBusy}><Icon name="trash" /></button>{/if}
 			</div>
+			{#if builtinName}<span class="small muted" role="status" data-testid="preset-builtin">Built-in presets cannot be changed. Choose another name.</span>{/if}
 			{#if presetMessage}<span class="small muted" role="status">{presetMessage}</span>{/if}
 			{#if presetError}<span class="error small" role="alert">{presetError}</span>{/if}
 		</div>

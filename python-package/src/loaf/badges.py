@@ -110,9 +110,9 @@ def update_badges(project: Path, result: BadgeResult) -> None:
         return
 
     # Hold the existing checkout lock only while publishing the results.
-    from .locks import PROJECT_LOCK, project_lock
+    from .locks import project_lock
 
-    with project_lock(project / PROJECT_LOCK):
+    with project_lock(project):
         now = datetime.now().astimezone()
         directory = project / "docs/badges"
         directory.mkdir(parents=True, exist_ok=True)

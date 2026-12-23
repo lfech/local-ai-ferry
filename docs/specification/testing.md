@@ -3,10 +3,10 @@
 [Project overview](../../README.md)
 
 Run the tests in Debian or Debian in WSL2, from the project directory with the
-[editable package installed in `.venv`](../installation.md#source-checkout).
+[editable package installed in `data/.venv`](../installation.md#source-checkout).
 The suite uses Python's standard `unittest` runner.
 See the [verification record](../records/verification.md) for dated results.
-Activate the virtualenv with `source .venv/bin/activate`.
+Activate the virtualenv with `source data/.venv/bin/activate`.
 The default `loaf setup` installs the packages for the terminal server API
 tests; `loaf setup test-packages` refreshes them alone.
 
@@ -100,13 +100,13 @@ report the ten slowest cases. Wall-clock time also includes fixture setup
 and cleanup, such as image builds and model downloads.
 
 ```bash
-.venv/bin/python -m unittest discover -s python-package/tests -t python-package -p 'test_package.py' -bv
+data/.venv/bin/python -m unittest discover -s python-package/tests -t python-package -p 'test_package.py' -bv
 ```
 
 Run documentation checks separately when editing a guide.
 
 ```bash
-(cd python-package && ../.venv/bin/python -m unittest tests.test_documentation)
+(cd python-package && ../data/.venv/bin/python -m unittest tests.test_documentation)
 ```
 
 ## Debian smoke checks
@@ -163,7 +163,7 @@ Select one case by name from the package directory. Use `-b` with direct
 `unittest` runs to buffer test output as `loaf test` does.
 
 ```bash
-(cd python-package && RUN_DOCKER_TESTS=1 ../.venv/bin/python -m unittest -bv \
+(cd python-package && RUN_DOCKER_TESTS=1 ../data/.venv/bin/python -m unittest -bv \
     tests.test_docker.DockerTests.test_stop_removes_container_and_preserves_its_named_volume)
 ```
 
@@ -225,7 +225,7 @@ routes, and rehearses disconnected startup and import in disposable
 Docker resources.
 
 ```bash
-RUN_MCPO_TESTS=1 .venv/bin/python -m unittest discover -s python-package/tests -t python-package -p 'test_mcpo.py' -bv
+RUN_MCPO_TESTS=1 data/.venv/bin/python -m unittest discover -s python-package/tests -t python-package -p 'test_mcpo.py' -bv
 ```
 
 Set `[tests] run_mcpo_tests = true` to include the same workflow in
@@ -238,8 +238,8 @@ Two scripts check SearXNG web search against the network. No runner starts them.
 Run them while connected, from the checkout.
 
 ```bash
-.venv/bin/python python-package/tests/web_search_live.py   # builds loaf/searxng and requests a JSON search
-.venv/bin/python python-package/tests/web_search_e2e.py    # Open WebUI web search through SearXNG
+data/.venv/bin/python python-package/tests/web_search_live.py   # builds loaf/searxng and requests a JSON search
+data/.venv/bin/python python-package/tests/web_search_e2e.py    # Open WebUI web search through SearXNG
 ```
 
 ## Terminal server checks
@@ -473,16 +473,16 @@ suites. See the prerequisites for [Docker](#docker-configuration-and-real-shell-
 [catalog](#check-the-model-example-specifiers) above.
 
 ```bash
-RUN_DOCKER_TESTS=1 ../.venv/bin/python -m unittest -bv \
+RUN_DOCKER_TESTS=1 ../data/.venv/bin/python -m unittest -bv \
     tests.test_docker.ComposeContractTests tests.test_docker.OptionalServiceContractTests \
     tests.test_docker.BuiltImageTests \
     tests.test_docker.ShellHelperTests tests.test_docker.DockerTests
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu.GpuModelWorkflowTests
-RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu.CpuModelWorkflowTests
-RUN_TERMINAL_SERVER_TESTS=1 ../.venv/bin/python -m unittest -bv \
+RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 ../data/.venv/bin/python -m unittest -bv tests.test_docker_gpu.GpuModelWorkflowTests
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 ../data/.venv/bin/python -m unittest -bv tests.test_docker_gpu.CpuModelWorkflowTests
+RUN_TERMINAL_SERVER_TESTS=1 ../data/.venv/bin/python -m unittest -bv \
     tests.test_terminal_server.TerminalServerDockerTests
-RUN_CATALOG_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_catalog
-RUN_BROWSER_TESTS=1 ../.venv/bin/python -m unittest -v tests.test_browser_workflow
+RUN_CATALOG_TESTS=1 ../data/.venv/bin/python -m unittest -bv tests.test_catalog
+RUN_BROWSER_TESTS=1 ../data/.venv/bin/python -m unittest -v tests.test_browser_workflow
 ```
 
 ## Verification coverage
@@ -497,7 +497,7 @@ or override them for a run with the flags below. Transfer tests require Git.
 | Bash completion | Runs the generated script in Bash for commands, subcommands, serving profiles, types, guide names, short and negative options, and positionals already selected. Checks directory and file values in both `--name value` and `--name=value` forms and the empty `--namespace=` value. Also checks per-user script discovery and ownership, `BASH_COMPLETION_USER_DIR`, and the Debian package's system script and purge. |
 | Docker resources | Uses a simulated Docker daemon. Checks that `loaf docker ps` lists only the selected deployment's containers, images, volumes and networks in aligned tables, including the terminal server's chat containers and networks. Checks `--namespace`, chat containers that inherit the provisioner image's Compose labels, the confirmation prompt, `--force` and the pointer from the former `--yes`, the refusal of networks, volumes and images while containers remain, the graceful stop and removal order, a network that disappears after the listing, and that a dry run calls no Docker. Also checks the Compose labels on volumes that loaf creates. |
 | Cleanup | Checks both scopes, dry-run, lock contention, symlink boundaries, the question before `--full` removes the installer cache with `--force` and without a terminal, the cached Python runtime downloads that do not protect it, and preservation of Git work, credentials and export archives. |
-| Host setup | Checks APT-managed and pyenv interpreters, wheel reuse and refresh, virtualenv recovery, setup diagnostics, the refusal of source setup as root without `--allow-root`, the hint for a virtualenv owned by another user, standalone setup from a wheel installation outside a checkout, the setup parts with `all` as the default and only the named parts otherwise, the refusal of `docs` in a checkout and of `venv` outside one, the model list in effect and `models.local.ini` in the selected `--config-dir`, existing model files and keys that stay until `--force` replaces them for named parts, `--force` refused without part names or with `all`, replaced settings kept as `NAME.old` in a private temporary directory and preservation of legacy export symlinks, a key only with `terminal-server-key`, the virtualenv activation hint, and the NVIDIA toolkit cache. Also checks that Docker setup is opt-in and uses only the prepared APT source when the cache is present. |
+| Host setup | Checks APT-managed and pyenv interpreters, wheel reuse and refresh, virtualenv recovery, setup diagnostics, the refusal of source setup as root without `--allow-root`, the hint for a virtualenv owned by another user, standalone setup from a wheel installation outside a checkout, the setup parts with `all` as the default and only the named parts otherwise, the refusal of `docs` in a checkout and of `venv` outside one, the model list in effect in the selected `--config-dir`, existing model files and keys that stay until `--force` replaces them for named parts, `--force` refused without part names or with `all`, replaced settings kept as `NAME.old` in a private temporary directory and preservation of legacy export symlinks, a key only with `terminal-server-key`, the virtualenv activation hint, and the NVIDIA toolkit cache. Also checks that Docker setup is opt-in and uses only the prepared APT source when the cache is present. |
 | Configuration | Checks packaged defaults and their Compose and Dockerfile fallbacks, local overrides, model file selection, INI validation including the renamed `[launcher] version`, `docker_env_enable` and `command_wait_seconds`, single-line edits that keep comments, and resolved Compose settings. Checks subagent, Pyodide and media settings in both WebUI profiles. |
 | Host integrations | Checks the generated systemd unit, with its Docker dependency and stop timeout like the packaged unit and `--cpu`, and the Continue YAML with its default roles and commented capabilities, against project paths, namespace, WebUI settings and model selection. Checks that the Tether command prints installation steps and the official downloads link. Checks that the nginx and Apache templates use the selected WebUI address and port, include WebSocket directives and give placeholders for the hostname and TLS files. |
 | Transfer | Uses real project files and archives with simulated Docker calls. Checks that `loaf.json` comes first and lists every member's size and hash and the launcher's, the import of every type into a new project, type and alias selection with aliases limited to the archive's types, that a release download folder is no export folder and an older folder's `SHA256SUMS` moves with it, a launcher with another hash that only warns, recompressed archives that verify and truncated ones that fail, Docker checks before the archive is read, a warning instead of a failure without NVIDIA toolkit packages, the command that resumes serving after an export, the terminal round trip with the user volume's labels and the key, the Compose labels on imported volumes, imports into the same and another namespace, config links that stay links and links outside their scope that export and import refuse, `--verify` running import's checks without temporary copies, refused populated or mislabeled target volumes before any change, `--no-terminal-server` exports that import with the terminal disabled and its saved connection removed, archived database settings applied over the seed, dry runs that report missing exports, types and checkouts, a mistyped project directory that import does not create, the cached Python runtime in `installers`, the default settings after import into a project without them, the guides that standalone setup exported giving way to an imported checkout's `docs/`, the archive and launcher hashes that export and `--verify` print, the `setup terminal-server-key` hint for a missing key, the `--cpu` hint after a CPU replay, setup and import inside an export folder that becomes the project, source imports over existing files with rollback, and the rejection of changed, older, newer and unsafe archives before any change. Also checks Modelfile replay, v1 and v2 model archives, and that the model scripts stream the store and import it without a second copy. The Docker suite merges and mirrors models into another namespace through the CLI. |

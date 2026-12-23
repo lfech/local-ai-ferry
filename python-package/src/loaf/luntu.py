@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import secrets as random
 import shutil
+import socket
 import subprocess
 from typing import Mapping, Sequence
 
@@ -45,19 +46,15 @@ class Secret:
     name: str
     help: str
     services: tuple[str, ...] = ()
-    variable: str | None = None
 
     def new(self) -> str:
         return accounts.new_password() if self.id == accounts.FIRST_PASSWORD else random.token_hex(32)
 
 
 SECRETS = (
-    Secret("openlit-password", "OpenLIT password", f"Sign-in of {insight.OPENLIT_ACCOUNT}", ("openlit",),
-           "LOAF_SECRET_OPENLIT_PASSWORD"),
-    Secret("openlit-clickhouse", "ClickHouse password", "OpenLIT to its database", ("clickhouse", "openlit"),
-           "LOAF_SECRET_OPENLIT_CLICKHOUSE"),
-    Secret("openlit-session", "OpenLIT session key", "Signs OpenLIT sign-ins", ("openlit",),
-           "LOAF_SECRET_OPENLIT_SESSION"),
+    Secret("openlit-password", "OpenLIT password", f"Sign-in of {insight.OPENLIT_ACCOUNT}", ("openlit",)),
+    Secret("openlit-clickhouse", "ClickHouse password", "OpenLIT to its database", ("clickhouse", "openlit")),
+    Secret("openlit-session", "OpenLIT session key", "Signs OpenLIT sign-ins", ("openlit",)),
     Secret("terminal-key", "Terminal server key", "Open WebUI to the terminal server", ("terminal", "webui")),
     Secret(accounts.FIRST_PASSWORD, f"First password of {accounts.FIRST_ACCOUNT}",
            "Sign-in to Luntu, until the account changes it"),
@@ -76,6 +73,9 @@ SECRET_FILES = {
     "runner": {"luntu-runner-key": "luntu-runner-key", "luntu-actor-key": "luntu-actor-key"},
     "gate": {"research-ui-signing": "luntu-signing-key", "luntu-guard-key": "luntu-gate-key",
              "luntu-actor-key": "luntu-actor-key"},
+    "guard": {name: name for name in ("luntu-guard-key", "luntu-gate-key", "luntu-actor-key")},
+    "openlit": {name: name for name in ("openlit-password", "openlit-clickhouse", "openlit-session")},
+    "clickhouse": {"openlit-clickhouse": "openlit-clickhouse"},
 }
 
 
@@ -92,12 +92,11 @@ class Deployment:
     system_dir: Path | None = None
     # The backup folder, which the guard mounts at its own path (CTL-14).
     backup_dir: Path | None = None
-    secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
     facts: Mapping[str, str] = field(default_factory=dict)
 
-    # The folder that exists to be mounted: the configured one, else exports/ of the project, which loaf creates.
+    # The folder that exists to be mounted: the configured one, else exports/ of the data directory, which loaf creates.
     def backup_folder(self) -> Path:
-        for folder in (self.backup_dir, self.project / "exports"):
+        for folder in (self.backup_dir, assets.storage_dir(self.project) / "exports"):
             if folder is None:
                 continue
             try:
@@ -107,7 +106,7 @@ class Deployment:
             return folder
         return self.project
 
-    # The variables of Luntu's services and of the secrets that services read from their environment.
+    # The variables of Luntu's services. No secret is among them: services read theirs from SECRET_FILES.
     def variables(self) -> dict[str, str]:
         owner = self.project.stat() if self.project.is_dir() else None
         return {
@@ -118,12 +117,7 @@ class Deployment:
             "LOAF_GUARD_DOCKER_GROUP": self.facts.get("docker_group", "0"),
             ARGUMENTS: json.dumps(list(self.arguments)),
             **({"LOAF_SYSTEM_DIR": str(self.system_dir)} if self.system_dir else {}),
-            **{secret.variable: self.secrets.get(secret.id, "") for secret in SECRETS if secret.variable},
         }
-
-
-# Variables that hold a secret; they never appear in a trace.
-SECRET_VARIABLES = frozenset(secret.variable for secret in SECRETS if secret.variable)
 
 
 def image_name(namespace: str) -> str:
@@ -151,16 +145,44 @@ _SETTINGS_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
 def clear_settings_cache(project: Path | None = None, namespace: str | None = None) -> None:
     if project is None:
         _SETTINGS_CACHE.clear()
+        _UNREADABLE.clear()
     else:
-        _SETTINGS_CACHE.pop((str(Path(project).resolve()), namespace or config.DEPLOYMENT), None)
+        key = (str(Path(project).resolve()), namespace or config.DEPLOYMENT)
+        _SETTINGS_CACHE.pop(key, None)
+        _UNREADABLE.pop(key, None)
 
 
+class DockerUnreachable(LuntuError):
+    """Docker did not say whether the deployment has a settings database."""
+
+
+# Why this process works without the settings of a database that exists, for the commands that repair or inspect.
+_UNREADABLE: dict[tuple[str, str], str] = {}
+
+
+# Use the seed defaults for the rest of this process, because the settings database cannot be read.
+def use_defaults(project: Path, namespace: str, reason: str) -> None:
+    key = (str(Path(project).resolve()), namespace)
+    _SETTINGS_CACHE[key], _UNREADABLE[key] = None, reason
+
+
+def unreadable(project: Path, namespace: str) -> str | None:
+    return _UNREADABLE.get((str(Path(project).resolve()), namespace))
+
+
+# Whether the deployment has its volume. A host without the Docker CLI has none; a daemon that does not answer is an
+# error, because its volumes may hold a deployment.
 def volume_exists(project: Path, namespace: str) -> bool:
     try:
-        return subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, check=False,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        result = subprocess.run(["docker", "volume", "ls", "--quiet", "--filter", f"name=^{re.escape(volume_name(namespace))}$"],
+                                cwd=project, check=False, capture_output=True, text=True)
     except OSError:
         return False
+    if result.returncode:
+        lines = result.stderr.strip().splitlines()
+        raise DockerUnreachable("Docker does not answer, so loaf cannot tell whether this deployment has a settings database: "
+                                + (lines[0] if lines else f"docker ended with {result.returncode}"))
+    return volume_name(namespace) in result.stdout.split()
 
 
 # The stored settings by name, such as ollama.context_length, or None while the deployment has no database.
@@ -180,6 +202,10 @@ def stored_settings(project: Path, namespace: str) -> dict[str, str] | None:
                 raise
             # Images built before the read-only probe only expose the writable settings method.
             result = remote(project, namespace).settings()
+        except LuntuError:
+            # Without the image, name the command that builds it instead of Docker's error.
+            require_image(namespace, project)
+            raise
     _SETTINGS_CACHE[key] = result
     return result
 
@@ -221,16 +247,21 @@ def require_image(namespace: str, project: Path) -> None:
                          "export that holds it.")
 
 
-# The database from the host: each call is one container of the Luntu image that has nothing but the settings folder.
-def remote(project: Path, namespace: str, *, readonly: bool = False) -> store.RemoteStore:
+# The options of a disposable container of the Luntu image without a network. Docker keeps no log of it, because its
+# output can hold a secret.
+HELPER = ("docker", "run", "--rm", "--interactive", "--pull", "never", "--log-driver", "none", "--network", "none",
+          "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{USER}:{USER}")
+
+
+# The database and the services' folders from the host: each call is one container that mounts nothing but Luntu's volume.
+def remote(project: Path, namespace: str, *, readonly: bool = False, image: str | None = None) -> store.RemoteStore:
+    image = image or image_name(namespace)
     mount = f"{volume_name(namespace)}:/luntu" + (":ro" if readonly else "")
 
     def call(request: dict):
         result = subprocess.run(
-            ["docker", "run", "--rm", "--interactive", "--pull", "never", "--network", "none", "--read-only",
-             "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--user", f"{USER}:{USER}",
-             "--volume", mount, "--env", f"{store.ENVIRONMENT}={store.DATABASE}",
-             "--workdir", "/opt/loaf", "--entrypoint", "python3", image_name(namespace), "-m", "loaf.store"],
+            [*HELPER, "--volume", mount, "--env", f"{store.ENVIRONMENT}={store.DATABASE}",
+             "--workdir", "/opt/loaf", "--entrypoint", "python3", image, "-m", "loaf.store"],
             cwd=project, input=json.dumps(request), capture_output=True, text=True, check=False)
         try:
             answer = json.loads(result.stdout)
@@ -238,6 +269,11 @@ def remote(project: Path, namespace: str, *, readonly: bool = False) -> store.Re
             lines = result.stderr.strip().splitlines()
             raise LuntuError("Cannot read the settings database: "
                              + (lines[-1] if lines else f"the helper ended with {result.returncode}")) from None
+        if answer.get("error") == "unknown method" and request["method"] != "stored":
+            raise LuntuError(f"The image {image} is older than this loaf and cannot do this. Nothing was changed. Build it "
+                             "again with 'loaf build luntu', then run 'loaf run'.")
+        if answer.get("kind") == "password":
+            raise store.WrongPassword(answer["error"])
         if "error" in answer:
             raise store.StoreError(answer["error"])
         return answer["answer"]
@@ -249,59 +285,68 @@ def open_store(project: Path, namespace: str) -> store.Store | store.RemoteStore
     return store.Store(os.environ[store.ENVIRONMENT]) if in_guard() else remote(project, namespace)
 
 
+# The database together with the services' folders. The command guard mounts no folder but its own, so there a container
+# of the guard's own image does it, like from the host.
+def file_store(project: Path, namespace: str) -> store.RemoteStore:
+    return remote(project, namespace, image=own_image(project) if in_guard() else None)
+
+
+# The image that this container runs on: helpers match the running Luntu even after a build.
+def own_image(project: Path) -> str:
+    result = subprocess.run(["docker", "container", "inspect", "--format", "{{.Image}}", socket.gethostname()], cwd=project,
+                            capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise LuntuError("The command guard cannot find its own image: " + result.stderr.strip())
+    return result.stdout.strip()
+
+
+# Copy a host file into Luntu's ledger folder, which the guard does not mount.
+def stage_file(project: Path, namespace: str, source: Path, relative: str) -> None:
+    with source.open("rb") as content:
+        result = subprocess.run(
+            [*HELPER, "--volume", f"{volume_name(namespace)}:/luntu", "--entrypoint", "sh", own_image(project), "-c",
+             'umask 007; mkdir -p "${1%/*}" && cat > "$1" || { rm -f "$1"; exit 1; }', "sh", f"/luntu/ledger/{relative}"],
+            cwd=project, stdin=content, capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise OSError((result.stderr.strip().splitlines() or [f"the helper ended with {result.returncode}"])[-1])
+
+
+# An insight image from before the secret files would start without its passwords (CFG-5).
+SECRETS_LABEL = "loaf.secrets"
+
+
+def require_openlit_image(project: Path, namespace: str) -> None:
+    image = f"loaf/insight-openlit:{config.namespace_name(namespace) or 'latest'}"
+    label = f'{{{{index .Config.Labels "{SECRETS_LABEL}"}}}}'
+    result = subprocess.run(["docker", "image", "inspect", "--format", label, image], cwd=project,
+                            capture_output=True, text=True, check=False)
+    if not result.returncode and result.stdout.strip() != "files":
+        raise LuntuError(f"The image {image} is older than this loaf and would start without its password. Build it again "
+                         "with 'loaf build openlit'.")
+
+
+# A command guard from before the secret files reads its keys from the database: encrypting them would lock Luntu out.
+def require_current_guard(project: Path, namespace: str) -> None:
+    filters = (f"label=com.docker.compose.project={namespace}", f"label=com.docker.compose.service={GUARD_SERVICE}")
+    result = subprocess.run(["docker", "ps", "--quiet", *(part for entry in filters for part in ("--filter", entry))],
+                            cwd=project, capture_output=True, text=True, check=False)
+    for identifier in result.stdout.split():
+        mounts = subprocess.run(["docker", "container", "inspect", "--format", "{{range .Mounts}}{{.Destination}} {{end}}",
+                                 identifier], cwd=project, capture_output=True, text=True, check=False)
+        if "/run/secrets" not in mounts.stdout.split():
+            raise LuntuError("Luntu still runs in the containers of an earlier release. Nothing was changed. Update them with "
+                             "'loaf run luntu', then try again.")
+
+
 # Whether the deployment has its settings database.
 def has_store(project: Path, namespace: str) -> bool:
     return in_guard() or stored_settings(project, namespace) is not None
 
 
 # --- The first start ---
-# The secret files of earlier releases, in the settings folder; they fill the database once (CFG-5).
-SECRETS_FOLDER, SECRET_SUFFIX = "secrets", ".secret"
-
-
-def imported_secrets(folder: Path) -> dict[str, str]:
-    found = {}
-    key = folder / f"terminal-server{SECRET_SUFFIX}"
-    if key.is_file():
-        found["terminal-key"] = key.read_text(encoding="ascii").strip()
-    openlit = folder / f"insight-openlit{SECRET_SUFFIX}"
-    if openlit.is_file():
-        values = dict(line.split("=", 1) for line in openlit.read_text(encoding="ascii").splitlines() if "=" in line)
-        for name, variable in {"openlit-clickhouse": "CLICKHOUSE_PASSWORD", "openlit-session": "NEXTAUTH_SECRET",
-                               "openlit-password": "LOAF_OPENLIT_ADMIN_PASSWORD"}.items():
-            if variable in values:
-                found[name] = values[variable]
-    for name, value in found.items():
-        # The values become environment variables and header values.
-        if not re.fullmatch(r"[A-Za-z0-9._~-]{24,512}", value):
-            raise LuntuError(f"The {SECRET[name].name} in {folder} is not usable: expected 24 to 512 letters, digits, dots, "
-                             "underscores, tildes or hyphens.")
-    return found
-
-
-# The accounts that the first start takes over: those of an import, whose owners need a new password, or those of the
-# accounts file of earlier releases. The account admin keeps every right, the others of a file were researchers.
-def imported_accounts(target, folder: Path) -> tuple[list[dict], str | None]:
-    if moved := target.imported_accounts():
-        return [{"id": entry["id"], "name": accounts.check_name(entry["name"]), "hash": accounts.NO_ACCOUNT, "blocked": True,
-                 "permissions": [item for item in entry["permissions"] if item in accounts.ALL]} for entry in moved], None
-
-    def entries(name: str) -> dict[str, str]:
-        path = folder / f"{name}{SECRET_SUFFIX}"
-        lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else ()
-        return dict(line.split(":", 1) for line in lines if ":" in line and not line.startswith("#"))
-
-    roles = {name: members for name, members, _ in accounts.ROLES}
-    found = [{"name": name, "hash": stored,
-              "permissions": list(accounts.ALL if name == accounts.FIRST_ACCOUNT else roles[accounts.HOST_ROLE])}
-             for name, stored in sorted(entries("research-ui-accounts").items())
-             if accounts.NAME.fullmatch(name) and accounts.HASH.fullmatch(stored)]
-    return found, entries("research-ui-passwords").get(accounts.FIRST_ACCOUNT)
-
-
 # Apply the passwordless accounts that a restored luntu volume carries to the live settings database. Without a
 # database yet, the first start imports them through fill().
-def restore_accounts(project: Path, namespace: str) -> None:
+def restore_accounts(project: Path, namespace: str, by: str | None = None) -> None:
     target = open_store(project, namespace)
     try:
         if not target.accounts():
@@ -321,36 +366,48 @@ def restore_accounts(project: Path, namespace: str) -> None:
             try:
                 name = accounts.check_name(entry["name"])
                 permissions = accounts.check_permissions(entry["permissions"])
-            except AccountError as exc:
+            except accounts.AccountError as exc:
                 raise LuntuError(f"The restored account list is invalid: {exc}") from None
             seen.add(entry["id"])
             cleaned.append({"id": entry["id"], "name": name, "permissions": permissions})
-        target.restore_accounts(cleaned, accounts.NO_ACCOUNT)
+        key = target.vault()
+        if key and in_guard():
+            # Only the host may drop this account, because that ends the encryption (CFG-9): from Luntu it stays as it is.
+            kept = next(entry for entry in target.accounts() if entry["id"] == key["account"])
+            others = [entry for entry in cleaned if entry["id"] != kept["id"]]
+            if any(entry["name"] == kept["name"] for entry in others):
+                raise LuntuError(f"The export gives the name {kept['name']} to another account than the one whose password "
+                                 "encrypts the secrets. Import it on the host with 'loaf import'.")
+            if {field: kept[field] for field in ("id", "name", "permissions")} not in cleaned:
+                print(f"Kept the account {kept['name']} as it is: its password encrypts the secrets.", flush=True)
+            target.restore_accounts([*others, kept], accounts.NO_ACCOUNT)
+            return
+        # Dropping the account that encrypted the secrets needs their values from the services' folders.
+        (file_store(project, namespace) if key else target).restore_accounts(cleaned, accounts.NO_ACCOUNT, SECRET_FILES,
+                                                                                   by=by)
     finally:
         close = getattr(target, "close", None)
         if callable(close):
             close()
 
 
-# Fill what the database lacks: settings from the files, imported or new secrets and the first account. Returns the
-# first password when this start created it.
-def fill(target, texts: Mapping[str, str], secrets_dir: Path) -> str | None:
+# Fill what the database lacks: settings from the files, new secrets, the accounts of an import, whose owners need a new
+# password, and the first account. Returns the first password when this start created it.
+def fill(target, texts: Mapping[str, str]) -> str | None:
     known = target.snapshot()
-    values = {**{secret.id: secret.new() for secret in SECRETS if secret.id != accounts.FIRST_PASSWORD},
-              **imported_secrets(secrets_dir)}
-    missing = {name: value for name, value in values.items() if name not in known["secrets"]}
+    missing = {secret.id: secret.new() for secret in SECRETS
+               if secret.id != accounts.FIRST_PASSWORD and secret.id not in known["secrets"]}
     people, password = [], None
     if not target.accounts():
-        people, known_password = imported_accounts(target, secrets_dir)
-        first = next((entry for entry in people if entry.get("id", entry["name"]) == accounts.FIRST_ACCOUNT), None)
+        people = [{"id": entry["id"], "name": accounts.check_name(entry["name"]), "hash": accounts.NO_ACCOUNT, "blocked": True,
+                   "permissions": [item for item in entry["permissions"] if item in accounts.ALL]}
+                  for entry in target.imported_accounts()]
+        first = next((entry for entry in people if entry["id"] == accounts.FIRST_ACCOUNT), None)
         if first is None:
-            first = {"name": accounts.FIRST_ACCOUNT, "hash": accounts.NO_ACCOUNT}
+            first = {"name": accounts.FIRST_ACCOUNT}
             people.append(first)
-        if first["hash"] == accounts.NO_ACCOUNT:
-            password = known_password = accounts.new_password()
-            first.update(hash=accounts.hash_password(password), permissions=list(accounts.ALL), blocked=False)
-        if known_password:
-            missing[accounts.FIRST_PASSWORD] = known_password
+        password = missing[accounts.FIRST_PASSWORD] = accounts.new_password()
+        first.update(hash=accounts.hash_password(password), permissions=list(accounts.ALL), blocked=False)
     target.fill({name: value for name, value in texts.items() if name not in known["settings"]}, missing, people)
     return password
 
@@ -359,7 +416,7 @@ def fill(target, texts: Mapping[str, str], secrets_dir: Path) -> str | None:
 # One root container without a network does it, and only with the capabilities for that.
 PREPARE = """set -eu
 cd /luntu
-mkdir -p settings ledger secrets/terminal secrets/luntu secrets/runner secrets/gate
+mkdir -p settings ledger {secrets}
 chown 1000:1000 . settings ledger secrets secrets/*
 chmod 0771 .; chmod 2770 settings ledger; chmod 2775 secrets secrets/*
 chmod 0660 settings/loaf.db* 2>/dev/null || true
@@ -370,7 +427,8 @@ cd /datasets
 rm -rf samples .samples.sha256
 mkdir -p hub; chown 1000:1000 . hub
 stat -c %g {socket}
-""".replace("{runs}", training.UI_FOLDER).replace("{exports}", training.EXPORTS_FOLDER).replace("{socket}", SOCKET)
+""".replace("{secrets}", " ".join(f"secrets/{service}" for service in SECRET_FILES)).replace(
+    "{runs}", training.UI_FOLDER).replace("{exports}", training.EXPORTS_FOLDER).replace("{socket}", SOCKET)
 
 
 def prepare_volumes(project: Path, namespace: str, *, verbose: int = 0) -> str:
@@ -407,11 +465,13 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
     training.ensure_sources_dir(project, settings)
     group = prepare_volumes(project, namespace, verbose=verbose)
     target = open_store(project, namespace)
-    password = fill(target, texts, deployment.config_dir / SECRETS_FOLDER)
+    # An older image does not know encrypted secrets: this refuses it before the database or a file changes.
+    target.vault()
+    password = fill(target, texts)
     if changes:
         target.save(changes, applied=True)
     target.set_facts({"docker_group": group, **deployment.facts})
-    target.write_files(SECRET_FILES)
+    file_store(project, namespace).write_files(SECRET_FILES)
     stored = target.snapshot()
     settings = reload(stored["settings"])
     sources = training.ui_sources_dir(project, settings)
@@ -420,7 +480,7 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
     if settings.online:
         training.ensure_online_network(project, namespace)
     clear_settings_cache(project, namespace)
-    return Prepared(settings, replace(deployment, secrets=stored["secrets"], facts=stored["facts"]), password)
+    return Prepared(settings, replace(deployment, facts=stored["facts"]), password)
 
 
 # The step that starts Luntu, or parts of it, without touching any other service.

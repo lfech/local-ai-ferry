@@ -9,13 +9,13 @@ import subprocess
 import tarfile
 import zlib
 
-from . import config, locks, luntu, setup, transfer
+from . import assets, config, locks, luntu, setup, transfer
 
 
 STAGING_PREFIXES = (".loaf-backup-", ".loaf-restore-", ".loaf-toolkit-", ".loaf-badges-", ".loaf-bootstrap-",
                     ".loaf-terminal-key-", ".loaf-wheels-", ".loaf-docker-", ".loaf-binary-", ".loaf-link-", ".loaf-docs-",
                     ".loaf-repository-", ".loaf-download-")
-FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE,
+FULL_PATHS = ("dist", setup.INSTALL_CACHE,
               "python-package/build", "python-package/dist")
 # Full paths that an offline host cannot download again; clean asks before removing them.
 OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE,)
@@ -44,9 +44,9 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
 
     # Also remove staging directories left in each known location.
     checkout_cache = setup.data_path(project, setup.INSTALL_CACHE)
-    release = project / setup.RELEASE_DIR if checkout_cache != project / setup.INSTALL_CACHE else project / "dist"
+    release = project / setup.RELEASE_DIR if assets.is_checkout(project) else project / "dist"
     for directory in (
-        project, project / "exports", project / "config", project / "dist", release,
+        project, assets.storage_dir(project), project / "exports", assets.storage_dir(project) / "exports", project / "config", project / "dist", release,
         project / setup.INSTALL_CACHE, project / setup.PYTHON_WHEEL_DIR, project / setup.DOCKER_DEB_DIR,
         project / setup.PYTHON_RUNTIME_DIR, checkout_cache,
         setup.data_path(project, setup.PYTHON_WHEEL_DIR), setup.data_path(project, setup.DOCKER_DEB_DIR),
@@ -56,7 +56,7 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
             targets.update(path for path in directory.iterdir() if path.name.startswith(STAGING_PREFIXES))
 
     # Walk source trees for bytecode caches, pruning protected directories.
-    for directory in (project / "python-package", project / "scripts", project / ".venv"):
+    for directory in (project / "python-package", project / "scripts", project / setup.VENV_DIR):
         if not local_directory(directory):
             continue
         for root, folders, files in os.walk(directory):
@@ -79,6 +79,8 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
     if full:
         targets.update(project / name for name in FULL_PATHS)
         targets.update((release, checkout_cache))
+        if assets.is_checkout(project):
+            targets.add(project / setup.VENV_DIR)
         dist, cache = project / "dist", project / setup.INSTALL_CACHE
 
         # Clean each child of dist while keeping the install cache that lives there.
@@ -119,9 +121,9 @@ def checkout_files(project: Path) -> set[Path]:
     return {project / os.fsdecode(entry) for entry in entries.split(b"\0") if entry}
 
 
-# All paths cleanup must keep: checked-out files and the secret files that Luntu's first start imports.
+# All paths cleanup must keep: checked-out files and the settings folder.
 def protected_files(project: Path, system_config: Path | None = None) -> set[Path]:
-    return {*checkout_files(project), (system_config or project / "config") / luntu.SECRETS_FOLDER}
+    return {*checkout_files(project), system_config or project / "config"}
 
 
 # Return the first member of a gzip tar without reading the whole archive.
@@ -221,7 +223,7 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
 
         targets = project_targets(project, full, system=system_config is not None)
         if targets and not dry_run:
-            stack.enter_context(locks.project_lock(project / locks.PROJECT_LOCK))
+            stack.enter_context(locks.project_lock(project))
             targets = project_targets(project, full, system=system_config is not None)
 
         if home_exists and runtime.exists():
@@ -257,6 +259,8 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
             else:
                 shutil.rmtree(path)
 
+        if full and assets.is_checkout(project) and (project / ".venv").is_dir():
+            print(f"Keep {project / '.venv'}: a virtualenv of an earlier release. Remove it yourself if nothing uses it.")
         if not planned:
             print("Nothing to clean.")
         elif not dry_run:

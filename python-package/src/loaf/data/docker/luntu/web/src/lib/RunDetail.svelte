@@ -1,15 +1,19 @@
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { tick, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
-		import { api, ACTIVE, type Metric, type Run, type RunStatus } from './api';
-	import { app, can, fail, projectName } from './app.svelte';
-	import { etaText, evalLabel, num, payload, runTitle } from './util';
+	import { api, ACTIVE, type Metric, type Run, type RunStatus } from './api';
+	import { app, can, fail, Loader, projectName } from './app.svelte';
+	import { cancelRun, deleteRun, mayCancel, repeatRun, resumeRun } from './actions';
+	import { addMetric, checkpointName, copyText, etaText, evalLabel, isTraining, num, payload, runDetail, runTitle, toYaml, waitingText } from './util';
+	import CheckpointTable from './CheckpointTable.svelte';
+	import Loading from './Loading.svelte';
+	import RunNotes from './RunNotes.svelte';
 	import Chart from './Chart.svelte';
 	import Icon from './Icon.svelte';
 	import Offer from './Offer.svelte';
 
-	let { runId, embedded = false, onchanged, onclose }: {
-		runId: string; embedded?: boolean; onchanged?: () => void; onclose?: () => void;
+	let { runId, waitsFor, embedded = false, onchanged, onclose }: {
+		runId: string; waitsFor?: number; embedded?: boolean; onchanged?: () => void; onclose?: () => void;
 	} = $props();
 	const id = $derived(runId);
 	const MAX_LINES = 2000; // kept in memory
@@ -26,17 +30,17 @@
 	let metrics = $state<Metric[]>([]);
 	let lines = $state<string[]>([]);
 	let live = $state(false);
-	let cancelling = $state(false);
 	let repeating = $state(false);
-	let deleting = $state(false);
-	let deletingCheckpoint = $state<string | null>(null);
+	let copied = $state('');
 	let logEl = $state<HTMLElement>();
 	let pinned = true;
+	let restarts = $state(0); // a waiting step has started: connect to its stream
 
 	const may = $derived(!run?.read_only && can('r.run')); // jobs of other accounts are read only
 	const active = $derived(may && ACTIVE.includes(status));
 	const repeatable = $derived(may && ['succeeded', 'failed', 'cancelled'].includes(status));
 	const deletable = $derived(repeatable);
+	const resumable = $derived(may && !!run && isTraining(run) && ['failed', 'cancelled'].includes(status) && !!run.checkpoints?.some((c) => c.resumable));
 	const last = $derived(metrics.at(-1));
 	const lastEval = $derived([...metrics].reverse().find((m) => m.eval && Object.keys(m.eval).length)?.eval);
 	const isExport = $derived(run?.type === 'export');
@@ -75,10 +79,29 @@
 	});
 	const etaValue = $derived(active && pct !== null && pct < 100 ? (eta ?? metricEta) : undefined);
 
-	// Connect to the event stream for the run in the URL; EventSource only (the gate refuses WebSockets).
-	$effect(() => {
+	const loader = new Loader(async () => {
 		const current = runId;
-		run = null;
+		const r = await api.run(current);
+		if (current === runId) run = r;
+	}, () => run !== null);
+	const loadedId = $derived(run ? String(run.id) : '');
+	$effect(() => {
+		runId;
+		untrack(() => {
+			run = null;
+			void loader.run();
+		});
+	});
+	// On its own page the tab shows how far the job is, so that it can be followed from another tab.
+	$effect(() => {
+		if (embedded || !run) return;
+		app.title = `${status === 'running' && pct !== null ? `${pct} % ` : status === 'running' ? '' : `${status}: `}${runTitle(run)}`;
+	});
+	// Connect to the event stream for the loaded run; EventSource only (the gate refuses WebSockets).
+	$effect(() => {
+		const current = loadedId;
+		if (!current) return;
+		const r = untrack(() => run)!;
 		metrics = [];
 		lines = [];
 		progress = undefined;
@@ -89,10 +112,10 @@
 		phase = '';
 		let es: EventSource | undefined;
 		let closed = false;
+		let stopWaiting = () => {};
+		restarts;
 
-		api.run(current).then(async (r) => {
-			if (closed) return;
-			run = r;
+		untrack(() => {
 			status = r.status;
 			progress = r.progress ?? undefined;
 			eta = r.eta ?? undefined;
@@ -100,6 +123,7 @@
 			failedPercent = r.failed_percent ?? undefined;
 			failedTotalPercent = r.failed_total_percent ?? undefined;
 			phase = r.phase ?? '';
+			if (r.status === 'waiting') return watchWaiting(); // no log yet: ask until the step before it has ended
 			es = new EventSource(api.eventsUrl(current));
 			let opened = false;
 			es.onopen = () => {
@@ -136,17 +160,28 @@
 				const m = payload((e as MessageEvent).data) as Metric & { progress?: number };
 				if (!m || typeof m !== 'object') return;
 				if (typeof m.progress === 'number') progress = m.progress;
-				const i = metrics.findIndex((x) => x.step === m.step);
-				// MS-SWIFT logs a step more than once (training, then evaluation, then the final summary): merge them.
-				if (i >= 0) metrics[i] = { ...metrics[i], ...m, eval: { ...metrics[i].eval, ...m.eval } };
-				else metrics.push(m);
+				addMetric(metrics, m);
 			});
 			es.onerror = () => {
 				live = false;
 				if (!ACTIVE.includes(status)) finish(); // the server closed a finished stream: do not reconnect
 			};
-		}).catch(fail);
+		});
 
+		function watchWaiting() {
+			const t = setInterval(async () => {
+				const now = await api.run(current).catch(() => null);
+				if (closed) return clearInterval(t);
+				if (!now) return;
+				run = now;
+				status = now.status;
+				if (now.status === 'waiting') return;
+				clearInterval(t);
+				restarts++;
+				if (onchanged) onchanged();
+			}, 3000);
+			stopWaiting = () => clearInterval(t);
+		}
 		function finish() {
 			es?.close();
 			live = false;
@@ -154,6 +189,7 @@
 		}
 		return () => {
 			closed = true;
+			stopWaiting();
 			es?.close();
 			live = false;
 		};
@@ -167,51 +203,22 @@
 	const onscroll = () => logEl && (pinned = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24);
 
 	async function cancel() {
-		cancelling = true;
-		try {
-			const r = await api.cancel(id);
-			if (r?.status) status = r.status;
-			if (onchanged) onchanged();
-		} catch (e) {
-			fail(e);
-		} finally {
-			cancelling = false;
-		}
+		if (!run || !(await cancelRun({ ...run, status, progress }))) return;
+		const now = await api.run(id).catch(() => null);
+		if (now) (run = now), (status = now.status);
+		if (onchanged) onchanged();
 	}
-
-	async function removeCheckpoint(c: { path: string }) {
-		if (!confirm(`Delete checkpoint ${c.path}?`)) return;
-		deletingCheckpoint = c.path;
-		try {
-			await api.deleteCheckpoint(c.path);
-			run = await api.run(id);
-			if (onchanged) onchanged();
-		} catch (e) {
-			fail(e);
-		} finally {
-			deletingCheckpoint = null;
-		}
-	}
-
 	async function remove() {
-		if (!confirm(`Delete job ${id}?`)) return;
-		deleting = true;
-		try {
-			await api.deleteRun(id);
-			if (onchanged) onchanged();
-			if (onclose) onclose();
-			else await goto('#/jobs');
-		} catch (e) {
-			fail(e);
-		} finally {
-			deleting = false;
-		}
+		if (!run || !(await deleteRun(run))) return;
+		if (onchanged) onchanged();
+		if (onclose) onclose();
+		else await goto('#/jobs');
 	}
-
-	async function repeat() {
+	async function again(start: Promise<Run | null>) {
 		repeating = true;
 		try {
-			const next = await api.repeat(id);
+			const next = await start;
+			if (!next) return;
 			if (onchanged) onchanged();
 			else await goto(`#/jobs/${next.id}`);
 		} catch (e) {
@@ -220,6 +227,20 @@
 			repeating = false;
 		}
 	}
+	// The settings in the form that the YAML editor of a step takes. The step chooses its model and data itself, so they are
+	// comments; the global batch stands for the batch per GPU, which is planned again.
+	const NOT_COPIED = ['adapters', 'val_dataset', 'per_device_train_batch_size', 'gradient_accumulation_steps'];
+	function settings() {
+		const about = { recipe: run!.recipe ?? run!.type, model: run!.model, datasets: (run!.datasets ?? []).map((d) => d.name) };
+		const batch = run!.autobatch?.global_batch;
+		const values = Object.entries(run!.arguments ?? {}).filter(([k]) => !NOT_COPIED.includes(k));
+		return toYaml(about).replace(/^(?=.)/gm, '# ') + toYaml({ ...Object.fromEntries(values), ...(batch ? { global_batch_size: batch } : {}) });
+	}
+	async function copy(what: 'log' | 'settings') {
+		if (!(await copyText(what === 'log' ? lines.join('\n') : settings()))) return void (copied = 'failed');
+		copied = what;
+		setTimeout(() => copied === what && (copied = ''), 2000);
+	}
 
 	const ab = $derived(run?.autobatch);
 	const unit = $derived(app.gpus?.mode === 'cpu' ? 'CPU' : ab?.nproc === 1 ? '1 GPU' : `${ab?.nproc} GPUs`);
@@ -227,16 +248,13 @@
 
 <div class="page" class:embedded>
 	{#if !run}
-		<div class="muted">Loading...</div>
+		<Loading {loader} missing="This job does not exist any more, or it belongs to another account." back={embedded ? undefined : { href: '#/jobs', text: 'All jobs' }} />
 	{:else}
-		<div class="row wrap head" role={embedded && onclose ? 'button' : undefined}
-			tabindex={embedded && onclose ? 0 : undefined}
-			title={embedded && onclose ? 'Click to fold details' : undefined}
+		<!-- A click on the free space of the header folds the details too; the keyboard uses the Close button. -->
+		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+		<div class="row wrap head" title={embedded && onclose ? 'Click to fold details' : undefined}
 			onclick={(e) => {
 				if (embedded && onclose && !(e.target as Element | null)?.closest('button, a, input, select, textarea')) onclose();
-			}}
-			onkeydown={(e) => {
-				if (embedded && onclose && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onclose(); }
 			}}>
 			<div>
 				<div class="small muted">
@@ -247,24 +265,32 @@
 			<span class="pill {status}" data-testid="run-status">{status}{#if status === 'running' && pct !== null}{' '}{pct} %{/if}</span>
 			{#if live}<span class="small muted">live</span>{/if}
 			<span class="spacer"></span>
-			{#if active}<button class="btn danger" disabled={cancelling} data-testid="run-cancel" onclick={cancel}>Cancel run</button>{/if}
-			{#if repeatable}<button class="btn" data-testid="run-repeat" disabled={repeating} onclick={repeat}>{repeating ? 'Repeating...' : 'Repeat'}</button>{/if}
-			{#if deletable}<button class="btn ghost icon-btn danger" title="Delete job" aria-label="Delete job" data-testid="run-delete" disabled={deleting} onclick={remove}><Icon name="trash" /></button>{/if}
+			{#if run && mayCancel({ ...run, status })}<button class="btn danger" data-testid="run-cancel" onclick={cancel}>Cancel run</button>{/if}
+			{#if resumable}<button class="btn" data-testid="run-resume" disabled={repeating} onclick={() => again(resumeRun(run!))}>Resume</button>{/if}
+			{#if repeatable}<button class="btn" data-testid="run-repeat" disabled={repeating} onclick={() => again(repeatRun(run!))}>{isTraining(run) ? 'Train again' : 'Repeat'}</button>{/if}
+			{#if deletable}<button class="btn ghost icon-btn danger" title="Delete job" aria-label="Delete job" data-testid="run-delete" onclick={remove}><Icon name="trash" /></button>{/if}
 			{#if embedded && onclose}<button class="btn ghost icon-btn" title="Close" aria-label="Close details" onclick={onclose}><Icon name="close" /></button>{/if}
 		</div>
 
-		{#if pct !== null && active}<div class="bar" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100" aria-label={phase || 'Progress'}><i style="width:{pct}%"></i></div>{#if phase || etaText(etaValue) || failed}<div class="small muted" data-testid="run-phase">{#if phase}{phase}, {/if}{pct} %{#if failed} · <span data-testid="prepare-failed">{failed} failed ({failedPercent ?? 0} % now, {failedTotalPercent ?? 0} % total)</span>{/if}{#if etaText(etaValue)} · <span data-testid="run-eta">ETA {etaText(etaValue)}</span>{/if}</div>{/if}{/if}
+		{#if run.error}<div class="card error" role="alert" data-testid="run-error">{run.error}</div><Offer text={run.error} />{/if}
+		{#if status === 'waiting'}<div class="card" role="status" data-testid="run-waiting">{waitingText(run, waitsFor)}{#if run.after} <a href="#/jobs/{run.after.run}">Open that step</a>{/if}</div>{/if}
+		{#if pct !== null && active && status !== 'waiting'}<div class="bar" role="progressbar" aria-valuenow={pct} aria-valuemin="0" aria-valuemax="100" aria-label={phase || 'Progress'}><i style="width:{pct}%"></i></div>{#if phase || etaText(etaValue) || failed}<div class="small muted" data-testid="run-phase">{#if phase}{phase}, {/if}{pct} %{#if failed}{' '}· <span data-testid="prepare-failed">{failed} failed ({failedPercent ?? 0} % now, {failedTotalPercent ?? 0} % total)</span>{/if}{#if etaText(etaValue)}{' '}· <span data-testid="run-eta">ETA {etaText(etaValue)}</span>{/if}</div>{/if}{/if}
 
 		<div class="facts muted small">
-			{#if run.model && !isExport}<span>Model <span class="mono">{run.model}</span></span>{/if}
+			{#if run.model && !isExport}<span>Model <span class="mono">{run.model === '@result' ? 'result of the step before' : run.model}</span></span>{/if}
 			{#if run.type === 'prepare' && run.repository}<span>Dataset <span class="mono">{run.repository}</span></span>{/if}
 			{#if run.type === 'download' && run.repository}<span>Model <span class="mono">{run.repository}</span></span>{/if}
 			{#if isExport && run.name}<span>Model <span class="mono" data-testid="run-export-name">{run.name}</span></span>{/if}
 			{#if isExport && run.checkpoint}<span>Checkpoint <span class="mono" data-testid="run-export-checkpoint">{run.checkpoint}</span></span>{/if}
 			{#if run.datasets?.length && !isDownload}<span>{run.datasets.length > 1 ? 'Datasets' : 'Dataset'} {run.datasets.map((d) => d.name).join(', ')}</span>{/if}
 			{#if (run.attempts ?? 1) > 1}<span class="warn">Attempt {run.attempts}: batch halved after out-of-memory or GPU memory limit</span>{/if}
+			{#if run.result}<span data-testid="run-result">Continues from <span class="mono" title={run.result.checkpoint}>{checkpointName(run.result.checkpoint)}</span> of <a href="#/jobs/{run.result.run}">{run.result.run}</a>, its {run.result.rule === 'best' ? `best evaluation${run.result.value != null ? ` (${run.result.metric_label ? `${run.result.metric_label} ` : ''}${num(run.result.value)})` : ''}` : 'last checkpoint'}</span>{/if}
+			{#if run.origin?.kind === 'resume'}<span data-testid="run-origin">Resumed <a href="#/jobs/{run.origin.run}">{run.origin.run}</a>{#if run.origin.step} at step {run.origin.step}{/if}</span>{/if}
+			{#if run.best?.step != null}<span data-testid="run-best">Best checkpoint: step {run.best.step}{#if run.best.value != null}{' '}({run.best.metric_label ?? (run.best.metric === 'eval_loss' ? 'eval loss' : run.best.metric)} {num(run.best.value)}){/if}</span>{/if}
 			{#if ab}<span title={ab.reason ?? ''}>batch {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
 		</div>
+
+		{#if isTraining(run)}<RunNotes {run} editable={may} onsaved={(notes) => { run!.notes = notes; if (onchanged) onchanged(); }} />{/if}
 
 		{#if spilled && cardMib !== undefined}
 			<div class="card warn" role="alert" data-testid="run-memory-spill">From step {spilled.step} the reserved memory ({spilled.memory_gib!.toFixed(1)} GiB) exceeds the GPU's {(cardMib / 1024).toFixed(1)} GiB: the driver spills into system memory and training slows down. Lower the batch size; on Windows with WSL set the NVIDIA setting "CUDA - Sysmem Fallback Policy" to "Prefer No Sysmem Fallback".</div>
@@ -287,26 +313,18 @@
 		{/if}
 
 		<div class="card">
-			<h2>Log</h2>
-			<pre class="log mono" bind:this={logEl} {onscroll} aria-live="off" data-testid="run-log">{lines.length ? lines.slice(-SHOWN).join('\n') : active ? 'Waiting for output...' : status ? 'Log is not available.' : 'Loading...'}</pre>
+			<div class="row wrap"><h2 class="grow">Log</h2>
+				{#if copied === 'failed'}<span class="small muted" role="status">This browser does not allow copying here.</span>{/if}
+				<button class="btn" data-testid="copy-settings" title="Copy the settings as YAML, for the YAML editor under Advanced of a step" onclick={() => copy('settings')}><Icon name={copied === 'settings' ? 'check' : 'copy'} /> {copied === 'settings' ? 'Copied' : 'Copy settings'}</button>
+				<button class="btn" data-testid="copy-log" title="Copy the log lines that this page holds" disabled={!lines.length} onclick={() => copy('log')}><Icon name={copied === 'log' ? 'check' : 'copy'} /> {copied === 'log' ? 'Copied' : 'Copy log'}</button>
+			</div>
+			<pre class="log mono" bind:this={logEl} {onscroll} aria-live="off" data-testid="run-log">{lines.length ? lines.slice(-SHOWN).join('\n') : status === 'waiting' ? 'The log starts with the step.' : active ? 'Waiting for output...' : status ? 'Log is not available.' : 'Loading...'}</pre>
 		</div>
 
-		{#if run.error}<div class="card error" role="alert">{run.error}</div><Offer text={run.error} />{/if}
-
 		{#if !isExport && run.checkpoints?.length}
-			<div class="card" style="padding:0;overflow-x:auto" data-testid="run-checkpoints">
-				<table>
-					<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Evaluation</th><th></th></tr></thead>
-					<tbody>
-						{#each run.checkpoints as c (c.path)}
-							<tr>
-								<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss ?? undefined)}</td>
-								<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
-								<td>{#if may}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
+			<div data-testid="run-checkpoints">
+				<CheckpointTable checkpoints={run.checkpoints.map((c) => ({ read_only: run!.read_only, run_id: run!.id, ...c }))} job={false}
+					ondeleted={async () => { run = await api.run(id); if (onchanged) onchanged(); }} />
 			</div>
 		{/if}
 	{/if}

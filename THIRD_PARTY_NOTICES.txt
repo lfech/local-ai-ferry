@@ -91,6 +91,10 @@ required notices and follow the applicable attribution and modification terms.
   https://github.com/openlit/openlit/blob/5edb5450efa6be8cd4270cac3efa00985bf82302/LICENSE
 - ClickHouse 26.3 — Apache-2.0. Used by the optional OpenLIT stack.
   https://github.com/ClickHouse/ClickHouse/blob/master/LICENSE
+- PyNaCl 1.6.2 with libsodium, CFFI and pycparser in the Luntu image —
+  Apache-2.0, ISC, MIT and BSD-3-Clause.
+  https://github.com/pyca/pynacl/blob/1.6.2/LICENSE
+  https://github.com/jedisct1/libsodium/blob/master/LICENSE
 - uv 0.13.10 — Apache-2.0 or MIT.
   https://github.com/astral-sh/uv#license
 - AMD ROCm runtime libraries in Ollama's ROCm build, copied by the

@@ -1,16 +1,17 @@
-"""The Luntu recipes: SFT and pre-training (LoRA, QLoRA, full), preference tuning (DPO, ORPO, SimPO and KTO), a few essential settings and defaults."""
+"""The Luntu recipes: SFT and pre-training (LoRA, QLoRA, full), preference tuning (DPO, ORPO, SimPO, CPO and KTO), a few essential settings and defaults."""
 
 # RUI-12
 RECIPES = [
-    {"version": 1, "id": "pt-lora", "command": "pt", "title": "Continued pre-training (LoRA)",
+    {"version": 2, "id": "pt-lora", "command": "pt", "title": "Continued pre-training (LoRA)",
      "description": "Let a model read your documents (plain text rows) with small adapter layers.",
      "method": "lora", "global_batch": 32,
      "stats": ["first in cycle", "long · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "lora_rank"],
      "defaults": {"tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 1e-4, "max_length": 2048,
                   "global_batch_size": 32, "lora_rank": 16, "lora_alpha": 32, "target_modules": ["all-linear"],
-                  "warmup_ratio": 0.03, "split_dataset_ratio": 0.02}},
-    {"version": 1, "id": "pt-qlora", "command": "pt", "title": "Continued pre-training (QLoRA)",
+                  "warmup_ratio": 0.03, "split_dataset_ratio": 0.02,
+                  "truncation_strategy": "split"}},
+    {"version": 2, "id": "pt-qlora", "command": "pt", "title": "Continued pre-training (QLoRA)",
      "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
      "method": "lora", "global_batch": 32,
      "stats": ["first in cycle", "long · lightest"],
@@ -18,14 +19,16 @@ RECIPES = [
      "defaults": {"tuner_type": "lora", "quant_method": "bnb", "quant_bits": "4", "bnb_4bit_quant_type": "nf4",
                   "bnb_4bit_use_double_quant": True, "num_train_epochs": 1, "learning_rate": 1e-4,
                   "max_length": 2048, "global_batch_size": 32, "lora_rank": 16, "lora_alpha": 32,
-                  "target_modules": ["all-linear"], "warmup_ratio": 0.03, "split_dataset_ratio": 0.02}},
-    {"version": 1, "id": "pt-full", "command": "pt", "title": "Continued pre-training (full)",
+                  "target_modules": ["all-linear"], "warmup_ratio": 0.03, "split_dataset_ratio": 0.02,
+                  "truncation_strategy": "split"}},
+    {"version": 2, "id": "pt-full", "command": "pt", "title": "Continued pre-training (full)",
      "description": "Continue training every weight on your documents. Needs the most memory.",
      "method": "full", "global_batch": 32,
      "stats": ["first in cycle", "long · heavy"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "save_steps"],
      "defaults": {"tuner_type": "full", "num_train_epochs": 1, "learning_rate": 1e-5, "max_length": 2048,
-                  "global_batch_size": 32, "save_steps": 100, "warmup_ratio": 0.03, "split_dataset_ratio": 0.02}},
+                  "global_batch_size": 32, "save_steps": 100, "warmup_ratio": 0.03, "split_dataset_ratio": 0.02,
+                  "truncation_strategy": "split"}},
     {"version": 1, "id": "sft-lora", "command": "sft", "title": "Fine-tuning (SFT, LoRA)",
      "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
      "method": "lora", "global_batch": 16,
@@ -58,6 +61,15 @@ RECIPES = [
      "defaults": {"rlhf_type": "dpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "lora_rank": 8, "lora_alpha": 32,
                   "target_modules": ["all-linear"], "warmup_ratio": 0.05, "split_dataset_ratio": 0.05}},
+    {"version": 1, "id": "dpo-qlora", "command": "rlhf", "title": "Preference tuning (DPO, QLoRA)",
+     "description": "DPO with LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
+     "method": "lora", "global_batch": 8,
+     "stats": ["last in cycle", "slow · lightest"],
+     "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
+     "defaults": {"rlhf_type": "dpo", "tuner_type": "lora", "quant_method": "bnb", "quant_bits": "4",
+                  "bnb_4bit_quant_type": "nf4", "bnb_4bit_use_double_quant": True, "num_train_epochs": 1,
+                  "learning_rate": 5e-5, "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "lora_rank": 8,
+                  "lora_alpha": 32, "target_modules": ["all-linear"], "warmup_ratio": 0.05, "split_dataset_ratio": 0.05}},
     {"version": 1, "id": "dpo-full", "command": "rlhf", "title": "Preference tuning (DPO, full)",
      "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
      "method": "full", "global_batch": 8,
@@ -74,14 +86,23 @@ RECIPES = [
      "defaults": {"rlhf_type": "orpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "lora_rank": 8, "lora_alpha": 32,
                   "target_modules": ["all-linear"], "warmup_ratio": 0.05, "split_dataset_ratio": 0.05}},
-    {"version": 1, "id": "simpo-lora", "command": "rlhf", "title": "Preference tuning (SimPO, LoRA)",
+    {"version": 2, "id": "simpo-lora", "command": "rlhf", "title": "Preference tuning (SimPO, LoRA)",
      "description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
      "method": "lora", "global_batch": 8,
      "stats": ["last in cycle", "slow · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "simpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
-                  "max_length": 1024, "global_batch_size": 8, "beta": 2.0, "lora_rank": 8, "lora_alpha": 32,
-                  "target_modules": ["all-linear"], "warmup_ratio": 0.05, "split_dataset_ratio": 0.05}},
+                  "max_length": 1024, "global_batch_size": 8, "beta": 2.0, "simpo_gamma": 0.5, "cpo_alpha": 0.0,
+                  "lora_rank": 8, "lora_alpha": 32, "target_modules": ["all-linear"], "warmup_ratio": 0.05,
+                  "split_dataset_ratio": 0.05}},
+    {"version": 1, "id": "cpo-lora", "command": "rlhf", "title": "Preference tuning (CPO, LoRA)",
+     "description": "Contrastive preference optimization: preference loss plus a likelihood term on the chosen answers, no reference model.",
+     "method": "lora", "global_batch": 8,
+     "stats": ["last in cycle", "slow · light"],
+     "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
+     "defaults": {"rlhf_type": "cpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
+                  "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "cpo_alpha": 1.0, "lora_rank": 8,
+                  "lora_alpha": 32, "target_modules": ["all-linear"], "warmup_ratio": 0.05, "split_dataset_ratio": 0.05}},
     {"version": 1, "id": "kto-lora", "command": "rlhf", "title": "Preference tuning (KTO, LoRA)",
      "description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
      "method": "lora", "global_batch": 8,
@@ -107,12 +128,69 @@ def get(recipe_id: str) -> dict | None:
     return next((recipe for recipe in RECIPES if recipe["id"] == recipe_id), None)
 
 
-def public(recipe: dict) -> dict:
+# The Python packages of the worker image that a recipe needs beyond MS-SWIFT; the runner reports what the image holds.
+NEEDS = {"bitsandbytes": "QLoRA needs bitsandbytes, which this worker image lacks: the GPU variants of loaf/swift carry it "
+                         "(loaf build); the CPU variant cannot run QLoRA"}
+
+
+def needs(recipe: dict) -> list[str]:
+    """The worker packages that the recipe's defaults need."""
+    defaults = recipe["defaults"]
+    return ["bitsandbytes"] if str(defaults.get("quant_method") or "").lower() in ("bnb", "bitsandbytes") else []
+
+
+def method(recipe: dict) -> str:
+    """lora, qlora or full."""
+    if recipe.get("method") == "full":
+        return "full"
+    return "qlora" if needs(recipe) else "lora"
+
+
+def availability(recipe: dict, packages: dict | None) -> tuple[bool, str | None]:
+    """Whether the worker image can run the recipe and, if not, why. Unknown packages (no answer from the runner yet)
+    count as available: the plan then shows the problem."""
+    if not isinstance(packages, dict):
+        return True, None
+    for name in needs(recipe):
+        if name in packages and not packages[name]:
+            return False, NEEDS[name]
+    return True, None
+
+
+def public(recipe: dict, packages: dict | None = None) -> dict:
     """The recipe as GET /api/recipes shows it."""
     from . import datasets
+    available, reason = availability(recipe, packages)
     return {"id": recipe["id"], "command": recipe["command"], "title": recipe["title"],
             "description": recipe["description"], "stats": recipe.get("stats", []),
             "essentials": [{"name": name, "label": LABELS[name]} for name in recipe["essentials"]],
             "defaults": recipe["defaults"], "version": recipe.get("version", 1),
             "formats": list(datasets.accepted_formats(recipe["command"], recipe["defaults"].get("rlhf_type"))),
-            "artifact": "Full model" if recipe.get("method") == "full" else "LoRA adapter"}
+            "artifact": "Full model" if recipe.get("method") == "full" else "LoRA adapter",
+            "method": method(recipe), "available": available, "reason": reason}
+
+
+# T10: read-only presets that every account sees first, per command. NEFTune adds noise to the embeddings of supervised
+# fine-tuning only.
+BUILTIN_PRESETS = [
+    {"name": "DoRA", "commands": ("pt", "sft", "rlhf"), "overrides": {"use_dora": True},
+     "description": "Weight-decomposed LoRA: often a little better than LoRA at the same rank, somewhat slower."},
+    {"name": "rsLoRA", "commands": ("pt", "sft", "rlhf"), "overrides": {"use_rslora": True, "lora_alpha": 11},
+     # The recipe's strength alpha / rank, at its own rank: 32/16 for pt.
+     "changes": {"pt": {"lora_alpha": 8}},
+     "description": "Rank-stabilized scaling (alpha / sqrt(rank)): a higher rank does not weaken the adapter. Alpha is set "
+                    "so that the adapter is as strong as in the recipe at its own rank."},
+    {"name": "NEFTune", "commands": ("sft",), "overrides": {"neftune_noise_alpha": 5},
+     "description": "Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets."},
+]
+
+
+def builtin_presets(command: str | None) -> list[dict]:
+    return [{"name": p["name"], "command": c, "builtin": True, "overrides": {**p["overrides"], **p.get("changes", {}).get(c, {})},
+             "description": p["description"]}
+            for c in (("pt", "sft", "rlhf") if command is None else (command,)) for p in BUILTIN_PRESETS
+            if c in p["commands"]]
+
+
+def is_builtin_preset(name: str) -> bool:
+    return any(p["name"].casefold() == str(name).strip().casefold() for p in BUILTIN_PRESETS)

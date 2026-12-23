@@ -12,8 +12,9 @@ files in the checkout. `loaf package` embeds them in the build.
 [Build with packaged defaults](releases.md#build-with-packaged-defaults)
 
 Deployment settings live in Luntu's settings database. Luntu's first start
-seeds that database from the packaged `luntu.ini`, then an optional
-`/etc/loaf/luntu.ini`, then an optional `config/luntu.ini`; later keys win.
+seeds that database from the packaged `luntu.ini`, then from the `luntu.ini` of
+one more layer: the project's `config/` directory when the project has one,
+otherwise `/etc/loaf`. Keys of that file win.
 Afterward the database is authoritative: change settings in Luntu's
 Configuration pages. There is no user-facing settings file to edit and no
 CLI configuration write or sync. `loaf config list` only prints the settings
@@ -28,33 +29,28 @@ Two internal files carry the packaged defaults:
   `[launcher] namespace`, `[package]`, `[luntu] port`, and `[tests]`.
   It never moves to the database.
 
-The model list keeps its own companion: `models.local.ini` beside `models.ini`
-appends this installation's own entries, which `loaf model import` writes.
 The model list comes from the selected settings layer if it has `models.ini`,
-otherwise the packaged list.
+otherwise the packaged list. `loaf model import` adds its entries to that file, but never to the packaged list.
 
-Settings take the highest present layer, highest first: the project config
-directory, `/etc/loaf`, then the packaged defaults. The first layer detected
-is used; settings it does not provide take the built-in default rather than a
-value from a lower layer. `--config-dir PATH` selects the project's settings
+Only the highest present layer counts, highest first: the project config
+directory, then `/etc/loaf`. Layers are not merged: settings that the used layer
+does not provide take the packaged default, not a value from the other layer.
+`--config-dir PATH` selects the project's settings
 directory.
-`--project-dir PATH` selects its data directory. The Debian launcher defaults
+`--project-dir PATH` selects the project, which holds the [data folder](#data-folder). The Debian launcher defaults
 to the installed system paths. See the
 [deployment selection options](cli-help.md#global-options) for selecting a
 local project. `loaf` validates every layer before Docker starts.
 `loaf status` lists the internal configuration files in use.
 
-`loaf setup config` creates the model list in effect and an empty
-`models.local.ini`; it creates no settings file. Existing files stay.
-`loaf setup config --force` replaces them and prints the paths to the previous
-copies in a private system temporary directory. The copies are named
-`models.ini.old` and `models.local.ini.old`. System temporary file cleanup can
-remove them. With `--config-dir PATH`, setup writes the files into that
+`loaf setup config` creates the model list in effect; it creates no settings file. An existing list stays.
+`loaf setup config --force` replaces it and prints the path to the previous
+copy, `models.ini.old`, in a private system temporary directory. System temporary file cleanup can
+remove it. With `--config-dir PATH`, setup writes the list into that
 directory. A copied `models.ini` keeps its selection when
 `/etc/loaf/models.ini` changes later.
 
-Luntu's first start fills a new settings database from the packaged
-`luntu.ini`, the optional system layer and the optional project layer. On the
+On the
 host, `loaf config list` reads that database through a read-only Luntu
 backend container; there is no host-side copy (`config/settings.ini` appears
 only inside an export). When no database exists, it shows the seed defaults.
@@ -90,13 +86,26 @@ Values are bare and paths are literal.
 `wait_timeout = 0` waits for readiness without a limit.
 For a relative `models_file`, `loaf` checks the override directory and then the
 packaged configuration directory. Leave it blank to select `models.ini`.
-Relative `backup_dir` paths start at the project directory. Relative CLI paths
+Relative `backup_dir` and `log_file` paths start at the [data folder](#data-folder). Relative CLI paths
 start at the current directory.
 
+### Data folder
+
+Every deployment has one data folder, and everything that loaf generates goes there: exports, the installer cache,
+logs, test results, builds, a checkout's virtualenv and the project lock.
+
+| Deployment | Data folder |
+| --- | --- |
+| Source checkout | `data/` in the checkout |
+| Standalone executable, or any project selected with `--project-dir` | `data/` in the project |
+| Debian system deployment | `/var/lib/loaf` |
+
+The first command that writes creates the folder. loaf never uses a settings folder as the project, so a
+command that runs in `config/` stops and asks for the project's folder.
+
 `[transfer] archive_version_min` names the oldest archive format that import
-accepts. This release writes format 5. Older accepted archives import only their source, config, installers,
-images and models; their volume types carry the previous names and are refused.
-Archives from earlier releases need the launcher in their export folder.
+accepts. This release writes and accepts format 5 only. Archives of an older format need the launcher in their
+export folder. [Archive contents](transfer.md#archive-contents)
 
 `[open_terminal]` configures the Open Terminal service. [Terminal server](terminal-server.md)
 
@@ -122,7 +131,7 @@ Each setting's shipped value and the reason for it are listed in
 
 Set these values in `[package]` before running `loaf package debian`.
 The build records them in the Debian package. `system_config_dir` holds the
-system INIs, the MCPO definition and the default terminal server key.
+system INIs and the MCPO definition.
 `system_data_dir` holds the export folders, installer caches, test results and
 the deployment lock. `system_create_test_repository = true` also builds and
 includes the APT test repository under `dist/install-cache/deb/test-repository/`
@@ -260,8 +269,7 @@ store fails before it changes any model.
 ### Test log
 
 Set `[tests] log_file` to choose where non-verbose `loaf test` saves its log.
-Use an absolute path or a path relative to the project directory. For a
-Debian system deployment, relative paths start at the system data directory.
+Use an absolute path or a path relative to the [data folder](#data-folder).
 Leave the setting blank to use the [default test log path](cli-help.md#test).
 
 ### Parallel end-to-end tests
@@ -301,6 +309,52 @@ import. `wait_timeout` covers Compose readiness, including model imports.
 To apply changed Modelfiles, run `loaf restart`, which starts the serving
 profile with new containers. To keep the stopped containers' logs, run
 `loaf stop --no-remove-containers` and then `loaf run PROFILE` instead.
+
+## Secrets
+
+The first `loaf run` creates the deployment's secrets and keeps them in Luntu's settings database: the first password
+of the Luntu account `admin`, the terminal server key, OpenLIT's passwords and session key, and the keys that Luntu's
+own services use. There are no secret files to create or copy. Each service reads only its own values, from a folder
+in Luntu's volume that no other service mounts; they are not in the containers' environment, so `docker inspect` does
+not show them. [`loaf secrets`](cli-help.md#secrets) and Luntu's System → Secrets page list them.
+
+### Encrypt the secrets
+
+Until you do this, whoever reads the settings database, or a copy of it, has every secret. After each sign-in Luntu
+asks the account `admin` to write its Luntu password down and to enter it once more. When `admin` no longer exists,
+is blocked or is not an administrator, Luntu asks every administrator. The request is a dialog after the sign-in and
+a banner on the Configuration page. You can postpone both; a closed banner returns with the next sign-in. On the
+host, `loaf secrets encrypt` does the same.
+
+Write the password down before you confirm. Confirming encrypts every secret with a key derived from that password
+and deletes the stored first password of `admin`. New and renewed secrets are encrypted without the password, so
+starts, upgrades and renewals need nobody to type it.
+
+| Somebody gets | What they learn |
+| --- | --- |
+| The settings database or a copy of it | No secret. They can try to guess the administrator's password offline, so choose a strong one. |
+| Control of the Luntu web app | The service keys that the app itself uses. It serves the pages, so it could show a false password form. |
+| Read access to the files of Luntu's command guard | The settings and the guard's own three keys |
+| The Docker socket, or root on the host | Every secret |
+
+Services that run keep a readable copy of their own secrets, so that they can start without a person. Encryption does
+not protect against anyone who controls Docker on the host.
+
+### Show, renew and recover secrets
+
+| Task | How |
+| --- | --- |
+| Show a value | In Luntu, show or copy it on the Secrets page; once the secrets are encrypted, the page asks for the password. On the host, `loaf secrets -v` prints the values after that password, or after a confirmation while they are not encrypted. |
+| Replace a value | Renew on the Secrets page, or `loaf secrets renew NAME`. The services that use it start again; the command names them and asks first. |
+| Script it | `--password-stdin` reads the password from standard input. [Command options](cli-help.md#secrets) |
+| Change the password | Change it in Luntu's account panel. The secrets stay encrypted, now with the new password. |
+| Lost password | Run `loaf research ui-account admin` on the host, or let another administrator set a new password. |
+
+A new password that somebody else sets, deleting the account that confirmed, or a restore that drops that account
+ends the encryption: the secrets return from the services' copies, none is lost, and Luntu asks again. Encrypt them
+again after you sign in.
+
+[Accounts](research.md#accounts) · [Design and limits](proposals/secret-encryption.md)
 
 ## Settings and shipped defaults
 
@@ -368,12 +422,12 @@ setting does. Change a value in Luntu's Configuration page. The internal
 | `[openwebui] video_poll_interval` | `5` | Checks a job's state every few seconds. |
 | `[openwebui] disable_startup_config_sync` | `false` | The Luntu settings database stays the one source of these WebUI settings; each start replaces admin panel changes. |
 | `[online] enabled` | `false` | One switch for the deployment: online allows internet access, downloads, image builds and upgrades; offline turns them off. Web search stays runnable offline but is then local network only. `loaf run online`/`offline` and Luntu's Overview switch it. |
-| `[transfer] backup_dir` | `exports` | Export folders stay in the project. |
+| `[transfer] backup_dir` | `exports` | Folder of the exports; a relative path starts at the data folder of the deployment. |
 | `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, luntu, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
 | `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, insight` | The image groups of an export without type names. `swift`, the MS-SWIFT worker image, is large, so it is off by default. |
 | `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
-| `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes; older accepted formats import only their source, config, installers, images and models. |
+| `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes and the only one it accepts. |
 | `[open_terminal] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
 | `[open_terminal] apt_source_file` | blank | Chat containers use the image's own APT sources. |
 | `[open_terminal] apt_repository_dir` | blank | No local repository is mounted. System → Images has a “Use configured APT sources (Open Terminal)” build option for these two settings; it needs the terminal server enabled. |

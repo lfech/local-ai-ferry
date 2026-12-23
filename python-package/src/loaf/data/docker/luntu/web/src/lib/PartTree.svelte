@@ -76,7 +76,7 @@
 						<span class="part-name">{n.label}</span>
 						<span class="part-info small muted">
 							{#if s.empty && n.reason}{n.reason}{:else if requiresText(n)}{requiresText(n)}{/if}
-							{#if notes && n.note}{#if (s.empty && n.reason) || requiresText(n)} · {/if}{n.note}{/if}
+							{#if notes && n.note}{#if (s.empty && n.reason) || requiresText(n)}{' '}·{' '}{/if}{n.note}{/if}
 						</span>
 						<span class="part-size small muted nowrap">{#if size(n) !== null}{sizeText(size(n))}{/if}</span>
 					</label>

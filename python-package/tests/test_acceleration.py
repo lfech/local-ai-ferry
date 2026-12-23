@@ -15,7 +15,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import acceleration, cli, config, readiness
+from loaf import acceleration, cli, config, luntu, readiness
 from tests import DATA, StockDefaultsTestCase
 
 CPU_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="inference compute" id=cpu library=cpu '
@@ -247,6 +247,7 @@ class AccelerationTests(StockDefaultsTestCase):
                       patch.object(cli, "start_luntu", side_effect=scope_for),
                       patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"),
                       patch.object(cli, "execute_plan"), patch.object(cli, "prepare_tools"),
+                      patch.object(luntu, "require_openlit_image"),
                       patch.object(cli, "docker_query", return_value=log) as query,
                       redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors):
                     self.assertEqual(cli.main(command), status)

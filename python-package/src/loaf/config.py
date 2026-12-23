@@ -799,6 +799,20 @@ RETIRED_SETTINGS = {
 SECRET_PATHS = {("terminal_server", "secret_file"), ("insight.openlit", "secret_file"), ("research.ui", "accounts_file"),
                 ("open_terminal", "secret_file"), ("openlit", "secret_file"), ("luntu", "accounts_file")}
 
+# The sections that v0.13 renamed: the current section and the prefix that their keys got. Nothing reads the old names;
+# this only lets a message name the replacement (GEN-4).
+RENAMED_SECTIONS = {
+    "webui": ("openwebui", ""),
+    "terminal_server": ("open_terminal", ""),
+    "web_search": ("searxng", ""),
+    "insight.openlit": ("openlit", ""),
+    "insight.telemetry": ("openlit", "telemetry_"),
+    "research.training": ("luntu", ""),
+    "research.ui": ("luntu", ""),
+}
+# The settings files of releases before v0.13, the later one winning. Nothing reads them any more.
+FORMER_FILES = ("config.ini", "config.local.ini", "config.local.ui")
+
 # What stays in the files: loaf needs it before it can read the settings database, or it guards that database (CFG-8).
 FILE_SECTIONS = ("package", "tests")
 FILE_SETTINGS = {"launcher.namespace", "luntu.port"}
@@ -872,6 +886,49 @@ def select_file(directories: Sequence[Path], name: str | Path) -> Path:
 # Whether the settings database holds a setting, named like ollama.context_length (CFG-8).
 def in_database(name: str) -> bool:
     return name not in FILE_SETTINGS and name.split(".")[0] not in FILE_SECTIONS
+
+
+# Whether this release reads a setting, named like ollama.context_length.
+def is_known(name: str) -> bool:
+    section, _, key = name.rpartition(".")
+    return key in SECTIONS.get(section, {})
+
+
+# The current name of a setting that an earlier release stored under a renamed section, or None.
+def current_name(name: str) -> str | None:
+    section, _, key = name.rpartition(".")
+    if section not in RENAMED_SECTIONS or (section, key) in RETIRED_SETTINGS or (section, key) in SECRET_PATHS:
+        return None
+    renamed, prefix = RENAMED_SECTIONS[section]
+    name = f"{renamed}.{prefix}{key}"
+    return name if is_known(name) else None
+
+
+# The settings stored under a former name whose value is not in force: (old name, its value, new name, value in force).
+def unused_values(texts: Mapping[str, str]) -> list[tuple[str, str, str, str]]:
+    def value(name: str, text: str):
+        section, _, key = name.rpartition(".")
+        try:
+            return convert(section, key, text)[1]
+        except ValueError:
+            return text
+
+    return [(old, text, new, texts[new]) for old, text in sorted(texts.items())
+            if not is_known(old) and (new := current_name(old)) in texts and value(new, text) != value(new, texts[new])]
+
+
+# The settings files of an earlier release in a folder, and the namespace that they select, or None without a choice.
+def former_files(directory: Path) -> tuple[list[Path], str | None]:
+    found = [path for name in FORMER_FILES if (path := directory / name).is_file()]
+    chosen = None
+    for path in found:
+        parser = ConfigParser(interpolation=None)
+        try:
+            parser.read_string(path.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError, INIError):
+            continue
+        chosen = parser.get("launcher", "namespace", fallback=chosen)
+    return found, chosen
 
 
 # The seed text of every setting that belongs into the settings database (CFG-1).

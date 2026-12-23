@@ -157,8 +157,8 @@ class SettingsLayerTests(StockDefaultsTestCase):
         self.assertEqual(layers, (defaults, self.system))
         self.assertEqual(cli.select_models_file(layers, None, None), self.system / "models.ini")
 
-    # The split seed and CLI files merge per selected layer, and models.local.ini appends only to its own list.
-    def test_split_files_merge_in_the_selected_layer_and_models_local_appends(self):
+    # The split seed and CLI files merge per selected layer, and the model list comes from the highest layer.
+    def test_split_files_merge_in_the_selected_layer(self):
         defaults = assets.config_dir()
         self.write(self.system, "[openwebui]\nport = 3100\n")
         self.write(self.system, "[launcher]\nnamespace = system\n", "cli.ini")
@@ -167,20 +167,11 @@ class SettingsLayerTests(StockDefaultsTestCase):
         self.write(self.project / "config", "[openwebui]\nport = 3200\n")
         self.write(self.project / "config", "[launcher]\nnamespace = project\n", "cli.ini")
         self.assertEqual((config.load(*layers).port, config.load(*layers).namespace_name), (3200, "project"))
-        # The selected layer's list is read with its own local list, not with /etc/loaf's.
         self.write(self.system, "[models.chat.a]\nmodel_gguf = hf.co/o/r:Q4_K_M\nrevision_gguf = " + "a" * 40 + "\n", "models.ini")
-        self.write(self.system, "[models.chat.b]\nmodel_gguf = hf.co/o/r:Q8_0\nrevision_gguf = " + "b" * 40 + "\n",
-                   "models.local.ini")
         self.write(self.project / "config", "[models.chat.c]\nmodel_gguf = hf.co/o/r:Q4_K_M\nrevision_gguf = " + "c" * 40 + "\n", "models.ini")
-        self.write(self.project / "config", "[models.chat.d]\nmodel_gguf = hf.co/o/r:Q8_0\nrevision_gguf = " + "d" * 40 + "\n",
-                   "models.local.ini")
         selected = cli.select_models_file(layers, None, None)
         self.assertEqual(selected, self.project / "config/models.ini")
-        self.assertEqual([model.section for model in cli.models.read(selected).chat], ["c", "d"])
-        # A local list with no list beside it would be ignored, so it is refused.
-        (self.project / "config/models.ini").unlink()
-        with self.assertRaisesRegex(cli.models.ModelFileError, "has no .*models.ini to append to"):
-            cli.select_models_file(layers, None, None)
+        self.assertEqual([model.section for model in cli.models.read(selected).chat], ["c"])
 
     # Status names the seed and CLI settings files of the selected layers.
     def test_status_names_the_split_settings_files(self):
@@ -293,7 +284,7 @@ class SystemModeTests(StockDefaultsTestCase):
         (checkout / setup.TEST_REQUIREMENTS).touch()
         (checkout / "config").mkdir()
         (checkout / "config/luntu.ini").touch()
-        environment = checkout / ".venv"
+        environment = checkout / "data/.venv"
         python = setup.venv_python(environment)
         python.parent.mkdir(parents=True)
         (environment / "pyvenv.cfg").touch()
@@ -373,7 +364,7 @@ class SystemModeTests(StockDefaultsTestCase):
         with patch.object(assets, "debian_package", return_value=True), patch.object(cli.subprocess, "run") as run:
             status, _, _, errors = self.run_cli("test", "--project-dir", str(self.root))
         self.assertEqual(status, 1)
-        self.assertIn(str(self.root / ".venv"), errors)
+        self.assertIn(str(self.root / "data/.venv"), errors)
         self.assertIn("python3 -m loaf setup venv wheels editable", errors)
         run.assert_not_called()
 
@@ -420,7 +411,6 @@ class SystemModeTests(StockDefaultsTestCase):
             getattr(setup, name).assert_called_once()
         setup.install_test_packages.assert_called_once_with(self.state, system=True, allow_downloads=True)
         self.assertFalse((self.system_config / "secrets").exists())
-        self.assertFalse((self.system_config / "secrets/terminal-server.secret").exists())
         # The removed key part is refused in system mode too and changes nothing.
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             cli.main(["--system", "setup", "terminal-server-key"])
@@ -432,10 +422,10 @@ class SystemModeTests(StockDefaultsTestCase):
         shared = self.root / "shared"
         shared.mkdir()
         shared.chmod(0o2770)
-        with locks.project_lock(shared / ".run.lock"):
+        with locks.project_lock(shared):
             pass
-        self.assertEqual(stat.S_IMODE((shared / ".run.lock").stat().st_mode), 0o660)
-        with locks.project_lock(self.root / ".run.lock"):
+        self.assertEqual(stat.S_IMODE((shared / "data/.run.lock").stat().st_mode), 0o660)
+        with locks.project_lock(self.root):
             pass
         # Elsewhere the docker group shares the lock, so that its members can use a project after a root run.
         try:
@@ -443,7 +433,7 @@ class SystemModeTests(StockDefaultsTestCase):
         except KeyError:
             docker = None
         member = docker is not None and (os.geteuid() == 0 or docker in (os.getegid(), *os.getgroups()))
-        lock = (self.root / ".run.lock").stat()
+        lock = (self.root / "data/.run.lock").stat()
         self.assertEqual(stat.S_IMODE(lock.st_mode), 0o660 if member else 0o600)
         if member:
             self.assertEqual(lock.st_gid, docker)
@@ -459,7 +449,7 @@ class GuideTests(unittest.TestCase):
         self.assertIn(f"loaf {assets.release_version()}\n", report)
         checkout = assets.source_checkout()
         if checkout is not None:
-            self.assertRegex(report, rf"(?m)^Deployment data: +{re.escape(str(assets.data_path(checkout, Path('dist'))))}$")
+            self.assertRegex(report, rf"(?m)^Deployment data: +{re.escape(str(assets.storage_dir(checkout)))}$")
             self.assertRegex(report, rf"(?m)^Configuration: +{re.escape(str(checkout / 'config'))}$")
         else:
             self.assertRegex(report, r"(?m)^Deployment data: +")
@@ -542,7 +532,7 @@ class GuideTests(unittest.TestCase):
                 (project / "docs/notes.md").touch()
                 docs.export(project)
             self.assertTrue((project / "docs/notes.md").is_file())
-            self.assertEqual(sorted(path.name for path in project.iterdir()), ["docs"])
+            self.assertEqual(sorted(path.name for path in project.iterdir()), ["data", "docs"])
 
     # The man page lists each command and describes every option exactly once.
     def test_manual_page_lists_every_command_and_describes_each_option_once(self):

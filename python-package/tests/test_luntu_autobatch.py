@@ -165,6 +165,36 @@ class PlanTests(unittest.TestCase):
         self.assertIn("GPU", reason)
 
 
+# T4, bug 7: preference methods train two sequences per sample; full DPO and KTO hold a frozen reference copy.
+class MethodProfileTests(unittest.TestCase):
+    def test_profiles(self):
+        self.assertEqual(autobatch.profile("sft", {"tuner_type": "full"}), {"pairs": False, "reference": None, "min_global": 1})
+        self.assertEqual(autobatch.profile("rlhf", {"rlhf_type": "dpo", "tuner_type": "full"})["reference"], "copy")
+        self.assertEqual(autobatch.profile("rlhf", {"rlhf_type": "dpo"})["reference"], "base")
+        self.assertEqual(autobatch.profile("rlhf", {"rlhf_type": "kto", "ref_adapters": ["/ckpt/checkpoint-1"]}),
+                         {"pairs": True, "reference": "adapter", "min_global": 2})
+        for kind in ("orpo", "simpo", "cpo"):
+            self.assertEqual(autobatch.profile("rlhf", {"rlhf_type": kind}), {"pairs": True, "reference": None,
+                                                                              "min_global": 1}, kind)
+
+    def test_pairs_and_the_reference_cost_memory(self):
+        sft = plan(method="full", global_batch=1, overrides={"per_device_batch": 1})
+        pairs = plan(method="full", global_batch=1, overrides={"per_device_batch": 1}, pairs=True)
+        copy = plan(method="full", global_batch=1, overrides={"per_device_batch": 1}, pairs=True, reference="copy")
+        self.assertLess(sft["estimate_mib"], pairs["estimate_mib"])
+        self.assertLess(pairs["estimate_mib"], copy["estimate_mib"])
+        lora = plan(global_batch=1, overrides={"per_device_batch": 1}, pairs=True, reference="base")
+        adapter = plan(global_batch=1, overrides={"per_device_batch": 1}, pairs=True, reference="adapter")
+        self.assertLessEqual(lora["estimate_mib"], adapter["estimate_mib"])
+        self.assertLess(adapter["estimate_mib"], copy["estimate_mib"])
+
+    def test_kto_below_its_minimum_global_batch_does_not_fit(self):
+        refused = plan(global_batch=1, min_global=2)
+        self.assertFalse(refused["fits"])
+        self.assertEqual(refused["min_global"], 2)
+        self.assertTrue(plan(global_batch=2, min_global=2)["fits"])
+
+
 class OutOfMemoryTests(unittest.TestCase):
     def test_the_log_markers(self):
         self.assertTrue(autobatch.is_oom("RuntimeError: CUDA out of memory. Tried to allocate 2.00 GiB"))
@@ -308,6 +338,16 @@ class MetricTests(unittest.TestCase):
             "eval": {}, "eval_step": None, "eval_runtime": None, "eval_samples_per_second": None,
             "eval_steps_per_second": None})
 
+
+    # T6, T9
+    def test_the_speed_and_the_best_checkpoint(self):
+        line = "{'loss': '1.6', 'global_step/max_steps': '5/10', 'train_speed(s/it)': '6.25'}"
+        self.assertEqual(metrics.seconds_per_step("other\n" + line + "\nend"), 6.25)
+        self.assertIsNone(metrics.seconds_per_step("no metrics\n"))
+        state = {"global_step": 4, "log_history": [], "best_model_checkpoint": "/out/v0/checkpoint-2/", "best_metric": 1.5}
+        summary = metrics.checkpoint_summary(json.dumps(state))
+        self.assertEqual((summary["best_checkpoint"], summary["best_metric"]), ("checkpoint-2", 1.5))
+        self.assertNotIn("best_checkpoint", metrics.checkpoint_summary(json.dumps({"global_step": 4, "log_history": []})))
 
 if __name__ == "__main__":
     unittest.main()

@@ -126,8 +126,8 @@ class TransferTests(StockDefaultsTestCase):
         self.addCleanup(luntu.clear_settings_cache)
         (self.project / "config/models").mkdir()
         (self.project / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
-        # Legacy secret files stay out of every export; Luntu imports them into its database on first start.
-        self.key = self.project / "config" / luntu.SECRETS_FOLDER / "terminal-server.secret"
+        # A leftover secret file of an earlier release stays out of every export.
+        self.key = self.project / "config/secrets/terminal-server.secret"
         self.key.parent.mkdir()
         self.key.write_bytes(KEY)
 
@@ -176,6 +176,8 @@ class TransferTests(StockDefaultsTestCase):
         self.terminal_image = None
         self.models = tar_payload("models", None, **{"models/blobs": None})
         self.webui = tar_payload("webui", None, **{"webui/webui.db": b"accounts and chats"})
+        # What the helper that removes loaf's secrets from a service database writes, by database.
+        self.cleaned = {}
         self.definitions = b""
         self.volumes = {}
         # The file count and size that the review's measuring container reports by path, and whether it runs now.
@@ -261,6 +263,8 @@ class TransferTests(StockDefaultsTestCase):
             label = "restore models"
         elif "loaf-check-modelfiles" in command:
             label, payload = "check modelfiles", self.definitions
+        elif transfer.CLEAN_DATABASE in command:
+            label, payload = "clean " + command[-1], self.cleaned.get(command[-1]) or bytes(tarfile.RECORDSIZE)
         elif transfer.RESTORE_VOLUMES in command:
             label = "restore " + ",".join(targets)
         else:
@@ -441,7 +445,6 @@ class TransferTests(StockDefaultsTestCase):
         # Outside the system deployment, restored settings stay owner-only.
         self.assertEqual(stat.S_IMODE((self.destination / "config/luntu.ini").stat().st_mode), 0o600)
         self.assertFalse((self.destination / ".venv").exists())
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
         self.assertFalse(list(self.destination.glob(".loaf-restore-*")))
         self.assertIn("\nImport complete\n", self.output.getvalue())
         self.assertIn("  Contents    source, config, installers, images, models, models-research, chats, luntu",
@@ -492,14 +495,13 @@ class TransferTests(StockDefaultsTestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke("import", "config", "--import", "--archive", str(self.bundle), custom=False)
 
-    # Exports leave legacy secret files out, and restore never writes secrets to the project.
-    def test_restore_never_publishes_secret_files(self):
+    # An export leaves a leftover secret file out.
+    def test_exports_leave_leftover_secret_files_out(self):
         self.settings.write_text("[openlit]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "config", "telemetry"), 0, self.progress.getvalue())
         self.assertNotIn(self.key.name, [entry["path"] for item in self.manifest()["items"] for entry in item["members"]])
-        self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
-                         0, self.progress.getvalue())
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
+        with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
+            self.assertEqual(sorted(settings.getnames()), ["config/luntu.ini", "config/models/blue.model"])
 
     # A terminal backup restores the user volume only; bearer keys live in the settings database.
     def test_terminal_round_trip_restores_the_user_volume_without_a_key(self):
@@ -525,7 +527,6 @@ class TransferTests(StockDefaultsTestCase):
             users: transfer.terminal_volume_labels(config.DEPLOYMENT),
         })
         self.assertEqual([label for label, _ in self.received], ["restore webui", "restore users"])
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
         self.assertNotIn(KEY.strip().decode(), self.output.getvalue() + self.progress.getvalue())
 
         # A failed user volume restore removes the volume it created and leaves no secret file.
@@ -534,7 +535,6 @@ class TransferTests(StockDefaultsTestCase):
         self.failing = {"restore users"}
         self.assertNotEqual(self.invoke("import", "terminals", "--archive", str(self.bundle), custom=False,
                                         project=self.root / "third project"), 0)
-        self.assertFalse((self.root / "third project" / "config" / luntu.SECRETS_FOLDER).exists())
         self.assertNotIn(users, self.volumes)
 
     # Without a user volume, terminals saves no terminal type and restore creates no terminal volume.
@@ -547,7 +547,6 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
         self.assertEqual(list(self.volumes), ["loaf-chats"])
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
     # Luntu exports take the passwordless account list only when the settings database exists; secrets stay out.
     def test_luntu_export_takes_accounts_only_with_a_store(self):
@@ -586,7 +585,6 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("auth = false", seed)
         restored = config.load(self.destination / "config")
         self.assertEqual((restored.port, restored.auth), (3200, False))
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
     # A versioned backup is found only when the requested namespace matches.
     def test_versioned_backups_restore_only_with_the_matching_version(self):
@@ -779,7 +777,27 @@ class TransferTests(StockDefaultsTestCase):
         self.assertNotIn("legacy-secret-0123456789abcdef", str(read_members(self.archive)))
         self.assertEqual(self.invoke("import", "telemetry", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 0, self.progress.getvalue())
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
+
+    # CFG-5: files about loaf's secrets stay out in both directions; the database comes from the cleaning helper.
+    def test_telemetry_leaves_out_secret_files_and_takes_the_cleaned_database(self):
+        self.settings.write_text("[openlit]\nenabled = true\n", encoding="utf-8")
+        self.cleaned["data/data.db"] = tar_payload("data/data.db", b"cleaned")
+        self.assertEqual(self.invoke("export", "telemetry"), 0, self.progress.getvalue())
+        save = next(call for call in self.docker_calls if "tar" in call and "--anchored" in call)
+        for path in (*transfer.SECRET_PATHS["telemetry"], "data/data.db", "data/data.db-wal", "data/data.db-journal"):
+            self.assertIn(f"--exclude={path}", save)
+        self.assertLess(save.index("--exclude=data/data.db"), save.index("data"))
+        self.assertIn("cleaned", str(read_members(self.archive)))
+        self.docker_calls.clear()
+        self.assertEqual(self.invoke("import", "telemetry", "--archive", str(self.bundle), custom=False,
+                                     project=self.destination), 0, self.progress.getvalue())
+        restore = next(call for call in self.docker_calls if transfer.RESTORE_VOLUMES in call)
+        self.assertIn("LOAF_SKIP=" + " ".join(transfer.SECRET_PATHS["telemetry"]), restore)
+
+    def test_a_failed_cleaning_publishes_no_export(self):
+        self.failing.add("clean webui/webui.db")
+        self.assertEqual(self.invoke("export", "chats"), 1)
+        self.assertFalse(self.bundle.exists())
 
     # Archives of format 3 that hold volumes under the previous type names get a specific refusal.
     def test_renamed_types_of_format_three_are_refused_with_their_new_names(self):
@@ -990,7 +1008,7 @@ class TransferTests(StockDefaultsTestCase):
             config_dir = root / "config"
             config_dir.mkdir()
             files = {"luntu.ini": "[openwebui]\nport = 3100\n", "cli.ini": "[launcher]\nnamespace = v2\n",
-                     "models.ini": "[models.chat.a]\n", "models.local.ini": "[models.chat.b]\n"}
+                     "models.ini": "[models.chat.a]\n"}
             for name, text in files.items():
                 (config_dir / name).write_text(text, encoding="utf-8")
             archive = root / "config.tar"
@@ -1000,24 +1018,6 @@ class TransferTests(StockDefaultsTestCase):
             transfer.stage_files(archive, root / "restore", "config")
             for name, text in files.items():
                 self.assertEqual((root / "restore/config" / name).read_text(encoding="utf-8"), text)
-
-    # Config exports leave out the secrets folder, whatever its files are called.
-    def test_config_export_leaves_out_the_secrets_folder(self):
-        files = {
-            "terminal.ini": KEY,
-            "accounts.model": b"alice:hash\n",
-            "openlit.list": b"fixture-list\n",
-        }
-        (self.project / "config/secrets").mkdir(parents=True, exist_ok=True)
-        for name, content in files.items():
-            (self.project / "config/secrets" / name).write_bytes(content)
-        self.settings.write_text(
-            "[open_terminal]\nsecret_file = config/terminal.ini\n"
-            "[luntu]\naccounts_file = config/accounts.model\n"
-            "[openlit]\nsecret_file = config/openlit.list\n", encoding="utf-8")
-        self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
-        with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
-            self.assertEqual(sorted(settings.getnames()), ["config/luntu.ini", "config/models/blue.model"])
 
     # A restore pins the terminal and MCPO switches in the archived settings snapshot and keeps the files.
     def test_restore_pins_values_in_the_local_file_that_sets_them(self):
@@ -1040,10 +1040,14 @@ class TransferTests(StockDefaultsTestCase):
     def test_installers_type_carries_the_test_wheel_cache(self):
         names = ("aiohttp-3.11.16-py3-none-any.whl", "httpx-0.28.1-py3-none-any.whl",
                  "open_terminal-0.17.20-py3-none-any.whl")
-        # A checkout keeps generated data under data/, a standalone or system deployment under dist/.
-        for checkout, cache in ((True, "data/install-cache"), (False, "dist/install-cache")):
-            with self.subTest(checkout=checkout), TemporaryDirectory() as folder:
+        # A checkout and a portable project keep generated data under data/, the system deployment under dist/.
+        for channel, cache in (("checkout", "data/install-cache"), ("portable", "data/install-cache"),
+                               ("system", "dist/install-cache")):
+            with self.subTest(channel=channel), TemporaryDirectory() as folder, patch.object(
+                    transfer.assets, "system_directories",
+                    return_value=(Path("/etc/loaf"), Path(folder if channel == "system" else "/var/lib/loaf"))):
                 project = Path(folder)
+                checkout = channel == "checkout"
                 if checkout:
                     (project / "python-package").mkdir()
                     (project / "python-package/pyproject.toml").write_text("")
@@ -1104,7 +1108,6 @@ class TransferTests(StockDefaultsTestCase):
         next_line = self.output.getvalue().split("\nNext step\n", 1)[1].splitlines()[0]
         self.assertTrue(next_line.endswith(" run"), next_line)
         self.assertNotIn("terminal-server-key", self.output.getvalue())
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
     # A release download folder with checksummed files is not mistaken for a backup bundle.
     def test_a_release_download_folder_is_no_backup_folder(self):
@@ -1298,7 +1301,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_setup_and_restore_inside_a_backup_folder_make_it_the_project(self):
         self.assertEqual(self.invoke("export", "project"), 0, self.progress.getvalue())
         folder, before = self.copied_bundle("copied backup")
-        moved = folder / "exports" / self.bundle.name
+        moved = folder / "data/exports" / self.bundle.name
 
         # Run as if the copied folder were both the cwd and the release root.
         with (
@@ -1321,7 +1324,7 @@ class TransferTests(StockDefaultsTestCase):
 
             # The dry run describes the move without performing it.
             self.assertEqual(self.invoke("setup", "--dry-run", custom=False, project=None), 0, self.progress.getvalue())
-            self.assertIn(f"Move the export to {folder / 'exports'} and make {folder} the project.", self.output.getvalue())
+            self.assertIn(f"Move the export to {folder / 'data/exports'} and make {folder} the project.", self.output.getvalue())
             self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()}, before)
 
             # The real setup adopts the folder and restores config without an explicit archive.
@@ -1344,8 +1347,6 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((folder / "loaf").read_bytes(), self.executable.read_bytes())
         self.assertTrue(os.access(folder / "loaf", os.X_OK))
         self.assertEqual(config.load(folder / "config").port, 8818)
-        # Setup and restore create no secret file; Luntu's first start fills its database.
-        self.assertFalse((folder / "config" / luntu.SECRETS_FOLDER).exists())
         self.assertFalse(list(folder.glob(".loaf-*")))
         self.assertEqual([call for call in self.docker_calls if call[:2] != ["docker", "compose"]], [])
 
@@ -1385,7 +1386,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke("import", "--with-project", custom=False, project=None), 0,
                              self.progress.getvalue())
         self.assertEqual(config.load(folder / "config").port, 8818)
-        moved = folder / "exports" / self.bundle.name
+        moved = folder / "data/exports" / self.bundle.name
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, original)
 
     # A system restore group-shares files and leaves existing secret files untouched.
@@ -1451,7 +1452,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("export", "config", "--namespace", "v2"), 0, self.progress.getvalue())
         self.bundle, = self.backup_dir.iterdir()
         folder, _ = self.copied_bundle("versioned backup")
-        moved = folder / "exports" / self.bundle.name
+        moved = folder / "data/exports" / self.bundle.name
 
         with (
             patch.object(Path, "cwd", return_value=folder),
@@ -1471,11 +1472,11 @@ class TransferTests(StockDefaultsTestCase):
     def test_restore_inside_a_backup_folder_restores_into_it_or_changes_nothing(self):
         self.assertEqual(self.invoke("export", "project"), 0, self.progress.getvalue())
         blocked, before = self.copied_bundle("blocked backup")
-        (blocked / "exports" / self.bundle.name).mkdir(parents=True)
+        (blocked / "data/exports" / self.bundle.name).mkdir(parents=True)
         with patch.object(Path, "cwd", return_value=blocked):
             self.assertEqual(self.invoke("import", custom=False, project=None), 1)
         self.assertIn("which already exists", self.progress.getvalue())
-        self.assertEqual({path.name for path in blocked.iterdir()} - {".run.lock"}, {*before, "exports"})
+        self.assertEqual({path.name for path in blocked.iterdir()} - {".run.lock"}, {*before, "data"})
         self.assertEqual({path.name: path.read_bytes() for path in blocked.iterdir() if path.is_file()
                           and path.name != ".run.lock"}, before)
 
@@ -1490,7 +1491,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual({path.name: path.read_bytes() for path in media.iterdir()}, before)
 
         folder, before = self.copied_bundle("restored backup")
-        moved = folder / "exports" / self.bundle.name
+        moved = folder / "data/exports" / self.bundle.name
         with patch("loaf.cli.assets.system_deployment_installed", return_value=True):
             with patch.object(Path, "cwd", return_value=folder):
                 for command in ("setup", "import"):
@@ -1573,7 +1574,6 @@ class TransferTests(StockDefaultsTestCase):
         with patch.object(Path, "cwd", return_value=self.bundle), self.assertRaises(SystemExit):
             self.invoke("setup", "terminal-server-key", custom=False, project=self.destination)
         self.assertIn("setup part terminal-server-key is gone", self.progress.getvalue())
-        self.assertFalse((self.destination / "config" / luntu.SECRETS_FOLDER).exists())
 
     # loaf backup is loaf export and loaf restore is loaf import, with the same behavior.
     def test_backup_and_restore_aliases_export_and_import(self):
@@ -1994,6 +1994,24 @@ class TransferTests(StockDefaultsTestCase):
         with tarfile.open(fileobj=io.BytesIO(read_members(self.bundle.with_name(self.bundle.name + "-2") /
                                                           f"{self.bundle.name}-2.tar.gz")["source.tar"])) as source:
             self.assertFalse([name for name in source.getnames() if name.startswith("transfer disk")])
+
+    # Another configured folder does not bring an export or the rest of this backup folder into the source.
+    def test_source_leaves_out_exports_and_the_backup_folder_but_keeps_tracked_files(self):
+        disk = self.project / "transfer disk"
+        self.backup_dir = disk
+        self.assertEqual(self.invoke("export", "source"), 0, self.progress.getvalue())
+        (disk / "partial.tar.gz").write_bytes(b"copy")
+        (disk / "tracked.txt").write_text("kept")
+        self.run(["git", "add", "-f", "transfer disk/tracked.txt"], cwd=self.project, check=True)
+
+        def inside(*backup_dir):
+            return sorted(name for _, name in transfer.source_entries(self.project, *backup_dir) if name.startswith("transfer disk"))
+
+        self.assertEqual(inside(), ["transfer disk/partial.tar.gz", "transfer disk/tracked.txt"])
+        self.assertEqual(inside(disk), ["transfer disk/tracked.txt"])
+        # A backup folder that is the checkout itself or outside of it leaves out exports only.
+        for folder in (self.project, self.project.parent):
+            self.assertEqual(inside(folder), inside())
 
     # A checkout owned by another user is still listed through the safe Git option.
     def test_backup_lists_the_selected_checkout_with_different_ownership(self):
@@ -2435,45 +2453,20 @@ class ArchiveValidationTests(unittest.TestCase):
 
 # Config exports keep the secrets folder out, whatever its files are called (CFG-5).
 class ConfigExportSecretTests(unittest.TestCase):
-    # The whole secrets folder stays out, and old secret_file settings do not exclude ordinary configuration files.
-    def test_config_archive_excludes_the_whole_secrets_folder(self):
+    # Only settings, Modelfiles and APT sources are archived, so a leftover secret file stays out, also behind a link.
+    def test_config_archive_takes_only_configuration_files(self):
         with TemporaryDirectory(prefix="loaf-config-secrets-") as folder:
             config_dir = Path(folder) / "config"
-            (config_dir / "models").mkdir(parents=True)
-            (config_dir / "secrets/nested").mkdir(parents=True)
-            settings_text = (
-                "[open_terminal]\nsecret_file = config/terminal.ini\n"
-                "[luntu]\naccounts_file = config/accounts.model\n"
-                "[openlit]\nsecret_file = config/openlit.list\n")
-            (config_dir / "luntu.ini").write_text(settings_text, encoding="utf-8")
-            (config_dir / "extra.sources").write_text("seed = 1\n", encoding="utf-8")
-            (config_dir / "models/blue.model").write_text("FROM model\n", encoding="utf-8")
-            for name in ("terminal.ini", "accounts.model", "openlit.list", "nested/other.ini"):
-                (config_dir / "secrets" / name).write_text("secret\n", encoding="utf-8")
+            for name in ("luntu.ini", "extra.sources", "models/blue.model", "old/terminal-server.secret", "old/accounts.passwords"):
+                (config_dir / name).parent.mkdir(parents=True, exist_ok=True)
+                (config_dir / name).write_text("fixture\n", encoding="utf-8")
             archive = Path(folder) / "config.tar"
             transfer.archive_config(config_dir, archive)
             with tarfile.open(archive) as saved:
-                self.assertEqual(saved.getnames(), ["config/extra.sources", "config/luntu.ini",
-                                                    "config/models/blue.model"])
-
-            # The settings directory of another deployment keeps the same rule for its own folder.
-            other = Path(folder) / "etc"
-            (other / "secrets").mkdir(parents=True)
-            (other / "luntu.ini").write_text("[openwebui]\nport = 8818\n", encoding="utf-8")
-            (other / "secrets/anything.ini").write_text("secret\n", encoding="utf-8")
-            transfer.archive_config(other, archive)
-            with tarfile.open(archive) as saved:
-                self.assertEqual(saved.getnames(), ["config/luntu.ini"])
-
-    # A configuration link into the secrets folder is refused instead of being archived.
-    def test_config_archive_refuses_a_link_into_the_secrets_folder(self):
-        with TemporaryDirectory(prefix="loaf-config-secrets-") as folder:
-            config_dir = Path(folder) / "config"
-            (config_dir / "secrets").mkdir(parents=True)
-            (config_dir / "secrets/terminal.ini").write_text("secret\n", encoding="utf-8")
-            (config_dir / "linked.ini").symlink_to("secrets/terminal.ini")
-            with self.assertRaisesRegex(transfer.TransferError, "links to secrets/terminal.ini"):
-                transfer.archive_config(config_dir, Path(folder) / "config.tar")
+                self.assertEqual(saved.getnames(), ["config/extra.sources", "config/luntu.ini", "config/models/blue.model"])
+            (config_dir / "linked.ini").symlink_to("old/terminal-server.secret")
+            with self.assertRaisesRegex(transfer.TransferError, "links to old/terminal-server.secret"):
+                transfer.archive_config(config_dir, archive)
 
 
 # Restore requires an MCPO image that built the backup's tools for the target platform.
@@ -2694,3 +2687,65 @@ class VolumeRestoreTests(unittest.TestCase):
             result = subprocess.run(arguments, input=payload, **options)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((webui / "model").read_bytes(), data)
+
+
+# CFG-5: the script that exports a service database without loaf's secrets, on real SQLite files.
+class CleanDatabaseTests(unittest.TestCase):
+    SECRET = "f" * 24 + "0123456789abcdef"
+
+    def clean(self, kind, member, statements, *, wal=False):
+        with TemporaryDirectory() as folder:
+            source = Path(folder, member)
+            source.parent.mkdir()
+            db = sqlite3.connect(source, isolation_level=None)
+            if wal:
+                db.execute("PRAGMA journal_mode = WAL")
+            for statement in statements:
+                db.execute(*statement) if isinstance(statement, tuple) else db.execute(statement)
+            before = {path.name: path.read_bytes() for path in source.parent.iterdir()}
+            self.assertIn(self.SECRET.encode(), b"".join(before.values()))
+            result = subprocess.run([sys.executable, "-c", transfer.CLEAN_DATABASE, kind, folder, member],
+                                    capture_output=True, check=True)
+            self.assertEqual({path.name: path.read_bytes() for path in source.parent.iterdir()}, before)
+            db.close()
+            self.assertNotIn(self.SECRET.encode(), result.stdout)
+            with tarfile.open(fileobj=io.BytesIO(result.stdout)) as members:
+                self.assertEqual(members.getnames(), [member])
+                copy = Path(folder, "copy.db")
+                copy.write_bytes(members.extractfile(member).read())
+            loaded = sqlite3.connect(":memory:")
+            with closing(sqlite3.connect(copy)) as db:
+                db.backup(loaded)
+            return loaded
+
+    def test_openlit_loses_the_connection_password_and_the_first_administrators_hash(self):
+        for wal in (False, True):
+            with self.subTest(wal=wal), closing(self.clean("telemetry", "data/data.db", (
+                    "CREATE TABLE databaseconfig (id TEXT, host TEXT, password TEXT)",
+                    'CREATE TABLE users (id TEXT, password TEXT, "createdAt" DATETIME)',
+                    ("INSERT INTO databaseconfig VALUES ('a', 'insight-openlit-clickhouse', ?), ('b', 'elsewhere', 'mine')",
+                     (self.SECRET,)),
+                    ("INSERT INTO users VALUES ('second', 'own', 2), ('first', ?, 1)", (self.SECRET,)),
+                    # A value that was deleted before stays in the file's freed pages.
+                    ("INSERT INTO databaseconfig VALUES ('c', 'elsewhere', ?)", (self.SECRET * 400,)),
+                    "DELETE FROM databaseconfig WHERE id = 'c'"), wal=wal)) as db:
+                self.assertEqual(db.execute("SELECT id, password FROM databaseconfig ORDER BY id").fetchall(),
+                                 [("a", None), ("b", "mine")])
+                self.assertEqual(db.execute("SELECT id, password FROM users ORDER BY id").fetchall(),
+                                 [("first", None), ("second", "own")])
+
+    def test_open_webui_loses_only_the_key_of_loafs_terminal(self):
+        entries = [{"id": "loaf-terminal", "key": self.SECRET, "enabled": False}, {"id": "own", "key": "mine"}]
+        with closing(self.clean("chats", "webui/webui.db", (
+                "CREATE TABLE config (key TEXT, value JSON)", "CREATE TABLE chat (id TEXT)", "INSERT INTO chat VALUES ('kept')",
+                ("INSERT INTO config VALUES ('terminal_server.connections', ?)", (json.dumps(entries),))))) as db:
+            self.assertEqual(json.loads(db.execute("SELECT value FROM config").fetchone()[0]),
+                             [{**entries[0], "key": ""}, entries[1]])
+            self.assertEqual(db.execute("SELECT id FROM chat").fetchall(), [("kept",)])
+
+    def test_a_volume_without_a_database_adds_nothing(self):
+        with TemporaryDirectory() as folder:
+            result = subprocess.run([sys.executable, "-c", transfer.CLEAN_DATABASE, "chats", folder, "webui/webui.db"],
+                                    capture_output=True, check=True)
+        with tarfile.open(fileobj=io.BytesIO(result.stdout)) as members:
+            self.assertEqual(members.getnames(), [])

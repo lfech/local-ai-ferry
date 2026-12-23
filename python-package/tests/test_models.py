@@ -115,91 +115,40 @@ class ModelFileTests(unittest.TestCase):
                     self.assertRegex(entry.revision, "[0-9a-f]{40}")
 
 
-# --- models.local.ini: this installation's entries, appended to the list beside it --- (MOD-5, MOD-7)
-class LocalModelListTests(unittest.TestCase):
-    # The entries of NAME.local.ini follow those of NAME.ini; both stores are read from both files.
-    def test_the_local_list_appends_its_entries(self):
+# --- Added entries go to the model list itself --- (MOD-5, MOD-7)
+class AddedEntryTests(unittest.TestCase):
+    # The list has every entry; another file beside it adds none.
+    def test_an_added_entry_goes_to_the_model_list(self):
         with tempfile.TemporaryDirectory() as folder:
             ini = Path(folder) / "models.ini"
             ini.write_text(CHAT, encoding="utf-8")
-            self.assertEqual(models.local_path(ini), Path(folder) / "models.local.ini")
-            self.assertEqual(models.local_path(Path("lists/mixed.ini")), Path("lists/mixed.local.ini"))
-            models.local_path(ini).write_text(RESEARCH + "[models.chat.own]\npath = own.gguf\n", encoding="utf-8")
+            (Path(folder) / "models.local.ini").write_text(RESEARCH, encoding="utf-8")
+            gguf = Path(folder) / "mine.gguf"
+            gguf.write_bytes(b"GGUF" + b"x" * 20)
+            model_set, section = models.new_entry(ini, "mine", gguf)
+            self.assertEqual(ini.read_text(encoding="utf-8"), CHAT)
+            models.add_entry(ini, section, model_set.chat[0])
+            self.assertEqual(ini.read_text(encoding="utf-8"), f"{CHAT}\n[models.chat.mine]\npath = {gguf}\n")
             found = models.read(ini)
-        self.assertEqual([m.section for m in found.chat], ["small", "own"])
-        self.assertEqual([m.name for m in found.research], ["tiny"])
-        # A relative path of the local list resolves against its own folder.
-        self.assertEqual(found.chat[1].path, Path(folder) / "own.gguf")
+            self.assertEqual(([m.section for m in found.chat], found.research), (["small", "mine"], ()))
+            for name in ("small", "mine"):
+                with self.subTest(name=name), self.assertRaisesRegex(models.ModelFileError, "already"):
+                    models.new_entry(ini, name, gguf)
 
-    # Without a local list nothing changes; an empty one adds nothing; a local list alone is no model list.
-    def test_the_local_list_is_optional_and_never_stands_alone(self):
-        with tempfile.TemporaryDirectory() as folder:
-            ini = Path(folder) / "models.ini"
-            ini.write_text(CHAT, encoding="utf-8")
-            self.assertEqual([m.section for m in models.read(ini).chat], ["small"])
-            models.local_path(ini).write_text("", encoding="utf-8")
-            self.assertEqual([m.section for m in models.read(ini).chat], ["small"])
-            ini.unlink()
-            with self.assertRaisesRegex(models.ModelFileError, "Cannot read model list .*models.ini"):
-                models.read(ini)
-            with self.assertRaisesRegex(models.ModelFileError, "models.local.ini has no .*models.ini to append to"):
-                cli.select_models_file((Path(folder),), None, None)
-
-    # A section in both files is an error that names both files, and so is a repeated Ollama name.
-    def test_a_section_in_both_lists_names_both_files(self):
-        with tempfile.TemporaryDirectory() as folder:
-            ini = Path(folder) / "models.ini"
-            local = models.local_path(ini)
-            ini.write_text(CHAT, encoding="utf-8")
-            local.write_text(CHAT, encoding="utf-8")
-            with self.assertRaises(models.ModelFileError) as caught:
-                models.read(ini)
-            self.assertIn("[models.chat.small]", str(caught.exception))
-            self.assertIn(str(ini), str(caught.exception))
-            self.assertIn(str(local), str(caught.exception))
-            local.write_text(CHAT.replace("small", "other").replace("[models.chat.other]", "[models.chat.other]\n"
-                                                                    "name = small:latest"), encoding="utf-8")
-            with self.assertRaisesRegex(models.ModelFileError, r"models.local.ini: .*duplicate Ollama name small:latest, also in .*models.ini"):
-                models.read(ini)
-            # The research store has the same rule.
-            ini.write_text(RESEARCH, encoding="utf-8")
-            local.write_text(RESEARCH, encoding="utf-8")
-            with self.assertRaisesRegex(models.ModelFileError, r"\[models.research.tiny\] is in .*models.ini and in .*models.local.ini"):
-                models.read(ini)
-
-    # A broken local list is named by its own path.
-    def test_an_invalid_local_list_is_named(self):
-        with tempfile.TemporaryDirectory() as folder:
-            ini = Path(folder) / "models.ini"
-            ini.write_text(CHAT, encoding="utf-8")
-            models.local_path(ini).write_text("[models.chat.bad]\n", encoding="utf-8")
-            with self.assertRaisesRegex(models.ModelFileError, "models.local.ini: .*bad"):
-                models.read(ini)
-
-    # An entry is added to the local list, which is created when missing; a name of either file is refused.
-    def test_an_added_entry_goes_to_the_local_list(self):
+    # Neither the packaged list, which an update replaces, nor a read-only list takes an entry.
+    def test_a_list_that_cannot_keep_an_entry_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             ini = Path(folder) / "models.ini"
             ini.write_text(CHAT, encoding="utf-8")
             gguf = Path(folder) / "mine.gguf"
             gguf.write_bytes(b"GGUF" + b"x" * 20)
-            model_set, section = models.local_entry(ini, "mine", gguf)
-            local = models.local_path(ini)
-            self.assertFalse(local.exists())
-            models.add_entry(local, section, model_set.chat[0])
-            self.assertEqual(local.read_text(encoding="utf-8"), f"[models.chat.mine]\npath = {gguf}\n")
+            with patch.object(models.assets, "config_dir", return_value=Path(folder)), \
+                    self.assertRaisesRegex(models.ModelFileError, "packaged model list.*loaf setup config"):
+                models.new_entry(ini, "mine", gguf)
+            with patch.object(models.os, "access", return_value=False), \
+                    self.assertRaisesRegex(models.ModelFileError, "models.ini is not writable"):
+                models.new_entry(ini, "mine", gguf)
             self.assertEqual(ini.read_text(encoding="utf-8"), CHAT)
-            self.assertEqual([m.section for m in models.read(ini).chat], ["small", "mine"])
-            # Names of the list and of the local list are both taken.
-            for name in ("small", "mine"):
-                with self.subTest(name=name), self.assertRaisesRegex(models.ModelFileError, "already"):
-                    models.local_entry(ini, name, gguf)
-            # A rejected add leaves no new local list behind.
-            local.unlink()
-            wrong = models.ChatModel("mine", "mine:latest", path=Path(folder) / "elsewhere.gguf")
-            with self.assertRaisesRegex(models.ModelFileError, "restored and nothing was added"):
-                models.add_entry(local, section, wrong)
-            self.assertFalse(local.exists())
 
 
 # --- Hugging Face resolution against canned listings ---
@@ -689,7 +638,7 @@ class CommandTests(StockDefaultsTestCase):
         run.assert_not_called()
         models_run.assert_not_called()
         self.assertEqual(path.read_text(encoding="utf-8"), CHAT + RESEARCH + "[models.chat.own]\npath = files/own.gguf\n")
-        self.assertFalse((self.project / ".run.lock").exists())
+        self.assertFalse((self.project / "data/.run.lock").exists())
 
     # A real GGUF import runs the container, then adds the chat entry; the file's other entries stay.
     def test_model_import_of_a_gguf_file_adds_a_chat_entry(self):
@@ -700,9 +649,7 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual(code, 0, errors)
         chat, = imported.call_args.args[3]
         self.assertEqual((chat.name, chat.sha256), ("mine:latest", sha256(gguf.read_bytes()).hexdigest()))
-        # The list stays as it is; the entry goes to the local list beside it, which the list reads as its tail.
-        self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
-        self.assertEqual(models.local_path(path).read_text(encoding="utf-8"), f"[models.chat.Mine]\npath = {gguf}\n")
+        self.assertEqual(path.read_text(encoding="utf-8"), f"{CHAT}\n[models.chat.Mine]\npath = {gguf}\n")
         self.assertEqual([entry.ollama_name for entry in models.read(path).chat], ["small:latest", "mine:latest"])
         self.assertIn("The chat services do not run. Next: ", output)
         self.assertIn("run chat", output)
@@ -716,8 +663,7 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual(code, 0, errors)
         research, = imported.call_args.args[4]
         self.assertEqual((research.name, sorted(research.manifest["files"])), ("own", ["config.json", "model.safetensors"]))
-        self.assertEqual(path.read_text(encoding="utf-8"), RESEARCH)
-        self.assertEqual(models.local_path(path).read_text(encoding="utf-8"), f"[models.research.own]\npath = {folder}\n")
+        self.assertEqual(path.read_text(encoding="utf-8"), f"{RESEARCH}\n[models.research.own]\npath = {folder}\n")
         self.assertEqual([entry.name for entry in models.read(path).research], ["tiny", "own"])
 
     # An existing entry or Ollama name is never replaced, and a rejected import changes nothing.
@@ -956,9 +902,7 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual((chat.name, chat.file, sorted(chat.files)),
                          ("vision:latest", folder, ["adapter.bin", "model.gguf", "projector.gguf"]))
         self.assertEqual(chat.sha256, sha256(b"GGUFmodel").hexdigest())
-        self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
-        self.assertEqual(models.local_path(path).read_text(encoding="utf-8"),
-                         f"[models.chat.Vision]\npath = {folder}\n")
+        self.assertEqual(path.read_text(encoding="utf-8"), f"{CHAT}\n[models.chat.Vision]\npath = {folder}\n")
         self.assertEqual(models.read(path).chat[-1].path, folder)
         command, plan = models.import_command("loaf-v2", self.project, [chat], [])
         self.assertIn(f"{folder}:/local/chat/0:ro", command)
@@ -1103,7 +1047,7 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), text)
 
         gguf = self.local_gguf()
-        model_set, section = models.local_entry(path, "mine", gguf)
+        model_set, section = models.new_entry(path, "mine", gguf)
         entry = model_set.chat[0]
         # Another path than the one the file reads back with.
         wrong = models.ChatModel("mine", "mine:latest", path=self.project / "elsewhere.gguf")

@@ -7,7 +7,7 @@
 	import { roleOf, system, withNeeds, withoutDependents, type Account, type Permissions } from './system';
 
 	// The account panel: the own theme and password, and with permission the accounts of Luntu.
-	interface Draft { id: string; name: string; permissions: string[]; custom: boolean; blocked: boolean; renew: boolean; last: boolean }
+	interface Draft { id: string; name: string; permissions: string[]; custom: boolean; blocked: boolean; renew: boolean; last: boolean; encrypts?: boolean; was?: string; me?: boolean }
 
 	let tab = $state<'mine' | 'accounts'>('mine');
 	let perms = $state<Permissions | null>(null);
@@ -19,7 +19,10 @@
 	let copied = $state(false);
 	let current = $state('');
 	let next = $state('');
-	let passwordNote = $state('');
+	let again = $state('');
+	let changing = $state(false);
+	let changed = $state(false);
+	const mismatch = $derived(again !== '' && again !== next);
 	const mayList = $derived(can('x.users') || can('s.view'));
 	const items = $derived(perms?.groups.flatMap((g) => g.items) ?? []);
 	const themes: { id: Theme; text: string }[] = [{ id: 'system', text: 'System' }, { id: 'light', text: 'Light' }, { id: 'dark', text: 'Dark' }];
@@ -41,7 +44,7 @@
 		reveal = null;
 		const start = perms?.roles.find((r) => r.name === 'Researcher')?.permissions ?? [];
 		draft = a
-			? { id: a.id, name: a.name, permissions: a.permissions, custom: false, blocked: a.blocked, renew: false, last: !!a.last_admin }
+			? { id: a.id, name: a.name, permissions: a.permissions, custom: false, blocked: a.blocked, renew: false, last: !!a.last_admin, encrypts: !!a.encrypts, was: a.name, me: !!a.me }
 			: { id: '', name: '', permissions: start, custom: false, blocked: false, renew: false, last: false };
 	}
 	function pickRole(name: string) {
@@ -78,7 +81,7 @@
 			}
 			draft = null;
 			await load();
-			if (old?.me) void loadMe();
+			void loadMe(); // the own account, or the encryption of the secrets, may have changed
 		} catch (e) {
 			error = errorText(e);
 		} finally {
@@ -97,17 +100,22 @@
 		if (ok) {
 			draft = null;
 			await load();
+			void loadMe();
 		}
 	}
 	async function changePassword(e: SubmitEvent) {
 		e.preventDefault();
-		error = passwordNote = '';
+		if (changing || next !== again) return;
+		changing = true;
+		error = '';
 		try {
 			await system.changePassword(current, next);
-			current = next = '';
-			passwordNote = 'Your password is changed. Other sessions are signed out.';
+			changed = true;
 		} catch (x) {
 			error = errorText(x);
+		} finally {
+			current = next = again = '';
+			changing = false;
 		}
 	}
 	async function copy(text: string) {
@@ -162,10 +170,18 @@
 				</div>
 				<form class="block" onsubmit={changePassword}>
 					<strong>Change password</strong>
-					<label class="field"><span>Current password</span><input type="password" autocomplete="current-password" bind:value={current} required /></label>
-					<label class="field"><span>New password, 12 to 256 characters, with at least three of upper-case, lower-case, digits and symbols</span><input type="password" autocomplete="new-password" bind:value={next} minlength="12" maxlength="256" required /></label>
-					<div><button class="btn" disabled={!current || next.length < 12}>Change password</button></div>
-					{#if passwordNote}<div class="small" role="status">{passwordNote}</div>{/if}
+					{#if changed}
+						<div role="status" data-testid="password-changed">Your password is changed. Every session of this account has ended, this one too.</div>
+						<div><a class="btn primary" href="/luntu/login" data-sveltekit-reload>Sign in again</a></div>
+					{:else}
+						<input class="sr" type="text" autocomplete="username" value={app.account} readonly tabindex="-1" aria-hidden="true" />
+						<label class="field"><span>Current password</span><input type="password" autocomplete="current-password" data-testid="password-current" bind:value={current} required /></label>
+						<label class="field"><span>New password, 12 to 256 characters, with at least three of upper-case, lower-case, digits and symbols</span><input type="password" autocomplete="new-password" data-testid="password-new" bind:value={next} minlength="12" maxlength="256" required /></label>
+						<label class="field"><span>Repeat the new password</span><input type="password" autocomplete="new-password" data-testid="password-repeat" bind:value={again} maxlength="256" required aria-invalid={mismatch} aria-describedby={mismatch ? 'password-mismatch' : undefined} /></label>
+						{#if mismatch}<div class="error small" id="password-mismatch" role="alert" data-testid="password-mismatch">The two new passwords differ.</div>{/if}
+						{#if app.secrets?.sealed && app.secrets.account === app.account}<p class="small muted">The secrets of this deployment are encrypted with this password. They are encrypted again with the new one.</p>{/if}
+						<div><button class="btn" data-testid="password-change" disabled={changing || !current || next.length < 12 || next !== again}>{changing ? 'Changing...' : 'Change password'}</button></div>
+					{/if}
 				</form>
 			{:else if !draft}
 				<div class="row">
@@ -194,7 +210,7 @@
 				<label class="field"><span>Name</span>
 					<input data-testid="account-name" bind:value={draft.name} maxlength="64" placeholder="lower case letters, digits, dot, hyphen" autocomplete="off" />
 				</label>
-				<div class="block">
+				<div class="block wide">
 					<span class="small muted">Role</span>
 					<div class="seg five" role="group" aria-label="Role">
 						{#each perms?.roles ?? [] as r (r.name)}
@@ -210,7 +226,7 @@
 							{#each g.items as i (i.id)}
 								<label class="perm">
 									<input type="checkbox" data-testid="perm-{i.id}" checked={draft.permissions.includes(i.id)} disabled={draft.last || !can(i.id)} onchange={() => flip(i.id)} />
-									<span>{i.label}<span class="small muted lines">{i.help}{i.needs ? `${i.help ? ' ' : ''}Needs ${items.find((x) => x.id === i.needs)?.label ?? i.needs}.` : ''}</span></span>
+									<span>{i.label}<span class="small muted lines">{i.help}{i.needs ? `${i.help ? (/[.!?]$/.test(i.help) ? ' ' : '. ') : ''}Needs ${items.find((x) => x.id === i.needs)?.label ?? i.needs}.` : ''}</span></span>
 								</label>
 							{/each}
 						</div>
@@ -219,13 +235,14 @@
 				{#if draft.id}
 					<div class="block">
 						<span class="small muted">Password</span>
-						<div><button class="btn" aria-pressed={draft.renew} onclick={() => (draft!.renew = !draft!.renew)}>{draft.renew ? 'A new password is created when you save' : 'Create a new password'}</button></div>
+						{#if draft.encrypts}<p class="small" data-testid="account-encrypts">This password encrypts the secrets of the deployment. It can be replaced only on the host, with <span class="mono">loaf research ui-account {draft.was}</span>, and until then the account cannot be deleted.{#if draft.me} You can still change it under My account.{/if}</p>
+						{:else}<div><button class="btn" aria-pressed={draft.renew} onclick={() => (draft!.renew = !draft!.renew)}>{draft.renew ? 'A new password is created when you save' : 'Create a new password'}</button></div>{/if}
 					</div>
 				{:else}<p class="small muted">Luntu creates the password when you save and shows it once.</p>{/if}
 				{#if error}<div class="error" role="alert" data-testid="account-error">{error}</div>{/if}
 				<div class="row foot">
 					{#if draft.id}
-						<button class="btn icon-btn danger" title="Delete account" aria-label="Delete account" data-testid="account-delete" disabled={draft.last} onclick={remove}><Icon name="trash" /></button>
+						{#if !draft.encrypts}<button class="btn icon-btn danger" title="Delete account" aria-label="Delete account" data-testid="account-delete" disabled={draft.last} onclick={remove}><Icon name="trash" /></button>{/if}
 						<button class="btn" disabled={draft.last} onclick={() => (draft!.blocked = !draft!.blocked)}>{draft.blocked ? 'Allow sign-in' : 'Block sign-in'}</button>
 					{/if}
 					<span class="spacer"></span>
@@ -247,10 +264,12 @@
 	.content { flex: 99 1 420px; min-width: 0; padding: 18px 22px 22px; display: flex; flex-direction: column; gap: 16px; }
 	.content p { margin: 0; }
 	.grow { flex: 1; min-width: 0; }
-	.block { display: grid; gap: 8px; max-width: 420px; }
+	.block { position: relative; display: grid; gap: 8px; max-width: 420px; }
 	.perms .block { max-width: none; }
 	.perms { display: grid; grid-template-columns: repeat(auto-fit, minmax(270px, 1fr)); gap: 16px 24px; }
-	.seg.five { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); }
+	.seg.five { display: flex; flex-wrap: wrap; }
+	.seg.five button { flex: 1 0 auto; }
+	.block.wide { max-width: none; }
 	.perm { display: flex; gap: 9px; align-items: flex-start; }
 	.perm input { margin-top: 3px; }
 	.lines { display: block; }

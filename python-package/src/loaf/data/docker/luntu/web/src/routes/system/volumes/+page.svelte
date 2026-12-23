@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { dateText, sizeText, system, type VolumeRow } from '../../../lib/system';
 
@@ -11,7 +12,8 @@
 	let rows = $state<VolumeRow[] | null>(null);
 	let looking = $state<string | null>(null);
 	const sort = new Sort<Key>('name', { size: -1, time: -1 });
-	reloadOnCommand(() => system.volumes().then((r) => (rows = r)).catch(fail));
+	const loader = new Loader(() => system.volumes().then((r) => (rows = r)), () => rows !== null);
+	reloadOnCommand(loader.run);
 
 	const sorted = $derived(sort.rows(rows ?? [], (v, k) => (k === 'name' ? v.volume : k === 'size' ? v.size : v.time), (v) => v.volume));
 	const volume = $derived(rows?.find((v) => v.id === looking));
@@ -57,7 +59,7 @@ Mountpoint  {volume.mountpoint}
 Used by     {volume.used_by.join(', ') || 'nothing'}</pre>
 			</div>
 		{/if}
-	{:else}<div class="muted">Loading...</div>{/if}
+	{:else}<Loading {loader} />{/if}
 </SystemPage>
 
 <style>

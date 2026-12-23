@@ -3,8 +3,9 @@
 usage: schema.py
 
 Luntu's runner runs this script in a network-less worker and builds the advanced settings form from the result: one entry
-per dataclass field with its name, simplified type, default, choices, help text and the dataclass that declares it. Only
-the dataclass fields are read; no argument is parsed and nothing is written.
+per dataclass field with its name, simplified type, default, choices, help text and the dataclass that declares it, and
+the versions of the optional packages that recipes need (`packages`, None when absent). Only the dataclass fields are
+read; no argument is parsed and nothing is written.
 """
 
 import ast
@@ -14,9 +15,19 @@ from pathlib import Path
 import re
 import sys
 import typing
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 CHOICES = re.compile(r"choices:\s*(\[[^\]]*\])")
 NONE_TYPE = type(None)
+# Optional packages whose presence decides which Luntu recipes the image can run (bitsandbytes: QLoRA).
+PACKAGES = ("bitsandbytes",)
+
+
+def installed(name):
+    """The version of an installed package, or None."""
+    try:
+        return version(name)
+    except PackageNotFoundError:
+        return None
 
 
 def flatten(annotation):
@@ -109,7 +120,8 @@ def main():
     from swift.arguments import PretrainArguments, RLHFArguments, SftArguments
     commands = {"pt": PretrainArguments, "sft": SftArguments, "rlhf": RLHFArguments}
     json.dump({"swift_version": version("ms-swift"),
-               "commands": {name: {"groups": describe(cls)} for name, cls in commands.items()}}, sys.stdout)
+               "commands": {name: {"groups": describe(cls)} for name, cls in commands.items()},
+               "packages": {name: installed(name) for name in PACKAGES}}, sys.stdout)
     sys.stdout.write("\n")
 
 

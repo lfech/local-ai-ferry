@@ -90,8 +90,8 @@ The system deployment writes its exports to `/var/lib/loaf/exports`, the default
 `loaf --system export` and `loaf --system import` use that folder ([Debian export](transfer.md#debian-export)).
 
 loaf shares its files through the same group, as Docker shares its socket:
-the system deployment's directories in `/var/lib/loaf` belong to `docker`
-with the setgid bit, and a project's lock file `.run.lock` belongs to `docker`
+the system deployment's directories in `/var/lib/loaf`
+belong to `docker` with the setgid bit, and the lock file `.run.lock` in the data folder belongs to `docker`
 with mode 0660, so its members and root can take it in turn. Linux groups
 cannot contain other groups, and every loaf user needs the `docker` group
 anyway, so a separate `loaf` group would add no protection. Run loaf as the
@@ -114,23 +114,23 @@ This works before the `loaf` console command is installed.
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf setup
-source .venv/bin/activate
+source data/.venv/bin/activate
 loaf --help
 ```
 
 If you select Python with pyenv, run the first command with that interpreter.
 Setup runs every part that a checkout uses, in this order: it caches and, if
-missing, installs Docker and the NVIDIA Container Toolkit, creates `.venv`,
+missing, installs Docker and the NVIDIA Container Toolkit, creates `data/.venv`,
 caches the launcher wheel in `data/install-cache/wheels/`, installs the
 editable launcher from those wheels, and caches and installs the test
-packages. Then it creates the settings and the terminal server key and, once
+packages. Then it creates the model list and, once
 the terminal image is built, the APT test repository. The installers land in
 `data/install-cache/` so that an export carries them. The bootstrap uses APT
 for missing venv support only when APT owns that Python, and caches those
 Debian packages in `data/install-cache/deb/python/` for an offline copy of
 the checkout. It ends with the command that activates the virtualenv,
-`source .venv/bin/activate`; afterwards `loaf` works in that shell.
-`.venv/bin/loaf` also works from the checkout root. Setup uses a complete
+`source data/.venv/bin/activate`; afterwards `loaf` works in that shell.
+`data/.venv/bin/loaf` also works from the checkout root. Setup uses a complete
 local set for the host architecture or fetches the missing installers on a
 connected host. Leave out parts with `-PART`, for example
 `loaf setup -toolkit` on a host that never serves on an NVIDIA GPU. The
@@ -177,7 +177,8 @@ own Docker is too old, so setup caches `docker-ce`, `docker-ce-cli`,
 `containerd.io`, `docker-compose-plugin` and `docker-buildx-plugin` from
 Docker's repository. It checks Docker's signing key against a pinned SHA-256
 and resolves the packages with a private APT state, without changing the
-host's sources. A checkout caches them in `data/install-cache/deb/docker/<release>-<architecture>/`. Other deployments use `dist/install-cache/`.
+host's sources. A checkout and a portable project cache them in `data/install-cache/deb/docker/<release>-<architecture>/`, the system deployment in
+`/var/lib/loaf/dist/install-cache/`.
 Setup installs Docker from that cache when the Engine, CLI, Compose, or
 Buildx is missing. Use the same Debian release and package architecture on
 the target. The download needs `ca-certificates`.

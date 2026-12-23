@@ -116,17 +116,17 @@ class CleanupTests(StockDefaultsTestCase):
 
     # Default cleanup removes runtime and temporary caches but keeps downloads.
     def test_clean_removes_runtime_and_temporaries(self):
-        staged = self.put(self.project / "exports/.loaf-backup-dead/users.tar")
+        staged = self.put(self.project / "data/exports/.loaf-backup-dead/users.tar")
         bytecode = self.put(self.project / "python-package/src/loaf/__pycache__/cli.pyc")
         download = self.put(self.project / "data/install-cache/wheels/.loaf-wheels-dead/package.whl")
         self.put(self.runtime / ".build-interrupted/python.tar.gz")
         self.put(self.runtime / "runtime/resource.dat.gz", gzip.compress(b"data, not an archive"))
-        editable = self.put(self.project / ".venv/pyvenv.cfg")
+        editable = self.put(self.project / "data/.venv/pyvenv.cfg")
         cache = self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         self.assertEqual(self.invoke("--dry-run")[0], 0)
         self.assertTrue(self.runtime.is_dir())
         self.assertTrue(staged.is_file())
-        self.assertFalse((self.project / locks.PROJECT_LOCK).exists())
+        self.assertFalse((self.project / "data" / locks.PROJECT_LOCK).exists())
         self.assertEqual(self.invoke()[0], 0)
         for path in (self.runtime, staged, bytecode, download):
             self.assertFalse(path.exists(), path)
@@ -141,7 +141,7 @@ class CleanupTests(StockDefaultsTestCase):
         other_secret = self.put(self.project / "config/secrets/research-ui-accounts.secret")
         custom_key = self.put(self.project / "python-package/dist/private")
         source = self.put(self.project / "working-notes")
-        self.put(self.project / ".venv/pyvenv.cfg")
+        self.put(self.project / "data/.venv/pyvenv.cfg")
         self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         self.put(self.project / "data/install-cache/deb/docker/example.deb")
         self.put(self.project / "python-package/build/launcher")
@@ -157,28 +157,39 @@ class CleanupTests(StockDefaultsTestCase):
         self.git("add", "-f", str(tracked.relative_to(self.project)))
         before = self.git("status", "--porcelain")
         self.assertEqual(self.invoke("--full", "--force")[0], 0)
-        # An old secret_file path is ignored: credentials are the kept config/secrets folder, not arbitrary paths.
+        # An old secret_file path is ignored: only the settings folder is kept, not arbitrary paths.
         for path in (key, other_secret, source, backup, temp_backup, tracked):
             self.assertEqual(path.read_bytes(), b"fixture")
         self.assertFalse(custom_key.exists())
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
         self.assertEqual((self.project / "config/luntu.ini").read_bytes(), overrides)
         self.assertEqual(self.git("status", "--porcelain"), before)
-        for path in (".venv", "data/install-cache", "python-package/build"):
+        for path in ("data/.venv", "data/install-cache", "python-package/build"):
             self.assertFalse(os.path.lexists(self.project / path), path)
+
+    def test_full_keeps_an_earlier_virtualenv_and_the_exports(self):
+        earlier = self.put(self.project / ".venv/pyvenv.cfg")
+        export = self.put(self.project / "data/exports/saved/notes")
+        self.assertNotIn("earlier release", self.invoke()[1])
+        status, output = self.invoke("--full", "--force")
+        self.assertEqual(status, 0)
+        self.assertIn(f"Keep {self.project / '.venv'}: a virtualenv of an earlier release", output)
+        self.assertTrue(earlier.is_file() and export.is_file())
 
     # Without a checkout manifest, release paths under data/dist are still user data.
     def test_full_keeps_checkout_release_paths_in_a_portable_project(self):
         (self.project / "python-package/pyproject.toml").unlink()
         unrelated = self.put(self.project / "data/dist/saved-file.txt")
+        environment = self.put(self.project / "data/.venv/pyvenv.cfg")
         self.assertEqual(self.invoke("--full", "--force")[0], 0)
         self.assertEqual(unrelated.read_bytes(), b"fixture")
+        self.assertTrue(environment.is_file())
 
     # Offline hosts cannot re-download installers, so their removal needs consent.
     def test_full_asks_before_removing_installers_an_offline_host_cannot_download(self):
         cached = self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         release = self.put(self.project / "data/dist/loaf")
-        self.put(self.project / ".venv/pyvenv.cfg")
+        self.put(self.project / "data/.venv/pyvenv.cfg")
         # Without a terminal and without --force, the installers stay.
         with patch("sys.stdin.isatty", return_value=False):
             status, output = self.invoke("--full")
@@ -186,7 +197,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertIn("Add --force to remove it", output)
         self.assertTrue(cached.is_file())
         self.assertFalse(release.exists())
-        self.assertFalse((self.project / ".venv").exists())
+        self.assertFalse((self.project / "data/.venv").exists())
         status, output = self.invoke("--full", "--dry-run")
         self.assertIn("Would ask before removing", output)
         for answer, kept in (("n", True), ("y", False)):
@@ -221,7 +232,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertIn(f"Keep {notes.parent}", output)
         self.assertEqual(notes.read_bytes(), b"fixture")
 
-    # Credentials live in config/secrets, so an invalid config never makes cleanup remove a former secret path.
+    # The settings folder is kept whole, so an invalid config never makes cleanup remove a former secret path.
     def test_full_keeps_credentials_whatever_the_configuration_says(self):
         key = self.put(self.project / "config/secrets/terminal-server.secret", b"k" * 32)
         cache = self.put(self.project / "data/install-cache/private", b"c" * 16)
@@ -240,7 +251,7 @@ class CleanupTests(StockDefaultsTestCase):
     def test_busy_project_or_runtime_prevents_cleanup(self):
         candidate = self.put(self.project / ".loaf-restore-active/images.tar")
         for lock in (
-            locks.project_lock(self.project / locks.PROJECT_LOCK),
+            locks.project_lock(self.project),
             locks.runtime_cleanup_lock(self.home),
         ):
             with lock:
@@ -281,10 +292,11 @@ class CleanupTests(StockDefaultsTestCase):
     # The project lock refuses symlinks and hard links to external files.
     def test_project_lock_rejects_links_without_writing_targets(self):
         target = self.put(self.home / "elsewhere", b"")
-        lock = self.project / locks.PROJECT_LOCK
+        lock = self.project / "data" / locks.PROJECT_LOCK
+        lock.parent.mkdir(exist_ok=True)
         for make_link in (lambda: lock.symlink_to(target), lambda: os.link(target, lock)):
             make_link()
-            with self.assertRaisesRegex(OSError, "Lock file must be a regular file"), locks.project_lock(lock):
+            with self.assertRaisesRegex(OSError, "Lock file must be a regular file"), locks.project_lock(self.project):
                 self.fail("Lock followed a link")
             self.assertEqual(target.read_bytes(), b"")
             lock.unlink()

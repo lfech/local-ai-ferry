@@ -1,13 +1,16 @@
 // Admit OpenLIT's own instance administrator to the raw dashboard.
 const { execFileSync } = require("node:child_process");
 const { randomBytes } = require("node:crypto");
-const { readFile, writeFile } = require("node:fs/promises");
+const { readFile, rename, writeFile } = require("node:fs/promises");
 const http = require("node:http");
 const { createRequire } = require("node:module");
 const { setTimeout: delay } = require("node:timers/promises");
 
 const origin = new URL(process.env.NEXTAUTH_URL);
 const backend = `http://127.0.0.1:${process.env.DOCKER_PORT}`;
+const passwordFile = "/run/secrets/openlit-password";
+const databasePasswordFile = "/run/secrets/openlit-clickhouse";
+// Line 1: the account whose password loaf has set. Line 2: bcrypt of that password, missing in markers of v0.13.1 and before.
 const bootstrapMarker = "/app/client/data/.loaf-admin-bootstrap";
 const seededEmail = "user@openlit.io";
 // OpenLIT 2.2.0 seeds this published credential after every database migration.
@@ -25,10 +28,30 @@ function bcrypt(password, salt) {
 		{ input: password, encoding: "utf8" });
 }
 
-async function provisionAdministrator() {
+function hashPassword(password) {
+	const salt = randomBytes(16).toString("hex").slice(0, 21) + "u";
+	const hash = bcrypt(password, `$2b$10$${salt}`);
+	if (!/^\$2b\$10\$[./A-Za-z0-9]{53}$/.test(hash)) throw new Error("Could not hash the OpenLIT administrator password");
+	return hash;
+}
+
+async function writeMarker(id, hash) {
+	await writeFile(bootstrapMarker + ".new", `${id}\n${hash}\n`, { mode: 0o600 });
+	await rename(bootstrapMarker + ".new", bootstrapMarker);
+}
+
+// Set loaf's password on the first start and after a renewal. In between, a password changed inside OpenLIT stays.
+async function provision() {
 	const { PrismaClient } = createRequire("/app/client/")("@prisma/client");
 	const prisma = new PrismaClient();
 	try {
+		// OpenLIT stores the connection of its first start and never updates it: after a renewal or an import it needs the
+		// current password. Connections to other databases stay.
+		await prisma.databaseConfig.updateMany({
+			where: { host: process.env.INIT_DB_HOST, port: process.env.INIT_DB_PORT, username: process.env.INIT_DB_USERNAME },
+			data: { password: (await readFile(databasePasswordFile, "utf8")).trim() },
+		});
+
 		// Match the pinned app's order for determining its sole instance administrator.
 		const admin = await prisma.user.findFirst({ orderBy: [{ createdAt: "asc" }, { id: "asc" }] });
 		if (!admin) throw new Error("OpenLIT did not seed an administrator");
@@ -37,19 +60,18 @@ async function provisionAdministrator() {
 			if (error.code === "ENOENT") return "";
 			throw error;
 		});
-		if (previous.trim() !== admin.id || admin.password === seededHash) {
-			const password = process.env.LOAF_OPENLIT_ADMIN_PASSWORD;
+		const [owner, known] = previous.split("\n").map(line => line.trim());
+		const password = (await readFile(passwordFile, "utf8")).trim();
+		if (owner !== admin.id || admin.password === seededHash || (known && bcrypt(password, known) !== known)) {
 			if (!password || Buffer.byteLength(password) > 72 || bcrypt(password, seededHash) === seededHash) {
-				throw new Error("Run 'loaf setup insight-key' and configure a unique OpenLIT administrator password");
+				throw new Error("Renew the OpenLIT password with 'loaf secrets renew openlit-password'");
 			}
-			const salt = randomBytes(16).toString("hex").slice(0, 21) + "u";
-			const hash = bcrypt(password, `$2b$10$${salt}`);
-			if (!/^\$2b\$10\$[./A-Za-z0-9]{53}$/.test(hash)) {
-				throw new Error("Could not hash the OpenLIT administrator password");
-			}
-			await prisma.user.update({ where: { id: admin.id }, data: { password: hash } });
-			await writeFile(bootstrapMarker, admin.id + "\n", { mode: 0o600 });
-			console.info(`OpenLIT native administrator initialized: ${admin.email}`);
+			await prisma.user.update({ where: { id: admin.id }, data: { password: hashPassword(password) } });
+			await writeMarker(admin.id, hashPassword(password));
+			console.info(`OpenLIT administrator password set: ${admin.email}`);
+		} else if (!known) {
+			// Whether the account still has loaf's password is unknown here: keep it and only notice later renewals.
+			await writeMarker(admin.id, hashPassword(password));
 		}
 
 		// Imported databases can have an administrator who predates the seeded account.
@@ -170,11 +192,11 @@ http.createServer((request, response) => {
 async function initialize() {
 	// The upstream entrypoint completes its Prisma migration and seed before serving HTTP.
 	while (!await upstreamHealthy().catch(() => false)) await delay(1000);
-	await provisionAdministrator();
+	await provision();
 	ready = true;
 }
 
 initialize().catch(error => {
-	console.error(`OpenLIT administrator setup failed: ${error.message}`);
+	console.error(`OpenLIT setup failed: ${error.message}`);
 	process.exit(1);
 });

@@ -13,6 +13,8 @@
 	import Confirm from '../lib/Confirm.svelte';
 	import AccountPanel from '../lib/AccountPanel.svelte';
 	import Offer from '../lib/Offer.svelte';
+	import SealDialog from '../lib/SealDialog.svelte';
+	import { progressPercent } from '../lib/util';
 
 	let { children } = $props();
 	let np: NewProject;
@@ -29,9 +31,14 @@
 	}
 
 	onMount(startApp);
+	$effect(() => {
+		if (!app.creating) return;
+		app.creating = false;
+		np.open();
+	});
 	// Research pages say why Research is not available, and link to the System page that fixes it.
 	const research = $derived(app.summary?.research);
-	const onResearch = $derived(/^\/(trainings|datasets|models|checkpoints|jobs|evaluation)/.test(page.route.id ?? ''));
+	const onResearch = $derived(/^\/(trainings|datasets|models|checkpoints|jobs|evaluation|compare)/.test(page.route.id ?? ''));
 	const fix = $derived.by(() => {
 		const id = /Images/.test(research?.reason ?? '') ? 'images' : /Configuration/.test(research?.reason ?? '') ? 'config' : 'overview';
 		return mayOpen(id) ? systemPages.find((p) => p.id === id) : undefined;
@@ -44,10 +51,26 @@
 		query.addEventListener('change', follow);
 		return () => query.removeEventListener('change', follow);
 	});
+	// The tab title names the page, and what the page adds: the training, or a running job with its progress.
+	const TITLES: Record<string, string> = {
+		'/datasets': 'Datasets', '/checkpoints': 'Checkpoints', '/jobs': 'Jobs', '/jobs/[id]': 'Job', '/evaluation': 'Evaluation',
+		'/models': 'Publish to Chat', '/trainings/[id]': 'Training', '/compare': 'Compare', '/about/licenses': 'Licenses', '/about/dataset-file-support': 'Dataset file support'
+	};
+	const title = $derived.by(() => {
+		const id = page.route.id ?? '';
+		const name = app.title || TITLES[id] || systemPages.find((p) => id === `/system/${p.id}`)?.text;
+		const share = progressPercent(app.summary?.command?.progress);
+		return `${!app.title && share !== null ? `${share} % ` : ''}${name ? `${name} · ` : ''}Luntu`;
+	});
 	// An error belongs to the page where it happened: leaving the page, or arriving on another, clears it.
-	beforeNavigate(() => (app.error = ''));
+	beforeNavigate(() => {
+		app.error = '';
+		app.title = '';
+	});
 	afterNavigate(() => (app.error = ''));
 </script>
+
+<svelte:head><title>{title}</title></svelte:head>
 
 <div class="shell" style:--side="{width}px">
 	<div class="brand-bar" class:compact={!shown} title="Luntu: Loaf Unified Training UI" data-testid="luntu-brand">
@@ -70,7 +93,13 @@
 				<button class="btn ghost" aria-label="Dismiss" onclick={() => (app.error = '')}><Icon name="close" /></button>
 			</div>
 		{/if}
-		{#if app.stopped}
+		{#if app.signedOut}
+			<div class="page restoring" role="status" data-testid="signed-out">
+				<h1>You are signed out</h1>
+				<p>Your session has ended. Planned training steps stay in this browser; other unsaved edits are lost.</p>
+				<div><a class="btn primary" href="/luntu/login" data-sveltekit-reload>Sign in again</a></div>
+			</div>
+		{:else if app.stopped}
 			<div class="page restoring" role="status" data-testid="luntu-stopped">
 				<h1>Luntu is stopped</h1>
 				<p>This page and the sign-in are unavailable until Luntu runs again. Start it on the host with:</p>
@@ -99,7 +128,10 @@
 </div>
 <NewProject bind:this={np} />
 {#if app.panel}<AccountPanel />{/if}
-<Confirm />
+{#if !app.signedOut}
+	{#if app.sealing}<SealDialog />{/if}
+	<Confirm />
+{/if}
 <CommandBar />
 
 <style>

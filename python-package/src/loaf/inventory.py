@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import subprocess
 import sys
 import time
+from collections.abc import Collection
 
 CHAT, RESEARCH, TRAINING = Path("/chat"), Path("/research"), Path("/training")
 # Ollama leaves these parts of a manifest's path out of a model's name.
@@ -55,6 +57,21 @@ def research_models(store: Path = RESEARCH) -> list[dict]:
                       "size": sum(file.lstat().st_size for file in path.rglob("*") if file.is_file()),
                       "time": download.get("downloaded") or stamp(path)})
     return found
+
+
+# Run this module over the model volumes of a deployment, in a container of a Luntu image without a network.
+def read_volumes(image: str, namespace: str, volumes: Collection[str]) -> dict:
+    mounts = [(f"{namespace}-{key}", target) for key, target in (
+        ("models", CHAT), ("models-research", RESEARCH), ("models-training", TRAINING)) if f"{namespace}-{key}" in volumes]
+    result = subprocess.run(
+        ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt",
+         "no-new-privileges:true", "--user", "1000:1000", "--workdir", "/opt/loaf",
+         *(option for name, target in mounts for option in ("--volume", f"{name}:{target}:ro")),
+         "--entrypoint", "python3", image, "-m", "loaf.inventory"],
+        capture_output=True, text=True, check=False)
+    if result.returncode:
+        raise OSError((result.stderr.strip().splitlines() or ["The model volumes cannot be read."])[-1])
+    return json.loads(result.stdout)
 
 
 def main() -> int:

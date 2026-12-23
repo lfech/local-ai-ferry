@@ -20,7 +20,7 @@ RUN apt-get update \
     && docker buildx version \
     && pip install --no-cache-dir --require-hashes --requirement /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
-    && python3 -c 'import aiohttp' \
+    && python3 -c 'import aiohttp, nacl.public' \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /nonexistent luntu \
     && install -d /opt/luntu \
     && install -d -o 1000 -g 1000 -m 0700 /gate

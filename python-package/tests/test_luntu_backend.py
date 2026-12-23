@@ -166,6 +166,36 @@ class DatasetValidationTests(unittest.TestCase):
 
 
 # RUI-12
+# T5: a tokenizer-free upper bound of the row lengths against max_length.
+class LengthStatsTests(unittest.TestCase):
+    def test_rows_over_max_length(self):
+        folder = Path(tempfile.mkdtemp(prefix="luntu-length-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        rows = [{"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a" * 3000}]},
+                {"messages": [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}],
+                 "rejected_response": "b" * 6000},
+                {"text": "short"}]
+        path = folder / "d.jsonl"
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows) + "not json\n\n", encoding="utf-8")
+        stats = datasets.length_stats([path], 512)
+        self.assertEqual((stats["rows"], stats["over"]), (3, 2))
+        self.assertGreaterEqual(stats["longest"], 2000)  # the longer side of a preference pair counts
+        self.assertGreater(stats["samples_split"], 3)
+        fits = datasets.length_stats([path], 100000)
+        self.assertEqual((fits["over"], fits["kept_tokens"], fits["cut_tokens"]), (0, fits["tokens"], fits["tokens"]))
+        self.assertGreater(stats["tokens"], 1000 + 2000)
+        self.assertLess(stats["kept_tokens"], 100)
+        self.assertLessEqual(stats["cut_tokens"], 4 * 512)
+        # Both sequences of a preference pair are trained.
+        self.assertEqual(len(datasets.sequence_tokens(rows[1])), 2)
+        # Chinese has about one token per character, not one per three.
+        chinese = datasets.sequence_tokens({"text": "\u4e2d" * 3000})
+        self.assertGreaterEqual(chinese[0], 3000)
+        path.write_text(json.dumps({"text": "\u4e2d" * 3000}, ensure_ascii=False), encoding="utf-8")
+        self.assertGreaterEqual(datasets.row_tokens(path), 3000)
+        self.assertIsNone(datasets.length_stats([folder / "missing.jsonl"], 512))
+
+
 class DatasetPreferenceTests(unittest.TestCase):
     def test_preference_rows_are_dpo_datasets(self):
         from luntu import datasets
@@ -188,10 +218,10 @@ class DatasetPreferenceTests(unittest.TestCase):
 class RecipeTests(unittest.TestCase):
     def test_the_recipes(self):
         self.assertEqual([r["id"] for r in recipes.RECIPES],
-                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full",
-                          "orpo-lora", "simpo-lora", "kto-lora"])
+                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-qlora",
+                          "dpo-full", "orpo-lora", "simpo-lora", "cpo-lora", "kto-lora"])
         self.assertEqual([r["command"] for r in recipes.RECIPES],
-                         ["pt", "pt", "pt", "sft", "sft", "sft", "rlhf", "rlhf", "rlhf", "rlhf", "rlhf"])
+                         ["pt", "pt", "pt", "sft", "sft", "sft", "rlhf", "rlhf", "rlhf", "rlhf", "rlhf", "rlhf", "rlhf"])
         self.assertEqual(recipes.public(recipes.get("kto-lora"))["formats"], ["kto"])
         self.assertEqual(recipes.public(recipes.get("orpo-lora"))["formats"], ["preference"])
         self.assertEqual(recipes.public(recipes.get("sft-lora"))["artifact"], "LoRA adapter")
@@ -425,6 +455,8 @@ if HAS_AIOHTTP:
     from luntu import control as control_module
 
     GUARD_KEY = "guard-key-0123456789abcdef"
+    # What the guard says about the encryption of the secrets.
+    SECRETS_STATE = {"sealed": False, "account": "alice", "ask": True}
     ALL_PERMISSIONS = ["r.view", "r.all", "r.run", "r.publish", "s.view", "s.services", "s.mode", "s.images",
                        "s.config", "m.download", "m.edit", "x.volumes", "x.secrets", "x.users"]
 
@@ -438,6 +470,8 @@ if HAS_AIOHTTP:
             # What GET /pause answers, and the acknowledgements that Luntu posts (CTL-14).
             self.pause = {"paused": False}
             self.acks = []
+            # The changes of other accounts' research that Luntu recorded (Issue 33).
+            self.on_behalf = []
             self.server = None
             self.url = None
             for name in ("alice", "bob"):
@@ -497,9 +531,19 @@ if HAS_AIOHTTP:
                 if me["blocked"]:
                     return web.json_response({"error": "This account is blocked."}, status=403)
                 return web.json_response({"account": me["id"], "name": me["name"],
-                                           "permissions": list(me["permissions"]), "role": me["role"]})
+                                           "permissions": list(me["permissions"]), "role": me["role"],
+                                           "secrets": SECRETS_STATE})
             if me is None:
                 return web.json_response({"error": "No such account."}, status=404)
+            if path == "/research/owners" and method == "GET":
+                if "r.all" not in me["permissions"]:
+                    return deny("r.all")
+                return web.json_response({a["id"]: a["name"] for a in self.accounts.values()})
+            if path == "/research/on-behalf" and method == "POST":
+                if "r.all.write" not in me["permissions"]:
+                    return deny("r.all.write")
+                self.on_behalf.append({"actor": me_id, **body})
+                return web.json_response({"ok": True})
             if path == "/host/file" and method == "POST":
                 if "r.run" not in me["permissions"] and "r.all" not in me["permissions"]:
                     return deny("r.run")
@@ -519,20 +563,6 @@ if HAS_AIOHTTP:
                 shutil.copyfile(source, staged)
                 return web.json_response({"key": relative, "name": source.name,
                                           "size": staged.stat().st_size, "source_path": str(source)})
-            if path == "/me/password" and method == "POST":
-                if not isinstance(body, dict) or body.get("current") == "wrong":
-                    return web.json_response({"error": "The current password is wrong."}, status=400)
-                new = body.get("new")
-                if not isinstance(new, str) or not 12 <= len(new) <= 256:
-                    return web.json_response({"error": "The new password needs 12 to 256 characters."}, status=400)
-                classes = sum((any(char.islower() for char in new), any(char.isupper() for char in new),
-                               any(char.isdigit() for char in new), any(not char.isalnum() for char in new)))
-                if classes < 3:
-                    return web.json_response({
-                        "error": "A password needs at least three of lower-case letters, upper-case letters, digits and symbols."},
-                        status=400)
-                self.accounts[me_id]["revision"] += 1
-                return web.json_response({"ok": True})
             if path == "/permissions":
                 return web.json_response({
                     "groups": [{"label": "Research", "items": [
@@ -621,6 +651,10 @@ if HAS_AIOHTTP:
                     return web.json_response({
                         "id": identifier, "time": "2026-12-19T10:00:00Z", "account": me["name"],
                         "command": "mode.set", "title": "Mode", "docker": [], "status": "done", "result": "ok"})
+                if path == "/system/audit":
+                    limit = int(request.query.get("limit", "200"))
+                    return web.json_response([{"id": 1, "time": "2026-12-22T10:00:00Z", "kind": "sign-in",
+                                               "account": None, "detail": {"result": "failed"}}][:limit])
                 if path == "/system/overview":
                     return web.json_response({"online": False, "cards": [], "groups": []})
                 if path == "/system/config" and method == "GET":
@@ -637,11 +671,6 @@ if HAS_AIOHTTP:
                     return web.json_response([])
                 if path == "/system/secrets" and method == "GET":
                     return web.json_response([])
-                if path.startswith("/system/secrets/") and path.endswith("/show") and method == "POST":
-                    identifier = path.split("/")[3]
-                    if identifier == "missing":
-                        return web.json_response({"error": "No such secret."}, status=404)
-                    return web.json_response({"value": f"secret-{identifier}"})
                 if path == "/system/backups":
                     return web.json_response({"dir": "/backups", "writable": True, "launcher": False, "parts": [],
                                                "backups": [], "running": None})
@@ -660,6 +689,7 @@ class FakeRunner:
     def __init__(self):
         self.jobs, self.calls, self.down, self.down_for_jobs = [], [], False, False
         self.refuse = None
+        self.withdrawn = []
         self.statuses = {}
         self.log = ["downloading", "done"]
         self.gpus = {"mode": "cpu", "gpus": [], "running": 0, "queued": 0}
@@ -683,6 +713,11 @@ class FakeRunner:
         if method == "POST" and path == "/jobs":
             if self.refuse:
                 return 400, {"error": self.refuse, "errors": [self.refuse]}
+            # The runner's own validation: a job that it would refuse must not pass here.
+            errors = jobs.validate_job(body, {command: jobs.schema_index(FAKE_SCHEMA) for command in ("pt", "sft", "rlhf")},
+                                       online=True, prepare=True)
+            if errors:
+                return 400, {"error": "; ".join(errors), "errors": errors}
             self.jobs.append(body)
             return 202, {"id": body["id"], "status": "queued"}
         if method == "GET" and path == "/ollama/models":
@@ -706,6 +741,9 @@ class FakeRunner:
             if isinstance(body, dict) and body.get("name"):
                 answer["name"] = body["name"]
             return 200, answer
+        if method == "POST" and path.endswith("/withdraw"):
+            self.withdrawn.append((path.split("/")[2], body["reason"]))
+            return 200, {}
         if method == "POST" and path.endswith("/cancel"):
             return (200, {}) if path.split("/")[2] in self.statuses else (404, {"error": "no such job"})
         if method == "GET" and path.startswith("/jobs/"):
@@ -894,10 +932,12 @@ class ProtocolTests(ApiTestCase):
         self.assertEqual(self.luntu.store.projects("alice"), [])
 
     async def test_me_and_settings(self):
-        expected = {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS, "role": "Administrator"}
+        expected = {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS, "role": "Administrator",
+                    "secrets": SECRETS_STATE}
         self.assertEqual(await self.get("me"), expected)
         self.assertEqual(await self.get("me", "bob"),
-                         {"account": "bob", "name": "bob", "permissions": ALL_PERMISSIONS, "role": "Administrator"})
+                         {"account": "bob", "name": "bob", "permissions": ALL_PERMISSIONS, "role": "Administrator",
+                          "secrets": SECRETS_STATE})
         self.assertEqual(await self.get("settings"), {"online": False, "prepare": False, "sources": True})
 
     async def test_static_files_and_the_spa_fallback(self):
@@ -1005,7 +1045,7 @@ class BackupPauseTests(ApiTestCase):
 class ControlCenterTests(ApiTestCase):
     """RUI-3, RUI-8, CTL-10: accounts, permissions and the System API of luntu-guard are proxied, not reimplemented."""
 
-    async def test_me_and_password_go_to_the_guard(self):
+    async def test_me_goes_to_the_guard_and_no_password_reaches_the_app(self):
         headers = self.headers()
         actor_token = headers[loaf.actor.ACTOR_HEADER]
         self.assertEqual(loaf.actor.verify(ACTOR_KEY, actor_token)["account"], "alice")
@@ -1013,37 +1053,25 @@ class ControlCenterTests(ApiTestCase):
         self.assertEqual(response.status, 200)
         me = await response.json()
         self.assertEqual(me, {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS,
-                              "role": "Administrator"})
+                              "role": "Administrator", "secrets": SECRETS_STATE})
         call = next(c for c in self.fake_guard.requests if c["path"] == "/me")
         self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
         self.assertEqual(call["headers"]["Authorization"], f"Bearer {GUARD_KEY}")
         self.assertEqual(call["headers"][loaf.actor.ACTOR_HEADER], actor_token)
-        wrong = await self.api("POST", "me/password", json_body={"current": "wrong", "new": "x" * 12}, expect=400)
-        self.assertEqual((await wrong.json())["error"], "The current password is wrong.")
-        short = await self.api("POST", "me/password", json_body={"current": "right", "new": "short1!"}, expect=400)
-        self.assertEqual((await short.json())["error"], "The new password needs 12 to 256 characters.")
-        weak = await self.api("POST", "me/password", json_body={"current": "right", "new": "onlylowercaseletters"},
-                              expect=400)
-        self.assertEqual((await weak.json())["error"],
-                         "A password needs at least three of lower-case letters, upper-case letters, digits and symbols.")
-        response = await self.client.post("/api/me/password", headers=headers,
-                                          json={"current": "right", "new": "new-password-123"})
-        self.assertEqual(response.status, 200)
-        self.assertEqual(await response.json(), {"ok": True})
-        call = [c for c in self.fake_guard.requests if c["path"] == "/me/password"][-1]
-        self.assertEqual(call["body"], {"current": "right", "new": "new-password-123"})
-        self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
-        self.assertEqual(call["headers"][loaf.actor.ACTOR_HEADER], actor_token)
-        self.assertEqual(self.fake_guard.accounts["alice"]["revision"], 2)
+        # Passwords and shown secrets go from the gate to the guard: the web app has no route for them.
+        before = len(self.fake_guard.requests)
+        for path in ("me/password", "system/secrets/seal", "system/secrets/terminal-key/show"):
+            await self.api("POST", path, json_body={"password": "right"}, expect=405)
+        self.assertEqual([c for c in self.fake_guard.requests[before:] if c["path"] != "/me"], [])
 
     async def test_permissions_and_accounts_are_proxied_with_status_and_errors(self):
         permissions = await self.get("permissions")
         self.assertEqual(permissions["roles"][0]["name"], "Custom")
         accounts = await self.get("accounts")
         self.assertEqual({a["id"] for a in accounts}, {"alice", "bob"})
-        created = await self.post("accounts", {"name": "carol", "permissions": ["r.view"]}, expect=201)
-        self.assertEqual((created["id"], created["name"], created["role"], created["password"]),
-                         ("a-carol", "carol", "Custom", "generated-password-123"))
+        # A new account comes with its password: only the gate hands that on, never Luntu.
+        await self.post("accounts", {"name": "carol", "permissions": ["r.view"]}, expect=405)
+        self.fake_guard.add("a-carol", "carol", ["r.view"], "Custom")
         updated = await self.post("accounts/a-carol", {"name": "carol-2", "permissions": ["r.view", "r.run"]},
                                   expect=200)
         self.assertEqual((updated["name"], updated["permissions"]), ("carol-2", ["r.view", "r.run"]))
@@ -1051,8 +1079,7 @@ class ControlCenterTests(ApiTestCase):
         self.assertEqual((await conflict.json())["error"], "There is already an account named taken.")
         missing = await self.api("POST", "accounts/nobody", json_body={"name": "x"}, expect=404)
         self.assertEqual((await missing.json())["error"], "No such account.")
-        renewed = await self.post("accounts/a-carol/password", expect=200)
-        self.assertEqual(renewed, {"password": "generated-password-123"})
+        await self.post("accounts/a-carol/password", expect=405)
         deleted = await self.api("DELETE", "accounts/a-carol", expect=200)
         self.assertEqual(await deleted.json(), {"deleted": "a-carol"})
         for call in self.fake_guard.requests:
@@ -1080,6 +1107,8 @@ class ControlCenterTests(ApiTestCase):
         bad = await self.api("POST", "system/commands/preview", json_body={"type": "bad"}, expect=400)
         self.assertEqual((await bad.json())["error"], "Unknown command.")
         self.assertEqual(await self.get("system/overview"), {"online": False, "cards": [], "groups": []})
+        # The audit trail passes with its query; the guard checks the permission and the limit.
+        self.assertEqual([entry["kind"] for entry in await self.get("system/audit?limit=1")], ["sign-in"])
         self.assertEqual(await self.get("system/config"), {"sections": [], "pending": []})
         self.assertEqual(await self.post("system/config/check", {"changes": {"openwebui.port": "3000"}}, expect=200),
                          {"errors": {}, "recreates": [], "builds": []})
@@ -1088,10 +1117,6 @@ class ControlCenterTests(ApiTestCase):
         self.assertEqual(digest["reference"], "ollama:0.1@sha256:" + "a" * 64)
         self.assertEqual(await self.get("system/volumes"), [])
         self.assertEqual(await self.get("system/secrets"), [])
-        self.assertEqual(await self.post("system/secrets/opensecret/show", expect=200),
-                         {"value": "secret-opensecret"})
-        missing_secret = await self.api("POST", "system/secrets/missing/show", expect=404)
-        self.assertEqual((await missing_secret.json())["error"], "No such secret.")
         self.assertEqual((await self.get("system/models"))["chat"], [])
         self.assertTrue(any(c["path"] == "/system/images/digest" and c["body"] == {"reference": "ollama:0.1"}
                             for c in self.fake_guard.requests))
@@ -1114,7 +1139,9 @@ class ControlCenterTests(ApiTestCase):
         self.assertTrue(any(c["path"] == "/me" and c["headers"]["X-Loaf-Account"] == "reader"
                             for c in self.fake_guard.requests))
 
-        self.assertEqual(await self.get("projects", "viewer"), [])
+        # r.all lists every account's training, read only (Issue 33).
+        self.assertEqual([(p["id"], p["owner"], p["read_only"]) for p in await self.get("projects", "viewer")],
+                         [(created["id"], {"id": "reader", "name": "reader"}, True)])
         denied = await self.api("POST", "projects", "viewer", json_body={"name": "viewer-pcb"}, expect=403)
         self.assertIn("r.view", (await denied.json())["error"])
         denied = await self.api("GET", "projects", "none", expect=403)
@@ -1243,6 +1270,7 @@ class PrivacyTests(ApiTestCase):
         status, upload = await self.upload(project)
         run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
         self.finish_run(run)
+        self.fake_guard.accounts["bob"]["permissions"].remove("r.all")
         self.assertEqual(await self.get("projects", "bob"), [])
         self.assertEqual(await self.get("runs", "bob"), [])
         self.assertEqual([d for d in await self.get("datasets", "bob") if not d["readonly"]], [])
@@ -1583,6 +1611,7 @@ class SourceFolderTests(ApiTestCase):
         self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
         self.luntu.settings.prepare = True
         answer = await self.post("sources/repo/prepare", {}, expect=201)
+        self.fake_guard.accounts["bob"]["permissions"].remove("r.all")  # with it, bob reads this job
         await self.api("GET", f"runs/{answer['id']}", account="bob", expect=404)
 
 
@@ -1982,13 +2011,14 @@ class PresetTests(ApiTestCase):
                                 expect=201)
         self.assertEqual((saved["name"], saved["command"], saved["overrides"]),
                          ("long context", "sft", {"max_length": 4096, "gradient_checkpointing": True}))
-        self.assertEqual(await self.get("presets?command=sft"), [saved])
-        self.assertEqual(await self.get("presets?command=pt"), [])
-        self.assertEqual(await self.get("presets", account="bob"), [])
+        own = lambda listed: [p for p in listed if not p.get("builtin")]  # noqa: E731
+        self.assertEqual(own(await self.get("presets?command=sft")), [saved])
+        self.assertEqual(own(await self.get("presets?command=pt")), [])
+        self.assertEqual(own(await self.get("presets", account="bob")), [])
         updated = await self.post("presets", {"command": "sft", "name": "long context", "overrides": {"max_length": 8192}},
                                   expect=201)
         self.assertEqual(updated["overrides"], {"max_length": 8192})
-        self.assertEqual(len(await self.get("presets?command=sft")), 1)
+        self.assertEqual(len(own(await self.get("presets?command=sft"))), 1)
         for body in ({"command": "nope", "name": "x", "overrides": {}},
                      {"command": "sft", "name": "", "overrides": {}},
                      {"command": "sft", "name": "x", "overrides": []},
@@ -1996,7 +2026,7 @@ class PresetTests(ApiTestCase):
                      {"command": "sft", "name": "x", "overrides": {"use_hf": True}}):
             await self.api("POST", "presets", json_body=body, expect=400)
         await self.api("DELETE", "presets?command=sft&name=long+context", expect=200)
-        self.assertEqual(await self.get("presets?command=sft"), [])
+        self.assertEqual(own(await self.get("presets?command=sft")), [])
         await self.api("DELETE", "presets?command=sft&name=missing", expect=404)
         await self.api("GET", "presets?command=nope", expect=400)
         await self.api("DELETE", "presets?command=sft&name=", expect=400)
@@ -2006,17 +2036,18 @@ class SchemaApiTests(ApiTestCase):
     async def test_recipes_and_schema(self):
         listed = await self.get("recipes")
         self.assertEqual([r["id"] for r in listed],
-                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full",
-                          "orpo-lora", "simpo-lora", "kto-lora"])
+                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-qlora",
+                          "dpo-full", "orpo-lora", "simpo-lora", "cpo-lora", "kto-lora"])
         for recipe in listed:
             self.assertLessEqual(len(recipe["essentials"]), 5)
             self.assertEqual(set(recipe), {"id", "command", "title", "description", "stats", "essentials", "defaults",
-                                           "version", "formats", "artifact"})
+                                           "version", "formats", "artifact", "method", "available", "reason"})
             self.assertEqual(len(recipe["stats"]), 2, recipe["id"])
         schema = await self.get("schema/sft")
         self.assertEqual(set(schema), {"swift_version", "groups", "refused"})
         self.assertEqual(schema["swift_version"], "4.6.2")
-        await self.api("GET", "schema/rlhf", expect=404)
+        self.assertEqual((await self.get("schema/rlhf"))["swift_version"], "4.6.2")
+        await self.api("GET", "schema/grpo", expect=404)
 
     async def test_the_schema_is_kept_for_a_runner_that_is_down(self):
         self.runner.down = True
@@ -2443,7 +2474,7 @@ class RunTests(ApiTestCase):
         self.finish_run(run)
         answer = await self.get(f"runs/{run['id']}/export")
         self.assertEqual(answer, {"checkpoint": f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4",
-                                  "name": "tiny-pcb"})
+                                  "name": "tiny-pcb", "rule": "last"})
 
     async def test_run_details(self):
         _, _, run = await self.start()
@@ -2639,6 +2670,7 @@ class ExportTests(ApiTestCase):
     async def test_export_endpoints_are_private_to_the_account(self):
         project, run = await self.finished_run()
         before = len(self.runner.export_check_calls)
+        self.fake_guard.accounts["bob"]["permissions"].remove("r.all")
         await self.api("GET", f"runs/{run['id']}/export", "bob", expect=404)
         for path in (f"runs/{run['id']}/export/check", f"runs/{run['id']}/export"):
             await self.api("POST", path, "bob", json_body={"name": "tiny-pcb:latest"}, expect=404)
@@ -2674,6 +2706,547 @@ class ExportTests(ApiTestCase):
                          ("export", "export", "tiny:latest", f"luntu/alice/{project['id']}/{run['id']}/checkpoint-4"))
 
 
+PAIRS = [{"messages": [{"role": "user", "content": f"Q{i}"}, {"role": "assistant", "content": f"good {i}"}],
+          "rejected_response": f"bad {i}"} for i in range(6)]
+LABELLED = [{"messages": [{"role": "user", "content": f"Q{i}"}, {"role": "assistant", "content": f"A{i}"}],
+             "label": i % 2 == 0} for i in range(6)]
+
+
+# T1-T11: methods, references, plan details, waiting steps, best checkpoints, resume, notes and comparison.
+class TrainingWorkflowTests(ApiTestCase):
+    async def dataset(self, rows=MESSAGES, project=None):
+        project = project or await self.project()
+        _, upload = await self.upload(project, rows, name=f"d{len(rows)}{rows[0].get('label', '')}")
+        return project, upload["id"]
+
+    async def plan(self, project, dataset, expect=200, **changes):
+        return await self.post("runs/plan", self.plan_body(project, dataset, **changes), expect=expect)
+
+    async def lora_run(self, project, dataset, steps=(2, 4), best=None, resumable=False, status="succeeded"):
+        run = await self.post("runs", self.plan_body(project, dataset), expect=201)
+        folder = self.finish_run(run, steps=steps)
+        (folder / f"checkpoint-{steps[-1]}" / "adapter_config.json").write_text("{}")
+        if best:
+            for step in steps:
+                state = json.loads((folder / f"checkpoint-{step}" / "trainer_state.json").read_text())
+                state.update(best_model_checkpoint=f"/out/checkpoint-{best}", best_metric=1.25)
+                (folder / f"checkpoint-{step}" / "trainer_state.json").write_text(json.dumps(state))
+        if resumable:
+            for name in ("optimizer.pt", "scheduler.pt"):
+                (folder / f"checkpoint-{steps[-1]}" / name).write_bytes(b"0")
+        self.luntu.store.update_run(run["id"], status=status)
+        return run, folder
+
+    # T1
+    async def test_a_recipe_the_worker_image_cannot_run_is_marked_and_refused(self):
+        project, dataset = await self.dataset()
+        self.runner.schema = {**self.runner.schema, "packages": {"bitsandbytes": None}}
+        listed = {r["id"]: r for r in await self.get("recipes")}
+        self.assertEqual((listed["sft-qlora"]["available"], listed["sft-lora"]["available"]), (False, True))
+        self.assertIn("bitsandbytes", listed["sft-qlora"]["reason"])
+        self.assertEqual((listed["sft-qlora"]["method"], listed["sft-full"]["method"]), ("qlora", "full"))
+        plan = await self.plan(project, dataset, recipe="sft-qlora")
+        self.assertIn(listed["sft-qlora"]["reason"], plan["errors"])
+        self.assertNotIn("job", plan)
+        await self.api("POST", "runs", json_body=self.plan_body(project, dataset, recipe="sft-qlora"), expect=400)
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+        self.runner.schema = {**self.runner.schema, "packages": {"bitsandbytes": "0.51.0"}}
+        self.assertTrue({r["id"]: r for r in await self.get("recipes")}["sft-qlora"]["available"])
+        self.assertEqual((await self.plan(project, dataset, recipe="sft-qlora"))["errors"], [])
+
+    def detected(self, **changes):
+        self.runner.types = {"/models/tiny": {"model_type": "qwen2", "explicit_type": True, "template": None,
+                                              "decided_by": None, "matches": [], "choices": ["qwen", "qwen2_5"],
+                                              "error": None, **changes}}
+
+    # An ambiguous chat template is settled in the plan, not after the queue and the model load.
+    async def test_the_plan_settles_the_chat_template(self):
+        project, dataset = await self.dataset()
+        self.detected()
+        plan = await self.plan(project, dataset)
+        template = plan["template"]
+        self.assertEqual((template["value"], template["choices"], template["needed"]), (None, ["qwen", "qwen2_5"], True))
+        self.assertIn("Choose a chat template", template["reason"])
+        self.assertEqual(plan["errors"], [template["reason"]])
+        await self.api("POST", "runs", json_body=self.plan_body(project, dataset), expect=400)
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+        body = self.plan_body(project, dataset, overrides={"template": "qwen"})
+        plan = await self.post("runs/plan", body, expect=200)
+        self.assertEqual((plan["errors"], plan["template"]["value"], plan["template"]["needed"]), ([], "qwen", False))
+        self.assertIn("differs from the model's own chat template", plan["template"]["reason"])
+        run = await self.post("runs", body, expect=201)
+        self.assertEqual(self.runner.jobs[-1]["arguments"]["template"], "qwen")
+        # A step after that run keeps its template, also when the run itself is not finished.
+        plan = await self.plan(project, dataset, model="@result", after=run["id"])
+        self.assertEqual((plan["errors"], plan["arguments"]["template"]), ([], "qwen"))
+        self.assertIn("continues from", plan["template"]["reason"])
+
+    async def test_a_decided_chat_template_needs_no_choice(self):
+        for decided, matches, text in (("chat_template", ["qwen2_5"], "same prompts"), ("registry", None, "assigns"),
+                                       ("configuration", None, "configuration")):
+            found = app_module.plan_template(None, None, {"model_type": "qwen2", "template": "qwen2_5", "matches": matches,
+                                                          "decided_by": decided, "choices": ["qwen2_5", "qwen"]})
+            self.assertEqual((found["value"], found["needed"], found["choices"]), ("qwen2_5", False, ["qwen2_5", "qwen"]))
+            self.assertIn(text, found["reason"])
+            self.assertNotIn("differs", found["reason"])
+        self.assertIn("plain text", app_module.plan_template(None, None, {"template": "dummy"})["reason"])
+        unknown = app_module.plan_template(None, None, {})
+        self.assertEqual((unknown["value"], unknown["needed"]), (None, False))
+        changed = app_module.plan_template("qwen", "qwen2_5", {"matches": ["qwen2_5"]})
+        self.assertIn("was trained with qwen2_5", changed["reason"])
+
+    # T2
+    async def test_preference_settings_are_typed_and_bounded(self):
+        project, dataset = await self.dataset(PAIRS)
+        plan = await self.plan(project, dataset, recipe="simpo-lora", overrides={"simpo_gamma": 1.5})
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual((plan["arguments"]["simpo_gamma"], plan["arguments"]["cpo_alpha"]), (1.5, 0.0))
+        self.assertEqual((await self.plan(project, dataset, recipe="cpo-lora"))["arguments"]["rlhf_type"], "cpo")
+        for name, value in (("simpo_gamma", 11), ("cpo_alpha", -1), ("label_smoothing", 0.6), ("rpo_alpha", "x")):
+            plan = await self.plan(project, dataset, recipe="simpo-lora", overrides={name: value})
+            self.assertTrue(any(name in error for error in plan["errors"]), (name, plan["errors"]))
+            self.assertNotIn("job", plan)
+        plan = await self.plan(project, dataset, recipe="dpo-lora", overrides={"ref_adapters": ["/ckpt/checkpoint-1"]})
+        self.assertTrue(plan["errors"])
+
+    # T3
+    async def test_dpo_compares_against_the_adapter_it_starts_from(self):
+        project, dataset = await self.dataset()
+        run, _ = await self.lora_run(project, dataset)
+        _, pairs = await self.dataset(PAIRS, project)
+        path = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4"
+        plan = await self.plan(project, pairs, recipe="dpo-lora", model=path)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual((plan["reference"]["kind"], plan["arguments"]["ref_adapters"]), ("adapter", ["/ckpt/checkpoint-4"]))
+        self.assertIn("ref_adapters", plan["yaml"])
+        await self.post("runs", self.plan_body(project, pairs, recipe="dpo-lora", model=path), expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["reference"], job["arguments"]["adapters"]), ("/ckpt/checkpoint-4", ["/ckpt/checkpoint-4"]))
+        self.assertNotIn("ref_adapters", job["arguments"])
+        # Repeat keeps the reference as Luntu's own setting, not as a user argument.
+        self.finish_run(self.luntu.store.run("alice", job["id"]))
+        await self.post(f"runs/{job['id']}/repeat", expect=201)
+        self.assertEqual(self.runner.jobs[-1]["reference"], "/ckpt/checkpoint-4")
+        self.assertNotIn("ref_adapters", self.runner.jobs[-1]["arguments"])
+
+    async def test_the_reference_of_other_starts_and_methods(self):
+        project, pairs = await self.dataset(PAIRS)
+        base = await self.plan(project, pairs, recipe="dpo-lora")
+        self.assertEqual((base["reference"]["kind"], "ref_adapters" in base["arguments"]), ("base", False))
+        self.assertEqual((await self.plan(project, pairs, recipe="dpo-full"))["reference"]["kind"], "copy")
+        self.assertIsNone((await self.plan(project, pairs, recipe="orpo-lora"))["reference"])
+        # Pairs and the frozen copy cost memory: a full DPO step needs more than a full SFT step of the same batch.
+        _, plain = await self.dataset(project=project)
+        dpo = (await self.plan(project, pairs, recipe="dpo-full", overrides={"global_batch_size": 1}))["autobatch"]
+        sft = (await self.plan(project, plain, recipe="sft-full", overrides={"global_batch_size": 1}))["autobatch"]
+        self.assertGreater(dpo["estimate_mib"], sft["estimate_mib"])
+
+    # T4
+    async def test_kto_needs_a_global_batch_of_two(self):
+        project, labelled = await self.dataset(LABELLED)
+        plan = await self.plan(project, labelled, recipe="kto-lora", overrides={"global_batch_size": 1})
+        self.assertIn("KTO needs a global batch of at least 2", plan["errors"])
+        self.assertNotIn("job", plan)
+        plan = await self.plan(project, labelled, recipe="kto-lora", overrides={"global_batch_size": 2})
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["autobatch"]["min_global"], 2)
+
+    # T5, T6
+    async def test_the_plan_tells_about_long_rows_and_the_cost(self):
+        long_rows = MESSAGES + [{"messages": [{"role": "user", "content": "x " * 3000},
+                                              {"role": "assistant", "content": "y"}]}]
+        project, dataset = await self.dataset(long_rows)
+        plan = await self.plan(project, dataset, overrides={"max_length": 512})
+        length = plan["length"]
+        self.assertEqual((length["over"], length["action"], length["strategy"]), (1, "dropped", "delete"))
+        self.assertGreater(length["keep_all"], 512)
+        self.assertIn("left out of training", length["text"])
+        cost = plan["cost"]
+        self.assertGreater(cost["steps"], 0)
+        self.assertEqual(cost["rows"], len(long_rows))
+        self.assertEqual((cost["seconds"], cost["speed"]), (None, None))
+        self.assertNotIn("min", cost["text"])
+        fits = await self.plan(project, dataset, overrides={"max_length": 8192})
+        self.assertEqual((fits["length"]["over"], fits["length"]["action"]), (0, "dropped"))
+        self.assertIn("All", fits["length"]["text"])
+        text_rows = [{"text": "z " * 3000}, {"text": "short"}]
+        pt = await self.plan(project, (await self.dataset(text_rows, project))[1], recipe="pt-lora",
+                             overrides={"max_length": 512})
+        self.assertEqual((pt["arguments"]["truncation_strategy"], pt["length"]["action"]), ("split", "split"))
+        self.assertGreater(pt["cost"]["samples"], 2)
+
+    async def test_a_duration_comes_only_from_an_earlier_run(self):
+        project, dataset = await self.dataset()
+        run, folder = await self.lora_run(project, dataset)
+        (folder / "train.log").write_text("{'loss': '1.0', 'global_step/max_steps': '4/8', 'elapsed_time': '8s', "
+                                          "'remaining_time': '8s', 'train_speed(s/it)': 2.0}\n", encoding="utf-8")
+        cost = (await self.plan(project, dataset))["cost"]
+        self.assertEqual(cost["speed"]["run"], run["id"])
+        # The time follows the tokens, not the rows: rows ten times as long take longer.
+        longer = [{"messages": [{"role": "user", "content": "Q " * 400}, {"role": "assistant", "content": "A"}]}] * 3
+        other = (await self.plan(project, (await self.dataset(longer + MESSAGES, project))[1]))["cost"]
+        self.assertGreater(other["seconds"], 3 * max(1, cost["seconds"]))
+        self.assertIsNone((await self.plan(project, dataset, recipe="sft-full"))["cost"]["seconds"])
+        self.assertIsNone((await self.plan(project, dataset, recipe="sft-qlora"))["cost"]["seconds"])
+
+    # T9
+    async def test_early_stopping_needs_an_evaluation(self):
+        project, dataset = await self.dataset()
+        plan = await self.plan(project, dataset, overrides={"early_stop_interval": 3, "split_dataset_ratio": 0})
+        self.assertTrue(any("early stopping needs an evaluation" in e for e in plan["errors"]))
+        plan = await self.plan(project, dataset, overrides={"early_stop_interval": 3, "split_dataset_ratio": 0.2})
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["early_stop"]["patience"], 3)
+        plan = await self.plan(project, dataset, overrides={"early_stop_interval": 0, "split_dataset_ratio": 0.2})
+        self.assertTrue(plan["errors"])
+
+    async def test_the_best_checkpoint_is_marked_and_exported(self):
+        project, dataset = await self.dataset()
+        run, _ = await self.lora_run(project, dataset, best=2)
+        detail = await self.get(f"runs/{run['id']}")
+        self.assertEqual([(c["step"], c["best"]) for c in detail["checkpoints"]], [(2, True), (4, False)])
+        self.assertEqual(detail["checkpoints"][0]["best_metric"], 1.25)
+        self.assertEqual((detail["checkpoints"][0]["metric_label"], detail["best"]["metric_label"]), ("eval loss",) * 2)
+        self.assertNotIn("best_metric", detail["checkpoints"][1])
+        answer = await self.get(f"runs/{run['id']}/export")
+        self.assertEqual((answer["rule"], answer["checkpoint"].rsplit("/", 1)[-1]), ("best", "checkpoint-2"))
+
+    # T10
+    async def test_builtin_presets_are_listed_and_read_only(self):
+        listed = await self.get("presets?command=sft")
+        self.assertEqual({p["name"] for p in listed if p["builtin"]}, {"DoRA", "rsLoRA", "NEFTune"})
+        self.assertNotIn("NEFTune", {p["name"] for p in await self.get("presets?command=rlhf")})
+        for name in ("DoRA", "NEFTune"):
+            await self.api("POST", "presets", json_body={"command": "sft", "name": name, "overrides": {}}, expect=409)
+            await self.api("DELETE", f"presets?command=sft&name={name}", expect=409)
+        project, dataset = await self.dataset()
+        for preset in (p for p in listed if p.get("builtin")):
+            self.assertEqual((await self.plan(project, dataset, overrides=preset["overrides"]))["errors"], [], preset)
+
+    # T8
+    async def test_a_step_waits_for_the_result_of_an_earlier_one(self):
+        project, dataset = await self.dataset()
+        first = await self.post("runs", self.plan_body(project, dataset), expect=201)
+        _, pairs = await self.dataset(PAIRS, project)
+        body = self.plan_body(project, pairs, recipe="dpo-lora", model="@result", after=first["id"])
+        plan = await self.post("runs/plan", body, expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual((plan["arguments"]["model"], plan["arguments"]["adapters"]), ("/models/tiny", ["/ckpt/@result"]))
+        self.assertEqual((plan["after"]["run"], plan["reference"]["kind"]), (first["id"], "adapter"))
+        second = await self.post("runs", body, expect=201)
+        self.assertEqual(second["status"], "waiting")
+        self.assertEqual(second["after"]["run"], first["id"])
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["after"], job["reference"], job["source"]["run"]), (first["id"], "/ckpt/@result", first["id"]))
+        await self.api("DELETE", f"runs/{second['id']}", expect=409)
+        self.runner.statuses[second["id"]] = {"status": "cancelled"}
+        await self.post(f"runs/{second['id']}/cancel", expect=200)
+
+    async def test_waiting_steps_are_refused_without_a_usable_earlier_run(self):
+        project, dataset = await self.dataset()
+        other = await self.project(name="other")
+        _, elsewhere = await self.dataset(project=other)
+        foreign = await self.post("runs", self.plan_body(other, elsewhere), expect=201)
+        failed = await self.post("runs", self.plan_body(project, dataset), expect=201)
+        self.luntu.store.update_run(failed["id"], status="failed")
+        cases = ({"model": "@result"}, {"model": "@result", "after": foreign["id"]},
+                 {"model": "@result", "after": failed["id"]}, {"model": "@result", "after": "r-missing"})
+        for changes in cases:
+            plan = await self.post("runs/plan", self.plan_body(project, dataset, **changes), expect=200)
+            self.assertTrue(plan["errors"], changes)
+            await self.api("POST", "runs", json_body=self.plan_body(project, dataset, **changes), expect=400)
+        self.assertEqual(len(self.runner.jobs), 2)
+
+    async def waiting_step(self, project, dataset, **changes):
+        first = await self.post("runs", self.plan_body(project, dataset), expect=201)
+        _, pairs = await self.dataset(PAIRS, project)
+        body = self.plan_body(project, pairs, recipe="dpo-lora", model="@result", after=first["id"], **changes)
+        return first, pairs, await self.post("runs", body, expect=201)
+
+    # B1: RUI-18 holds for a step that waited: its recorded arguments name the checkpoint it really started from.
+    async def test_a_step_that_waited_can_be_repeated_and_resumed(self):
+        project, dataset = await self.dataset()
+        first, _, second = await self.waiting_step(project, dataset)
+        folder = self.finish_run(first)
+        (folder / "checkpoint-4" / "adapter_config.json").write_text("{}")
+        self.runner.statuses[second["id"]] = job_status("running", result={
+            "run": first["id"], "checkpoint": "checkpoint-4", "rule": "last", "step": 4, "metric": None, "value": None})
+        await app_module.sync_runs(self.luntu)
+        current = self.luntu.store.run("alice", second["id"])
+        self.assertEqual((current["arguments"]["adapters"], current["arguments"]["ref_adapters"]),
+                         (["/ckpt/checkpoint-4"], ["/ckpt/checkpoint-4"]))
+        self.assertNotIn("@result", json.dumps(self.luntu.store.run("alice", second["id"])["arguments"]))
+        folder = self.finish_run(second)
+        for name in ("optimizer.pt", "scheduler.pt"):
+            (folder / "checkpoint-4" / name).write_bytes(b"0")
+        self.luntu.store.update_run(second["id"], status="failed")
+        for action in ("repeat", "resume"):
+            await self.post(f"runs/{second['id']}/{action}", expect=201)
+            job = self.runner.jobs[-1]
+            self.assertEqual((job["model"], job["reference"], job["arguments"]["adapters"], job["source"]["run"]),
+                             ("/models/tiny", "/ckpt/checkpoint-4", ["/ckpt/checkpoint-4"], first["id"]), action)
+            self.assertNotIn("after", job)
+
+    async def test_a_repeated_training_names_its_source_and_shows_its_settings(self):
+        project, dataset = await self.dataset()
+        run = await self.post("runs", self.plan_body(project, dataset, overrides={"learning_rate": 0.0003}), expect=201)
+        self.assertIsNone(run["origin"])
+        self.luntu.store.update_run(run["id"], status="failed")
+        again = await self.post(f"runs/{run['id']}/repeat", expect=201)
+        self.assertEqual(again["origin"], {"kind": "repeat", "run": run["id"], "job": run["id"]})
+        self.assertEqual((await self.get(f"runs/{again['id']}"))["origin"], again["origin"])
+        settings = (await self.get(f"runs/{run['id']}"))["arguments"]
+        self.assertEqual(settings["learning_rate"], 0.0003)
+        self.assertGreaterEqual(settings["per_device_train_batch_size"], 1)
+        # They hold every stored argument except the model, the datasets and what a step may not set.
+        stored = self.luntu.store.run("alice", run["id"])["arguments"]
+        self.assertEqual(set(stored) - set(settings), set(stored) & set(jobs.MANAGED))
+        self.luntu.store.update_run(run["id"], arguments={**stored, "hub_token": "hf_secret", "use_hf": True})
+        text = json.dumps(await self.get(f"runs/{run['id']}"))
+        self.assertNotIn("hf_secret", text)
+        self.assertNotIn(str(self.luntu.settings.runs), text)
+        # They are accepted as the settings of a new step.
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, overrides=settings))
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual({k: v for k, v in plan["arguments"].items() if k in settings}, settings)
+        # The list stays small.
+        self.assertNotIn("arguments", (await self.get(f"runs?project={project['id']}"))[0])
+
+    async def test_a_step_that_never_started_waits_again(self):
+        project, dataset = await self.dataset()
+        first, _, second = await self.waiting_step(project, dataset)
+        self.luntu.store.update_run(second["id"], status="cancelled")
+        again = await self.post(f"runs/{second['id']}/repeat", expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((again["status"], again["after"]["run"], job["after"], job["reference"]),
+                         ("waiting", first["id"], first["id"], "/ckpt/@result"))
+        # When the earlier step failed too, its new try is named in `after`.
+        self.luntu.store.update_run(again["id"], status="cancelled")
+        self.luntu.store.update_run(first["id"], status="failed")
+        refused = await self.api("POST", f"runs/{again['id']}/repeat", json_body={}, expect=409)
+        self.assertIn("pass the new run as after", (await refused.json())["error"])
+        retry = await self.post(f"runs/{first['id']}/repeat", expect=201)
+        moved = await self.post(f"runs/{again['id']}/repeat", {"after": retry["id"]}, expect=201)
+        self.assertEqual((moved["status"], self.runner.jobs[-1]["source"]["run"]), ("waiting", retry["id"]))
+        # Another method cannot stand in, and a step that ran takes no `after`.
+        self.luntu.store.update_run(moved["id"], status="cancelled")
+        full = await self.post("runs", self.plan_body(project, dataset, recipe="sft-full"), expect=201)
+        await self.api("POST", f"runs/{moved['id']}/repeat", json_body={"after": full["id"]}, expect=409)
+        await self.api("POST", f"runs/{first['id']}/repeat", json_body={"after": retry["id"]}, expect=400)
+
+    # B4
+    async def test_what_a_waiting_step_needs_cannot_be_deleted(self):
+        project, dataset = await self.dataset()
+        first, pairs, second = await self.waiting_step(project, dataset)
+        folder = self.finish_run(first)
+        for path in (f"datasets/{pairs}", f"projects/{project['id']}", f"runs/{first['id']}"):
+            refused = await self.api("DELETE", path, expect=409)
+            self.assertIn("cancel it first", (await refused.json())["error"], path)
+        checkpoint = f"/runs/luntu/alice/{project['id']}/{first['id']}/checkpoint-4"
+        await self.api("POST", "checkpoints/delete", json_body={"path": checkpoint}, expect=409)
+        self.assertTrue((folder / "checkpoint-4").is_dir())
+        self.luntu.store.update_run(second["id"], status="running")
+        await self.api("DELETE", f"datasets/{pairs}", expect=409)
+        self.luntu.store.update_run(second["id"], status="cancelled")
+        for path in (f"runs/{first['id']}", f"datasets/{pairs}", f"projects/{project['id']}"):
+            await self.api("DELETE", path, expect=200)
+
+    # B5
+    async def test_an_account_that_may_not_run_loses_its_waiting_steps(self):
+        project, dataset = await self.dataset()
+        _, _, second = await self.waiting_step(project, dataset)
+        await app_module.sync_runs(self.luntu)
+        self.assertEqual(self.runner.withdrawn, [])
+        permissions = self.fake_guard.accounts["alice"]["permissions"]
+        for change, word in (({"permissions": [p for p in permissions if p != "r.run"]}, "r.run"),
+                             ({"blocked": True}, "blocked")):
+            self.luntu.store.update_run(second["id"], status="waiting", error=None)
+            self.fake_guard.accounts["alice"].update(permissions=permissions, blocked=False)
+            self.fake_guard.accounts["alice"].update(change)
+            await self.api("GET", "accounts", "bob", expect=200)  # an administrator looks at the accounts
+            await self.luntu.withdraw()
+            run = self.luntu.store.run("alice", second["id"])
+            self.assertEqual(run["status"], "cancelled")
+            self.assertIn(word, run["error"])
+        self.assertEqual([entry[0] for entry in self.runner.withdrawn], [second["id"]] * 2)
+        # The runner is away: the reason is kept until it answers.
+        self.luntu.store.update_run(second["id"], status="waiting", error=None)
+        self.runner.down = True
+        self.luntu.withdraw_waiting("alice", "the account was deleted before this step could start")
+        await self.luntu.withdraw()
+        self.assertEqual(self.luntu.store.run("alice", second["id"])["status"], "waiting")
+        self.runner.down = False
+        await self.luntu.withdraw()
+        self.assertIn("deleted", self.luntu.store.run("alice", second["id"])["error"])
+
+    # B6
+    async def test_a_plan_that_trains_no_row_is_refused(self):
+        project, dataset = await self.dataset([{"messages": [{"role": "user", "content": "x " * 3000},
+                                                             {"role": "assistant", "content": "y"}]}] * 3)
+        plan = await self.plan(project, dataset, overrides={"max_length": 512})
+        self.assertTrue(any("no row would be trained" in e and "Max length" in e for e in plan["errors"]), plan["errors"])
+        await self.api("POST", "runs", json_body=self.plan_body(project, dataset, overrides={"max_length": 512}), expect=400)
+        # No longer max length than the model reads is suggested.
+        config = self.folder / "models" / "tiny" / "config.json"
+        config.write_text(json.dumps({**json.loads(config.read_text()), "max_position_embeddings": 1024}))
+        length = (await self.plan(project, dataset, overrides={"max_length": 512}))["length"]
+        self.assertEqual((length["keep_all"], length["limit"]), (1024, 1024))
+        self.assertIn("at most 1024 tokens", length["text"])
+        cut = await self.plan(project, dataset, overrides={"max_length": 512, "truncation_strategy": "right"})
+        self.assertEqual((cut["errors"], cut["length"]["action"]), ([], "truncated"))
+
+    # The checkpoints that a resumed run builds on are its own: the best one so far stays the best one.
+    async def test_a_resumed_run_keeps_the_best_checkpoint(self):
+        project, dataset = await self.dataset()
+        run, folder = await self.lora_run(project, dataset, best=2, resumable=True, status="cancelled")
+        resumed = await self.post(f"runs/{run['id']}/resume", expect=201)
+        own = self.luntu.run_folder("alice", project["id"], resumed["id"])
+        self.assertEqual({p.name for p in own.glob("checkpoint-*")}, {"checkpoint-2", "checkpoint-4"})
+        self.assertTrue((own / "checkpoint-2" / "trainer_state.json").samefile(folder / "checkpoint-2" / "trainer_state.json"))
+        self.assertEqual(resumed["best"]["step"], 2)
+        shutil.rmtree(folder)
+        self.assertTrue((own / "checkpoint-4" / "optimizer.pt").is_file())
+        # A refused job leaves neither the links nor a record.
+        self.runner.refuse = "no"
+        again, _ = await self.lora_run_refused(project, dataset)
+        self.assertEqual({p.name for p in (self.luntu.run_folder("alice", project["id"], "x").parent).iterdir()},
+                         {resumed["id"], again})
+
+    async def lora_run_refused(self, project, dataset):
+        self.runner.refuse = None
+        run, _ = await self.lora_run(project, dataset, resumable=True, status="cancelled")
+        self.runner.refuse = "no"
+        await self.api("POST", f"runs/{run['id']}/resume", json_body={}, expect=400)
+        return run["id"], None
+
+    async def test_notes_go_with_the_run(self):
+        project, dataset = await self.dataset()
+        run, _ = await self.lora_run(project, dataset)
+        await self.api("PATCH", f"runs/{run['id']}", json_body={"notes": "secret plan"}, expect=200)
+        await self.api("DELETE", f"runs/{run['id']}", expect=200)
+        rows = self.luntu.store.db.execute("SELECT * FROM run_meta WHERE run = ?", (run["id"],)).fetchall()
+        self.assertEqual(rows, [])
+
+    # T7
+    async def test_a_cancelled_run_resumes_from_its_newest_checkpoint(self):
+        project, dataset = await self.dataset()
+        plain, _ = await self.lora_run(project, dataset, status="cancelled")
+        answer = await self.api("POST", f"runs/{plain['id']}/resume", json_body={}, expect=409)
+        self.assertIn("optimizer state", (await answer.json())["error"])
+        run, _ = await self.lora_run(project, dataset, resumable=True, status="cancelled")
+        await self.api("POST", f"runs/{run['id']}/resume", json_body={"overrides": {"learning_rate": 1}}, expect=400)
+        count = len(self.runner.jobs)
+        resumed = await self.post(f"runs/{run['id']}/resume", expect=201)
+        self.assertEqual(len(self.runner.jobs), count + 1)
+        job = self.runner.jobs[-1]
+        self.assertEqual(job["resume"], {"project": project["id"], "run": run["id"], "checkpoint": "checkpoint-4"})
+        self.assertEqual((resumed["origin"]["kind"], resumed["origin"]["run"], resumed["origin"]["step"]),
+                         ("resume", run["id"], 4))
+        self.assertTrue(next(c for c in (await self.get(f"runs/{run['id']}"))["checkpoints"] if c["step"] == 4)["resumable"])
+        done, _ = await self.lora_run(project, dataset, resumable=True)
+        await self.api("POST", f"runs/{done['id']}/resume", json_body={}, expect=409)
+        await self.api("POST", f"runs/{run['id']}/resume", "bob", json_body={}, expect=404)
+
+    # T11
+    async def test_notes_belong_to_the_owner_and_are_limited(self):
+        project, dataset = await self.dataset()
+        run, _ = await self.lora_run(project, dataset)
+        noted = await (await self.api("PATCH", f"runs/{run['id']}", json_body={"notes": "lr too high"}, expect=200)).json()
+        self.assertEqual(noted["notes"], "lr too high")
+        self.assertEqual((await self.get(f"runs/{run['id']}"))["notes"], "lr too high")
+        for bad in ({"notes": "x" * 4001}, {"notes": 3}, {"notes": "a", "title": "b"}, {}):
+            await self.api("PATCH", f"runs/{run['id']}", json_body=bad, expect=400)
+        await self.api("PATCH", f"runs/{run['id']}", "bob", json_body={"notes": "mine"}, expect=404)
+        self.assertEqual((await self.get(f"runs/{run['id']}"))["notes"], "lr too high")
+
+    async def test_two_runs_compare_by_their_differences(self):
+        project, dataset = await self.dataset()
+        a, _ = await self.lora_run(project, dataset)
+        b = await self.post("runs", self.plan_body(project, dataset, overrides={"learning_rate": 2e-4}), expect=201)
+        self.finish_run(b)
+        compared = await self.get(f"runs/compare?a={a['id']}&b={b['id']}")
+        self.assertEqual([d["name"] for d in compared["arguments"]], ["learning_rate"])
+        self.assertEqual((compared["same"]["model"], compared["same"]["datasets"]), (True, True))
+        self.assertEqual(compared["a"]["final"]["step"], 4)
+        # `r.all` reads every account's runs; it changes none of them.
+        self.fake_guard.add("own", "own", ["r.view", "r.run"])
+        self.fake_guard.add("viewer", "viewer", ["r.all"])
+        await self.api("GET", f"runs/compare?a={a['id']}&b={b['id']}", "own", expect=404)
+        seen = await self.get(f"runs/compare?a={a['id']}&b={b['id']}", "viewer")
+        self.assertEqual((seen["b"]["id"], seen["a"]["owner"], seen["a"]["read_only"]),
+                         (b["id"], {"id": "alice", "name": "alice"}, True))
+        self.assertNotIn("owner", compared["a"])
+        await self.api("PATCH", f"runs/{a['id']}", "viewer", json_body={"notes": "x"}, expect=403)
+        await self.api("GET", f"runs/compare?a={a['id']}", expect=404)
+        self.luntu.store.add_run("alice", {"id": "r-dl", "project": None, "type": "download", "title": "t", "kind": "model"})
+        await self.api("GET", f"runs/compare?a={a['id']}&b=r-dl", expect=400)
+
+    # r.all: the detail and the live log of every account's run, read only.
+    async def test_a_viewer_reads_the_runs_of_other_accounts(self):
+        project, dataset = await self.dataset()
+        run, _ = await self.lora_run(project, dataset)
+        self.fake_guard.add("viewer", "viewer", ["r.all"])
+        self.fake_guard.add("own", "own", ["r.view", "r.run"])
+        self.fake_guard.accounts["alice"]["name"] = "Alice B"
+        (self.luntu.run_folder("alice", project["id"], run["id"]) / "train.log").write_text("hello from the log\n")
+        self.luntu.store.update_run(run["id"], status="succeeded")
+        seen = await self.get(f"runs/{run['id']}", "viewer")
+        self.assertEqual((seen["owner"], seen["read_only"]), ({"id": "alice", "name": "Alice B"}, True))
+        self.assertTrue(seen["checkpoints"])
+        self.assertNotIn("owner", await self.get(f"runs/{run['id']}"))
+        text = await (await self.api("GET", f"runs/{run['id']}/events", "viewer", expect=200)).text()
+        self.assertIn("hello from the log", text)
+        self.assertIn('"status": "succeeded"', text)
+        for path in (f"runs/{run['id']}", f"runs/{run['id']}/events"):
+            await self.api("GET", path, "own", expect=404)
+        # An administrator, who may start jobs, changes nothing of it either.
+        await self.api("PATCH", f"runs/{run['id']}", "bob", json_body={"notes": "x"}, expect=404)
+        for action in ("cancel", "repeat", "resume"):
+            await self.api("POST", f"runs/{run['id']}/{action}", "bob", json_body={}, expect=404)
+        await self.api("DELETE", f"runs/{run['id']}", "bob", expect=404)
+        # The owner's account is gone: its id stays.
+        del self.fake_guard.accounts["alice"]
+        self.assertEqual((await self.get(f"runs/{run['id']}", "viewer"))["owner"], {"id": "alice", "name": "alice"})
+
+    async def test_the_comparison_shows_settings_and_no_plumbing(self):
+        project, dataset = await self.dataset()
+        a = await self.post("runs", self.plan_body(project, dataset), expect=201)
+        _, checks = await self.dataset(project=project)
+        b = await self.post("runs", self.plan_body(project, dataset, val_dataset=checks, overrides={
+            "save_steps": 50, "global_batch_size": 4}), expect=201)
+        stored = self.luntu.store.run("alice", b["id"])["arguments"]
+        self.luntu.store.update_run(b["id"], arguments={**stored, "adapters": ["/ckpt/checkpoint-4"],
+                                                        "ref_adapters": ["/ckpt/checkpoint-4"]})
+        found = {d["name"]: (d["a"], d["b"]) for d in (await self.get(f"runs/compare?a={a['id']}&b={b['id']}"))["arguments"]}
+        name = self.luntu.store.dataset("alice", checks)["name"]
+        self.assertEqual(found.pop("val_dataset"), (None, [name]))
+        self.assertEqual(found.pop("save_steps"), (100, 50))
+        self.assertEqual(found.pop("global_batch_size")[1], 4)
+        self.assertEqual(set(found), {"split_dataset_ratio"})
+        # An evaluation rhythm of its own is a setting.
+        self.luntu.store.update_run(b["id"], arguments={**stored, "eval_steps": 10})
+        names = [d["name"] for d in (await self.get(f"runs/compare?a={a['id']}&b={b['id']}"))["arguments"]]
+        self.assertIn("eval_steps", names)
+        self.assertNotIn("/datasets/", json.dumps(names))
+
+    # Whoever may start a job type may cancel their own job of that type.
+    async def test_cancel_follows_the_permission_of_the_job_type(self):
+        self.fake_guard.add("publisher", "publisher", ["r.view", "r.publish"])
+        self.fake_guard.add("fetcher", "fetcher", ["r.view", "m.download"])
+        self.luntu.store.add_run("publisher", {"id": "r-ex", "project": None, "type": "export", "title": "t"})
+        self.luntu.store.add_run("publisher", {"id": "r-tr", "project": None, "type": "sft", "title": "t"})
+        self.luntu.store.add_run("fetcher", {"id": "r-dl2", "project": None, "type": "download", "title": "t",
+                                             "kind": "model"})
+        for identifier in ("r-ex", "r-tr", "r-dl2"):
+            self.runner.statuses[identifier] = {"status": "cancelled"}
+        await self.api("POST", "runs/r-ex/cancel", "publisher", json_body={}, expect=200)
+        denied = await self.api("POST", "runs/r-tr/cancel", "publisher", json_body={}, expect=403)
+        self.assertIn("r.run", (await denied.json())["error"])
+        await self.api("POST", "runs/r-dl2/cancel", "fetcher", json_body={}, expect=200)
+        self.luntu.store.add_run("fetcher", {"id": "r-ex2", "project": None, "type": "export", "title": "t"})
+        await self.api("POST", "runs/r-ex2/cancel", "fetcher", json_body={}, expect=403)
+
+
 class SyncTests(ApiTestCase):
     async def start(self):
         project = await self.project(name=f"pcb{len(self.luntu.store.projects('alice'))}")
@@ -2702,6 +3275,31 @@ class SyncTests(ApiTestCase):
         await app_module.sync_runs(self.luntu)
         done = await self.get(f"runs/{run['id']}")
         self.assertEqual((done["status"], done["progress"], done["last_loss"]), ("succeeded", 1.0, 11.93))
+
+    # T8: a waiting step learns the checkpoint it started from; a lost waiting step is cancelled, not failed.
+    async def test_a_waiting_step_follows_the_runner(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        first = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        second = await self.post("runs", self.plan_body(project, upload["id"], model="@result", after=first["id"]),
+                                 expect=201)
+        self.assertEqual(second["status"], "waiting")
+        self.assertIn(first["id"], second["waiting"])
+        self.runner.statuses[first["id"]] = job_status("succeeded")
+        self.runner.statuses[second["id"]] = job_status("queued", result={
+            "run": first["id"], "checkpoint": "checkpoint-2", "rule": "best", "step": 2, "metric": "loss", "value": 1.5})
+        await app_module.sync_runs(self.luntu)
+        current = await self.get(f"runs/{second['id']}")
+        path = f"/runs/luntu/alice/{project['id']}/{first['id']}/checkpoint-2"
+        self.assertEqual((current["status"], current["model"]), ("queued", path))
+        self.assertEqual((current["result"]["checkpoint"], current["result"]["rule"], current["result"]["metric_label"]),
+                         (path, "best", "eval loss"))
+        third = await self.post("runs", self.plan_body(project, upload["id"], model="@result", after=first["id"]),
+                                expect=201)
+        await app_module.sync_runs(self.luntu)
+        lost = await self.get(f"runs/{third['id']}")
+        self.assertEqual(lost["status"], "cancelled")
+        self.assertIn("lost the waiting step", lost["error"])
 
     async def test_a_forgotten_job_is_judged_by_its_manifest(self):
         ok, bad = await self.start(), await self.start()
@@ -2787,6 +3385,7 @@ class ReindexTests(ApiTestCase):
         self.assertEqual([p["id"] for p in await self.get("projects")], [project["id"]])
         # A second pass finds nothing to add, and other accounts see none of it.
         self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.fake_guard.accounts["bob"]["permissions"].remove("r.all")
         self.assertEqual((await self.get("runs", account="bob"), self.luntu.store.datasets("bob")), ([], []))
 
     async def test_known_objects_and_foreign_or_broken_records_are_left_alone(self):

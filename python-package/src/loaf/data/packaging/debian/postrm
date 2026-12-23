@@ -1,10 +1,12 @@
 #!/bin/sh
-# Purge removes the generated key and empty directories. Backups and Docker volumes stay.
+# Purge removes the lock and empty directories. Exports, settings files that the administrator added and Docker volumes,
+# which hold the secrets, stay.
 set -e
 
 if [ "$1" = purge ]; then
-    rm -f @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret @SYSTEM_DATA_DIR@/.run.lock
-    rmdir --ignore-fail-on-non-empty @SYSTEM_CONFIG_DIR@/secrets @SYSTEM_CONFIG_DIR@ @SYSTEM_DATA_DIR@/exports @SYSTEM_DATA_DIR@/tests @SYSTEM_DATA_DIR@ 2>/dev/null || true
+    rm -f @SYSTEM_DATA_DIR@/.run.lock
+    rmdir --ignore-fail-on-non-empty @SYSTEM_CONFIG_DIR@ @SYSTEM_DATA_DIR@/exports \
+        @SYSTEM_DATA_DIR@/tests @SYSTEM_DATA_DIR@/dist/install-cache @SYSTEM_DATA_DIR@/dist @SYSTEM_DATA_DIR@ 2>/dev/null || true
 fi
 # Refresh unit links after the package's files are removed.
 if [ -d /run/systemd/system ]; then

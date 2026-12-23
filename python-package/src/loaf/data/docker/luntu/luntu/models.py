@@ -53,7 +53,11 @@ def describe(folder: Path, root: Path) -> dict:
 
 
 def fingerprint(folder: Path) -> tuple:
-    try:
-        return (folder.as_posix(), (folder / "config.json").stat().st_mtime_ns)
-    except OSError:
-        return (folder.as_posix(), None)
+    """Changes with the files that decide a model's type and chat template."""
+    changed = []
+    for name in ("config.json", "tokenizer_config.json", "chat_template.jinja"):
+        try:
+            changed.append((folder / name).stat().st_mtime_ns)
+        except OSError:
+            changed.append(None)
+    return (folder.as_posix(), *changed)

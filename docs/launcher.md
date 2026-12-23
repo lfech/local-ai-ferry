@@ -76,6 +76,9 @@ in effect. [Command reference](cli-help.md#model) Neither command
 touches the other command's entries. A bare GGUF file imports alone; a folder from
 `loaf model export` also brings the vision projector and the other files its Modelfile names.
 
+`loaf model list` lists the chat and research models that the deployment has and those of the model list that are
+missing. [Command reference](cli-help.md#model)
+
 [Command reference](cli-help.md#download) · [Import](cli-help.md#import) ·
 [Storage layout](configuration.md#services-and-storage)
 
@@ -100,8 +103,8 @@ starts it with new containers.
 Removing a model from the selection leaves its weights, manifests and
 Modelfiles in the store.
 
-`loaf run` also starts the provisioner when the terminal server is
-enabled. The provisioner uses the Compose profile `terminal` and service
+`loaf run chat` and `loaf run all` also start the provisioner when the
+terminal server is enabled. The provisioner uses the Compose profile `terminal` and service
 `terminal-server`.
 
 [Command reference](cli-help.md#commands) ·
@@ -184,7 +187,10 @@ combination outside them may not work.
 [`loaf stop`](cli-help.md#stop) stops the deployment, [`loaf restart`](cli-help.md#restart)
 starts a profile again with new containers, [`loaf status`](cli-help.md#status)
 checks its readiness, and [`loaf docker`](cli-help.md#docker) lists or removes
-its containers, images, volumes and networks.
+its containers, images, volumes and networks. `loaf docker rm NAME` removes a
+single one, and `loaf docker prune` removes what earlier starts and builds left
+behind, with `--cache` also Docker's unused build cache, which all projects on
+the host share.
 
 ## Inspect the containers
 
@@ -289,7 +295,7 @@ The model list is validated before Docker runs. Serving and preparation
 commands validate Compose and stop conflicting services before starting a
 profile. Build and upgrade run separately from mode switches.
 
-A project lock in `.run.lock` rejects overlapping launcher runs in this checkout.
+A project lock in `data/.run.lock`, or `/var/lib/loaf/.run.lock` of the Debian system deployment, rejects overlapping launcher runs in this project.
 The file remains after completion; the OS lock is released on exit. It does not
 control manual Docker commands or another checkout sharing the named volumes.
 `restart` and `stop PROFILE` ask Docker what serves under the same lock as

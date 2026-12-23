@@ -60,7 +60,7 @@ class SetupTests(StockDefaultsTestCase):
             def step(name):
                 def run(*args, **kwargs):
                     order.append(name)
-                    with self.assertRaises(cli.AlreadyRunningError), cli.project_lock(project / ".run.lock"):
+                    with self.assertRaises(cli.AlreadyRunningError), cli.project_lock(project):
                         self.fail("setup released its checkout lock")
                 return run
 
@@ -78,17 +78,22 @@ class SetupTests(StockDefaultsTestCase):
             actions["install_test_packages"].assert_called_once_with(project, system=False, allow_downloads=True)
             self.assertEqual(actions["create_test_repository"].call_args.args[1],
                              setup.data_path(project, setup.TEST_REPOSITORY_DIR))
-            # Setup creates the settings and never a secret file; Luntu's first start fills the database.
-            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertEqual((project / "config/models.ini").read_bytes(),
                              (cli.assets.config_dir() / "models.ini").read_bytes())
             self.assertFalse((project / "config/config.ini").exists())
             self.assertFalse((project / "config/config.local.ini").exists())
             self.assertTrue((project / "config/luntu.ini").is_file())
-            self.assertTrue((project / "config/models.local.ini").is_file())
-            self.assertIn("source .venv/bin/activate", output.getvalue().replace(str(project) + "/", ""))
+            self.assertIn("source data/.venv/bin/activate", output.getvalue().replace(str(project) + "/", ""))
+            self.assertNotIn("Earlier releases", output.getvalue())
             run.assert_not_called()
             compose.assert_not_called()
+
+            # Setup names the virtualenv at the place of earlier releases and leaves it alone.
+            (project / ".venv").mkdir()
+            with host_actions(), redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()):
+                self.assertEqual(cli.main(["--project-dir", directory, "setup", "venv"]), 0)
+            self.assertIn(f"Earlier releases left .venv in {project}.", output.getvalue())
+            self.assertTrue((project / ".venv").is_dir())
 
     # Default setup skips unavailable parts with a reason; naming one makes it fail.
     def test_default_setup_skips_parts_the_host_cannot_use_but_named_parts_fail(self):
@@ -134,7 +139,6 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertIn(f"setup part {part} is gone: the first 'loaf run' creates every secret", errors.getvalue())
                 self.assertIn("loaf secrets renew NAME", errors.getvalue())
             self.assertFalse((project / "config").exists())
-            self.assertFalse((project / "config/secrets").exists())
 
     # A part owned by the other installation channel is refused.
     def test_parts_that_belong_to_the_other_installation_are_refused(self):
@@ -166,7 +170,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertIn("Cache the launcher wheel and its build requirements", output.getvalue())
             self.assertIn(f"in editable mode", output.getvalue())
             self.assertIn(f"into {setup.data_path(project, setup.TEST_REPOSITORY_DIR)} if missing.", output.getvalue())
-            self.assertFalse((project / ".run.lock").exists())
+            self.assertFalse((project / "data").exists())
 
     # An installer failure keeps its exit status and points at the Debian guide.
     def test_setup_preserves_installer_failure_and_links_to_guidance(self):
@@ -221,9 +225,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / "config/config.local.ini").exists())
             self.assertFalse((project / "config/luntu.ini").exists())
             self.assertTrue((project / "config/models.ini").is_file())
-            self.assertTrue((project / "config/models.local.ini").is_file())
             self.assertTrue((project / "docs/README.md").is_file())
-            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertFalse((project / "docker-project").exists())
 
     # Root in another user's project needs --allow-root for state-changing commands.
@@ -255,8 +257,8 @@ class SetupTests(StockDefaultsTestCase):
     def test_a_virtualenv_owned_by_another_user_names_the_fix(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            (project / ".venv").mkdir()
-            (project / ".venv/pyvenv.cfg").touch()
+            (project / "data/.venv").mkdir(parents=True)
+            (project / "data/.venv/pyvenv.cfg").touch()
             other = project.stat().st_uid + 1
 
             with patch.object(setup.os, "geteuid", return_value=other):
@@ -271,7 +273,7 @@ class SetupTests(StockDefaultsTestCase):
             # Install only when the lock is held, and record the call.
             def install(path, *, system, allow_downloads):
                 self.assertEqual((path, system, allow_downloads), (project, False, True))
-                with self.assertRaises(cli.AlreadyRunningError), cli.project_lock(project / ".run.lock"):
+                with self.assertRaises(cli.AlreadyRunningError), cli.project_lock(project):
                     self.fail("setup test-packages released its checkout lock")
 
             with (
@@ -279,7 +281,7 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stdout(StringIO()) as output,
             ):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "test-packages", "--dry-run"]), 0)
-                self.assertFalse((project / ".run.lock").exists())
+                self.assertFalse((project / "data").exists())
                 actions["install_test_packages"].assert_not_called()
                 self.assertEqual(cli.main(["--project-dir", directory, "install", "test-packages"]), 0)
 
@@ -287,7 +289,6 @@ class SetupTests(StockDefaultsTestCase):
             for name in HOST_ACTIONS[:-2]:
                 actions[name].assert_not_called()
             self.assertIn(str(setup.data_path(project, setup.PYTHON_WHEEL_DIR)), output.getvalue())
-            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
 
     # Test-package setup reports unusable environments instead of guessing a fix.
     def test_setup_test_packages_reports_unusable_environments(self):
@@ -316,7 +317,7 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 setup.install_test_packages(project)
 
-            python = setup.venv_python(project / ".venv")
+            python = setup.venv_python(project / "data/.venv")
             python.parent.mkdir(parents=True)
             python.touch()
             identity = json.dumps(["3.10.14", "cpython", "linux-x86_64", "x", ["glibc", "2.36"], [3, 10]])
@@ -358,7 +359,7 @@ class SetupTests(StockDefaultsTestCase):
                 return subprocess.CompletedProcess(command, 0, stdout="pip log\n")
 
             with (
-                patch.object(setup, "test_python", return_value=(Path("/project/.venv/bin/python"), None)),
+                patch.object(setup, "test_python", return_value=(Path("/project/data/.venv/bin/python"), None)),
                 patch.object(setup.subprocess, "check_output", return_value=json.dumps(["3.13.5", "cpython", "linux-x86_64", "cpython-313-x86_64-linux-gnu", ["glibc", "2.41"], [3, 13]])),
                 patch.object(setup.subprocess, "run", side_effect=pip),
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()) as status,
@@ -448,7 +449,7 @@ class SetupTests(StockDefaultsTestCase):
             if line and not line.startswith("#")
         )
 
-        self.assertEqual(set(pins), {"aiohttp", "yarl", "httpx", "open-terminal"})
+        self.assertEqual(set(pins), {"aiohttp", "yarl", "httpx", "open-terminal", "PyNaCl"})
         self.assertEqual(pins["open-terminal"], cli.config.OPEN_TERMINAL_IMAGE.split("@")[0].rsplit(":", 1)[1].removesuffix("-slim"))
 
     # System test setup tries APT, then installs the pinned wheels offline.
@@ -512,7 +513,6 @@ class SetupTests(StockDefaultsTestCase):
             for name in HOST_ACTIONS[1:]:
                 actions[name].assert_not_called()
             self.assertFalse((project / "config/config.ini").exists())
-            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
 
     # Release setup creates the model files once and keeps local changes.
     def test_release_setup_creates_a_project_and_reuses_it(self):
@@ -529,14 +529,13 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 defaults = [*command, "-docker", "-toolkit", "-test-packages", "-apt-repository"]
                 self.assertEqual(cli.main([*defaults, "--dry-run"]), 0)
-                self.assertIn(f"Create the model list in effect and models.local.ini in {project.resolve() / 'config'}",
+                self.assertIn(f"Create the model list in effect in {project.resolve() / 'config'}",
                               log.getvalue())
                 self.assertEqual(list(project.iterdir()), [project / "loaf"])
 
                 self.assertEqual(cli.main(defaults), 0)
 
                 models = project / "config/models.ini"
-                local_models = project / "config/models.local.ini"
                 # Setup no longer creates config.ini or config.local.ini; Luntu's seed stays internal.
                 self.assertFalse((project / "config/config.ini").exists())
                 self.assertFalse((project / "config/config.local.ini").exists())
@@ -544,10 +543,6 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.config.load(project / "config"), cli.config.Settings())
                 # Setup copies the model list in effect; a later setup keeps the project's changes.
                 self.assertEqual(models.read_bytes(), (cli.assets.config_dir() / "models.ini").read_bytes())
-                self.assertTrue(local_models.is_file())
-                self.assertTrue(all(not line.strip() or line.startswith("#")
-                                    for line in local_models.read_text(encoding="utf-8").splitlines()))
-                self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
                 # The project uses this loaf's Docker project without a docker-project link.
                 self.assertFalse((project / "docker-project").exists())
 
@@ -571,7 +566,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertEqual(previous.parent.stat().st_mode & 0o777, 0o700)
             self.assertIn(f"Replaced {models}. The previous file is {previous}.", log.getvalue())
             self.assertFalse(list(models.parent.glob("*.old")))
-            self.assertFalse((project / ".venv").exists())
+            self.assertFalse((project / "data/.venv").exists())
             self.assertFalse((project / ".git").exists())
             self.assertFalse((project / setup.PYTHON_PACKAGE_DIR).exists())
 
@@ -587,7 +582,6 @@ class SetupTests(StockDefaultsTestCase):
             (config_dir / "cli.ini").write_text("[launcher]\nnamespace = prod\n", encoding="utf-8")
             (config_dir / "luntu.ini").write_text("[openwebui]\nport = 3300\n", encoding="utf-8")
             (config_dir / "models.ini").write_text("# my models\n", encoding="utf-8")
-            (config_dir / "models.local.ini").write_text("# my local models\n", encoding="utf-8")
             (project / "docs").mkdir()
             (project / "docs/notes.txt").write_text("mine\n", encoding="utf-8")
             command = ["--project-dir", directory, "setup"]
@@ -621,9 +615,7 @@ class SetupTests(StockDefaultsTestCase):
                         self.assertEqual(cli.main([*command, "config", "--force"]), 0)
 
             previous_models, = Path(scratch).glob("loaf-config-*/models.ini.old")
-            previous_local, = Path(scratch).glob("loaf-config-*/models.local.ini.old")
             self.assertEqual(previous_models.read_text(encoding="utf-8"), "# my models\n")
-            self.assertEqual(previous_local.read_text(encoding="utf-8"), "# my local models\n")
             # The settings files outside the config part stay unchanged.
             self.assertEqual((config_dir / "cli.ini").read_text(encoding="utf-8"),
                              "[launcher]\nnamespace = prod\n")
@@ -665,28 +657,19 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertFalse((settings / "config.local.ini").exists())
                 self.assertTrue((settings / "models.ini").is_file())
                 self.assertEqual((settings / "models.ini").read_text(), (system / "models.ini").read_text())
-                self.assertTrue((settings / "models.local.ini").is_file())
                 self.assertFalse((project / "config").exists())
 
                 (settings / "models.ini").write_text("# local selection\n")
-                (settings / "models.local.ini").write_text("# local models\n")
                 self.assertEqual(cli.main(command), 0)
 
             self.assertEqual((settings / "models.ini").read_text(), "# local selection\n")
-            self.assertEqual((settings / "models.local.ini").read_text(), "# local models\n")
 
-    # Setup creates only the commented models.local.ini, not deleted local configuration files.
-    def test_setup_creates_only_the_models_local_override_file(self):
+    # Setup creates only the model list, not deleted local configuration files.
+    def test_setup_creates_only_the_model_list(self):
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory)
             setup.prepare_configuration(settings, (cli.assets.config_dir(),))
-            self.assertFalse((settings / "config.ini").exists())
-            self.assertFalse((settings / "config.local.ini").exists())
-            self.assertFalse((settings / "luntu.ini").exists())
-            local_models = settings / "models.local.ini"
-            self.assertTrue(local_models.is_file())
-            self.assertTrue(all(not line.strip() or line.startswith("#")
-                                for line in local_models.read_text(encoding="utf-8").splitlines()))
+            self.assertEqual([path.name for path in settings.iterdir()], ["models.ini"])
             self.assertEqual(cli.config.load(settings), cli.config.Settings())
             self.assertIn("granite", [model.section for model in cli.models.read(settings / "models.ini").chat])
 
@@ -1009,7 +992,7 @@ class SetupTests(StockDefaultsTestCase):
     def test_editable_install_uses_only_the_wheel_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            python = setup.venv_python(project / ".venv")
+            python = setup.venv_python(project / "data/.venv")
             package = project / setup.PYTHON_PACKAGE_DIR
             package.mkdir()
             (package / "pyproject.toml").touch()
@@ -1017,7 +1000,7 @@ class SetupTests(StockDefaultsTestCase):
             entry = python.with_name("loaf")
             entry.parent.mkdir(parents=True)
             entry.touch(mode=0o755)
-            (project / ".venv/pyvenv.cfg").touch()
+            (project / "data/.venv/pyvenv.cfg").touch()
 
             with (
                 patch.object(setup, "interpreter_works", return_value=True),
@@ -1061,7 +1044,7 @@ class SetupTests(StockDefaultsTestCase):
                     setup.install_editable(project)
 
             self.assertIn("specific pip failure", errors.getvalue())
-            self.assertFalse((project / ".venv/.loaf-editable").exists())
+            self.assertFalse((project / "data/.venv/.loaf-editable").exists())
 
     # The venv part caches Debian venv packages for later offline repair.
     def test_venv_part_keeps_the_debian_venv_packages_for_offline_setup(self):
@@ -1217,7 +1200,8 @@ class SetupTests(StockDefaultsTestCase):
     def test_unsuccessful_rebuild_restores_previous_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            environment = project / ".venv"
+            environment = project / "data/.venv"
+            environment.parent.mkdir()
             environment.mkdir()
             config = environment / "pyvenv.cfg"
             config.write_text("command = /usr/bin/python3 -m venv /previous/.venv\n", encoding="utf-8")
@@ -1231,16 +1215,16 @@ class SetupTests(StockDefaultsTestCase):
                     setup.install_venv(project)
 
             self.assertIn("/previous/.venv", config.read_text(encoding="utf-8"))
-            self.assertEqual(list(project.iterdir()), [environment])
+            self.assertEqual(list(environment.parent.iterdir()), [environment])
 
     # A Python 3.10 activate script still reveals a relocated environment.
     def test_python_310_activation_script_detects_relocation_without_command_metadata(self):
         with tempfile.TemporaryDirectory(prefix="checkout with spaces ") as directory:
-            environment = Path(directory).resolve() / ".venv"
+            environment = Path(directory).resolve() / "data/.venv"
             (environment / "bin").mkdir(parents=True)
             (environment / "pyvenv.cfg").write_text("version = 3.10.12\n", encoding="utf-8")
             activate = environment / "bin/activate"
-            previous = environment.parent / "previous checkout" / ".venv"
+            previous = environment.parent / "previous checkout" / "data/.venv"
             activate.write_text(f'VIRTUAL_ENV="{previous.as_posix()}"\n', encoding="utf-8")
 
             self.assertTrue(setup.environment_relocated(environment))
@@ -1251,7 +1235,7 @@ class SetupTests(StockDefaultsTestCase):
     # A virtualenv whose recorded base home is missing needs repair.
     def test_venv_with_an_unavailable_base_home_needs_repair(self):
         with tempfile.TemporaryDirectory() as directory:
-            environment = Path(directory).resolve() / ".venv"
+            environment = Path(directory).resolve() / "data/.venv"
             base = getattr(sys, "_base_executable", sys.executable)
             subprocess.run([base, "-m", "venv", "--without-pip", str(environment)], check=True)
             python = setup.venv_python(environment)

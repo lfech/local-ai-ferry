@@ -8,6 +8,7 @@
 		points,
 		marks = [],
 		markLabel = 'eval',
+		names,
 		format = (v: number) => String(Number(v.toPrecision(3))),
 		height = 150,
 		zero = false
@@ -16,6 +17,7 @@
 		points: Point[];
 		marks?: Point[];
 		markLabel?: string;
+		names?: [string, string]; // two runs: points and marks are the same value of each, and the legend names them
 		format?: (v: number) => string;
 		height?: number;
 		zero?: boolean; // keep 0 in the range (accuracy, memory, speed)
@@ -58,6 +60,10 @@
 	const sy = (v: number) => padT + (1 - (v - y.lo) / (y.hi - y.lo)) * (height - padT - padB);
 	const line = $derived(points.map((p) => `${sx(p.step).toFixed(1)},${sy(p.value).toFixed(1)}`).join(' '));
 	const markLine = $derived(marks.map((p) => `${sx(p.step).toFixed(1)},${sy(p.value).toFixed(1)}`).join(' '));
+	// Dots of a long series would merge into a band: the line alone shows it, and the cursor marks the value.
+	const dots = $derived(points.length * 9 <= inner);
+	const markDots = $derived(!names || marks.length * 11 <= inner);
+	const nearest = (list: Point[], step: number) => list.reduce<Point | null>((best, p) => (!best || Math.abs(p.step - step) < Math.abs(best.step - step) ? p : best), null);
 	let hover = $state<number | null>(null);
 
 	function move(e: PointerEvent) {
@@ -72,7 +78,7 @@
 </script>
 
 <figure>
-	<figcaption>{title}</figcaption>
+	<figcaption>{title}{#if names}<span class="legend"><i class="a"></i>{names[0]}<i class="b"></i>{names[1]}</span>{/if}</figcaption>
 	<div class="plot" bind:clientWidth={width} style="height:{height}px">
 		{#if all.length === 0}
 			<div class="empty muted small">Appears once training logs it.</div>
@@ -86,12 +92,13 @@
 					<text class="ax" x={sx(t)} y={height - 7} text-anchor={xTicks.length > 1 && t === xTicks[0] ? 'start' : xTicks.length > 1 && t === xTicks.at(-1) ? 'end' : 'middle'}>{t}</text>
 				{/each}
 				{#if points.length > 1}<polyline class="series" points={line} />{/if}
-				{#each points as p (p.step)}<circle class="dot" cx={sx(p.step)} cy={sy(p.value)} r="3.5" />{/each}
-				{#if marks.length > 1}<polyline class="marks" points={markLine} />{/if}
-				{#each marks as m (m.step)}<circle class="mark" cx={sx(m.step)} cy={sy(m.value)} r="4"><title>{markLabel} {format(m.value)} at step {m.step}</title></circle>{/each}
+				{#if dots || points.length === 1}{#each points as p (p.step)}<circle class="dot" cx={sx(p.step)} cy={sy(p.value)} r="3" />{/each}{/if}
+				{#if marks.length > 1}<polyline class="marks" class:run={!!names} points={markLine} />{/if}
+				{#each markDots ? marks : [] as m (m.step)}<circle class="mark" cx={sx(m.step)} cy={sy(m.value)} r="4"><title>{markLabel} {format(m.value)} at step {m.step}</title></circle>{/each}
 				{#if hover !== null && points[hover]}
 					{@const p = points[hover]}
-					{@const label = `step ${p.step}  ${format(p.value)}`}
+					{@const other = names ? nearest(marks, p.step) : null}
+					{@const label = `step ${p.step}  ${format(p.value)}${other ? `  |  ${format(other.value)}` : ''}`}
 					<line class="cursor" x1={sx(p.step)} x2={sx(p.step)} y1={padT} y2={height - padB} />
 					<circle class="dot" cx={sx(p.step)} cy={sy(p.value)} r="4" />
 					<text class="tip" x={Math.min(Math.max(sx(p.step) + 8, padL), width - label.length * 6.4 - 4)} y={padT + 9}>{label}</text>
@@ -112,6 +119,10 @@
 	.series { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
 	.dot { fill: var(--accent); }
 	.marks { fill: none; stroke: var(--warn); stroke-width: 1.5; stroke-dasharray: 4 3; opacity: 0.7; }
+	.marks.run { opacity: 1; stroke-width: 2; }
+	.legend { float: right; display: inline-flex; align-items: center; gap: 5px; }
+	.legend i { width: 16px; height: 0; border-top: 2px solid var(--accent); }
+	.legend i.b { border-top: 2px dashed var(--warn); margin-left: 8px; }
 	.mark { fill: var(--bg-card); stroke: var(--warn); stroke-width: 2; }
 	.cursor { stroke: var(--muted); stroke-dasharray: 3 3; }
 	.tip { fill: var(--text); font-size: 11px; font-family: var(--mono); paint-order: stroke; stroke: var(--bg-card); stroke-width: 3px; }

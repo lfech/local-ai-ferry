@@ -56,7 +56,7 @@ the chat database or all chats. Move WebUI data with the `chats` export type.
 
 Loaf enables API keys by default in both serving profiles. Set
 `[openwebui] api_keys_enable = false` in Luntu's Configuration page and run
-`loaf run` or `loaf restart` to disable them. The [settings sync](#settings-sync) applies
+`loaf restart` to disable them. The [settings sync](#settings-sync) applies
 the value even when the WebUI database already has a different one saved.
 
 Create a key in **Settings → Account** under **Secrets**. An administrator
@@ -81,8 +81,8 @@ this mode on a connected host.
 
 ### Ollama access
 
-Change the model catalogue in the selected `models.ini` and run `loaf run` for the serving profile to
-apply it.
+Change the model catalogue in the selected `models.ini` and run `loaf run offline` or `loaf run online`
+to apply it.
 Manage model access in Open WebUI, and use `loaf` commands to download, import or manage models.
 [Model selection](launcher.md#select-models)
 

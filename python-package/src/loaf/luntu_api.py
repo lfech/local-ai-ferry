@@ -167,20 +167,19 @@ def call(project: Path, namespace: str, account_name: str | None, method: str, p
         return 200, answer
     if not luntu.has_store(project, namespace):
         raise luntu.LuntuError("Luntu has not started for this deployment. Start it with 'loaf run' first.")
-    store = luntu.open_store(project, namespace)
+    store = luntu.file_store(project, namespace)
     try:
-        snapshot = store.snapshot()
+        secrets = store.service_files("gate")
         accounts_list = store.accounts()
     finally:
         close = getattr(store, "close", None)
         if callable(close):
             close()
     account = find_account(accounts_list, account_name)
-    secrets = snapshot.get("secrets") or {}
-    signing_key = str(secrets.get("luntu-signing-key") or "").encode()
-    actor_key = str(secrets.get("luntu-actor-key") or "").encode()
+    signing_key = str(secrets.get("research-ui-signing") or "").strip().encode()
+    actor_key = str(secrets.get("luntu-actor-key") or "").strip().encode()
     if len(signing_key) < 16 or len(actor_key) < 16:
-        raise luntu.LuntuError("Luntu's signing or actor key is missing from the settings database.")
+        raise luntu.LuntuError("Luntu's signing or actor key is missing. 'loaf run' writes them again.")
     headers = signing_headers(signing_key, account["id"])
     headers[actor.ACTOR_HEADER] = actor.issue(actor_key, account["id"], account.get("permissions") or ())
     request: dict = {"method": method, "url": f"http://{HOST}:{PORT}{path}", "headers": headers}

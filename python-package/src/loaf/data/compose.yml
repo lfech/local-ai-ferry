@@ -367,14 +367,21 @@ services:
         OPENLIT_CLICKHOUSE_IMAGE: ${LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE:-clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a}
     environment:
       CLICKHOUSE_USER: default
-      CLICKHOUSE_PASSWORD: "${LOAF_SECRET_OPENLIT_CLICKHOUSE:-}"
+      CLICKHOUSE_PASSWORD_FILE: /run/secrets/openlit-clickhouse
       CLICKHOUSE_DATABASE: openlit
       # The entrypoint runs the init scripts only on an empty volume. Leaving this unset skips the temporary
       # server on later starts, which otherwise delays OpenLIT by about a minute.
-    volumes: [telemetry:/var/lib/clickhouse]
+    volumes:
+      - telemetry:/var/lib/clickhouse
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/clickhouse
     networks: [insight-openlit]
     healthcheck:
-      test: [CMD-SHELL, 'clickhouse-client --host=insight-openlit-clickhouse --user=default --password="$$CLICKHOUSE_PASSWORD" --query="SELECT 1"']
+      test: [CMD-SHELL, 'clickhouse-client --host=insight-openlit-clickhouse --user=default --password="$$(cat /run/secrets/openlit-clickhouse)" --query="SELECT 1"']
       interval: 2s
       timeout: 5s
       retries: 30
@@ -393,10 +400,6 @@ services:
         OPENLIT_IMAGE: ${LOAF_OPENLIT_BASE_IMAGE:-ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e}
     environment:
       TELEMETRY_ENABLED: "false"
-      # loaf passes these from the settings database through its own environment, never on a command line.
-      INIT_DB_PASSWORD: "${LOAF_SECRET_OPENLIT_CLICKHOUSE:-}"
-      NEXTAUTH_SECRET: "${LOAF_SECRET_OPENLIT_SESSION:-}"
-      LOAF_OPENLIT_ADMIN_PASSWORD: "${LOAF_SECRET_OPENLIT_PASSWORD:-}"
       # The browser address: [openlit] url behind a reverse proxy, else the published port.
       NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3001}"
       INIT_DB_HOST: insight-openlit-clickhouse
@@ -411,7 +414,15 @@ services:
       DOCKER_PORT: "3010"
     depends_on:
       insight-openlit-clickhouse: {condition: service_healthy}
-    volumes: [telemetry-dashboard:/app/client/data]
+    # start.sh and gate.js read the passwords and the session key from their files.
+    volumes:
+      - telemetry-dashboard:/app/client/data
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/openlit
     ports:
       - target: 3000
         published: "${LOAF_INSIGHT_OPENLIT_PORT:-3001}"
@@ -501,6 +512,8 @@ services:
   # it (CTL-2, SYS-6).
   luntu-guard:
     scale: 1
+    # A restore that the stop interrupts puts the replaced data back first.
+    stop_grace_period: 60s
     profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
     pull_policy: never
@@ -526,7 +539,18 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - luntu:/luntu
+      # The settings database and the guard's own three keys, not the folders of the other services (CFG-5).
+      - type: volume
+        source: luntu
+        target: /luntu/settings
+        volume:
+          subpath: settings
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/guard
       # The project and its settings folder at their own paths, which Compose and the daemon resolve on the host.
       - type: bind
         source: ${LOAF_PROJECT_DIR:-/nonexistent}

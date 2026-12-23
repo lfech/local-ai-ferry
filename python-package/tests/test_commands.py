@@ -121,6 +121,24 @@ class CommandTests(StockDefaultsTestCase):
         with self.assertRaises(commands.UnknownCommandError):
             commands.build_preview("nope", {"type": "nope"}, self.view)
 
+    # LCH-1: a removal or cleanup from Luntu waits for no other launcher and removes nothing beside it.
+    def test_removals_hold_the_project_lock(self):
+        recorder = Recorder()
+        runtime = mock.Mock(wraps=self.runtime)
+        runtime.scope.return_value = self.view.scope
+        view = runtime.view.return_value = mock.Mock()
+        view.volumes.return_value = [{"id": "chats", "volume": "loaf-chats", "delete": True}]
+        view.images.return_value = {"images": [{"id": "mcpo", "delete": True}]}
+        runtime.engine.image.return_value = {"Id": "x"}
+        with commands.cli.project_lock(self.project):
+            for run, body in ((commands._run_volume_delete, {"volume": "chats"}), (commands._run_image_delete, {"image": "mcpo"}),
+                              (commands._run_resources_clean, {})):
+                with self.subTest(run=run.__name__), self.assertRaises(commands.cli.AlreadyRunningError):
+                    run(body, runtime, recorder)
+        self.assertEqual(recorder.argv, [])
+        commands._run_volume_delete({"volume": "chats"}, runtime, recorder)
+        self.assertEqual(recorder.argv, [["docker", "volume", "rm", "loaf-chats"]])
+
     # --- Services and mode ---
     def test_service_previews_match_the_frontend_contract(self):
         preview = commands.build_preview("service.stop", {"type": "service.stop", "service": "telemetry"}, self.view)
@@ -166,6 +184,32 @@ class CommandTests(StockDefaultsTestCase):
                                                                                 "service": "telemetry"}, self.view))
         self.assertEqual(commands.build_preview("services.stop", {"type": "services.stop"}, self.view)["docker"],
                          ["docker compose rm --stop --force (every service except Luntu)"])
+
+    def test_a_stop_names_the_trainings_that_stay(self):
+        def worker(job, kind, state, namespace=self.view.namespace, **labels):
+            return {"State": state, "Labels": {"loaf.luntu.namespace": namespace, "loaf.luntu.job": job,
+                                               "loaf.luntu.type": kind, **labels}}
+
+        def texts():
+            return {name: commands.build_preview(kind, {"type": kind, **body}, self.view)["text"] for name, kind, body in (
+                ("luntu", "service.stop", {"service": "luntu"}), ("runner", "service.stop", {"service": "runner"}),
+                ("all", "services.stop", {}), ("telemetry", "service.stop", {"service": "telemetry"}))}
+
+        # Nothing of this deployment trains: probes, downloads, finished workers and other deployments do not count.
+        self.engine.containers_data = [worker("probe", "probe", "running"), worker("d1", "download", "running"),
+                                       worker("old", "train-sft", "exited"),
+                                       worker("other", "train-sft", "running", namespace="other")]
+        for name, text in texts().items():
+            self.assertNotIn("next start of Luntu", text, name)
+        self.engine.containers_data += [worker("r1", "train-sft", "running"),
+                                        worker("w1", "train-dpo", "created", **{"loaf.luntu.parked": "{}"})]
+        note = ("1 running training (train-sft r1) and 1 waiting training (train-dpo w1) stay: the next start of "
+                "Luntu takes them over, and you can cancel them there.")
+        found = texts()
+        for name in ("luntu", "runner", "all"):
+            self.assertTrue(found[name].endswith(note), found[name])
+        self.assertNotIn("stay:", found["telemetry"])
+        self.assertIn("A running training goes on without Luntu", found["luntu"])
 
     def test_the_restart_command_of_the_system_deployment(self):
         scope = mock.Mock(system_mode=True, namespace_name="")
@@ -645,7 +689,8 @@ class CommandTests(StockDefaultsTestCase):
                 commands.run("serving.cpu", commands.normalize("serving.cpu", {"type": "serving.cpu", "cpu": True},
                                                                self.view), runtime, recorder)
         self.assertEqual(self.store.facts().get("cpu"), "false")
-        with mock.patch.object(commands.resources, "docker_output", return_value="running-one\n"), \
+        with mock.patch.object(commands.resources, "docker_output",
+                               side_effect=lambda command: "" if "--filter" in command else "running-one\n"), \
                 mock.patch.object(commands.resources, "containers", return_value=[
                     commands.resources.Resource("running-one", ("web", "running", "running-one"), purpose="compose"),
                     commands.resources.Resource("old-one", ("web", "exited (0)", "old-one"), purpose="compose"),

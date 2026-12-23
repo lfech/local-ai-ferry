@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { can, fail, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { errorText, runCommand } from '../../../lib/command.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import Modal from '../../../lib/Modal.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import Offer from '../../../lib/Offer.svelte';
 	import { dateText, sizeText, system, type ImageRow, type Images, type Leftovers } from '../../../lib/system';
@@ -12,7 +13,8 @@
 	type Key = 'name' | 'size' | 'time';
 	let data = $state<Images | null>(null);
 	const sort = new Sort<Key>('name', { size: -1, time: -1 });
-	reloadOnCommand(() => system.images().then((d) => (data = d)).catch(fail), 5000);
+	const loader = new Loader(() => system.images().then((d) => (data = d)), () => data !== null);
+	reloadOnCommand(loader.run, 5000);
 
 	const rows = $derived(sort.rows(data?.images ?? [], (r, k) => (k === 'name' ? r.name : k === 'size' ? r.size : r.time), (r) => r.name));
 	const may = $derived(can('s.images'));
@@ -84,7 +86,7 @@
 	{/snippet}
 
 	{#if data}
-		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={() => system.images().then((d) => (data = d)).catch(fail)} />{/if}
+		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
 		<div class="row wrap image-options">
 			<label class="check small"><input type="checkbox" data-testid="image-no-cache" bind:checked={noCache} disabled={!may} /> No cache</label>
 			<label class="check small" title="Applies only to the Open Terminal image and needs the terminal server switched on.">
@@ -163,7 +165,7 @@
 			<button class="btn danger" data-testid="clean-images" disabled={!may || !data.untagged.count} onclick={() => cleaning('images.clean')}>Remove untagged</button>
 			<button class="btn danger" data-testid="clean-cache" disabled={!may || !data.cache.reclaimable} onclick={() => cleaning('cache.clean')}>Clean build cache</button>
 		</div>
-	{:else}<div class="muted">Loading...</div>{/if}
+	{:else}<Loading {loader} />{/if}
 	{#if leftovers}
 		<Modal label="Leftovers" size={820} onclose={() => (leftovers = null)}>
 			<div class="leftovers" data-testid="leftovers">

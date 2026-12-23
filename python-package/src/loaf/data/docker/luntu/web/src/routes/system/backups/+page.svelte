@@ -1,9 +1,10 @@
 <script lang="ts">
-	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { errorText, runCommand } from '../../../lib/command.svelte';
 	import BackupSelector from '../../../lib/BackupSelector.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import Modal from '../../../lib/Modal.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { dateText, sizeText, system, type Backup, type BackupInspection, type BackupNode, type Backups } from '../../../lib/system';
 	import { progressPercent, when } from '../../../lib/util';
@@ -21,14 +22,15 @@
 	let inspectError = $state('');
 	let inspectSeq = 0;
 	let createLoad = 0;
-	reloadOnCommand(() => system.backups().then((d) => (data = d)).catch(fail), 5000);
+	const loader = new Loader(() => system.backups().then((d) => (data = d)), () => data !== null);
+	reloadOnCommand(loader.run, 5000);
 
 	const leaves = (n: BackupNode): BackupNode[] => (n.children?.length ? n.children.flatMap(leaves) : [n]);
 	const defaults = (nodes: BackupNode[]) => nodes.flatMap(leaves).filter((l) => l.available !== false && l.default !== false).map((l) => l.id);
 	const contents = (b: Backup) => b.parts.map((g) => g.label).join(', ');
 	const partLabels = (b: Backup) => b.parts.flatMap(leaves).map((l) => l.label).join(', ');
 	const skipped = (d: NonNullable<Backup['details']>) =>
-		[d.skip_terminal_server && 'terminal server', d.skip_mcpo && 'MCPO', d.skip_web_search && 'web search']
+		[d.skip_terminal_server && 'terminal server', d.skip_mcpo && 'MCP tools', d.skip_web_search && 'web search']
 			.filter(Boolean).join(', ');
 	const origin = (d: NonNullable<Backup['details']>) =>
 		d.client === 'luntu' ? 'Luntu' : d.client === 'cli' ? 'CLI' : 'Unknown';
@@ -41,7 +43,7 @@
 	const createFacts = $derived<{ label: string; value: string; mono?: boolean }[]>(data ? [
 		{ label: 'Folder', value: data.dir + (data.writable ? '' : ' · not writable'), mono: true },
 		{ label: 'Launcher', value: data.launcher ? 'included in the folder' : 'no launcher — import with an installed loaf' },
-		{ label: 'Start', value: 'nothing is selected' },
+		{ label: 'Start', value: 'nothing is selected; Recommended parts selects what most exports need' },
 	] : []);
 	const restoreFacts = $derived.by(() => {
 		const b = restoreOf;
@@ -119,10 +121,10 @@
 		<button class="btn primary" data-testid="backup-new" disabled={!mayChange || !data?.writable || creating} onclick={openCreate}><Icon name="plus" /> New export</button>
 	{/snippet}
 	{#if data}
-		<p class="small muted">Folder <span class="mono">{data.dir}</span>{#if !data.writable} · not writable{/if}</p>
+		<p class="small muted">Folder <span class="mono">{data.dir}</span>{#if !data.writable}{' '}· not writable{/if}</p>
 		{#if data.running}
 			<div class="card small" role="status" data-testid="backup-running">
-				<strong>{data.running.title}</strong>{#if data.running.progress} · {data.running.progress}{/if}
+				<strong>{data.running.title}</strong>{#if data.running.progress}{' '}· {data.running.progress}{/if}
 				{#if data.running.progress}
 					<div class="bar" role="progressbar" aria-label={data.running.title} aria-valuemin="0" aria-valuemax="100" aria-valuenow={runningShare ?? undefined}>
 						<i class:wait={runningShare === null} style:width={runningShare === null ? undefined : `${runningShare}%`}></i>
@@ -135,7 +137,7 @@
 			<BackupSelector title="New export" testid="backup-create" partstestid="create-part"
 				facts={createFacts}
 				intro="Choose what the export saves. Parts that need another part take it along. Services that write the selected volumes stop for the export and start again afterwards."
-				nodes={createTree} bind:selected={createParts} confirmLabel="Export" folded
+				nodes={createTree} bind:selected={createParts} recommended={defaults(createTree)} confirmLabel="Export" folded
 				disabled={!mayChange || !data.writable || !createParts.length} onconfirm={create} oncancel={() => (creating = false)} />
 		{/if}
 
@@ -191,8 +193,8 @@
 							<div><dt>Folder size</dt><dd>{sizeText(infoShown.size)}</dd></div>
 							<div><dt>Archive</dt><dd><span class="mono">{infoDetails.archive ?? '—'}</span> · {sizeText(infoDetails.archive_size)}</dd></div>
 							<div><dt>Data size</dt><dd>{sizeText(infoDetails.bytes)} in {infoDetails.files} files</dd></div>
-							<div><dt>Created by</dt><dd>{origin(infoDetails)}{' · '}loaf {infoDetails.loaf ?? 'unknown'}{' · '}archive format {infoDetails.version ?? '?'}{#if infoDetails.format} ({infoDetails.format}){/if}</dd></div>
-							<div><dt>Launcher</dt><dd>{#if infoShown.launcher}included{#if infoDetails.launcher} · {sizeText(infoDetails.launcher.size)} · <span class="mono">{infoDetails.launcher.sha256.slice(0, 12)}…</span>{/if}{:else}not included — import with an installed loaf{/if}</dd></div>
+							<div><dt>Created by</dt><dd>{origin(infoDetails)}{' · '}loaf {infoDetails.loaf ?? 'unknown'}{' · '}archive format {infoDetails.version ?? '?'}{#if infoDetails.format}{' '}({infoDetails.format}){/if}</dd></div>
+							<div><dt>Launcher</dt><dd>{#if infoShown.launcher}included{#if infoDetails.launcher}{' '}· {sizeText(infoDetails.launcher.size)} · <span class="mono">{infoDetails.launcher.sha256.slice(0, 12)}…</span>{/if}{:else}not included — import with an installed loaf{/if}</dd></div>
 							{#if skipped(infoDetails)}<div><dt>Left out</dt><dd>{skipped(infoDetails)}</dd></div>{/if}
 						</dl>
 						<h3>Contents</h3>
@@ -209,7 +211,7 @@
 									{#if item.images?.length}
 										<ul class="members small">
 											{#each item.images as image (image.tag)}
-												<li><span class="mono">{image.tag}</span>{#if image.id}<span class="muted"> · {image.id.replace('sha256:', '').slice(0, 12)}</span>{/if}{#if image.size != null} · {sizeText(image.size)}{/if}{#if image.layers != null} · {image.layers} layers{/if}</li>
+												<li><span class="mono">{image.tag}</span>{#if image.id}<span class="muted"> · {image.id.replace('sha256:', '').slice(0, 12)}</span>{/if}{#if image.size != null}{' '}· {sizeText(image.size)}{/if}{#if image.layers != null}{' '}· {image.layers} layers{/if}</li>
 											{/each}
 										</ul>
 									{/if}
@@ -228,7 +230,7 @@
 				</div>
 			</Modal>
 		{/if}
-	{:else}<div class="muted">Loading...</div>{/if}
+	{:else}<Loading {loader} />{/if}
 </SystemPage>
 
 <style>

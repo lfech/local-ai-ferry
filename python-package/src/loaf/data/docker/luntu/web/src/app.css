@@ -10,7 +10,7 @@
 	--bg-hover: light-dark(#ececee, #2f2f2f);
 	--line: light-dark(#e2e4e8, #353535);
 	--text: light-dark(#1b1c1f, #ececec);
-	--muted: light-dark(#6b7280, #9a9a9a);
+	--muted: light-dark(#5f6673, #9a9a9a);
 	--accent: light-dark(#2c5fe6, #6e9bff);
 	--accent-ink: light-dark(#ffffff, #0c1020);
 	--ok: light-dark(#18794e, #4cc38a);
@@ -71,9 +71,9 @@ label.field > :not(span) { color: var(--text); font-size: 14px; }
 .pill.succeeded { color: var(--ok); }
 .pill.running, .pill.retrying { color: var(--accent); }
 .pill.failed, .pill.invalid, .pill.missing { color: var(--bad); }
-.pill.queued { color: var(--warn); }
+.pill.queued, .pill.waiting { color: var(--warn); }
 .error { color: var(--bad); }
-.page { padding: 28px 36px 60px; width: 80%; max-width: none; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
+.page { padding: 28px 36px calc(60px + var(--notes, 0px)); width: 80%; max-width: none; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
 .row { display: flex; gap: 10px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .row.end { justify-content: flex-end; }
@@ -83,6 +83,8 @@ table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+/* Buttons of a wide table stay in reach while its columns scroll. */
+td.keep, th.keep { position: sticky; right: 0; background: var(--bg-card); }
 /* System pages: tables in a flush card, centered cells, tones of states. */
 .flush { padding: 0; overflow-x: auto; }
 .mid th, .mid td { vertical-align: middle; }
@@ -103,4 +105,4 @@ tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
 
 /* System pages hold wide tables. */
 .page.wide { width: 94%; }
-@media (max-width: 800px) { .page, .page.wide { width: 100%; padding: 20px 16px 48px; } }
+@media (max-width: 800px) { .page, .page.wide { width: 100%; padding: 20px 16px calc(48px + var(--notes, 0px)); } }

@@ -50,8 +50,13 @@ FAKE_FIELDS = [
     field("eval_dataset_args", "json"), field("eval_limit", "int"),
     field("quant_method", "str", ["bnb", "hqq", "eetq", "quanto", "fp8", "entropack"]),
     field("quant_bits", "str", ["1", "2", "3", "4", "8", "float8"]), field("bnb_4bit_quant_type", "str", ["fp4", "nf4"]),
-    field("bnb_4bit_use_double_quant", "bool"), field("rlhf_type", "str", ["dpo", "orpo", "simpo", "kto"]),
+    field("bnb_4bit_use_double_quant", "bool"), field("rlhf_type", "str", ["dpo", "orpo", "simpo", "kto", "cpo"]),
     field("beta", "float"),
+    field("truncation_strategy", "str", ["delete", "left", "right", "split"]), field("simpo_gamma", "float"),
+    field("cpo_alpha", "float"), field("desirable_weight", "float"), field("undesirable_weight", "float"),
+    field("rpo_alpha", "float"), field("label_smoothing", "float"), field("early_stop_interval", "int"),
+    field("use_dora", "bool"), field("use_rslora", "bool"), field("neftune_noise_alpha", "float"),
+    field("max_steps", "int"), field("packing", "bool"), field("ref_adapters", "list"),
     # Present in MS-SWIFT's dataclasses, so they exist in the schema, and refused or managed by Luntu.
     field("model"), field("dataset", "list"), field("output_dir"), field("external_plugins", "list"),
     field("custom_register_path", "list"), field("trust_remote_plugins", "bool"), field("push_to_hub", "bool"),
@@ -257,6 +262,132 @@ class JobValidationTests(unittest.TestCase):
         self.assertIn("export", problems(train_job(type="shell"))[0])
         self.assertTrue(problems(export_job(account="Bob")))
         self.assertTrue(problems(export_job(project="P0123456789AB")))
+
+
+# T2, T3, T7, T8: preference bounds, the reference adapter, resume and the result placeholder.
+class TrainingStepValidationTests(unittest.TestCase):
+    def rlhf(self, **changes):
+        arguments = {"tuner_type": "lora", "rlhf_type": "dpo", "adapters": ["/ckpt/checkpoint-4"], **changes.pop("arguments", {})}
+        return train_job(type="train-rlhf", source={"project": "p0123456789ab", "run": "r0123456789ff"},
+                         arguments=arguments, **changes)
+
+    def test_preference_settings_have_bounds(self):
+        for name, good, bad in (("simpo_gamma", 0.5, 11), ("cpo_alpha", 0, -0.1), ("desirable_weight", 1.33, 10.5),
+                                ("undesirable_weight", 1, -1), ("rpo_alpha", 1, 20), ("label_smoothing", 0.1, 0.6),
+                                ("early_stop_interval", 3, 0), ("neftune_noise_alpha", 5, 101)):
+            _, errors = jobs.validate_arguments({name: good}, FIELDS)
+            self.assertEqual(errors, [], name)
+            _, errors = jobs.validate_arguments({name: bad}, FIELDS)
+            self.assertTrue(any(f"{name} must be between" in e for e in errors), (name, errors))
+        _, errors = jobs.validate_arguments({"ref_adapters": ["/ckpt/checkpoint-1"]}, FIELDS)
+        self.assertTrue(errors)
+
+    def test_the_reference_adapter_is_luntus_own_setting(self):
+        job = self.rlhf(reference="/ckpt/checkpoint-4")
+        self.assertEqual(problems(job), [])
+        self.assertEqual(jobs.swift_arguments(job)["ref_adapters"], ["/ckpt/checkpoint-4"])
+        for bad in (self.rlhf(reference="/models/tiny"), self.rlhf(reference="/ckpt/../x"),
+                    self.rlhf(reference="/ckpt/checkpoint-4", arguments={"rlhf_type": "orpo"}),
+                    self.rlhf(reference="/ckpt/checkpoint-4", arguments={"tuner_type": "full", "adapters": None}),
+                    train_job(reference="/ckpt/checkpoint-4", source={"project": "p0123456789ab", "run": "r0123456789ff"})):
+            self.assertTrue(any("reference" in e for e in problems(bad)), bad)
+
+    def test_a_resume_names_another_runs_checkpoint(self):
+        resume = {"project": "p0123456789ab", "run": "r0123456789ff", "checkpoint": "checkpoint-6"}
+        job = train_job(resume=resume)
+        self.assertEqual(problems(job), [])
+        self.assertEqual(jobs.resume_folder(job), "luntu/alice/p0123456789ab/r0123456789ff")
+        self.assertEqual(jobs.swift_arguments(job)["resume_from_checkpoint"], "/resume/checkpoint-6")
+        for bad in ({**resume, "checkpoint": "../x"}, {**resume, "run": "../r"}, {**resume, "extra": 1},
+                    {**resume, "run": "r0123456789ab"}, "checkpoint-6"):
+            self.assertTrue(problems(train_job(resume=bad)), bad)
+        both = train_job(resume=resume, arguments={"tuner_type": "lora", "resume_from_checkpoint": "/ckpt/checkpoint-6"})
+        self.assertTrue(problems(both))
+
+    def test_the_result_placeholder_needs_after_and_is_replaced(self):
+        job = train_job(id="r0123456789ac", type="train-rlhf", after="r0123456789ab", reference=jobs.RESULT,
+                        source={"project": "p0123456789ab", "run": "r0123456789ab"},
+                        arguments={"tuner_type": "lora", "rlhf_type": "dpo", "adapters": [jobs.RESULT]})
+        self.assertEqual(problems(job), [])
+        self.assertTrue(problems({**job, "after": None}))
+        self.assertTrue(problems({**job, "after": "r0123456789ac"}))
+        self.assertTrue(problems({**job, "source": {"project": "p0123456789ab", "run": "r0123456789ff"}}))
+        self.assertTrue(problems(train_job(model=jobs.RESULT)))
+        self.assertTrue(problems({**job, "arguments": {**job["arguments"], "resume_from_checkpoint": jobs.RESULT}}))
+        done = jobs.with_result(job, "checkpoint-2")
+        self.assertEqual((done["reference"], done["arguments"]["adapters"], done["model"]),
+                         ("/ckpt/checkpoint-2", ["/ckpt/checkpoint-2"], "/models/tiny"))
+        self.assertEqual(job["reference"], jobs.RESULT, "the original stays unchanged")
+        with self.assertRaises(ValueError):
+            jobs.with_result(job, "../checkpoint-2")
+
+
+# T8: the result probe reads a finished run's folder.
+class ResultWorkerTests(unittest.TestCase):
+    def run_probe(self, folder):
+        spec = importlib.util.spec_from_file_location("result_probe", LUNTU / "luntu" / "workers" / "result.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        module.RUN = str(folder)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            module.main()
+        return json.loads(out.getvalue())
+
+    def test_the_best_and_the_last_checkpoint(self):
+        folder = Path(tempfile.mkdtemp(prefix="luntu-result-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        with mock.patch.dict(os.environ, {"LOAF_LUNTU_INPUTS": json.dumps({"/models/x": str(folder / "x"), "/models/y": str(folder)})}):
+            self.assertEqual(self.run_probe(folder)["missing"], ["/models/x"])
+        self.assertEqual(self.run_probe(folder / "missing")["last"], None)
+        (folder / "manifest.json").write_text(json.dumps({"exit_code": 0}))
+        for step in (2, 4, 10):
+            (folder / f"checkpoint-{step}").mkdir()
+        for name in ("optimizer.pt", "scheduler.pt", "trainer_state.json"):
+            (folder / "checkpoint-10" / name).write_text("{}")
+        (folder / "checkpoint-10" / "trainer_state.json").write_text(json.dumps(
+            {"best_model_checkpoint": "/out/checkpoint-4", "best_metric": 0.7}))
+        (folder / "checkpoint-10" / "args.json").write_text(json.dumps({"metric_for_best_model": "eval_loss"}))
+        (folder / "checkpoint-x").mkdir()
+        answer = self.run_probe(folder)
+        self.assertEqual((answer["exit_code"], answer["best"], answer["last"], answer["metric"], answer["value"]),
+                         (0, "checkpoint-4", "checkpoint-10", "eval_loss", 0.7))
+        self.assertEqual([(c["step"], c["resumable"]) for c in answer["checkpoints"]], [(2, False), (4, False), (10, True)])
+        # A best checkpoint that was rotated away does not count; the last one is the result then.
+        shutil.rmtree(folder / "checkpoint-4")
+        answer = self.run_probe(folder)
+        self.assertEqual((answer["best"], answer["metric"], answer["value"]), (None, None, None))
+
+
+# T1, T10
+class RecipeAvailabilityTests(unittest.TestCase):
+    def test_qlora_needs_bitsandbytes(self):
+        from luntu import recipes
+        qlora, lora = recipes.get("sft-qlora"), recipes.get("sft-lora")
+        self.assertEqual(recipes.availability(qlora, {"bitsandbytes": "0.51.0"}), (True, None))
+        self.assertEqual(recipes.availability(qlora, None), (True, None))
+        available, reason = recipes.availability(qlora, {"bitsandbytes": None})
+        self.assertEqual(available, False)
+        self.assertIn("bitsandbytes", reason)
+        self.assertEqual(recipes.availability(lora, {"bitsandbytes": None}), (True, None))
+        self.assertEqual(recipes.get("simpo-lora")["defaults"]["cpo_alpha"], 0.0)
+        self.assertEqual(recipes.get("pt-lora")["defaults"]["truncation_strategy"], "split")
+
+    def test_builtin_presets_are_read_only_and_valid(self):
+        from luntu import recipes
+        for command in ("pt", "sft", "rlhf"):
+            for preset in recipes.builtin_presets(command):
+                self.assertTrue(preset["builtin"])
+                self.assertTrue(recipes.is_builtin_preset(preset["name"]))
+                _, errors = jobs.validate_arguments(preset["overrides"], FIELDS)
+                self.assertEqual(errors, [], preset)
+        self.assertFalse(recipes.is_builtin_preset("long context"))
+        # rsLoRA keeps the strength of the recipe at the recipe's own rank.
+        for command, recipe in (("pt", "pt-lora"), ("sft", "sft-lora"), ("rlhf", "dpo-lora")):
+            preset = next(p for p in recipes.builtin_presets(command) if p["name"] == "rsLoRA")
+            defaults = recipes.get(recipe)["defaults"]
+            rank = defaults["lora_rank"]
+            self.assertAlmostEqual(preset["overrides"]["lora_alpha"] / rank ** 0.5, defaults["lora_alpha"] / rank, delta=0.2)
 
 
 class PromotionValidationTests(unittest.TestCase):
@@ -485,6 +616,26 @@ class TemplateTests(unittest.TestCase):
         for key, value in config.items():
             setattr(self.config, key, value)
         return template.train_body(self.config, job or train_job(), batch or self.batch, 1, [], "sha256:abc")
+
+    # T7: a resumed run reads the checkpoint of the earlier run read-only at /resume.
+    def test_a_resume_mounts_the_earlier_run_read_only(self):
+        resume = {"project": "p0123456789ab", "run": "r0123456789ff", "checkpoint": "checkpoint-6"}
+        mounts = self.body(train_job(resume=resume))["HostConfig"]["Mounts"]
+        found = [m for m in mounts if m["Target"] == "/resume"]
+        self.assertEqual(len(found), 1)
+        self.assertTrue(found[0]["ReadOnly"])
+        self.assertEqual(found[0]["VolumeOptions"]["Subpath"], "ui/luntu/alice/p0123456789ab/r0123456789ff")
+        self.assertFalse([m for m in self.body()["HostConfig"]["Mounts"] if m["Target"] == "/resume"])
+
+    # T8: a waiting job is a container that never starts and holds nothing but its labels.
+    def test_a_parked_job_has_no_mounts_devices_or_network(self):
+        body = template.parked_body(self.config, train_job())
+        host = body["HostConfig"]
+        self.assertEqual(host.get("Mounts", []), [])
+        self.assertFalse(host.get("DeviceRequests"))
+        self.assertEqual(host["NetworkMode"], "none")
+        self.assertEqual(json.loads(body["Labels"][template.LABEL_PARKED]), train_job())
+        self.assertEqual(body["Labels"][template.LABEL_JOB], train_job()["id"])
 
     def test_the_fixed_template(self):
         body = self.body()
@@ -1240,16 +1391,25 @@ class DetectWorkerTests(unittest.TestCase):
         (self.folder / "config.json").write_text('{"model_type": "qwen3"}', encoding="utf-8")
 
     class Meta:
-        def __init__(self, model_type):
-            self.model_type = model_type
+        def __init__(self, model_type, candidates=()):
+            self.model_type, self.candidate_templates = model_type, list(candidates)
 
-    def detect(self, get_model_info_meta, get_template_meta=lambda *a, **k: None, model_mapping=("qwen3",),
-               template_mapping=("qwen3",)):
-        return self.module.detect(str(self.folder), get_model_info_meta, get_template_meta, model_mapping, template_mapping)
+    class Found:
+        template_type = "llama3"
+
+    @staticmethod
+    def ambiguous(info, meta, template_type):
+        raise ValueError("Multiple possible types found")
+
+    def detect(self, get_model_info_meta, get_template_meta=lambda *a, **k: DetectWorkerTests.Found, model_mapping=("qwen3",),
+               template_mapping=("qwen3", "qwen2_5", "qwen", "dummy"), compared=(None, [])):
+        return self.module.detect(str(self.folder), get_model_info_meta, get_template_meta, model_mapping, template_mapping,
+                                  compare=lambda *a: compared)
 
     def test_a_type_that_the_registry_matches(self):
         entry = self.detect(lambda path, model_type=None: (object(), self.Meta("llama")))
-        self.assertEqual(entry, {"model_type": "llama", "explicit_type": False, "template": None, "error": None})
+        self.assertEqual(entry, {"model_type": "llama", "explicit_type": False, "template": "llama3", "decided_by": "registry",
+                                 "matches": None, "choices": ["llama3"], "error": None})
 
     def test_an_ambiguous_type_falls_back_to_the_configuration(self):
         def meta(path, model_type=None):
@@ -1257,10 +1417,23 @@ class DetectWorkerTests(unittest.TestCase):
                 raise ValueError("Multiple possible types found")
             return object(), self.Meta(model_type)
 
-        def template(info, meta, template_type):
-            raise ValueError("Multiple possible types found")
-        entry = self.detect(meta, template)
-        self.assertEqual(entry, {"model_type": "qwen3", "explicit_type": True, "template": "qwen3", "error": None})
+        entry = self.detect(meta, self.ambiguous)
+        self.assertEqual(entry, {"model_type": "qwen3", "explicit_type": True, "template": "qwen3",
+                                 "decided_by": "configuration", "matches": None, "choices": [], "error": None})
+
+    # RUI-12: several templates fit the model type (Qwen2.5); the model's own chat template decides, or nobody does.
+    def test_the_models_own_chat_template_decides_between_several(self):
+        def choose(model_type, compared):
+            entry = self.detect(lambda path, model_type_=None: (object(), self.Meta(model_type, ["qwen", "qwen2_5", "dummy"])),
+                                self.ambiguous, compared=compared)
+            return entry["template"], entry["decided_by"], entry["choices"]
+        self.assertEqual(choose("qwen2", (["qwen2_5"], ["qwen"])), ("qwen2_5", "chat_template", ["qwen2_5", "qwen"]))
+        self.assertEqual(choose("qwen3", (["qwen2_5", "qwen3"], [])),
+                         ("qwen3", "chat_template", ["qwen2_5", "qwen3", "qwen"]))
+        # Several equal ones, none equal, or no chat template and no template named like the type: nothing is guessed.
+        self.assertEqual(choose("qwen2", (["qwen2_5", "qwen"], []))[:2], (None, None))
+        self.assertEqual(choose("qwen3", ([], ["qwen"])), (None, None, ["qwen", "qwen2_5"]))
+        self.assertEqual(choose("qwen2", (None, []))[:2], (None, None))
 
     def test_an_unknown_model_is_reported_not_raised(self):
         def meta(path, model_type=None):
@@ -1279,7 +1452,8 @@ KEY = "k" * 40
 ACTOR_KEY = b"a" * 32
 SCHEMA_DUMP = {"swift_version": "4.6.2", "commands": {"sft": {"groups": FAKE_SCHEMA["groups"]},
                                                       "pt": {"groups": FAKE_SCHEMA["groups"]},
-                                                      "rlhf": {"groups": FAKE_SCHEMA["groups"]}}}
+                                                      "rlhf": {"groups": FAKE_SCHEMA["groups"]}},
+               "packages": {"bitsandbytes": "0.51.0"}}
 
 
 class FakeDocker:
@@ -1308,6 +1482,8 @@ class FakeDocker:
         return "sha256:" + "ab" * 32
 
     def kind(self, body):
+        if template.LABEL_PARKED in body.get("Labels", {}):
+            return "parked"
         for item in body["Env"]:
             if item.startswith("LOAF_LUNTU_JOB="):
                 return "train"
@@ -1508,7 +1684,9 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         job = await self.settled(await self.submit())
         self.assertEqual((job.status, job.exit_code, len(job.attempts)), ("succeeded", 0, 1))
         self.assertEqual(job.autobatch["nproc"], 1)
-        self.assertEqual(self.docker.removed, self.docker.started)
+        # The worker and the record that kept the job while it queued are both gone.
+        self.assertEqual(sorted(self.docker.removed), sorted(i for i, _, _ in self.docker.created))
+        self.assertEqual(self.docker.kinds().count("parked"), 1)
         self.assertEqual(job.public()["attempt"], 1)
         self.assertEqual(self.docker.trainings()[0][1]["Labels"]["loaf.luntu.account"], "alice")
 
@@ -1660,7 +1838,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         await self.settled(job)
         self.assertEqual(job.status, "cancelled")
         self.assertEqual(self.docker.stopped, [i for i, _, b in self.docker.created if self.docker.kind(b) == "train"])
-        self.assertEqual(self.docker.removed, self.docker.started)
+        self.assertEqual(sorted(self.docker.removed), sorted(i for i, _, _ in self.docker.created))
 
     async def test_a_refused_job_creates_nothing(self):
         await self.start(FakeDocker())
@@ -1848,8 +2026,445 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         await self.settled(first)
         await self.settled(export)
         self.assertEqual((first.status, export.status), ("succeeded", "succeeded"))
-        self.assertEqual([k for k in docker.kinds() if k != "schema"],
+        self.assertEqual([k for k in docker.kinds() if k not in ("schema", "parked")],
                          ["train", "export_prepare", "export_register", "export_finish"])
+
+
+FIRST, SECOND = "r0123456789ab", "r0123456789ac"
+RESULT_ANSWER = {"exit_code": 0, "checkpoints": [{"name": "checkpoint-2", "step": 2, "resumable": True},
+                                                 {"name": "checkpoint-4", "step": 4, "resumable": True}],
+                 "best": "checkpoint-2", "last": "checkpoint-4", "metric": "loss", "value": 1.25}
+
+
+def following_job(**changes):
+    """A DPO step that waits for FIRST and continues from its LoRA result, with that result as the reference."""
+    return train_job(**{"id": SECOND, "type": "train-rlhf", "after": FIRST, "reference": jobs.RESULT,
+                        "source": {"project": "p0123456789ab", "run": FIRST},
+                        "arguments": {"tuner_type": "lora", "rlhf_type": "dpo", "adapters": [jobs.RESULT],
+                                      "max_length": 128}, **changes})
+
+
+class ResultDocker(FakeDocker):
+    """A Docker that also knows parked containers, the result probe and leftovers listed at a restart."""
+
+    def __init__(self, *args, answer=None, listed=(), **kwargs):
+        super().__init__(*args, **kwargs)
+        self.answer = dict(answer or RESULT_ANSWER)
+        self.listed = list(listed)
+
+    def kind(self, body):
+        if template.LABEL_PARKED in body.get("Labels", {}):
+            return "parked"
+        if "result checkpoint of one finished training run" in " ".join(body["Cmd"]):
+            return "result"
+        return super().kind(body)
+
+    async def logs(self, identifier, tail=400):
+        if self.kind(self.body(identifier)) == "result":
+            return json.dumps(self.answer) + "\n", ""
+        return await super().logs(identifier, tail)
+
+    async def list(self, label):
+        return self.listed
+
+    def specs(self):
+        return [json.loads(next(e for e in body["Env"] if e.startswith("LOAF_LUNTU_JOB="))[len("LOAF_LUNTU_JOB="):])
+                for _, body in self.trainings()]
+
+
+# T8, bug 8: steps that wait for another, leftover probes.
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
+class WaitingStepTests(unittest.IsolatedAsyncioTestCase):
+    start = RunnerQueueTests.start
+    stop_lanes = RunnerQueueTests.stop_lanes
+    settled = RunnerQueueTests.settled
+
+    async def until(self, condition, timeout=5):
+        for _ in range(int(timeout / 0.01)):
+            if condition():
+                return
+            await asyncio.sleep(0.01)
+        self.fail("the condition never held")
+
+    async def test_a_waiting_step_starts_from_the_best_checkpoint_when_the_first_succeeds(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        first, errors = await runner.submit(train_job())
+        self.assertEqual(errors, [])
+        second, errors = await runner.submit(following_job())
+        self.assertEqual(errors, [])
+        self.assertEqual((second.status, second.public()["after"]), ("waiting", FIRST))
+        parked = second.parked
+        self.assertEqual(docker.kind(docker.body(parked)), "parked")
+        self.assertNotIn(parked, docker.started)
+        self.assertEqual(docker.body(parked)["HostConfig"].get("Mounts", []), [])
+        await self.until(lambda: first.container)
+        docker.release[first.container].set()
+        await self.settled(first)
+        await self.until(lambda: second.status != "waiting")
+        await self.until(lambda: second.container)
+        docker.release[second.container].set()
+        await self.settled(second)
+        self.assertEqual(second.status, "succeeded")
+        self.assertIn(parked, docker.removed)
+        spec = docker.specs()[-1]
+        self.assertEqual(spec["arguments"]["adapters"], ["/ckpt/checkpoint-2"])
+        self.assertEqual(spec["arguments"]["ref_adapters"], ["/ckpt/checkpoint-2"])
+        self.assertEqual(second.public()["result"], {"run": FIRST, "checkpoint": "checkpoint-2", "rule": "best",
+                                                     "step": 2, "metric": "loss", "value": 1.25})
+        result_probe = next(b for _, _, b in docker.created if docker.kind(b) == "result")
+        self.assertTrue(all(m["ReadOnly"] for m in result_probe["HostConfig"]["Mounts"]))
+
+    async def test_without_an_evaluation_the_last_checkpoint_is_the_result(self):
+        docker = ResultDocker(answer={**RESULT_ANSWER, "best": None, "metric": "loss", "value": None})
+        runner = await self.start(docker)
+        second, errors = await runner.submit(following_job())  # the first run is not known: it ended earlier
+        self.assertEqual(errors, [])
+        await self.until(lambda: second.status != "waiting")
+        await self.settled(second)
+        self.assertEqual((second.status, second.result["rule"], second.result["checkpoint"]),
+                         ("succeeded", "last", "checkpoint-4"))
+
+    async def test_a_waiting_step_is_cancelled_when_the_first_fails(self):
+        docker = ResultDocker([(1, "boom\n")])
+        runner = await self.start(docker)
+        first, _ = await runner.submit(train_job())
+        second, errors = await runner.submit(following_job())
+        await self.settled(first)
+        await self.until(lambda: second.status != "waiting")
+        self.assertEqual(first.status, "failed")
+        self.assertEqual(second.status, "cancelled")
+        self.assertIn(f"the previous step {FIRST} failed", second.public().get("error") or "")
+        self.assertEqual(len(docker.trainings()), 1)
+        self.assertIn(second.parked or [i for i, _, b in docker.created if docker.kind(b) == "parked"][0], docker.removed)
+        # A step cannot wait for a run that already failed.
+        third, errors = await runner.submit(following_job(id="r0123456789ad"))
+        self.assertIsNone(third)
+        self.assertIn("failed", errors[0])
+
+    # B1: the job shows what it started from, also to a runner that adopts its worker.
+    async def test_the_result_survives_a_restart_in_the_labels(self):
+        docker = ResultDocker()
+        runner = await self.start(docker)
+        second, _ = await runner.submit(following_job())
+        await self.until(lambda: second.status == "succeeded")
+        labels = docker.trainings()[-1][1]["Labels"]
+        adopted = await self.start(ResultDocker(hold=True, listed=[{"Id": "c0", "State": "running", "Labels": {
+            **labels, template.LABEL_NAMESPACE: "loaf-rx"}}]))
+        self.docker.created.append(("c0", "x", docker.trainings()[-1][1]))
+        self.docker.release["c0"] = asyncio.Event()
+        await adopted.adopt()
+        self.assertEqual(adopted.jobs[SECOND].public()["result"], second.public()["result"])
+
+    # B3: a temporary problem at the start keeps the step; it is tried again until it works.
+    async def test_a_temporary_problem_keeps_the_waiting_step(self):
+        spec = following_job()
+        docker = ResultDocker(listed=[{"Id": "parked1", "State": "created", "Labels": {
+            template.LABEL_JOB: SECOND, template.LABEL_NAMESPACE: "loaf-rx", template.LABEL_PARKED: json.dumps(spec)}}])
+        runner = await self.start(docker)
+        real, failing = runner.schema, {"schema": True}
+
+        async def schema(command):
+            if failing["schema"]:
+                raise RuntimeError("no such image")
+            return await real(command)
+        runner.schema = schema
+        with mock.patch.object(runner_module, "RELEASE_RETRY_SECONDS", 0.02):
+            await runner.adopt()
+            job = runner.jobs[SECOND]
+            await self.until(lambda: job.error)
+            self.assertEqual((job.status, job.public()["error"]),
+                             ("waiting", "waiting: the worker image is not available yet"))
+            self.assertNotIn("parked1", docker.removed)
+            failing["schema"] = False
+            await self.until(lambda: job.status == "succeeded")
+        self.assertEqual((job.error, docker.removed.count("parked1")), (None, 1))
+
+    # B4: an input that is gone at the release ends the step with its name, not with a Docker error.
+    async def test_a_deleted_dataset_ends_the_waiting_step_in_plain_words(self):
+        docker = ResultDocker(answer={**RESULT_ANSWER, "missing": ["/datasets/accounts/d0123456789ab/data.jsonl"]})
+        runner = await self.start(docker)
+        job, _ = await runner.submit(following_job())
+        await self.until(lambda: job.status != "waiting")
+        self.assertEqual((job.status, job.error),
+                         ("cancelled", "the step cannot start: the dataset d0123456789ab no longer exists"))
+        env = next(e for _, _, b in docker.created if docker.kind(b) == "result" for e in b["Env"]
+                   if e.startswith("LOAF_LUNTU_INPUTS="))
+        self.assertEqual(json.loads(env.split("=", 1)[1]), {
+            "/models/tiny": "/models/tiny",
+            "/datasets/accounts/d0123456789ab/data.jsonl": "/datasets/accounts/alice/d0123456789ab/data.jsonl"})
+
+    # B5: only a step that still waits can be ended without the account's own token.
+    async def test_withdrawing_ends_only_waiting_steps(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        first, _ = await runner.submit(train_job())
+        second, _ = await runner.submit(following_job())
+        client = TestClient(TestServer(runner_module.make_app(runner)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        auth = {"Authorization": f"Bearer {KEY}"}
+        self.assertEqual((await client.post(f"/jobs/{SECOND}/withdraw", json={"reason": "x"})).status, 401)
+        self.assertEqual((await client.post(f"/jobs/{FIRST}/withdraw", json={"reason": "x"}, headers=auth)).status, 409)
+        self.assertEqual((await client.post(f"/jobs/{SECOND}/withdraw", json=[], headers=auth)).status, 400)
+        self.assertEqual((await client.post(f"/jobs/{SECOND}/withdraw", json={"reason": "blocked"}, headers=auth)).status, 200)
+        self.assertEqual((second.status, second.error), ("cancelled", "blocked"))
+        self.assertIn(first.status, ("queued", "running"))
+
+    # B2: `docker stop` sends SIGTERM; the runner ends by itself and leaves the worker.
+    async def test_sigterm_leaves_the_running_worker(self):
+        folder = Path(tempfile.mkdtemp(prefix="luntu-serve-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        (folder / "key").write_text(KEY)
+        (folder / "actor").write_bytes(ACTOR_KEY)
+        docker = ResultDocker(hold=True)
+        docker.close = mock.AsyncMock()
+        made = []
+        real = runner_module.Runner
+
+        def make(*args):
+            made.append(real(*args))
+            return made[0]
+        config = template.Config(namespace="loaf-rx", image="loaf/swift:rx", gpus="none", memory=1 << 30, cpus=1.0,
+                                 state=str(folder), key_file=str(folder / "key"), actor_key_file=str(folder / "actor"))
+        with (mock.patch.object(runner_module, "Docker", lambda socket: docker), mock.patch.object(runner_module, "Runner", make),
+              mock.patch.object(runner_module.web, "TCPSite", lambda *a: mock.Mock(start=mock.AsyncMock()))):
+            serving = asyncio.ensure_future(runner_module.serve(config))
+            await self.until(lambda: made and made[0].tasks)
+            await asyncio.sleep(0.05)
+            job, _ = await made[0].submit(train_job())
+            await self.until(lambda: job.container)
+            container = job.container
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.wait_for(serving, 5)
+        self.assertEqual((docker.stopped, container in docker.removed), ([], False))
+
+    async def test_a_waiting_step_without_a_result_checkpoint_does_not_start(self):
+        docker = ResultDocker(answer={**RESULT_ANSWER, "best": None, "last": None, "checkpoints": []})
+        runner = await self.start(docker)
+        second, _ = await runner.submit(following_job())
+        await self.until(lambda: second.status != "waiting")
+        self.assertEqual(second.status, "cancelled")
+        self.assertIn("no checkpoint", second.public().get("error") or "")
+        self.assertEqual(docker.trainings(), [])
+
+    async def test_cancelling_a_waiting_step_removes_its_record(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        first, _ = await runner.submit(train_job())
+        second, _ = await runner.submit(following_job())
+        parked = second.parked
+        await runner.cancel(second)
+        self.assertEqual(second.status, "cancelled")
+        self.assertIn(parked, docker.removed)
+        await self.until(lambda: first.container)
+        docker.release[first.container].set()
+        await self.settled(first)
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(docker.trainings()), 1)
+
+    async def test_waiting_steps_must_be_valid_and_of_the_same_account(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        await runner.submit(train_job())
+        for job in (following_job(account="bob"), following_job(after=SECOND),
+                    following_job(source={"project": "p0123456789ab", "run": "r0123456789ff"}),
+                    train_job(id=SECOND, model=jobs.RESULT),
+                    following_job(arguments={"tuner_type": "full", "rlhf_type": "dpo", "adapters": [jobs.RESULT]})):
+            found, errors = await runner.submit(job)
+            self.assertIsNone(found, job)
+            self.assertTrue(errors, job)
+        self.assertEqual([name for _, name, b in docker.created if docker.kind(b) == "parked"], [f"loaf-rx-luntu-{FIRST}-queued"])
+
+    async def test_a_restart_rebuilds_waiting_steps_and_removes_leftover_probes(self):
+        spec = following_job()
+        listed = [{"Id": "parked1", "State": "created",
+                   "Labels": {template.LABEL_JOB: SECOND, template.LABEL_NAMESPACE: "loaf-rx",
+                              template.LABEL_PARKED: json.dumps(spec)}},
+                  {"Id": "broken1", "State": "created",
+                   "Labels": {template.LABEL_JOB: "r0123456789ad", template.LABEL_NAMESPACE: "loaf-rx",
+                              template.LABEL_PARKED: "{not json"}},
+                  {"Id": "probe1", "State": "exited", "Labels": {template.LABEL_JOB: "probe",
+                                                                 template.LABEL_NAMESPACE: "loaf-rx"}},
+                  {"Id": "other1", "State": "exited", "Labels": {template.LABEL_JOB: "probe",
+                                                                 template.LABEL_NAMESPACE: "loaf"}}]
+        docker = ResultDocker(listed=listed)
+        runner = await self.start(docker)
+        await runner.adopt()
+        self.assertIn("probe1", docker.removed)
+        self.assertIn("broken1", docker.removed)
+        self.assertNotIn("other1", docker.removed)
+        second = runner.jobs[SECOND]
+        await self.until(lambda: second.status != "waiting")
+        await self.settled(second)
+        self.assertEqual(second.status, "succeeded")
+        self.assertIn("parked1", docker.removed)
+        self.assertNotIn("r0123456789ad", runner.jobs)
+
+    def listed(self, docker, namespace="loaf-rx"):
+        """What Docker still holds, as the next runner lists it; newest first, like Docker."""
+        return [{"Id": i, "State": "running" if i in docker.started else "created",
+                 "Labels": {**body["Labels"], template.LABEL_NAMESPACE: namespace}}
+                for i, _, body in reversed(docker.created) if i not in docker.removed]
+
+    async def restart(self, docker):
+        """The runner stops as on SIGTERM and a new one takes over the same Docker."""
+        self.runner.stopping = True
+        await self.stop_lanes()
+        docker.listed = self.listed(docker)
+        runner = await self.start(docker)
+        await runner.adopt()
+        return runner
+
+    # A training that only queues for the GPU survives a stop, keeps its place and waits for the worker that goes on.
+    async def test_queued_trainings_survive_a_restart_in_their_order(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        names = [FIRST, "r00000000000b", "r00000000000a", "r00000000000c"]
+        submitted = [(await runner.submit(train_job(id=name)))[0] for name in names]
+        await self.until(lambda: submitted[0].container)
+        await runner.cancel(submitted[3])  # a cancelled one stays away
+        self.assertEqual([j.status for j in submitted], ["running", "queued", "queued", "cancelled"])
+        self.assertIsNone(submitted[3].parked)
+        runner = await self.restart(docker)
+        self.assertEqual({k: v.status for k, v in runner.jobs.items()},
+                         {names[0]: "running", names[1]: "queued", names[2]: "queued"})
+        follower, errors = await runner.submit(following_job(after=names[2], source={"project": "p0123456789ab",
+                                                                                      "run": names[2]}))
+        self.assertEqual((errors, follower.status), ([], "waiting"))
+        await asyncio.sleep(0.05)
+        self.assertEqual(len(docker.trainings()), 1)  # the GPU is still in use
+        for index, name in enumerate(names[:3]):
+            job = runner.jobs[name]
+            await self.until(lambda: job.container)
+            self.assertEqual(len(docker.trainings()), index + 1)
+            self.assertEqual(docker.specs()[-1]["id"], name)
+            docker.release[job.container].set()
+            await self.settled(job)
+            self.assertEqual(job.status, "succeeded")
+        await self.until(lambda: follower.container)
+        docker.release[follower.container].set()
+        await self.settled(follower)
+        self.assertEqual(self.listed(docker), [])
+
+    # A step whose earlier one has succeeded queues with its checkpoint; a restart keeps both.
+    async def test_a_released_step_keeps_its_checkpoint_while_it_queues(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        first, _ = await runner.submit(train_job(id="r00000000000b"))
+        await self.until(lambda: first.container)
+        worker = first.container
+        second, _ = await runner.submit(following_job())  # its earlier run ended before this runner started
+        await self.until(lambda: second.status == "queued")
+        await self.until(lambda: docker.kinds().count("parked") - len([i for i in docker.removed if docker.kind(
+            docker.body(i)) == "parked"]) == 1)
+        runner = await self.restart(docker)
+        adopted = runner.jobs[SECOND]
+        self.assertEqual((adopted.status, adopted.result), ("queued", second.result))
+        self.assertEqual(adopted.spec["arguments"]["adapters"], ["/ckpt/checkpoint-2"])
+        docker.release[worker].set()
+        await self.until(lambda: adopted.container)
+        self.assertEqual(docker.specs()[-1]["arguments"]["adapters"], ["/ckpt/checkpoint-2"])
+        docker.release[adopted.container].set()
+        await self.settled(adopted)
+
+    async def test_only_valid_records_of_trainings_that_did_not_start_queue_again(self):
+        def item(identifier, job, state="created", **labels):
+            return {"Id": identifier, "State": state, "Labels": {
+                template.LABEL_JOB: job, template.LABEL_NAMESPACE: "loaf-rx", template.LABEL_TYPE: "train-sft", **labels}}
+
+        def record(job, **labels):
+            return {template.LABEL_PARKED: json.dumps(job), **labels}
+        queued = {template.LABEL_QUEUED: "5"}
+        ended, twice = "r00000000000d", "r00000000000e"
+        docker = ResultDocker(hold=True, listed=[
+            item("ended-record", ended, **record(train_job(id=ended), **queued)), item("ended-worker", ended, "exited"),
+            item("old-record", twice, **record(following_job(id=twice))),
+            item("new-record", twice, **record(following_job(id=twice), **queued)),
+            item("no-place", "r00000000000f", **record(train_job(id="r00000000000f"), **{template.LABEL_QUEUED: "first"})),
+            item("wrong-type", "r000000000010", **record(export_job(id="r000000000010"), **queued)),
+            item("unstarted", FIRST), item("kept", FIRST, **record(train_job(), **{template.LABEL_QUEUED: "4"}))])
+        runner = await self.start(docker)
+        await self.stop_lanes()
+        await runner.adopt()
+        self.assertEqual({k: v.parked for k, v in runner.jobs.items()}, {twice: "new-record", FIRST: "kept"})
+        self.assertEqual(set(docker.removed),
+                         {"ended-record", "ended-worker", "old-record", "no-place", "wrong-type", "unstarted"})
+
+    async def test_a_record_that_cannot_be_created_queues_nothing(self):
+        docker = ResultDocker()
+        runner = await self.start(docker)
+        real, broken = docker.create, {"on": True}
+
+        async def create(name, body):
+            if broken["on"] and name.endswith("-queued"):
+                raise runner_module.DockerError(500, "no space left")
+            return await real(name, body)
+        docker.create = create
+        with self.assertRaises(runner_module.DockerError):
+            await runner.submit(train_job())
+        self.assertEqual((runner.jobs, docker.trainings()), ({}, []))
+        with mock.patch.object(runner_module, "RELEASE_RETRY_SECONDS", 0.02):
+            step, _ = await runner.submit(following_job())
+            await self.until(lambda: step.error)
+            self.assertEqual((step.status, step.error), ("waiting", "waiting: the step cannot be queued yet"))
+            broken["on"] = False
+            await self.until(lambda: step.status == "succeeded")
+        self.assertEqual(self.listed(docker), [])
+
+    # A runner that stops leaves the running worker for the next runner and keeps the waiting step parked.
+    async def test_a_stopping_runner_leaves_workers_and_waiting_steps(self):
+        docker = ResultDocker(hold=True)
+        runner = await self.start(docker)
+        first, _ = await runner.submit(train_job())
+        second, _ = await runner.submit(following_job())
+        await self.until(lambda: first.container)
+        container, parked = first.container, second.parked
+        runner.stopping = True
+        await self.stop_lanes()
+        await asyncio.sleep(0.05)
+        self.assertNotIn(container, docker.removed)
+        self.assertNotIn(parked, docker.removed)
+        self.assertEqual(second.status, "waiting")
+        self.assertNotIn("result", docker.kinds())
+
+    # T1: an image whose schema dump predates the package list is asked once for its packages.
+    async def test_an_older_schema_dump_is_completed_by_a_package_probe(self):
+        class OldImage(ResultDocker):
+            def kind(self, body):
+                return "packages" if "importlib.metadata" in " ".join(body["Cmd"]) else super().kind(body)
+
+            async def logs(self, identifier, tail=400):
+                kind = self.kind(self.body(identifier))
+                if kind == "schema":
+                    return json.dumps({k: v for k, v in SCHEMA_DUMP.items() if k != "packages"}) + "\n", ""
+                if kind == "packages":
+                    return json.dumps({"bitsandbytes": None}) + "\n", ""
+                return await super().logs(identifier, tail)
+        docker = OldImage()
+        runner = await self.start(docker)
+        self.assertEqual((await runner.schema("sft"))["packages"], {"bitsandbytes": None})
+        self.assertEqual((await runner.schema("rlhf"))["packages"], {"bitsandbytes": None})
+        self.assertEqual(docker.kinds().count("packages"), 1)
+        self.assertEqual(set(docker.removed), {i for i, _, _ in docker.created})
+
+    async def test_a_cancelled_probe_is_still_removed(self):
+        docker = ResultDocker(hold=False)
+        runner = await self.start(docker)
+        gate = asyncio.Event()
+        original = docker.wait
+
+        async def slow_wait(identifier):
+            if docker.kind(docker.body(identifier)) == "result":
+                await gate.wait()
+            return await original(identifier)
+        docker.wait = slow_wait
+        task = asyncio.ensure_future(runner.probe(["-I", "-c", runner_module.source("result")]))
+        await self.until(lambda: docker.created)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertIn(docker.created[-1][0], docker.removed)
 
 
 # RUI-10
@@ -2024,6 +2639,19 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done.status, 200)
         unknown = await self.client.post("/jobs/rnone/cancel", headers=self.signed())
         self.assertEqual(unknown.status, 404)
+
+    # Whoever may start a job type may cancel their own job of that type.
+    async def test_cancel_follows_the_permission_of_the_job_type(self):
+        export, errors = await self.runner.submit(export_job(id="r0123456789ad"))
+        self.assertEqual(errors, [])
+        await self.runner.submit(train_job())
+        publisher = self.signed(permissions=["r.view", "r.publish"])
+        self.assertEqual((await self.client.post("/jobs/r0123456789ab/cancel", headers=publisher)).status, 403)
+        self.assertEqual((await self.client.post("/jobs/r0123456789ad/cancel", headers=publisher)).status, 200)
+        fetcher = self.signed(permissions=["r.view", "m.download"])
+        self.assertEqual((await self.client.post("/jobs/r0123456789ad/cancel", headers=fetcher)).status, 403)
+        self.assertEqual((await self.client.post("/jobs/r0123456789ad/cancel",
+                                                 headers=self.signed("bob", ["r.publish"]))).status, 403)
 
     async def test_read_only_endpoints_keep_bearer_only_authorization(self):
         submitted = await self.client.post("/jobs", json=train_job(), headers=self.signed())

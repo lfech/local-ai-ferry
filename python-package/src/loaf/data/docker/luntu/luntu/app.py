@@ -25,8 +25,8 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from loaf.actor import ACTOR_HEADER
 
-from . import autobatch, control, datasets, files, jobs, metrics, models, privileges, recipes, signing
-from .store import ACTIVE, Store, new_id
+from . import autobatch, control, datasets, files, jobs, metrics, models, privileges, recipes, runmeta, signing
+from .store import ACTIVE, UNFINISHED, Store, new_id
 
 LOG = logging.getLogger("luntu.app")
 PORT = 7860
@@ -42,6 +42,8 @@ DONE_STATUSES = ("succeeded", "failed", "cancelled")
 IMPORTED = "dimportedcopy"
 # Runs of these types have no run folder: the runner's log is their log (RUI-17 for exports).
 NO_FOLDER = ("download", "prepare", "generate", "export", "evaluate", "promote")
+# A checkpoint can be resumed when the trainer saved its optimizer, scheduler and state (T7).
+RESUME_FILES = ("optimizer.pt", "scheduler.pt", "trainer_state.json")
 MAX_DATASETS = jobs.MAX_DATASETS
 LOG_CHUNK = 1 << 18
 TAIL_BYTES = 1 << 16
@@ -155,6 +157,8 @@ class Luntu:
     source_cache: dict = field(default_factory=dict)
     # Runs whose POST /jobs is in flight: the runner does not know them yet, and the monitor must not call that a loss.
     submitting: set = field(default_factory=set)
+    # Waiting steps whose account may not run them any more, by run, with the reason; kept until the runner ended them.
+    withdrawn: dict = field(default_factory=dict)
     # The phase of every running prepare job by run id, from the runner's progress; only the progress bar shows it.
     phases: dict = field(default_factory=dict)
     # Failed file counts of running prepare jobs, shown beside the progress bar.
@@ -244,6 +248,11 @@ class Luntu:
             return None
         found = self.checkpoints(account, run)
         return max(found, key=lambda entry: entry["step"]) if found else None
+
+    def export_checkpoint(self, account: str, run: dict) -> dict | None:
+        """The checkpoint that export offers first: the best one when evaluation ran, else the newest (T9)."""
+        best, _ = self.result_checkpoint(account, run)
+        return best
 
     def evaluation_folder(self, identifier: str) -> Path:
         return Path(self.settings.runs) / "luntu" / "evaluations" / identifier
@@ -338,8 +347,9 @@ class Luntu:
         return None
 
     def checkpoints(self, account: str, run: dict | None = None) -> list[dict]:
-        found = []
+        found, runs = [], {}
         for item in ([run] if run else self.store.runs(account)):
+            runs[item["id"]] = item
             if item["type"] in NO_FOLDER or not item["project"]:
                 continue
             folder = self.run_folder(account, item["project"], item["id"])
@@ -350,13 +360,44 @@ class Luntu:
                 if not (match and path.is_dir() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve())):
                     continue
                 entry = {"path": f"/runs/{path.relative_to(self.settings.runs).as_posix()}", "run_id": item["id"],
-                         "step": int(match.group(1)), "train_loss": None, "eval": {}, "evaluation_source": source}
+                         "step": int(match.group(1)), "train_loss": None, "eval": {}, "evaluation_source": source,
+                         "resumable": all((path / name).is_file() for name in RESUME_FILES)}
                 try:
                     entry.update(metrics.checkpoint_summary(files.read_text(path / "trainer_state.json")))
                 except (OSError, ValueError):
                     pass
                 found.append(entry)
-        return sorted(found, key=lambda entry: (entry["run_id"], entry["step"]))
+        found.sort(key=lambda entry: (entry["run_id"], entry["step"]))
+        # T9: the newest checkpoint of a run knows the best one so far; mark it in every list.
+        newest = {}
+        for entry in found:
+            newest[entry["run_id"]] = entry
+        for entry in found:
+            best = newest[entry["run_id"]].get("best_checkpoint")
+            entry["best"] = bool(best) and entry["path"].rsplit("/", 1)[-1] == best
+            entry.pop("best_checkpoint", None)
+            if entry["best"]:
+                entry["metric_label"] = self.best_metric_label(runs.get(entry["run_id"]))
+            else:
+                entry.pop("best_metric", None)
+        return found
+
+    @staticmethod
+    def best_metric_label(run: dict | None) -> str:
+        arguments = (run or {}).get("arguments")
+        return metrics.metric_label(arguments.get("metric_for_best_model") if isinstance(arguments, dict) else None)
+
+    def best_checkpoint(self, account: str, run: dict) -> dict | None:
+        """The checkpoint that the run's evaluation found best, or None (T9)."""
+        return next((entry for entry in self.checkpoints(account, run) if entry.get("best")), None)
+
+    def result_checkpoint(self, account: str, run: dict) -> tuple[dict | None, str | None]:
+        """The checkpoint that counts as the run's result and the rule: the best one when evaluation ran, else the last."""
+        found = self.checkpoints(account, run) if run.get("type") not in NO_FOLDER and run.get("project") else []
+        best = next((entry for entry in found if entry.get("best")), None)
+        if best:
+            return best, "best"
+        return (max(found, key=lambda entry: entry["step"]), "last") if found else (None, None)
 
     # --- Datasets ---
     def sources(self) -> dict[str, dict]:
@@ -640,6 +681,12 @@ class Luntu:
         record = self.store.dataset(account, identifier)
         return record["name"] if record else (self.sources().get(identifier) or {}).get("name", identifier)
 
+    def input_dataset(self, account: str, path) -> str:
+        """The name of the dataset behind a worker path; the file name for a downloaded dataset."""
+        path = jobs.SAMPLE_SUFFIX.sub("", str(path))
+        match = jobs.INPUT_FILE.fullmatch(path)
+        return self.dataset_name(account, match.group(1)) if match else path.rsplit("/", 1)[-1]
+
     def run_item(self, run: dict, *, detail: bool = True) -> dict:
         shown_project = run["project"] if run["project"] and self.store.project(run["account"], run["project"]) else None
         item = {"id": run["id"], "project": shown_project, "type": run["type"], "recipe": run["recipe"],
@@ -671,6 +718,23 @@ class Luntu:
             item["status"] = "missing"
         item["checkpoints"] = ([{k: v for k, v in c.items()} for c in self.checkpoints(run["account"], run)]
                                if detail else [])
+        meta = runmeta.get(self.store, run["id"])
+        item.update(notes=meta["notes"], origin=meta["origin"], result=meta["result"], after=None, waiting=None, best=None)
+        if meta["after"]:
+            earlier = self.store.run(run["account"], meta["after"])
+            item["after"] = {"run": meta["after"], "status": earlier["status"] if earlier else "missing"}
+            if run["status"] == "waiting":
+                item["waiting"] = f"Starts when step {meta['after']} succeeds."
+                if run["error"]:  # a temporary problem at the start; the runner tries again
+                    item["waiting"], item["error"] = run["error"][:1].upper() + run["error"][1:] + "; it is tried again.", None
+        if detail:
+            # What a new step takes over with "Copy settings". The run names its model and datasets itself.
+            item["arguments"] = {name: value for name, value in (run.get("arguments") or {}).items()
+                                 if name not in jobs.MANAGED and not jobs.is_refused(name)}
+            best = next((c for c in item["checkpoints"] if c.get("best")), None)
+            if best:
+                item["best"] = {"checkpoint": best["path"], "step": best["step"], "metric": "eval_loss",
+                                "metric_label": best["metric_label"], "value": best.get("best_metric")}
         return item
 
     def stage(self, account: str, project: dict) -> tuple[str, str]:
@@ -684,6 +748,8 @@ class Luntu:
         training = [r for r in runs if r["type"] not in NO_FOLDER]
         if any(r["status"] in ACTIVE for r in training):
             return "train", "Training is running; watch the loss on its run page."
+        if any(r["status"] == "waiting" for r in training):
+            return "train", "A training step waits for the previous one."
         succeeded = [r for r in training if r["status"] == "succeeded"]
         if not succeeded:
             last = training[-1] if training else None
@@ -763,8 +829,98 @@ class Luntu:
                     "extra": extra}
         return {"model": f"/ckpt/{name}", "adapters": None, "folder": folder, "source": source, "extra": extra}
 
+    async def packages(self) -> dict | None:
+        """What the worker image holds of the optional packages that recipes need, or None when unknown (T1)."""
+        try:
+            schema = await self.schema("sft")
+        except ApiError:
+            return None
+        packages = schema.get("packages") if isinstance(schema, dict) else None
+        return packages if isinstance(packages, dict) else None
+
+    def resolve_after(self, account: str, project: dict, identifier, *, depth: int = 0) -> tuple[dict, dict]:
+        """`(earlier run, model)` for a step that continues from the result of the run `identifier` of the same
+        training (T8). The model is `resolve_model`'s shape with the result placeholder: a LoRA run's result is an adapter
+        on its base model, a full run's result is a whole model."""
+        run = self.store.run(account, identifier) if isinstance(identifier, str) else None
+        if (not run or run["project"] != project["id"] or run["type"] not in jobs.TRAIN_TYPES.values()
+                or run["status"] not in (*ACTIVE, "waiting", "succeeded")):
+            raise ApiError("after must be a training step of the same training that is waiting, queued, running or "
+                           "succeeded")
+        if depth > 8:
+            raise ApiError("too many steps wait for each other")
+        meta = runmeta.get(self.store, run["id"])
+        if run["model"] == "@result":
+            _, start = self.resolve_after(account, project, meta["after"], depth=depth + 1)
+        else:
+            start = self.resolve_model(account, run["model"])
+        source = {"project": run["project"], "run": run["id"]}
+        arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
+        # The next step keeps the model type and the chat template that the earlier one trains with.
+        detected = self.detection.get("types", {}).get(start["model"], {})
+        extra = {**({"template": detected["template"]} if detected.get("template") else {}), **start["extra"],
+                 **{key: arguments[key] for key in ("model_type", "template") if arguments.get(key)}}
+        if arguments.get("tuner_type") == "full":
+            return run, {"model": jobs.RESULT, "adapters": None, "folder": start["folder"], "source": source,
+                         "extra": extra, "kind": "full"}
+        base = start["model"] if start["model"] != jobs.RESULT and not start["model"].startswith("/ckpt/") else None
+        if base is None:
+            raise ApiError("the previous step trains LoRA on a full checkpoint: continue from its checkpoint once it is "
+                           "finished")
+        return run, {"model": base, "adapters": jobs.RESULT, "folder": start["folder"], "source": source,
+                     "extra": extra, "kind": "lora"}
+
+    # B5: a waiting step starts later, without its account. Luntu ends it as soon as it learns that the account is blocked,
+    # gone or may not run trainings any more.
+    def withdraw_waiting(self, account: str, reason: str) -> None:
+        for run in self.store.runs(account):
+            if run["status"] == "waiting":
+                self.withdrawn.setdefault(run["id"], reason)
+
+    def check_waiting(self, account: str, permissions, blocked) -> None:
+        if blocked:
+            self.withdraw_waiting(account, "the account was blocked before this step could start")
+        elif not control.allowed(permissions, "r.run"):
+            self.withdraw_waiting(account, 'the account lost the permission "r.run" before this step could start')
+
+    async def withdraw(self) -> None:
+        for run_id, reason in list(self.withdrawn.items()):
+            try:
+                status, _ = await self.runner.call("POST", f"/jobs/{run_id}/withdraw", {"reason": reason})
+            except RunnerUnavailable:
+                return
+            if status == 200:
+                self.store.update_run(run_id, status="cancelled", error=reason, finished=signing_time())
+            if status in (200, 404, 409):
+                del self.withdrawn[run_id]
+
+    def measured_speed(self, account: str, model: str, recipe: dict) -> dict | None:
+        """The seconds per 1000 estimated tokens of the newest succeeded run of the account with the same model and recipe
+        that logged a speed (T6), or None."""
+        for run in self.store.runs(account):
+            if run["type"] not in jobs.TRAIN_TYPES.values() or run["status"] != "succeeded" or run["model"] != model:
+                continue
+            # The same recipe: the same command, tuner, quantization and preference method (KTO is no SimPO).
+            if run.get("recipe") != recipe["id"] or not run.get("project"):
+                continue
+            per_step = (runmeta.get(self.store, run["id"])["request"] or {}).get("tokens_per_step")
+            if not isinstance(per_step, (int, float)) or per_step <= 0:
+                continue
+            try:
+                with files.open_binary(self.run_folder(account, run["project"], run["id"]) / "train.log") as stream:
+                    stream.seek(0, os.SEEK_END)
+                    stream.seek(max(0, stream.tell() - TAIL_BYTES))
+                    text = stream.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            seconds = metrics.seconds_per_step(text)
+            if seconds:
+                return {"run": run["id"], "seconds_per_1k_tokens": round(seconds * 1000 / per_step, 4)}
+        return None
+
     async def plan(self, account: str, body: dict) -> dict:
-        """`{arguments, yaml, autobatch, errors, job}`; `job` is the runner's job (without id) when there are no errors."""
+        """`{arguments, yaml, autobatch, errors, job, reference, length, cost, after, early_stop}`; `job` is the runner's
+        job (without id) when there are no errors."""
         errors = []
         if not isinstance(body, dict) or not isinstance(body.get("overrides", {}), dict):
             raise ApiError("the body must be an object with overrides as an object")
@@ -778,13 +934,26 @@ class Luntu:
         effective_rlhf = recipe["defaults"].get("rlhf_type")
         if "rlhf_type" in overrides and isinstance(overrides["rlhf_type"], str):
             effective_rlhf = overrides["rlhf_type"]
+        available, reason = recipes.availability(recipe, await self.packages())
+        if not available:
+            errors.append(reason)
         await self.model_types()
-        model = None
+        model = earlier = None
         resolved, paths, ids = [], [], []
-        try:
-            model = self.resolve_model(account, body.get("model"))
-        except ApiError as exc:
-            errors.append(str(exc))
+        after = body.get("after")
+        if body.get("model") == "@result" and not after:
+            errors.append("the result of a previous step needs after")
+        elif after is not None:
+            try:
+                earlier, continued = self.resolve_after(account, project, after)
+                model = continued if body.get("model") == "@result" else None
+            except ApiError as exc:
+                errors.append(str(exc))
+        if model is None and body.get("model") != "@result":
+            try:
+                model = self.resolve_model(account, body.get("model"))
+            except ApiError as exc:
+                errors.append(str(exc))
         chosen = body.get("datasets")
         if not isinstance(chosen, list) or not 0 < len(chosen) <= MAX_DATASETS \
                 or not all(isinstance(i, str) for i in chosen) or len(set(chosen)) != len(chosen):
@@ -842,34 +1011,91 @@ class Luntu:
             found["template"] = detected["template"]
         user, user_errors = jobs.validate_arguments(overrides, fields)
         errors += user_errors
+        template = plan_template(user.get("template"), (model or {}).get("extra", {}).get("template"), detected) \
+            if model else None
+        if template and template["needed"]:
+            errors.append(template["reason"])
         arguments = {**recipes.FIXED, **defaults, **found, **(model["extra"] if model else {}), **evaluation, **user}
+        # T9: evaluate at every saved checkpoint, so that the best one is known and kept.
+        if "save_steps" in user and "eval_steps" not in user:
+            arguments["eval_steps"] = arguments["save_steps"]
         if model and model["adapters"]:
             arguments.setdefault("adapters", [model["adapters"]])
+        # T3: DPO and KTO with LoRA on a LoRA checkpoint compare against that checkpoint, not the bare base model.
+        rlhf_type = arguments.get("rlhf_type") if recipe["command"] == "rlhf" else None
+        reference = None
+        reference_path = None
+        if rlhf_type in jobs.REFERENCE_TYPES:
+            if arguments.get("tuner_type") == "full":
+                reference = {"kind": "copy", "path": model["model"] if model else None,
+                             "text": "Reference: a frozen copy of the model this step starts from."}
+            elif model and isinstance(arguments.get("adapters"), list) and arguments["adapters"] \
+                    and str(arguments["adapters"][0]).startswith("/ckpt/"):
+                reference_path = arguments["adapters"][0]
+                reference = {"kind": "adapter", "path": reference_path,
+                             "text": "Reference: the LoRA adapter this step starts from (the model before this step)."}
+            else:
+                reference = {"kind": "base", "path": model["model"] if model else None,
+                             "text": "Reference: the model this step starts from, with the new adapter switched off."}
+        method = autobatch.profile(recipe["command"], {**arguments, **({"ref_adapters": [reference_path]}
+                                                                        if reference_path else {})})
+        if global_batch < method["min_global"]:
+            errors.append(f"{rlhf_type.upper() if rlhf_type else 'this method'} needs a global batch of at least "
+                          f"{method['min_global']}")
+        early = arguments.get("early_stop_interval")
+        early_stop = None
+        evaluates = bool(arguments.get("val_dataset")) or (isinstance(arguments.get("split_dataset_ratio"), (int, float))
+                                                           and arguments["split_dataset_ratio"] > 0)
+        if isinstance(early, int) and not isinstance(early, bool) and early > 0:
+            if not evaluates:
+                errors.append("early stopping needs an evaluation: hold out a share of the data or choose a validation "
+                              "dataset")
+            early_stop = {"patience": early,
+                          "text": f"Training stops after {early} evaluations without a better "
+                                  f"{metrics.metric_label(arguments.get('metric_for_best_model'))}."}
         gpus = {"mode": "cpu", "gpus": []}
         status, answer = await self.runner.call("GET", "/gpus")
         gpus = answer if status == 200 else gpus
-        plan = row_tokens = None
+        plan = row_tokens = info = None
+        max_length = int(arguments.get("max_length") or 2048)
+        length = cost = None
+        locals_ = [found_item["local"] for found_item in resolved]
+        stats = await asyncio.to_thread(datasets.length_stats, locals_, max_length) if locals_ else None
         if model:
             try:
-                counts = [await asyncio.to_thread(datasets.row_tokens, found["local"]) for found in resolved]
+                counts = [await asyncio.to_thread(datasets.row_tokens, found_item["local"]) for found_item in resolved]
                 # The longest row of any chosen dataset bounds the sample; a dataset that cannot be read gives no bound.
                 row_tokens = max(counts) if counts and None not in counts else None
                 info = autobatch.read_model_info(model["folder"])
                 plan = autobatch.plan(
                     info, method="full" if arguments.get("tuner_type") == "full" else "lora",
                     dtype=str(arguments.get("torch_dtype") or ("float32" if gpus["mode"] == "cpu" else info.dtype)),
-                    max_length=int(arguments.get("max_length") or 2048),
+                    max_length=max_length,
                     checkpointing=bool(arguments.get("gradient_checkpointing", True)), global_batch=global_batch,
                     gpus=gpus["gpus"], lora_rank=int(arguments.get("lora_rank") or 8), overrides=batch_overrides,
                     row_tokens=row_tokens, quant_bits=autobatch.quantization_bits(arguments),
-                    packing=bool(arguments.get("packing")))
+                    packing=bool(arguments.get("packing")), **method)
                 arguments.update(per_device_train_batch_size=plan["per_device_batch"],
                                  gradient_accumulation_steps=plan["grad_accum"])
             except (ValueError, OSError, TypeError) as exc:
                 errors.append(f"cannot estimate the batch size: {exc}")
+        if stats and stats["rows"]:
+            limit = autobatch.context_limit(model["folder"]) if model else None
+            length = plan_length(stats, max_length, recipe["command"], arguments, limit)
+            if length["action"] == "dropped" and length["over"] == length["rows"]:
+                errors.append(f"no row would be trained: all {length['rows']} rows are longer than max length {max_length}. "
+                              + length["advice"])
+            cost = plan_cost(stats, arguments, length, global_batch, plan,
+                             self.measured_speed(account, str(body.get("model")), recipe) if body.get("model") != "@result" else None)
         shown = {**arguments, **({"model": model["model"]} if model else {}),
+                 **({"ref_adapters": [reference_path]} if reference_path else {}),
                  **({"dataset": paths} if paths else {}), "output_dir": "/out"}
-        result = {"arguments": shown, "yaml": jobs.to_yaml(shown), "autobatch": plan, "errors": errors, "job": None}
+        result = {"arguments": shown, "yaml": jobs.to_yaml(shown), "autobatch": plan, "errors": errors, "job": None,
+                  "template": template,
+                  "reference": reference, "length": length, "cost": cost, "early_stop": early_stop}
+        if earlier is not None:
+            result["after"] = {"run": earlier["id"], "status": earlier["status"], "title": earlier["title"],
+                               "result": "best checkpoint when the step evaluates, else the last one"}
         if not errors and plan:
             result["job"] = {
                 "account": account, "project": project["id"], "type": f"train-{recipe['command']}",
@@ -878,8 +1104,115 @@ class Luntu:
                 "source": model["source"],
                 "autobatch": {"auto": True, "global_batch": global_batch, "model": info.to_dict(), "row_tokens": row_tokens,
                               **batch_overrides}}
+            if reference_path:
+                result["job"]["reference"] = reference_path
+            if earlier is not None:
+                result["job"]["after"] = earlier["id"]
             result["recipe"], result["model_path"], result["dataset_ids"] = recipe, body["model"], ids
         return result
+
+
+def plan_template(chosen, source, detected: dict) -> dict:
+    """`{value, choices, needed, reason}`: the MS-SWIFT chat template a step trains with and why. `needed` says that
+    nothing decides it, so the start is refused until one is chosen. An export takes the template from the checkpoint's
+    args.json, and chat uses the model's own chat template; a deviating choice is therefore named."""
+    found, matches = detected.get("template"), detected.get("matches")
+    value = chosen or source or found
+    choices = list(dict.fromkeys([*([value] if value else []), *(detected.get("choices") or [])]))
+    needed = False
+    if chosen:
+        reason = f"You chose the chat template {chosen}."
+        if source and chosen != source:
+            reason += f" The earlier step was trained with {source}; changing it can undo what the model learned."
+    elif source:
+        reason = f"Chat template {source}, as in the step this one continues from."
+    elif found == "dummy":
+        reason = ("MS-SWIFT knows no chat template for this model and trains on the plain text of the messages. Choose a "
+                  "template under the advanced settings if the model shall learn a chat format.")
+    elif found and detected.get("decided_by") == "chat_template":
+        reason = f"Chat template {found}: it writes the same prompts as the model's own chat template."
+    elif found and detected.get("decided_by") == "configuration":
+        reason = f"Chat template {found}, named by the model's configuration; the model has no chat template of its own."
+    elif found:
+        reason = f"Chat template {found}, as MS-SWIFT assigns it to this model."
+    elif detected.get("model_type"):
+        needed = True
+        reason = ("Choose a chat template: MS-SWIFT cannot tell which one this model uses" + (
+            ", and none it knows writes the same prompts as the model's own one." if matches == []
+            else ". Several equal the model's own one: " + ", ".join(matches) + "." if matches
+            else ", and the model has no chat template of its own."))
+    else:
+        reason = "The chat template could not be checked; MS-SWIFT chooses it when the training starts."
+    if value and matches is not None and value not in matches and value != "dummy":
+        reason += " It differs from the model's own chat template, which chat uses after an export."
+    return {"value": value, "choices": choices, "needed": needed, "reason": reason}
+
+
+def plan_length(stats: dict, max_length: int, command: str, arguments: dict, limit: int | None = None) -> dict:
+    """T5: how many rows exceed max_length and what MS-SWIFT does with them, in plain words. `limit` is the longest
+    sequence that the model allows; no longer max length is suggested."""
+    strategy = arguments.get("truncation_strategy") or "delete"
+    action = {"delete": "dropped", "left": "truncated", "right": "truncated", "split": "split"}.get(strategy, "dropped")
+    rows, over = stats["rows"], stats["over"]
+    keep_all = max(max_length, stats["longest"])
+    advice = f"Max length {keep_all} would keep all of them whole."
+    if limit and keep_all > limit:
+        keep_all = max(max_length, limit)
+        advice = (f"The model reads at most {limit} tokens: shorten the longest rows"
+                  + ("." if action == "truncated" else ", or set the truncation strategy to right to cut them."))
+    if not over:
+        text = f"All {rows} rows fit into {max_length} tokens."
+    elif action == "split":
+        text = (f"About {over} of {rows} rows are longer than {max_length} tokens; they are split into pieces of "
+                f"{max_length} tokens, so no text is lost.")
+    elif action == "truncated":
+        side = "start" if strategy == "left" else "end"
+        text = f"About {over} of {rows} rows are longer than {max_length} tokens and lose their {side}. {advice}"
+    else:
+        text = (f"About {over} of {rows} rows are longer than {max_length} tokens and will be left out of training. "
+                f"{advice}")
+    return {"rows": rows, "max_length": max_length, "longest": stats["longest"], "over": over, "strategy": strategy,
+            "action": action, "keep_all": keep_all, "limit": limit, "advice": advice if over and action != "split" else None,
+            "estimated": True, "text": text}
+
+
+def plan_cost(stats: dict, arguments: dict, length: dict, global_batch: int, plan: dict | None,
+              speed: dict | None) -> dict:
+    """T6: steps, trained tokens and memory of a plan; a duration only from an earlier run's measured speed."""
+    rows = stats["rows"]
+    ratio = arguments.get("split_dataset_ratio") if not arguments.get("val_dataset") else 0
+    ratio = ratio if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) and 0 <= ratio < 1 else 0
+    train_rows = rows - int(rows * ratio)
+    if length["action"] == "split":
+        samples, tokens = int(stats["samples_split"] * train_rows / rows), stats["tokens"] * train_rows / rows
+    elif length["action"] == "dropped":
+        kept = max(0, rows - stats["over"])
+        samples = int(kept * train_rows / rows)
+        tokens = stats["kept_tokens"] * train_rows / rows
+    else:
+        samples = train_rows
+        tokens = stats["cut_tokens"] * train_rows / rows
+    if arguments.get("packing"):
+        samples = max(1, -(-int(tokens) // length["max_length"]))
+    epochs = arguments.get("num_train_epochs") if isinstance(arguments.get("num_train_epochs"), (int, float)) else 1
+    per_epoch = max(1, -(-samples // max(1, global_batch))) if samples else 0
+    steps = int(per_epoch * epochs + 0.999) if per_epoch else 0
+    max_steps = arguments.get("max_steps")
+    if isinstance(max_steps, int) and not isinstance(max_steps, bool) and max_steps > 0:
+        steps = max_steps
+    total_tokens = int(tokens * (steps / per_epoch if per_epoch else 0))
+    estimate = plan.get("estimate_mib") if isinstance(plan, dict) else None
+    seconds = round(total_tokens / 1000 * speed["seconds_per_1k_tokens"]) if speed and steps else None
+    amount = (f"{total_tokens / 1e6:.2f} M" if total_tokens >= 1e6 else f"{total_tokens / 1e3:.1f} k"
+              if total_tokens >= 1e3 else str(total_tokens))
+    parts = [f"{steps} steps", f"about {amount} tokens"]
+    if estimate:
+        parts.append(f"about {estimate / 1024:.1f} GiB per GPU")
+    if seconds is not None:
+        parts.append(f"about {max(1, round(seconds / 60))} min (from run {speed['run']})")
+    return {"rows": rows, "train_rows": train_rows, "samples": samples, "epochs": epochs, "steps": steps,
+            "tokens": total_tokens, "estimate_mib": estimate, "seconds": seconds, "speed": speed if seconds else None,
+            "text": ", ".join(parts) + "."}
 
 
 # --- HTTP ---
@@ -934,10 +1267,13 @@ def make_app(luntu: Luntu) -> web.Application:
                     if status != 200:
                         if status >= 500:
                             raise control.GuardUnavailable(f"the command guard answered {status}")
+                        if status == 403:  # the guard refuses its own /me only to a blocked account
+                            luntu.check_waiting(account, [], True)
                         error = me if isinstance(me, dict) else {"error": f"the command guard answered {status}"}
                         return api_error(error, status)
                     if not isinstance(me, dict):
                         raise control.GuardUnavailable("the command guard answered an invalid account")
+                    luntu.check_waiting(account, me.get("permissions"), me.get("blocked"))
                     if me.get("blocked"):
                         return api_error({"error": "this account is blocked"}, 403)
                     required = control.research_permission(request.method, request.path)
@@ -946,6 +1282,8 @@ def make_app(luntu: Luntu) -> web.Application:
                         return api_error({"error": f'This account lacks the permission "{missing}".'}, 403)
                     request["me"] = me
                 response = await handler(request)
+                if request.get("actor") and request.method not in ("GET", "HEAD") and response.status < 400:
+                    await record_on_behalf(request, response)
             except ApiError as exc:
                 return web.json_response({"error": str(exc), **exc.extra}, status=exc.status)
             except RunnerUnavailable as exc:
@@ -964,6 +1302,26 @@ def make_app(luntu: Luntu) -> web.Application:
         if request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         return response
+
+    async def record_on_behalf(request, response) -> None:
+        """Activity names the account that changed another account's research and that owner (Issue 33). The change has
+        happened, so a guard that cannot record it is logged, not answered."""
+        item = request.match_info.get("id")
+        if item is None and isinstance(response, web.Response) and response.content_type == "application/json":
+            try:
+                answer = json.loads(response.body) if isinstance(response.body, (bytes, str)) else None
+            except ValueError:
+                answer = None
+            item = answer.get("id") if isinstance(answer, dict) and isinstance(answer.get("id"), str) else None
+        try:
+            status, _ = await command_guard.call("POST", "/research/on-behalf", account=request["actor"], body={
+                "owner": request["account"], "action": f"{request.method} {request.path}"[:200],
+            "item": item[:80] if item else None})
+        except control.GuardUnavailable:
+            status = 502
+        if status >= 400:
+            LOG.warning("the command guard did not record a change of %s's research by %s (%s)",
+                        request["account"], request["actor"], status)
 
     def requester_admin(request) -> bool:
         me = request.get("me")
@@ -1008,6 +1366,12 @@ def make_app(luntu: Luntu) -> web.Application:
             return web.Response(status=204)
         if not isinstance(answer, (dict, list)):
             answer = {"error": f"the command guard answered {status}"}
+        if status == 200 and path.startswith("/accounts"):
+            if method == "DELETE":
+                luntu.withdraw_waiting(path.rsplit("/", 1)[-1], "the account was deleted before this step could start")
+            for entry in answer if isinstance(answer, list) else [answer]:
+                if isinstance(entry, dict) and isinstance(entry.get("id"), str) and "permissions" in entry:
+                    luntu.check_waiting(entry["id"], entry["permissions"], entry.get("blocked"))
         return web.json_response(answer, status=status)
 
     def add_proxy(method: str, api_path: str, guard_path: str, *, with_body: bool = False):
@@ -1018,17 +1382,66 @@ def make_app(luntu: Luntu) -> web.Application:
             return await guard_proxy(request, method, target, with_body=with_body)
         getattr(routes, method.lower())(api_path)(handler)
 
+    # --- Issue 33: the research of every account ---
+    def held(request) -> list:
+        return (request.get("me") or {}).get("permissions") or []
+
+    def acting(request, table: str, identifier) -> None:
+        """When identifier names another account's project, dataset or run and this account reaches it (r.all to read,
+        r.all.write to change), the request acts for that account from here on: its account is the owner's, and
+        `actor` keeps the signed-in one. Without the permission the item stays unknown (404)."""
+        account = request["account"]
+        owner = store.owner(table, identifier)
+        if owner is None or owner == account or request.get("actor"):
+            return
+        if control.reaches_all(held(request), request.method, request.path):
+            request["actor"], request["account"] = account, owner
+
+    async def owner_names(request) -> dict:
+        """The names of the accounts by ID, once per request; an ID stands for a name that the guard does not know."""
+        if "owner_names" not in request:
+            try:
+                status, answer = await command_guard.call("GET", "/research/owners", account=request.get("actor")
+                                                          or request["account"])
+            except control.GuardUnavailable:
+                status, answer = 502, None
+            request["owner_names"] = answer if status == 200 and isinstance(answer, dict) else {}
+        return request["owner_names"]
+
+    async def mark(request, owner: str) -> dict:
+        """What marks another account's item: its owner and whether this account may change it (r.all.write)."""
+        if owner == (request.get("actor") or request["account"]):
+            return {}
+        name = (await owner_names(request)).get(owner)
+        return {"owner": {"id": owner, "name": name if isinstance(name, str) else owner},
+                "read_only": control.WRITE_ALL not in held(request)}
+
+    def reads_all(request) -> bool:
+        return control.READ_ALL in held(request)
+
     def own_project(request) -> dict:
+        acting(request, "projects", request.match_info["id"])
         project = store.project(request["account"], request.match_info["id"])
         if not project:
             fail("no such training", 404)
         return project
 
     def own_run(request) -> dict:
+        acting(request, "runs", request.match_info["id"])
         run = store.run(request["account"], request.match_info["id"])
         if not run:
             fail("no such run", 404)
         return run
+
+    async def shared_run(request, identifier: str, missing: str = "no such run") -> tuple[dict, dict]:
+        """A run to read, and what marks it as another account's: its owner sees it, and so does `r.all`."""
+        account = request.get("actor") or request["account"]
+        if run := store.run(account, identifier):
+            return run, {}
+        run = store.one("SELECT * FROM runs WHERE id = ?", identifier) if reads_all(request) else None
+        if not run:
+            fail(missing, 404)
+        return run, await mark(request, run["account"])
 
     @routes.get("/api/me")
     async def me(request):
@@ -1050,21 +1463,20 @@ def make_app(luntu: Luntu) -> web.Application:
             "name": answer.get("name"),
             "permissions": answer.get("permissions") if isinstance(answer.get("permissions"), list) else [],
             "role": answer.get("role"),
+            "secrets": answer.get("secrets") if isinstance(answer.get("secrets"), dict) else None,
         })
 
     # --- Control center: accounts, permissions, the System API and typed commands go to luntu-guard (CTL-2, CTL-10).
-    add_proxy("POST", "/api/me/password", "/me/password", with_body=True)
     add_proxy("GET", "/api/permissions", "/permissions")
     add_proxy("GET", "/api/accounts", "/accounts")
-    add_proxy("POST", "/api/accounts", "/accounts", with_body=True)
     add_proxy("POST", "/api/accounts/{id}", "/accounts/{id}", with_body=True)
-    add_proxy("POST", "/api/accounts/{id}/password", "/accounts/{id}/password", with_body=True)
     add_proxy("DELETE", "/api/accounts/{id}", "/accounts/{id}")
     add_proxy("GET", "/api/system/summary", "/system/summary")
     add_proxy("POST", "/api/system/commands/preview", "/system/commands/preview", with_body=True)
     add_proxy("POST", "/api/system/commands", "/system/commands", with_body=True)
     add_proxy("GET", "/api/system/commands", "/system/commands")
     add_proxy("GET", "/api/system/commands/{id}", "/system/commands/{id}")
+    add_proxy("GET", "/api/system/audit", "/system/audit")
     add_proxy("GET", "/api/system/overview", "/system/overview")
     add_proxy("GET", "/api/system/config", "/system/config")
     add_proxy("POST", "/api/system/config/check", "/system/config/check", with_body=True)
@@ -1073,7 +1485,6 @@ def make_app(luntu: Luntu) -> web.Application:
     add_proxy("POST", "/api/system/images/digest", "/system/images/digest", with_body=True)
     add_proxy("GET", "/api/system/volumes", "/system/volumes")
     add_proxy("GET", "/api/system/secrets", "/system/secrets")
-    add_proxy("POST", "/api/system/secrets/{id}/show", "/system/secrets/{id}/show", with_body=True)
     add_proxy("GET", "/api/system/models", "/system/models")
     add_proxy("GET", "/api/system/exports", "/system/exports")
     add_proxy("GET", "/api/system/backups", "/system/backups")
@@ -1087,8 +1498,10 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.get("/api/projects")
     async def list_projects(request):
-        return web.json_response([luntu.project_item(request["account"], p, detail=False) | {"datasets": [], "runs": []}
-                                  for p in store.projects(request["account"])])
+        account = request["account"]
+        found = store.everyone("projects") if reads_all(request) else store.projects(account)
+        return web.json_response([luntu.project_item(p["account"], p, detail=False) | {"datasets": [], "runs": []}
+                                  | await mark(request, p["account"]) for p in found])
 
     @routes.post("/api/projects")
     async def create_project(request):
@@ -1103,11 +1516,13 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.get("/api/projects/{id}")
     async def get_project(request):
-        return web.json_response(luntu.project_item(request["account"], own_project(request)))
+        project = own_project(request)
+        return web.json_response(luntu.project_item(project["account"], project) | await mark(request, project["account"]))
 
     @routes.post("/api/projects/{id}/rename")
     async def rename_project(request):
-        account, project = request["account"], own_project(request)
+        project = own_project(request)
+        account = request["account"]
         data = await body(request)
         name = data.get("name")
         if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
@@ -1124,17 +1539,22 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.delete("/api/projects/{id}")
     async def delete_project(request):
-        account = request["account"]
         project = own_project(request)
-        if any(r["status"] in ACTIVE for r in store.runs(account, project["id"])):
-            fail("the training has a running job; cancel it first", 409)
+        account = request["account"]
+        if any(r["status"] in UNFINISHED for r in store.runs(account, project["id"])):
+            fail("the training has a running or waiting job; cancel it first", 409)
         store.delete_project(account, project["id"])
         return web.json_response({"deleted": project["id"]})
 
     @routes.get("/api/models")
     async def list_models(request):
         luntu.start_detection()
-        return web.json_response({"models": luntu.model_list(), "checkpoints": luntu.checkpoints(request["account"])})
+        found = luntu.checkpoints(request["account"])
+        if reads_all(request):
+            for owner in sorted({run["account"] for run in store.everyone("runs")} - {request["account"]}):
+                marked = await mark(request, owner)
+                found += [entry | marked for entry in luntu.checkpoints(owner)]
+        return web.json_response({"models": luntu.model_list(), "checkpoints": found})
 
     @routes.get("/api/ollama/models")
     async def ollama_models(request):
@@ -1206,9 +1626,10 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.post("/api/models/promote")
     async def model_promote(request):
-        account = request["account"]
         data = await body(request)
         run_id = data.get("run_id")
+        acting(request, "runs", run_id)
+        account = request["account"]
         run = store.run(account, run_id) if isinstance(run_id, str) else None
         if run is None:
             fail("no such training step", 404)
@@ -1346,10 +1767,12 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.post("/api/checkpoints/evaluate")
     async def evaluate_checkpoint(request):
-        account = request["account"]
         data = await body(request)
         target_model = data.get("model")
         run_id = data.get("run_id")
+        if not (isinstance(target_model, str) and target_model):
+            acting(request, "runs", run_id)
+        account = request["account"]
         if isinstance(target_model, str) and target_model:
             if not jobs.MODEL_PATH.fullmatch(target_model):
                 fail("model must be /models/NAME or /models/hub/NAME", 400)
@@ -1432,17 +1855,23 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.post("/api/checkpoints/delete")
     async def delete_checkpoint(request):
-        account = request["account"]
         data = await body(request)
         path = data.get("path")
+        # /runs/luntu/ACCOUNT/PROJECT/RUN/...: the run whose checkpoint it is.
+        parts = path.split("/") if isinstance(path, str) else []
+        if len(parts) > 5 and parts[:3] == ["", "runs", "luntu"]:
+            acting(request, "runs", parts[5])
+        account = request["account"]
         checkpoint = next((c for c in luntu.checkpoints(account) if c["path"] == path), None)
         if checkpoint is None:
             fail("no such checkpoint", 404)
         relative = checkpoint["path"].removeprefix("/runs/")
         for run in store.runs(account):
-            if run["status"] not in ACTIVE:
+            if run["status"] not in UNFINISHED:
                 continue
             arguments = run.get("arguments") or {}
+            if run["status"] == "waiting" and runmeta.get(store, run["id"])["after"] == checkpoint["run_id"]:
+                fail(f"the waiting step {run['id']} may start from this checkpoint; cancel it first", 409)
             if arguments.get("checkpoint") == relative or run.get("model") == checkpoint["path"]:
                 fail(f"checkpoint is in use by job {run['id']}; cancel it first", 409)
         folder = luntu.checkpoint_folder(checkpoint)
@@ -1460,7 +1889,7 @@ def make_app(luntu: Luntu) -> web.Application:
     async def list_evaluations(request):
         account = request["account"]
         found = []
-        for run in reversed(store.runs(account)):
+        for run in reversed(store.everyone("runs") if reads_all(request) else store.runs(account)):
             if run["type"] != jobs.EVALUATE_TYPE:
                 continue
             result = None
@@ -1471,7 +1900,7 @@ def make_app(luntu: Luntu) -> web.Application:
             item = luntu.run_item(run)
             item["result"] = result
             item["arguments"] = run.get("arguments") or {}
-            found.append(item)
+            found.append(item | await mark(request, run["account"]))
         return web.json_response(found)
 
     @routes.post("/api/ollama/delete")
@@ -1502,13 +1931,15 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.get("/api/datasets")
     async def list_datasets(request):
         account = request["account"]
-        items = [luntu.dataset_item(account, d) for d in store.datasets(account)]
+        found = store.everyone("datasets") if reads_all(request) else store.datasets(account)
+        items = [luntu.dataset_item(d["account"], d) | await mark(request, d["account"]) for d in found]
         return web.json_response(items + await asyncio.to_thread(luntu.source_items))
 
     @routes.get("/api/datasets/{id}")
     async def get_dataset(request):
+        acting(request, "datasets", request.match_info["id"])
         resolved = luntu.resolve_dataset(request["account"], request.match_info["id"], check=False)
-        item = resolved["item"]
+        item = resolved["item"] | (await mark(request, request["account"]) if request.get("actor") else {})
         if resolved["importable"]:
             item = await asyncio.to_thread(luntu.source_item, item["id"], luntu.sources()[item["id"]])
         sample = [] if item["missing"] else await asyncio.to_thread(datasets.first_rows, resolved["local"])
@@ -1518,6 +1949,7 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.post("/api/datasets/{id}/generate")
     async def generate_dataset(request):
         """Create a messages dataset from a text dataset with an Ollama chat model or a research model."""
+        acting(request, "datasets", request.match_info["id"])
         account, source_id = request["account"], request.match_info["id"]
         data = await body(request)
         engine, model = data.get("engine"), data.get("model")
@@ -1573,6 +2005,7 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.post("/api/datasets/{id}/rename")
     async def rename_dataset(request):
+        acting(request, "datasets", request.match_info["id"])
         account, identifier = request["account"], request.match_info["id"]
         item = store.dataset(account, identifier)
         if item is None:
@@ -1599,14 +2032,16 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.delete("/api/datasets/{id}")
     async def delete_dataset(request):
+        acting(request, "datasets", request.match_info["id"])
         account, identifier = request["account"], request.match_info["id"]
         if store.dataset(account, identifier) is None:
             fail("no such dataset", 404)
-        if any(r["status"] in ACTIVE and (
-                f"/datasets/accounts/{account}/{identifier}/" in json.dumps(r.get("arguments") or {})
+        if any(r["status"] in UNFINISHED and (
+                # The path as a worker sees it, for the training and the validation dataset alike.
+                f"/datasets/accounts/{identifier}/" in json.dumps(r.get("arguments") or {})
                 or (r["type"] == jobs.GENERATE_TYPE and (r.get("arguments") or {}).get("source") == identifier))
                for r in store.runs(account)):
-            fail("a running training uses this dataset; cancel it first", 409)
+            fail("a running or waiting training uses this dataset; cancel it first", 409)
         store.delete_dataset(account, identifier)
         shutil.rmtree(luntu.dataset_folder(account, identifier), ignore_errors=True)
         return web.json_response({"deleted": identifier})
@@ -1875,7 +2310,8 @@ def make_app(luntu: Luntu) -> web.Application:
         command = request.query.get("command") or None
         if command is not None and command not in jobs.TRAIN_TYPES.values():
             fail("command must be pt, sft or rlhf", 400)
-        return web.json_response(store.presets(account, command))
+        # T10: the built-in presets come first, read only.
+        return web.json_response(recipes.builtin_presets(command) + store.presets(account, command))
 
     @routes.post("/api/presets")
     async def save_preset(request):
@@ -1886,6 +2322,8 @@ def make_app(luntu: Luntu) -> web.Application:
             fail("command must be pt, sft or rlhf", 400)
         if not isinstance(name, str) or not NAME_TEXT.fullmatch(name.strip()):
             fail("a preset needs a name of up to 80 characters", 400)
+        if recipes.is_builtin_preset(name):
+            fail("Built-in presets cannot be changed", 409)
         if not isinstance(overrides, dict):
             fail("overrides must be an object", 400)
         fields = jobs.schema_index(await luntu.schema(command))
@@ -1904,13 +2342,16 @@ def make_app(luntu: Luntu) -> web.Application:
             fail("command must be pt, sft or rlhf", 400)
         if not isinstance(name, str) or not name.strip():
             fail("preset name is required", 400)
+        if recipes.is_builtin_preset(name):
+            fail("Built-in presets cannot be changed", 409)
         if not store.delete_preset(account, command, name.strip()):
             fail("no such preset", 404)
         return web.json_response({"deleted": name.strip()})
 
     @routes.get("/api/recipes")
     async def list_recipes(request):
-        return web.json_response([recipes.public(r) for r in recipes.RECIPES])
+        packages = await luntu.packages()
+        return web.json_response([recipes.public(r, packages) for r in recipes.RECIPES])
 
     @routes.get("/api/export/options")
     async def list_export_options(request):
@@ -1920,8 +2361,8 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.get("/api/schema/{command}")
     async def get_schema(request):
         command = request.match_info["command"]
-        if command not in ("pt", "sft"):
-            fail("the command is pt or sft", 404)
+        if command not in jobs.TRAIN_TYPES.values():
+            fail("the command is pt, sft or rlhf", 404)
         schema = await luntu.schema(command)
         return web.json_response({key: schema[key] for key in ("swift_version", "groups", "refused")})
 
@@ -1935,8 +2376,12 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.post("/api/runs/plan")
     async def plan_run(request):
-        result = await luntu.plan(request["account"], await body(request))
-        return web.json_response({key: result[key] for key in ("arguments", "yaml", "autobatch", "errors")})
+        data = await body(request)
+        acting(request, "projects", data.get("project"))
+        result = await luntu.plan(request["account"], data)
+        shown = ("arguments", "yaml", "autobatch", "errors", "template", "reference", "length", "cost", "early_stop",
+                 "after")
+        return web.json_response({key: result[key] for key in shown if key in result})
 
     async def submit(account: str, run: dict, job: dict, folder: Path | None):
         """Queue the job at the runner; on refusal remove the run and its folder and report the reasons."""
@@ -1946,17 +2391,17 @@ def make_app(luntu: Luntu) -> web.Application:
             status, answer = 502, {"error": "the runner is not reachable"}
         if status >= 400:
             store.delete_run(run["id"])
-            if folder:
-                try:
-                    folder.rmdir()
-                except OSError:
-                    pass
+            runmeta.drop(store, run["id"])
+            if folder:  # new for this run: at most the links to checkpoints of the run that it resumes
+                shutil.rmtree(folder, ignore_errors=True)
             fail(answer.get("error", "the runner refused the job"), 400 if status == 400 else 502)
 
     @routes.post("/api/runs")
     async def start_run(request):
-        account = request["account"]
         data = await body(request)
+        # A step in another account's training belongs to that account (r.all.write).
+        acting(request, "projects", data.get("project"))
+        account = request["account"]
         result = await luntu.plan(account, data)
         if result["errors"] or not result["job"]:
             fail("; ".join(result["errors"]) or "no plan", 400, errors=result["errors"])
@@ -1973,6 +2418,12 @@ def make_app(luntu: Luntu) -> web.Application:
         folder = luntu.run_folder(account, job["project"], run_id)
         job = {**job, "id": run_id}
         luntu.submitting.add(run_id)
+        if job.get("after"):
+            # T8: the step waits for the earlier one; the runner keeps it and starts it from that run's result.
+            runmeta.put(store, run_id, account, after=job["after"], origin={"kind": "after", "run": job["after"]})
+        cost = result["cost"]
+        if cost and cost["steps"]:
+            runmeta.put(store, run_id, account, request={"tokens_per_step": round(cost["tokens"] / cost["steps"], 1)})
         # A new Train try resets the following Evaluate and Release stage output; generated resources stay.
         existing = [r["id"] for r in store.runs(account, job["project"])]
         if existing:
@@ -1980,7 +2431,8 @@ def make_app(luntu: Luntu) -> web.Application:
         store.add_run(account, {"id": run_id, "project": job["project"], "type": recipe["command"], "recipe": recipe["id"],
                                 "recipe_version": recipe.get("version", 1),
                                 "title": recipe["title"], "model": result["model_path"], "datasets": result["dataset_ids"],
-                                "arguments": result["arguments"], "autobatch": result["autobatch"]})
+                                "arguments": result["arguments"], "autobatch": result["autobatch"],
+                                **({"status": "waiting"} if job.get("after") else {})})
         try:
             try:
                 folder.mkdir(parents=True)
@@ -1995,20 +2447,83 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.get("/api/runs")
     async def list_runs(request):
         project = request.query.get("project")
-        if project and not store.project(request["account"], project):
+        if project:
+            acting(request, "projects", project)
+            if not store.project(request["account"], project):
+                fail("no such training", 404)
+            found = store.runs(request["account"], project)
+        else:
+            found = store.everyone("runs") if reads_all(request) else store.runs(request["account"])
+        return web.json_response([luntu.run_item(r, detail=False) | await mark(request, r["account"]) for r in found])
+
+    # T11: compare two training runs of the account: differing arguments, model, datasets and final metrics.
+    @routes.get("/api/runs/compare")
+    async def compare_runs(request):
+        found, marks = [], {}
+        for key in ("a", "b"):
+            run, marks[key] = await shared_run(request, request.query.get(key, ""), f"no such run {key}")
+            if run["type"] not in jobs.TRAIN_TYPES.values():
+                fail("only training runs can be compared", 400)
+            found.append(run)
+        compared = compare(luntu, *found)
+        for key, mark in marks.items():
+            compared[key].update(mark)
+        return web.json_response(compared)
+
+    # T11: notes on a run, by its owner.
+    @routes.patch("/api/runs/{id}")
+    async def patch_run(request):
+        run = own_run(request)
+        account = request["account"]
+        data = await body(request)
+        notes = data.get("notes")
+        if set(data) != {"notes"} or not isinstance(notes, str) or len(notes) > runmeta.NOTES_LIMIT or "\0" in notes:
+            fail(f"notes must be text of up to {runmeta.NOTES_LIMIT} characters", 400)
+        runmeta.put(store, run["id"], account, notes=notes)
+        return web.json_response(luntu.run_item(store.run(account, run["id"])))
+
+    # T7: continue a failed or cancelled training from its newest checkpoint with optimizer state, as a new run.
+    @routes.post("/api/runs/{id}/resume")
+    async def resume_run(request):
+        run = own_run(request)
+        account = request["account"]
+        data = await body(request)
+        if any(key in data for key in ("overrides", "model", "datasets", "recipe", "arguments", "val_dataset")):
+            fail("resume continues with the same settings; start a new step from the checkpoint to change them", 400)
+        if run["type"] not in jobs.TRAIN_TYPES.values() or run["status"] not in ("failed", "cancelled"):
+            fail("only a failed or cancelled training step can be resumed", 409)
+        if not run.get("project") or not store.project(account, run["project"]):
             fail("no such training", 404)
-        return web.json_response([luntu.run_item(r, detail=False) for r in store.runs(request["account"], project)])
+        usable = [c for c in luntu.checkpoints(account, run) if c.get("resumable")]
+        if not usable:
+            fail("the run has no checkpoint with optimizer state to resume from; repeat it instead", 409)
+        checkpoint = max(usable, key=lambda entry: entry["step"])
+        job, record = repeat_job(account, run)
+        job["resume"] = {"project": run["project"], "run": run["id"], "checkpoint": checkpoint["path"].rsplit("/", 1)[-1]}
+        origin = {"kind": "resume", "run": run["id"], "checkpoint": checkpoint["path"], "step": checkpoint["step"]}
+        # The new run also owns the checkpoint it resumes from and the best one so far: a later epoch need not beat it.
+        keep = {luntu.checkpoint_folder(entry) for entry in (checkpoint, luntu.best_checkpoint(account, run)) if entry}
+        return await queue_repeat(account, run, job, record, origin, sorted(keep))
 
     @routes.get("/api/runs/{id}")
     async def get_run(request):
-        return web.json_response(luntu.run_item(own_run(request)))
+        run, mark = await shared_run(request, request.match_info["id"])
+        return web.json_response({**luntu.run_item(run), **mark})
 
     @routes.delete("/api/runs/{id}")
     async def delete_run(request):
-        account, run = request["account"], own_run(request)
+        run = own_run(request)
+        account = request["account"]
+        if run["status"] == "waiting":
+            fail("cancel the waiting step first", 409)
         if run["status"] in ACTIVE or run["id"] in luntu.submitting:
             fail("cancel the running job first", 409)
+        follower = next((r["id"] for r in store.runs(account) if r["status"] == "waiting"
+                         and runmeta.get(store, r["id"])["after"] == run["id"]), None)
+        if follower:
+            fail(f"the step {follower} waits for this one; cancel it first", 409)
         store.delete_run(run["id"])
+        runmeta.drop(store, run["id"])
         luntu.phases.pop(run["id"], None)
         luntu.failures.pop(run["id"], None)
         return web.json_response({"deleted": run["id"]})
@@ -2016,7 +2531,11 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.post("/api/runs/{id}/cancel")
     async def cancel_run(request):
         run = own_run(request)
-        if run["status"] not in ACTIVE:
+        me = request.get("me")
+        needed = control.cancel_permission(run["type"])
+        if isinstance(me, dict) and not control.allowed(me.get("permissions"), needed):
+            fail(f'This account lacks the permission "{needed}".', 403)
+        if run["status"] not in (*ACTIVE, "waiting"):
             fail(f"the run is {run['status']}", 409)
         try:
             status, _ = await luntu.runner.call("POST", f"/jobs/{run['id']}/cancel")
@@ -2036,17 +2555,19 @@ def make_app(luntu: Luntu) -> web.Application:
     # RUI-17: the Release step reads the newest checkpoint's default name and checks and starts an export job.
     @routes.get("/api/runs/{id}/export")
     async def export_run(request):
-        account, run = request["account"], own_run(request)
-        newest = luntu.latest_checkpoint(account, run)
+        run = own_run(request)
+        account = request["account"]
+        newest = luntu.export_checkpoint(account, run)
         if not newest:
             fail("the run has no checkpoint yet", 404)
-        return web.json_response({"checkpoint": newest["path"],
+        return web.json_response({"checkpoint": newest["path"], "rule": "best" if newest.get("best") else "last",
                                   "name": luntu.default_export_name(account, run, newest)})
 
     @routes.post("/api/runs/{id}/export/check")
     async def export_check(request):
-        account, run = request["account"], own_run(request)
-        newest = luntu.latest_checkpoint(account, run)
+        run = own_run(request)
+        account = request["account"]
+        newest = luntu.export_checkpoint(account, run)
         if not newest:
             fail("the run has no checkpoint yet", 404)
         data = await body(request)
@@ -2056,8 +2577,9 @@ def make_app(luntu: Luntu) -> web.Application:
     # RUI-17, EXP-5: an export job is created only for a free or replaceable name; it has no folder below ui/.
     @routes.post("/api/runs/{id}/export")
     async def start_export(request):
-        account, run = request["account"], own_run(request)
-        newest = luntu.latest_checkpoint(account, run)
+        run = own_run(request)
+        account = request["account"]
+        newest = luntu.export_checkpoint(account, run)
         if not newest:
             fail("the run has no checkpoint yet", 404)
         data = await body(request)
@@ -2099,73 +2621,113 @@ def make_app(luntu: Luntu) -> web.Application:
             luntu.submitting.discard(run_id)
         return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
 
+    def repeat_job(account: str, run: dict, after: str | None = None) -> tuple[dict, dict]:
+        """The runner job and ledger record of a new try of a training run with its recorded arguments (RUI-18, T7). A
+        step that never started has no model yet: it waits for the run `after` again."""
+        try:
+            if after:
+                _, resolved = luntu.resolve_after(account, store.project(account, run["project"]), after)
+                if resolved["model"] != (run.get("arguments") or {}).get("model"):
+                    fail(f"the step {after} trains another model or method than the one this step waited for; "
+                         "start a new step instead", 409)
+            else:
+                resolved = luntu.resolve_model(account, run.get("model"))
+        except ApiError as exc:
+            fail(str(exc), exc.status)
+        shown = run.get("arguments")
+        if not isinstance(shown, dict):
+            fail("this training step has no reusable arguments", 400)
+        job_datasets = shown.get("dataset")
+        if not isinstance(job_datasets, list) or not job_datasets \
+                or not all(isinstance(item, str) for item in job_datasets):
+            fail("this training step has no reusable dataset list", 400)
+        job_arguments = {k: v for k, v in shown.items()
+                         if k not in (*jobs.MANAGED, "NPROC_PER_NODE", "global_batch_size", "ref_adapters")}
+        batch = run.get("autobatch") if isinstance(run.get("autobatch"), dict) else {}
+        try:
+            info = autobatch.read_model_info(resolved["folder"])
+        except (ValueError, OSError, TypeError) as exc:
+            fail(f"cannot estimate the batch size: {exc}", 400)
+        request_batch = {"auto": True, "model": info.to_dict()}
+        global_batch = batch.get("global_batch")
+        if not (isinstance(global_batch, int) and not isinstance(global_batch, bool) and 0 < global_batch <= jobs.MAX_GLOBAL_BATCH):
+            global_batch = max(1, int(job_arguments.get("per_device_train_batch_size") or 1)
+                               * int(job_arguments.get("gradient_accumulation_steps") or 1))
+        request_batch["global_batch"] = global_batch
+        for key in ("nproc", "per_device_batch", "grad_accum"):
+            if isinstance(batch.get(key), int):
+                request_batch[key] = batch[key]
+        if isinstance(batch.get("row_tokens"), int):
+            request_batch["row_tokens"] = batch["row_tokens"]
+        recipe = recipes.get(run.get("recipe")) if isinstance(run.get("recipe"), str) else None
+        recorded_version = run.get("recipe_version")
+        if not isinstance(recorded_version, int):
+            recorded_version = recipe.get("version", 1) if recipe else None
+        job = {"account": account, "project": run["project"], "type": f"train-{run['type']}",
+               "recipe": run.get("recipe"), "recipe_version": recorded_version,
+               "model": resolved["model"], "datasets": job_datasets, "arguments": job_arguments, "gpus": None,
+               "source": resolved["source"], "autobatch": request_batch}
+        if after:
+            job["after"] = after
+        reference = shown.get("ref_adapters")
+        if isinstance(reference, list) and len(reference) == 1:
+            job["reference"] = reference[0]
+        record = {"project": run["project"], "type": run["type"], "recipe": run["recipe"],
+                  "recipe_version": recorded_version, "title": run["title"], "model": run["model"],
+                  "datasets": run["datasets"], "arguments": shown, "autobatch": run.get("autobatch")}
+        return job, record
+
+    async def queue_repeat(account: str, run: dict, job: dict, record: dict, origin: dict | None, keep=()):
+        """Queue a new try; `keep` are checkpoint folders of the earlier run that the new one has from its start."""
+        existing = [r["id"] for r in store.runs(account, run["project"])]
+        if existing:
+            store.hide_runs(run["project"], ("evaluate", "release"), existing)
+        run_id = new_id("r")
+        folder = luntu.run_folder(account, run["project"], run_id)
+        job = {**job, "id": run_id}
+        luntu.submitting.add(run_id)
+        store.add_run(account, {**record, "id": run_id, **({"status": "waiting"} if job.get("after") else {})})
+        runmeta.put(store, run_id, account, origin=origin, after=job.get("after"),
+                    request=runmeta.get(store, run["id"])["request"])
+        try:
+            try:
+                folder.mkdir(parents=True)
+                for checkpoint in keep:
+                    await asyncio.to_thread(link_folder, checkpoint, folder / checkpoint.name)
+            except OSError as exc:
+                store.delete_run(run_id)
+                runmeta.drop(store, run_id)
+                shutil.rmtree(folder, ignore_errors=True)
+                fail(f"cannot create the run folder: {exc}", 500)
+            await submit(account, {"id": run_id}, job, folder)
+        finally:
+            luntu.submitting.discard(run_id)
+        return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+
     @routes.post("/api/runs/{id}/repeat")
     async def repeat_run(request):
-        account = request["account"]
         run = own_run(request)
+        account = request["account"]
         if run["status"] not in ("succeeded", "failed", "cancelled"):
             fail("only a finished, failed or cancelled step can be repeated", 409)
         kind = run["type"]
         if kind in ("pt", "sft", "rlhf"):
             if not run.get("project") or not store.project(account, run["project"]):
                 fail("no such training", 404)
-            try:
-                resolved = luntu.resolve_model(account, run.get("model"))
-            except ApiError as exc:
-                fail(str(exc), 400)
-            shown = run.get("arguments")
-            if not isinstance(shown, dict):
-                fail("this training step has no reusable arguments", 400)
-            job_datasets = shown.get("dataset")
-            if not isinstance(job_datasets, list) or not job_datasets \
-                    or not all(isinstance(item, str) for item in job_datasets):
-                fail("this training step has no reusable dataset list", 400)
-            job_arguments = {k: v for k, v in shown.items()
-                             if k not in (*jobs.MANAGED, "NPROC_PER_NODE", "global_batch_size")}
-            batch = run.get("autobatch") if isinstance(run.get("autobatch"), dict) else {}
-            try:
-                info = autobatch.read_model_info(resolved["folder"])
-            except (ValueError, OSError, TypeError) as exc:
-                fail(f"cannot estimate the batch size: {exc}", 400)
-            request_batch = {"auto": True, "model": info.to_dict()}
-            global_batch = batch.get("global_batch")
-            if not (isinstance(global_batch, int) and not isinstance(global_batch, bool) and 0 < global_batch <= jobs.MAX_GLOBAL_BATCH):
-                global_batch = max(1, int(job_arguments.get("per_device_train_batch_size") or 1)
-                                   * int(job_arguments.get("gradient_accumulation_steps") or 1))
-            request_batch["global_batch"] = global_batch
-            for key in ("nproc", "per_device_batch", "grad_accum"):
-                if isinstance(batch.get(key), int):
-                    request_batch[key] = batch[key]
-            if isinstance(batch.get("row_tokens"), int):
-                request_batch["row_tokens"] = batch["row_tokens"]
-            existing = [r["id"] for r in store.runs(account, run["project"])]
-            if existing:
-                store.hide_runs(run["project"], ("evaluate", "release"), existing)
-            run_id = new_id("r")
-            folder = luntu.run_folder(account, run["project"], run_id)
-            recipe = recipes.get(run.get("recipe")) if isinstance(run.get("recipe"), str) else None
-            recorded_version = run.get("recipe_version")
-            if not isinstance(recorded_version, int):
-                recorded_version = recipe.get("version", 1) if recipe else None
-            job = {"id": run_id, "account": account, "project": run["project"], "type": f"train-{kind}",
-                   "recipe": run.get("recipe"), "recipe_version": recorded_version,
-                   "model": resolved["model"], "datasets": job_datasets, "arguments": job_arguments, "gpus": None,
-                   "source": resolved["source"], "autobatch": request_batch}
-            luntu.submitting.add(run_id)
-            store.add_run(account, {"id": run_id, "project": run["project"], "type": kind, "recipe": run["recipe"],
-                                    "recipe_version": recorded_version,
-                                    "title": run["title"], "model": run["model"], "datasets": run["datasets"],
-                                    "arguments": shown, "autobatch": run.get("autobatch")})
-            try:
-                try:
-                    folder.mkdir(parents=True)
-                except OSError as exc:
-                    store.delete_run(run_id)
-                    fail(f"cannot create the run folder: {exc}", 500)
-                await submit(account, {"id": run_id}, job, folder)
-            finally:
-                luntu.submitting.discard(run_id)
-            return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+            data = await body(request) if request.can_read_body else {}
+            after = data.get("after")
+            if run["model"] != "@result":
+                if after is not None:
+                    fail("only a step that never started can wait for another one; repeat it without after", 400)
+                job, record = repeat_job(account, run)
+                return await queue_repeat(account, run, job, record, {"kind": "repeat", "run": run["id"], "job": run["id"]})
+            after = after if after is not None else runmeta.get(store, run["id"])["after"]
+            earlier = store.run(account, after) if isinstance(after, str) else None
+            if earlier is None or earlier["status"] not in (*UNFINISHED, "succeeded"):
+                state = f"is {earlier['status']}" if earlier else "no longer exists"
+                fail(f"the step {after} that this one waited for {state}: repeat that step and pass the new run as after", 409)
+            job, record = repeat_job(account, run, after)
+            return await queue_repeat(account, run, job, record, {"kind": "after", "run": after})
         if kind == jobs.EXPORT_TYPE:
             arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
             checkpoint, name = arguments.get("checkpoint"), arguments.get("name")
@@ -2262,7 +2824,7 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.get("/api/runs/{id}/events")
     async def events(request):
-        run = own_run(request)
+        run, _ = await shared_run(request, request.match_info["id"])
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache",
                                                "X-Accel-Buffering": "no"})
         await response.prepare(request)
@@ -2276,7 +2838,7 @@ def make_app(luntu: Luntu) -> web.Application:
             while True:
                 if luntu.paused is not None:
                     break
-                run = store.run(request["account"], run["id"])
+                run = store.run(run["account"], run["id"])
                 if run is None:
                     break
                 lines = []
@@ -2402,9 +2964,62 @@ def write_failure_manifest(luntu: Luntu, run: dict, status: str, error: str | No
         LOG.info("no failure manifest for %s: %s", run["id"], exc)
 
 
+def link_folder(source: Path, target: Path) -> None:
+    """The files of a finished checkpoint in another run folder of the same volume, as hard links without extra space."""
+    def link(one, two, *, follow_symlinks=True):
+        try:
+            os.link(one, two, follow_symlinks=False)
+        except OSError:
+            shutil.copy2(one, two, follow_symlinks=False)
+    shutil.copytree(source, target, symlinks=True, copy_function=link)
+
+
+# T11: the comparison of two training runs.
+# Arguments that Luntu derives: the start and the datasets of a run, which it shows itself, the split of the global batch
+# over the hardware, and how the validation dataset is scored.
+COMPARE_SKIP = (*jobs.MANAGED, "adapters", "ref_adapters", "resume_from_checkpoint", "per_device_train_batch_size",
+                "gradient_accumulation_steps", "eval_use_evalscope", "eval_dataset", "eval_dataset_args", "eval_limit")
+
+
+def compare(luntu: Luntu, a: dict, b: dict) -> dict:
+    def side(run: dict) -> dict:
+        item = luntu.run_item(run)
+        found = item["checkpoints"]
+        last = max(found, key=lambda entry: entry["step"]) if found else None
+        best = next((entry for entry in found if entry.get("best")), None)
+        final = {"step": last["step"], "train_loss": last.get("train_loss"), "token_acc": last.get("token_acc"),
+                 "eval": last.get("eval") or {}} if last else None
+        if final is not None and best:
+            final["best"] = {"step": best["step"], "value": best.get("best_metric"), "metric_label": best["metric_label"]}
+        return {key: item.get(key) for key in ("id", "title", "recipe", "status", "model", "datasets", "created",
+                                                "finished", "notes")} | {"final": final}
+
+    def settings(run: dict) -> dict:
+        found = {k: v for k, v in (run.get("arguments") or {}).items() if k not in COMPARE_SKIP}
+        if (batch := (run.get("autobatch") or {}).get("global_batch")) is not None:
+            found["global_batch_size"] = batch
+        # Luntu evaluates at every saved checkpoint: only another rhythm is a setting of its own.
+        if found.get("eval_steps") == found.get("save_steps"):
+            found.pop("eval_steps", None)
+        for name in jobs.DATASET_ARGUMENTS:
+            if name in found:
+                values = found[name] if isinstance(found[name], list) else [found[name]]
+                found[name] = [luntu.input_dataset(run["account"], value) for value in values]
+        return found
+    left, right = settings(a), settings(b)
+    names = sorted(set(left) | set(right))
+    differing = [{"name": name, "a": left.get(name), "b": right.get(name)} for name in names
+                 if left.get(name) != right.get(name)]
+    return {"a": side(a), "b": side(b), "arguments": differing,
+            "same": {"model": a["model"] == b["model"], "datasets": a["datasets"] == b["datasets"],
+                     "recipe": a["recipe"] == b["recipe"]}}
+
+
 async def sync_runs(luntu: Luntu):
-    """Copy the runner's view of every active job into the ledger."""
-    for run in luntu.store.active_runs():
+    """Copy the runner's view of every active job, and of every step that waits for another, into the ledger."""
+    await luntu.withdraw()
+    waiting = luntu.store.many("SELECT * FROM runs WHERE status = 'waiting'")
+    for run in [*luntu.store.active_runs(), *waiting]:
         if run["id"] in luntu.submitting:
             continue
         try:
@@ -2424,6 +3039,9 @@ async def sync_runs(luntu: Luntu):
                 identifier = (run.get("arguments") or {}).get("dataset")
                 code = 0 if isinstance(identifier, str) and (luntu.dataset_folder(run["account"], identifier) / "report.json").is_file() else 1
             outcome = ("succeeded", None) if code == 0 else ("failed", "the runner lost the job")
+            if run["status"] == "waiting":
+                # T8: a waiting step never ran; the runner lost its record (it was removed by hand).
+                outcome = ("cancelled", "the runner lost the waiting step; start it again")
             if run["type"] == "prepare":
                 await luntu.finish_prepare(run, outcome[0])
             elif run["type"] == jobs.GENERATE_TYPE:
@@ -2437,6 +3055,18 @@ async def sync_runs(luntu: Luntu):
             fields = {"status": answer["status"], "attempts": answer["attempts"], "error": answer["error"]}
             if answer["autobatch"]:
                 fields["autobatch"] = answer["autobatch"]
+            # T8: the checkpoint of the earlier run that a waiting step started from.
+            result = answer.get("result")
+            if isinstance(result, dict) and run["model"] == "@result" and run.get("project") \
+                    and jobs.CHECKPOINT_NAME.fullmatch(str(result.get("checkpoint"))) \
+                    and jobs.JOB_ID.fullmatch(str(result.get("run"))):
+                path = (f"/runs/luntu/{run['account']}/{run['project']}/{result['run']}/{result['checkpoint']}")
+                runmeta.put(luntu.store, run["id"], run["account"],
+                            result={**{k: result.get(k) for k in ("run", "step", "rule", "metric", "value")},
+                                    "metric_label": metrics.metric_label(result["metric"]) if result.get("metric") else None,
+                                    "checkpoint": path})
+                fields["model"] = path
+                fields["arguments"] = jobs.with_result({"arguments": run["arguments"] or {}}, result["checkpoint"])["arguments"]
             if run["type"] in (jobs.PREPARE_TYPE, jobs.GENERATE_TYPE, jobs.EXPORT_TYPE, jobs.EVALUATE_TYPE, jobs.PROMOTE_TYPE, "download"):
                 if answer["status"] in ACTIVE:
                     if isinstance(answer.get("progress"), (int, float)):

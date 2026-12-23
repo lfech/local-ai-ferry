@@ -5,6 +5,7 @@
 	import { refreshProjects } from './app.svelte';
 
 	let dlg: HTMLDialogElement;
+	let nameField: HTMLInputElement;
 	let name = $state('');
 	let description = $state('');
 	let err = $state('');
@@ -13,6 +14,7 @@
 	export function open() {
 		name = description = err = '';
 		dlg.showModal();
+		nameField.focus(); // not the Close button, which Enter would press
 	}
 
 	async function create(e: SubmitEvent) {
@@ -32,10 +34,10 @@
 	}
 </script>
 
-<dialog bind:this={dlg} onclick={(e) => e.target === dlg && dlg.close()}>
+<dialog bind:this={dlg} aria-label="New project" onclick={(e) => e.target === dlg && dlg.close()}>
 	<form onsubmit={create}>
 		<div class="row"><h2 class="grow">New project</h2><button type="button" class="btn ghost icon-btn" title="Close" aria-label="Close" onclick={() => dlg.close()}><Icon name="close" /></button></div>
-		<label class="field"><span>Name</span><input data-testid="project-name" bind:value={name} required maxlength="64" placeholder="pcb-assistant" /></label>
+		<label class="field"><span>Name</span><input data-testid="project-name" bind:this={nameField} bind:value={name} required maxlength="64" placeholder="pcb-assistant" /></label>
 		<label class="field"><span>Description (optional)</span><input bind:value={description} /></label>
 		{#if err}<div class="error" role="alert">{err}</div>{/if}
 		<div class="row">

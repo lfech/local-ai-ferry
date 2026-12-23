@@ -68,6 +68,19 @@ def read_model_info(folder: str | Path) -> ModelInfo:
     return ModelInfo(params, hidden, layers, vocab, intermediate, dtype)
 
 
+def context_limit(folder: str | Path) -> int | None:
+    """The longest sequence that the model's configuration allows (max_position_embeddings), or None."""
+    try:
+        config = json.loads((Path(folder) / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(config, dict):
+        return None
+    text = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+    limit = text.get("max_position_embeddings")
+    return limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None
+
+
 def quantization_bits(arguments: Mapping[str, object]) -> int | None:
     """The quantized frozen base width for bitsandbytes settings, or None when the base stays in the model dtype."""
     method = str(arguments.get("quant_method") or "").lower()
@@ -86,8 +99,23 @@ def lora_params(info: ModelInfo, rank: int) -> int:
     return per_layer * info.layers
 
 
+def profile(command: str | None, arguments: Mapping[str, object]) -> dict:
+    """How a training method uses memory beyond plain SFT (bug 7): preference methods run two sequences per sample
+    (chosen and rejected; KTO its completion and a KL completion), and full DPO and KTO hold a frozen copy of the start
+    model as the reference. LoRA DPO and KTO use the start model with the adapter switched off (or a second small
+    adapter) as the reference, which needs no copy. KTO needs a global batch of at least two samples."""
+    if command != "rlhf":
+        return {"pairs": False, "reference": None, "min_global": 1}
+    kind = str(arguments.get("rlhf_type") or "dpo")
+    full = arguments.get("tuner_type") == "full"
+    reference = None
+    if kind in ("dpo", "kto"):
+        reference = "copy" if full else ("adapter" if arguments.get("ref_adapters") else "base")
+    return {"pairs": True, "reference": reference, "min_global": 2 if kind == "kto" else 1}
+
+
 def static_mib(info: ModelInfo, method: str, dtype: str, lora_rank: int = 8, *,
-               quant_bits: int | None = None) -> float:
+               quant_bits: int | None = None, reference: str | None = None) -> float:
     """Weights, gradients and optimizer states of one process, in MiB.
 
     `quant_bits` (4 or 8) describes a bitsandbytes-quantized frozen base model with LoRA; the base weights shrink to
@@ -100,9 +128,13 @@ def static_mib(info: ModelInfo, method: str, dtype: str, lora_rank: int = 8, *,
         quantized = max(0, info.params - embeddings) * (quant_bits / 8) * QUANT_OVERHEAD
         weights = quantized + embeddings * size
     if method == "full":
-        return (weights + info.params * size + info.params * 8) / MIB
+        # A full-parameter reference model is a frozen copy of the weights: no gradients, no optimizer states.
+        copy = info.params * size if reference == "copy" else 0
+        return (weights + info.params * size + info.params * 8 + copy) / MIB
     trainable = lora_params(info, lora_rank)
-    return (weights + trainable * 16) / MIB
+    # A reference adapter is a second, frozen LoRA of the same size.
+    extra = trainable * size if reference == "adapter" else 0
+    return (weights + trainable * 16 + extra) / MIB
 
 
 def activation_mib(info: ModelInfo, max_length: int, dtype: str, checkpointing: bool) -> float:
@@ -118,9 +150,13 @@ def activation_mib(info: ModelInfo, max_length: int, dtype: str, checkpointing: 
 
 
 def estimate_mib(info: ModelInfo, method: str, dtype: str, max_length: int, checkpointing: bool, batch: int,
-                 lora_rank: int = 8, *, quant_bits: int | None = None) -> int:
-    static = static_mib(info, method, dtype, lora_rank, quant_bits=quant_bits)
-    return int(static * 1.1 + OVERHEAD_MIB + batch * activation_mib(info, max_length, dtype, checkpointing))
+                 lora_rank: int = 8, *, quant_bits: int | None = None, pairs: bool = False,
+                 reference: str | None = None) -> int:
+    """Peak memory of one process in MiB; `pairs` doubles the sequences per sample (preference methods), `reference`
+    adds a frozen reference copy ("copy") or adapter ("adapter")."""
+    static = static_mib(info, method, dtype, lora_rank, quant_bits=quant_bits, reference=reference)
+    sequences = 2 if pairs else 1
+    return int(static * 1.1 + OVERHEAD_MIB + batch * sequences * activation_mib(info, max_length, dtype, checkpointing))
 
 
 def divisors_descending(number: int) -> list[int]:
@@ -129,18 +165,25 @@ def divisors_descending(number: int) -> list[int]:
 
 def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpointing: bool, global_batch: int,
          gpus: list[dict], lora_rank: int = 8, overrides: dict | None = None, row_tokens: int | None = None,
-         quant_bits: int | None = None, packing: bool = False) -> dict:
+         quant_bits: int | None = None, packing: bool = False, pairs: bool = False, reference: str | None = None,
+         min_global: int = 1) -> dict:
     """The batch plan: `{nproc, per_device_batch, grad_accum, global_batch, reason, estimate_mib, gpus, fits}` (RUI-11).
 
     `gpus` are the assigned GPUs as `{index, free_mib, ...}`; an empty list is the CPU mode. `overrides` may set
     `nproc`, `per_device_batch` and `grad_accum`, which then win over the computed values. `row_tokens` is an upper
     bound of the longest row of the dataset; the estimate then uses the shorter of it and `max_length` per sample,
     except with `packing`, where samples fill `max_length`. `quant_bits` accounts for a quantized frozen base model.
+    `pairs` and `reference` describe a preference method (see `profile`); `min_global` is the smallest global batch the
+    method trains with (KTO: 2).
     """
     overrides = overrides or {}
     if quant_bits not in QUANT_BITS:
         quant_bits = None
     sample_tokens = max_length if packing or not row_tokens else min(max_length, row_tokens)
+
+    def estimate(value: int) -> int:
+        return estimate_mib(info, method, dtype, sample_tokens, checkpointing, value, lora_rank, quant_bits=quant_bits,
+                            pairs=pairs, reference=reference)
     dtype = dtype if dtype in DTYPE_BYTES else info.dtype
     if method not in ("lora", "full"):
         raise ValueError(f"unknown method {method!r}")
@@ -157,8 +200,7 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
     budget = None
     if chosen:
         budget = min(gpu["free_mib"] for gpu in chosen) * BUDGET
-        fitting = [b for b in divisors_descending(per_process)
-                   if estimate_mib(info, method, dtype, sample_tokens, checkpointing, b, lora_rank, quant_bits=quant_bits) <= budget]
+        fitting = [b for b in divisors_descending(per_process) if estimate(b) <= budget]
         batch = fitting[0] if fitting else 1
         fits = bool(fitting)
         notes.append(f"{count} GPU{'s' if count > 1 else ''} with at least {int(budget / BUDGET)} MiB free")
@@ -171,7 +213,7 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
 
     def manual_fits(value: int) -> bool:
         """Whether a batch of yours is within the budget; a note says so when it may not be."""
-        if budget is None or estimate_mib(info, method, dtype, sample_tokens, checkpointing, value, lora_rank, quant_bits=quant_bits) <= budget:
+        if budget is None or estimate(value) <= budget:
             return True
         notes.append("may not fit")
         return False
@@ -192,12 +234,21 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
         notes.append(f"{quant_bits}-bit quantized base")
     if packing:
         notes.append("packed samples")
+    if pairs:
+        notes.append("two sequences per sample (preference pairs)")
+    if reference == "copy":
+        notes.append("a frozen copy of the model as reference")
+    elif reference == "adapter":
+        notes.append("reference adapter")
     result_global = batch * accum * count
+    if result_global < min_global:
+        fits = False
+        notes.append(f"this method needs a global batch of at least {min_global}")
     notes.insert(0, f"{count} x {batch} x {accum} = {result_global} samples per step" +
                  ("" if result_global == global_batch else f" (recipe asks for {global_batch})"))
     return {"nproc": count, "per_device_batch": batch, "grad_accum": accum, "global_batch": result_global,
             "reason": "; ".join(notes), "gpus": [gpu["index"] for gpu in chosen], "fits": fits,
-            "estimate_mib": estimate_mib(info, method, dtype, sample_tokens, checkpointing, batch, lora_rank, quant_bits=quant_bits)}
+            "estimate_mib": estimate(batch), "min_global": min_global}
 
 
 def memory_limits(gpus: list[dict], chosen: list[int], *, budget: float = BUDGET) -> list[float]:

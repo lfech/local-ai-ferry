@@ -34,12 +34,9 @@ class RestoreDestinationTests(unittest.TestCase):
         (source / "python-package/pyproject.toml").write_text("", encoding="utf-8")
         (source / "python-package/tests/requirements.txt").write_text("aiohttp==3.11.16\n", encoding="utf-8")
         (source / "config/models").mkdir(parents=True)
-        (source / "config/secrets").mkdir(parents=True)
         (source / "config/luntu.ini").write_text(
             "[ollama]\n[luntu]\naccounts_file = config/accounts.model\n", encoding="utf-8")
         (source / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
-        (source / "config/secrets/accounts.model").write_text("alice:hash\n", encoding="utf-8")
-        (source / "config/secrets/accounts.model.passwords").write_text("alice:plain\n", encoding="utf-8")
         wheels = source / "data/install-cache/wheels"
         wheels.mkdir(parents=True)
         for name in WHEELS:
@@ -76,14 +73,14 @@ class RestoreDestinationTests(unittest.TestCase):
     def test_standalone(self):
         standalone = self.root / "standalone"
         self.restore(standalone, types=("config", "installers"))
-        self.assert_restored(standalone / "config", standalone / "dist/install-cache")
+        self.assert_restored(standalone / "config", standalone / "data/install-cache")
 
     def test_system_debian(self):
         project, config = self.root / "system-var", self.root / "system-etc"
         config.mkdir()
         self.restore(project, types=("config", "installers"), system=True,
                          configuration=((), config, "loaf"))
-        self.assert_restored(config, project / "dist/install-cache")
+        self.assert_restored(config, project / "data/install-cache")
         self.assertFalse((project / "config").exists())
 
 
@@ -119,12 +116,12 @@ class OfflineWheelRestoreTests(unittest.TestCase):
                         (project / "python-package/pyproject.toml").write_text("", encoding="utf-8")
                         config_dir, cache = project / "config", project / "data/install-cache"
                     elif layout == "standalone":
-                        config_dir, cache = project / "config", project / "dist/install-cache"
+                        config_dir, cache = project / "config", project / "data/install-cache"
                     else:
                         config_dir = root / "system-etc"
                         config_dir.mkdir(exist_ok=True)
                         options = {"system": True, "configuration": ((), config_dir, "loaf")}
-                        cache = project / "dist/install-cache"
+                        cache = project / "data/install-cache"
                     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                         transfer.restore(project, saved, types=("config", "installers"), **options)
                     self.assertTrue((config_dir / "luntu.ini").is_file())

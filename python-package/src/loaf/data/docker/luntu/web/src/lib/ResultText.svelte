@@ -21,7 +21,7 @@
 
 <style>
 	.result-text {
-		display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+		display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
 		white-space: pre-line; overflow-wrap: anywhere;
 	}
 	.result-more { display: inline-block; margin-top: 2px; font-weight: 600; }

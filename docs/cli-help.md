@@ -52,7 +52,7 @@ Each command lists the shared options it uses.
 | `-a`, `--attach` | Follow new Compose logs after a successful operation. Commands that start services follow those services; others follow the selected deployment. Press Ctrl+C to leave the log view with services still running. |
 | `--wait-timeout SECONDS` | Override `[launcher] wait_timeout`, the readiness wait for service startup. `0` waits without a limit; negative values are refused. The packaged default is 300 seconds. On a terminal, Compose shows each service's elapsed time; other output gets a line every 10 seconds. |
 | `--models-file PATH` | Select a model INI for this run. It overrides `[launcher] models_file`. [Model selection](launcher.md#select-models) |
-| `--backup-dir PATH` | Override `[transfer] backup_dir`, where `backup` writes and `restore` finds backup folders. The packaged default is `exports/` relative to the project. Use either `--backup-dir` or `--archive`. |
+| `--backup-dir PATH` | Override `[transfer] backup_dir`, where `backup` writes and `restore` finds backup folders. The packaged default is [`exports` in the data folder](configuration.md#data-folder). Use either `--backup-dir` or `--archive`. |
 | `--archive PATH` | Select an explicit archive or export folder, as specified by the command. `import` and `export --verify` also read `-`, standard input, or another pipe, for example `ssh host cat backup.tar.gz \| loaf import --archive -`. They read it once, while they check and stage it. |
 
 During a run, `loaf` reports the major steps and keeps the progress of Docker
@@ -93,7 +93,7 @@ skipped parts at the end. A part named on the command line fails with that
 reason instead. Parts run in the order of the list below.
 
 Each part shows one status line, such as
-`Create the terminal server key: [working]`, which ends as `[ok]`,
+`Create the settings: [working]`, which ends as `[ok]`,
 `[skipped]` with the reason, or `[failed]`. The paths and hints that a part
 reports follow its line. The output of package managers and builds goes to
 `logs/setup.log` in the deployment's data directory, which the last line names;
@@ -106,14 +106,12 @@ its password on a line of its own.
 | --- | --- | --- | --- | --- |
 | `docker` | Caches Docker Engine, Compose and Buildx packages on Debian 12 or 13 and installs them as needed. [Docker packages](debian.md#install-docker-and-cache-its-packages) | Yes | Yes | Yes |
 | `toolkit` | Caches the NVIDIA Container Toolkit packages in the installer cache and installs them as needed. [NVIDIA toolkit](debian.md#install-the-loaf-command) | Yes | Yes | Yes |
-| `venv` | Checkout: creates or repairs `.venv` and caches the Debian packages that give the host Python its venv support. Debian package: creates the user's test virtualenv `.test-venv-UID` in `/var/lib/loaf`. | Yes | No | Yes |
+| `venv` | Checkout: creates or repairs `data/.venv` and caches the Debian packages that give the host Python its venv support. Debian package: creates the user's test virtualenv `.test-venv-UID` in `/var/lib/loaf`. | Yes | No | Yes |
 | `wheels` | Caches the launcher wheel and its build requirements in the installer cache. [Python installation offline](installation.md#prepare-python-installation-offline) | Yes | No | No |
-| `editable` | Installs the checkout's launcher into `.venv` in editable mode from the cached wheels only. | Yes | No | No |
+| `editable` | Installs the checkout's launcher into `data/.venv` in editable mode from the cached wheels only. | Yes | No | No |
 | `test-packages` | Caches the pinned test packages as wheels and installs them for `loaf test`. [Test packages](installation.md#test-packages) | Yes | Yes | Yes |
-| `config` | Creates the model list in effect and an empty `models.local.ini` for this deployment's own model entries. It creates no settings file; deployment settings live in Luntu's web UI. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
+| `config` | Creates the model list in effect, to which you and `loaf model import` add this deployment's own entries. It creates no settings file; deployment settings live in Luntu's web UI. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
-| `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with an export folder, it takes the export's key, which the export's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
-| `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which exports carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's file-only `cli.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
@@ -121,7 +119,7 @@ its password on a line of its own.
 settings and guides itself, and `signature-key` downloads. Naming a part that
 does not apply to the installation is an error that lists the parts that do.
 
-A part keeps what already exists: settings files, guides, a key or a test
+A part keeps what already exists: settings files, guides or a test
 repository. It says so and names `--force`, which replaces them for the
 parts named on the command line; `setup --force` without part names, or with
 `all`, is refused. Setup prints the temporary path of each replaced settings
@@ -135,7 +133,7 @@ only settings and data. A source checkout is a project; elsewhere, the settings
 that `setup config` creates make one.
 
 - Run in an export folder, setup makes the folder the project, moves the
-  export to `exports/`, copies the export's launcher into the project and
+  export to `data/exports/`, copies the export's launcher into the project and
   prints the import command to run next. There, the `docker`, `toolkit` and
   `test-packages` parts install from the export's `installers` without
   downloads; a part whose installers are missing from the export is skipped.
@@ -151,17 +149,18 @@ that `setup config` creates make one.
   existing Loaf test repository at that path.
 
 `test-packages` installs into the virtualenv that runs `loaf`, else into the
-checkout's `.venv`. The Debian launcher uses its test virtualenv, which sees
+checkout's `data/.venv`. The Debian launcher uses its test virtualenv, which sees
 the system packages, and first tries `python3-aiohttp`, `python3-httpx` and
 `python3-yarl` from APT. The standalone runtime installs into a private
-directory under `dist/tests/`. The part needs Python 3.11 or newer and the
+directory under `data/tests/`. The part needs Python 3.11 or newer and the
 pinned requirements of a source checkout, the Debian package's bundled suite
 or an imported `installers` type.
 
 Uses `--config-dir PATH` and `--dry-run`. `--archive` needs a project. The
 former part names `docker-deps`, `create-file-repository` and `tests` and the
-options `--with-docker-deps`, `--terminal-server-key` and
-`--create-file-repository` name what replaced them;
+options `--with-docker-deps` and `--create-file-repository` name what replaced
+them; `terminal-server-key` and `insight-key` explain that the first `loaf run`
+creates every secret;
 `link-docker-project` and `--link-docker-project` explain that loaf needs no
 `docker-project` link.
 
@@ -304,9 +303,10 @@ The command prints the next command to start the deployment after the downloads.
 
 ### run
 
-`loaf run` repeats the most recent `loaf run MODE` (for example `offline`, `online`, `chat`, `all`,
-`insight` or named services); on a deployment without a remembered run it starts Luntu alone.
-The first start creates the settings database, secrets and admin account.
+`loaf run` starts Luntu alone, also when an earlier run started other services.
+`loaf run last` repeats the most recent `loaf run` with names (for example `offline`, `online`, `chat`, `all`
+or services); with none recorded it starts Luntu alone, and `--dry-run` names the run it repeats. A plain
+`loaf run` and `loaf run last` record nothing. The first start creates the settings database, secrets and admin account.
 
 `loaf run offline` or `loaf run online` switches the deployment mode. Running named services starts them
 after Luntu; `all` starts every enabled service, `chat` starts Ollama and Open WebUI with their enabled tools.
@@ -342,32 +342,20 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`,
 
 ### restart
 
-`loaf restart offline` or `loaf restart online` recreates that profile's
-containers in one Compose `up --force-recreate` pass, after stopping the other
-profile, under one project lock. Optional services start as Compose
-dependencies in the same pass. Every service of the profile starts with a new
-container, while `run` replaces only containers whose settings changed. The
-terminal server is recreated too, unless the other profile serves. Without a
-profile, restart restarts the profile that serves now and
-refuses when none or both have running containers; a dry run then cannot ask
-Docker and needs the profile. `restart PROFILE` stops the insight services and
-brings back those set to `true`. `loaf restart insight` recreates the
-enabled insight services with their current settings.
+`loaf restart SERVICE...` recreates the containers of the named services or service groups, such as `webui`, `chat`,
+`insight` or `luntu`, in one Compose `up --force-recreate` pass under the project lock. Without a name it restarts the
+`chat` services. Every named service starts with a new container, while `run` replaces only containers whose settings
+changed. Online and offline are a mode, not services: switch with `loaf run online` or `loaf run offline`.
 
-Restart serves on CPU when the running Ollama serves on CPU, as after
-`loaf run offline --cpu`, so it keeps a CPU-only host serving. Use
-`loaf run PROFILE` without `--cpu` to return to GPU inference. Restart asks
-Docker what serves while it holds the project lock, so another loaf command
-cannot change the answer before the steps run. When Docker cannot answer,
-restart reports Docker's error and changes nothing. A dry run cannot ask and
-says how a real run decides.
+Restart keeps the processor of the last start, so a CPU-only host stays on CPU. `loaf run ollama` without `--cpu` returns
+to GPU inference.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`,
 `--wait-timeout SECONDS`, and `-a` or `--attach`.
 
 [Apply APT settings to chat containers](terminal-server.md#edit-an-apt-source-on-the-offline-host)
 
-- `--cpu` starts the profile with CPU inference, also when it serves on GPU now.
+- `--cpu` starts Ollama with CPU inference, also when it serves on GPU now.
 
 [CPU serving](launcher.md#serve-on-cpu)
 
@@ -413,17 +401,11 @@ Compose commands and the AMD details.
 ### stop
 
 Stop the selected deployment's services and remove their Compose containers.
-`loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
-WebUI. The terminal server, insight and research services also stop if the other profile
-is idle. `loaf stop insight` stops the insight services; `loaf stop research` stops Luntu and its sign-in gate.
-Without a profile, `stop` stops every service, the downloader and the
-terminal server included. Compose removes the containers and any project
-network that no kept service still uses; a network used by the other profile
-stays. Named volumes, bind-mounted files, images, container logs and files in a
+`loaf stop SERVICE...` stops only the named services or groups, such as `webui`, `chat`, `insight` or `luntu`. Without a
+name, `stop` stops every service, Luntu and the downloader included. Compose removes the containers and any project
+network that no kept service still uses. Named volumes, bind-mounted files, images, container logs and files in a
 container's writable layer stay. Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
-`--attach`. A real run asks Docker whether the other profile serves while it
-holds the project lock, like `restart`. A dry run cannot ask Docker and says
-how a real run decides.
+`--attach`.
 
 - `--no-remove-containers` keeps the stopped containers and their logs.
 
@@ -432,7 +414,7 @@ how a real run decides.
 ### research
 
 List, export and measure the checkpoints of Luntu's runs as chat models, keep versions, manage Luntu's accounts and
-call Luntu's workspace API. `loaf run research` and `loaf stop research` start and stop Luntu and its sign-in gate.
+call Luntu's workspace API. `loaf run luntu` and `loaf stop luntu` start and stop Luntu and its sign-in gate.
 
 `research export` needs `[luntu] enabled = true` and the worker image from `loaf build`. It runs one
 disposable MS-SWIFT worker container without a network and takes `--dry-run`, `--config-dir PATH` and `--namespace NAME`.
@@ -444,13 +426,16 @@ disposable MS-SWIFT worker container without a network and takes `--dry-run`, `-
 | `research keep NAME VERSION` | Saves the current exported model `NAME:latest` as `NAME:VERSION`, which later exports leave alone. Ollama must run. [Update and keep versions](research.md#update-and-keep-versions) |
 | `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[luntu] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
 | `research list` | Lists the research models with what Luntu takes as the model, then the checkpoints of Luntu's runs below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the training logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
-| `research ui-account NAME` | Creates the Luntu account NAME, or gives it a new generated password, and prints the password. `loaf secrets -v` shows it again. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [Accounts](research.md#accounts) |
+| `research jobs` | Lists the research jobs of a Luntu account, newest first, with ID, type, status, progress and title. `--account NAME` selects the account; the default is the first administrator. Luntu must run. |
+| `research wait ID` | Waits for a job and prints each change of its status. The exit status is 0 when the job succeeded and 1 when it failed, was cancelled or is unknown, or when Luntu stays unreachable for about a minute. Ctrl+C ends the waiting, not the job. Takes `--account`. |
+| `research cancel ID` | Cancels a waiting or running job. Checkpoints that it has saved stay. Takes `--account`. |
+| `research ui-account [NAME]` | Without NAME, lists the Luntu accounts with their roles. NAME alone creates the account as a Researcher, or gives an existing one a new generated password and lifts its block, and prints the password once. `--role ROLE` (Viewer, Operator, Researcher or Administrator) sets the role, also of a new account; `--rename NEW`, `--block` and `--unblock` change an existing account. These options keep the password. `--remove` deletes the account with its trainings, datasets and checkpoints after a confirmation, or at once with `--yes`. The last administrator can neither be blocked, demoted nor deleted. [Accounts](research.md#accounts) |
 | `research api METHOD PATH [JSON]` | Calls Luntu's JSON workspace API as a Luntu account (`--account NAME`, default the first administrator), with the account's signed headers and permissions: projects, datasets, source preparation, runs, checkpoints, presets, recipes, evaluations and the other `/api/` routes of [Luntu's API](proposals/llm-research/luntu.md#84-luntus-json-api-for-the-frontend). The JSON operand is the request body. `--file FIELD=PATH` uploads a file and `--field NAME=VALUE` adds multipart fields; any number of each may be given. `--dry-run` prints the request without Docker. A 4xx/5xx answer exits 1 with Luntu's error message. |
 
 ### docker
 
 List or remove the selected deployment's Docker resources. Every name starts
-with the deployment namespace, `loaf` or `loaf-NAME`. Both commands use
+with the deployment namespace, `loaf` or `loaf-NAME`. The commands use
 `--config-dir PATH` and `--namespace NAME`.
 
 | Type | Names in the default deployment |
@@ -476,11 +461,24 @@ prints the command that includes `containers`. A removed image tag that
 another deployment also uses keeps the image for that deployment. Base
 images, build cache and other projects' resources stay. Uses `--dry-run`.
 
+`loaf docker rm NAME...` removes single resources by the names that `docker ps` lists, such as `loaf-telemetry` or
+`loaf/searxng:latest`, instead of whole types. It refuses, before it removes anything, a name that is not of this
+deployment, an image, volume or network that a container uses, and the volume of the settings database. Running
+service containers stop first. The question names the data that is lost with a volume or chat container.
+
 - `-f`, `--force` removes without asking. Without a terminal, `rm` requires `--force`.
 
 Removed volumes cannot be recovered; save them first with `loaf export volumes`.
 An offline host cannot rebuild removed images; `loaf import images` brings
 them back.
+
+#### docker prune
+
+Remove what the deployment left behind, as Luntu's cleanup buttons do: stopped service containers, unused networks and
+the untagged images of earlier builds. `prune` lists them and asks for confirmation. Chat containers, volumes and
+tagged images stay. Uses `--dry-run` and `--force`.
+
+- `--cache` also cleans Docker's unused build cache. All projects on this host share that cache.
 
 ### export
 
@@ -506,14 +504,15 @@ group the others. `source` needs a source checkout, and `terminals` adds `chats`
 
 A source checkout builds the executable from its working files first. Other
 installations include the running standalone executable, or the one that the
-release wheel and the Debian package carry, or else `loaf` or `dist/loaf` in
+release wheel and the Debian package carry, or else `loaf` or `data/dist/loaf` in
 the project; the dry run checks this too. Exporting `chats`, `terminals`,
 `tools` or `telemetry` stops the deployment's services, and export then prints
 the command that resumes serving. An `installers` type without NVIDIA toolkit
 packages only gets a warning that names the command that caches them.
 
-Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--backup-dir PATH`,
-`--yes`, and `-a` or `--attach`.
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--backup-dir PATH` and
+`--yes`. An export folder that cannot be created or written is refused before anything stops. If the export fails after
+it stopped services, they start again.
 
 - `--verify` checks an existing export without Docker or temporary copies: it
   runs import's checks on every member against the hashes in `loaf.json`, lists
@@ -522,8 +521,10 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--backup-dir PATH`,
   archive and the launcher to compare with the recorded values. `--archive PATH`
   selects the export to verify; `--sha256 HEX` fails unless the archive file has
   that SHA-256.
+- `--remove` deletes the export folder that `--archive NAME` names in the export directory, after a confirmation, or at
+  once with `--yes`. [`loaf inspect`](#inspect) lists the folders. A folder elsewhere, or one that is no export, is refused.
 - `--no-terminal-server` leaves out the terminal server: the Open Terminal
-  image, and the `terminals` type with its user volume and bearer key.
+  image, and the `terminals` type with its user volume.
   Importing such an export disables the terminal server in the restored
   settings and removes loaf's saved terminal connection from the restored WebUI
   data. Without the option, export includes the matching local terminal image
@@ -555,33 +556,28 @@ Before it changes anything, import prints each part as this host holds it and as
 the archive records it, then asks `Proceed? [y/N]`. Without a terminal it refuses
 unless you add `--yes`. `--dry-run` prints the table and stops. It warns when
 neither the archive nor this host has the Ollama or Open WebUI image.
-Archives of format 4 record file counts, sizes and image identities; format 3
-archives import only their source, config, installers, images and models, with
-those values shown as `unknown`; their renamed volume types are refused.
+Import accepts archive format 5, which loaf writes. It refuses an archive of
+another format; the loaf release that created it can import it.
 
-Import starts no service. [`run`](#run) then starts Luntu (or repeats a
-remembered run mode); `run offline` or `run online` starts serving and replays
-the saved model definitions.
+Import starts no service. [`run`](#run) then starts Luntu; `run offline` or
+`run online` starts serving and replays the saved model definitions.
 
 - `models` merge into the model store; `--delete` mirrors them.
-- `chats` and `terminals` need new or empty volumes; `terminals` adds `chats`.
+- `chats` and `terminals` need new or empty volumes, unless you add `--replace`; `terminals` adds `chats`.
 - `source` replaces the archived files in the project and keeps the others.
 
 Run inside a copied export folder to make it the project; the folder moves to
-`exports/`. A missing project directory is created once the archive and the
+`data/exports/`. A missing project directory is created once the archive and the
 other checks have passed, so a mistyped `--project-dir` changes nothing. A
-project without settings gets the model list in effect and an empty
-`models.local.ini`, as from `setup config`. Importing `source` over guides that standalone setup
+project without settings gets the model list in effect, as from `setup config`. Importing `source` over guides that standalone setup
 exported replaces them with the checkout's `docs/` as a whole. Import groups
 progress into archive checks and the stages that apply the selected data.
-**Next step** shows `setup terminal-server-key` when the terminal server is
-enabled and its key is missing. Otherwise it shows `run`, which starts Luntu. A note follows when the settings let models run chat
+**Next step** shows `run`, which starts Luntu. A note follows when the settings let models run chat
 container commands as root. A selected export supplies its saved namespace.
 Only `source`, `installers`, `models`, `models-research`, `research-datasets` and
 `models-training` import into another `--namespace`.
 
-Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--yes`, and `-a` or
-`--attach`. `--archive PATH` selects an export folder or archive file.
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--yes`. `--archive PATH` selects an export folder or archive file.
 `--backup-dir PATH` selects the newest export for the namespace in that
 directory; without one, import names an export of another namespace to select
 with `--archive`.
@@ -591,6 +587,14 @@ with `--archive`.
   so a different archive changes nothing. A dry run does not read the archive
   and does not check it.
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
+- `--replace` replaces the current data of every imported type, as a restore in Luntu does, instead of merging it or
+  asking for empty volumes. If the import fails or is interrupted, the earlier data of the volumes comes back. Models,
+  files (`source`, `config`, `installers`) and image tags are replaced directly and do not come back. Services that run
+  stop for the import, Luntu too, unless it imports only files and images, and start again afterwards. After a power
+  failure or a kill, the next `import`, `run`, `restart` or `export`, or the next start of Luntu, puts the data back.
+
+Settings of an export by loaf 0.12 or older use names that this release does not read. Import refuses the `config`
+type of such an export before it changes anything; `loaf import -config` imports the rest.
 - `--with-project` imports into the current directory as a project. Omit
   `--system` and `--project-dir` when using it.
 
@@ -598,11 +602,14 @@ with `--archive`.
 
 ### inspect
 
-Inspect any export folder or `.tar.gz` archive file on a host path and print
+`loaf inspect` without a path lists the exports in the export directory, newest first, with their size and parts. Uses
+`--config-dir PATH` and `--namespace NAME`.
+
+`loaf inspect PATH` inspects any export folder or `.tar.gz` archive file on a host path and print
 its parts, file counts, sizes, creation and archive times, deployment,
 loaf version, format and launcher presence. Only `loaf.json` (the first
 archive member) and filesystem metadata are read; nothing is hashed or
-changed, and no project or Docker daemon is needed.
+changed, and with a path no project or Docker daemon is needed.
 
 ```bash
 loaf inspect /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
@@ -614,10 +621,30 @@ inspection through the command guard. It requires an absolute path inside the
 configured backup folder and the `s.view` permission; other host paths are
 refused.
 
+### activity
+
+List the newest changes to the deployment, sign-ins and account changes, newest first, as Luntu's Activity page does.
+Luntu's list also holds the changes that `loaf` made on the command line since Luntu's first start, with the name of the
+host user. Previews, declined questions, commands that only read and `research api` calls add no entry. `-v` adds the
+Docker commands. A local path in a command shows only its last part. Uses `--config-dir PATH` and `--namespace NAME`.
+
 ### model
 
-Import a local model file or folder, export a model for another host, or remove one, without
-network access. `loaf run offline` applies the saved Modelfiles afterwards. [Move a local model](transfer.md#move-a-local-model)
+List, download, import, export, rename or remove one model. Only `model download` needs network access. `loaf run offline` applies the saved Modelfiles afterwards. [Move a local model](transfer.md#move-a-local-model)
+
+#### model list
+
+`loaf model list` lists the chat and research models with size, time and source, and the models of the model list that
+are missing. Ollama does not have to run. Uses `--config-dir PATH`, `--namespace NAME` and `--models-file PATH`.
+
+#### model download
+
+`loaf model download OWNER/REPO:QUANTIZATION` downloads one chat model from Hugging Face by its current commit, such as
+`ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M`, checks the file against the SHA-256 that Hugging Face lists and imports it.
+`--as NAME` names the model; without it, the name is the repository's with the quantization as its version.
+[`loaf download`](#download) brings the models of the model list instead.
+
+Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 
 #### model import
 
@@ -630,7 +657,7 @@ volume. A chat import stops the serving profile that runs and starts it again
 afterwards, on CPU if it served on CPU; without a running profile it prints the
 command that starts one. `--as` also names the entry
 `[models.chat.NAME]` or `[models.research.NAME]` with the `path`, which loaf adds
-to the model list in effect. An existing entry or Ollama name is never replaced.
+to the model list in effect; without an own list, run `loaf setup config` first. An existing entry or Ollama name is never replaced.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--models-file PATH`,
 which selects the model INI for the run.
@@ -650,12 +677,21 @@ or empty.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--models-file PATH`.
 
+#### model rename
+
+`loaf model rename NAME NEW` renames a chat model, which needs a running Ollama. Chats and Open WebUI settings that name
+the old model have to select the new one. `--research` renames a folder of the research models instead; checkpoints that
+were trained on it keep the old name.
+
+Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
+
 #### model rm
 
 `loaf model rm NAME` removes a chat model such as `ferry:v1` after a confirmation, or at once with `--yes`. A name
 without a version means `NAME:latest`. It also removes the saved definition, which would otherwise register the model
 again at the next offline start, and the model's export folder. Chats in Open WebUI stay. Ollama must run. A model of
-`models.ini` returns with the next `loaf download`.
+`models.ini` returns with the next `loaf download`. `--research` removes a research model instead, named as
+`loaf research list` shows it.
 
 Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 
@@ -669,6 +705,8 @@ Print a systemd unit that starts the deployment and stops it.
 Uses `--config-dir PATH` and `--namespace NAME`.
 
 - `--cpu` makes the unit serve with CPU inference.
+- `--mode MODE` selects the run that starts at boot: `last` (default) repeats the most recent run,
+  `luntu` starts Luntu alone, and `chat`, `all`, `offline` or `online` start that run.
 
 [Systemd setup](integrations.md#systemd)
 
@@ -719,7 +757,19 @@ then leaves an empty line before the output.
 
 - `list` prints every setting with its value. When the Luntu settings database
   exists, a read-only Luntu backend container supplies the values; otherwise
-  the internal seed defaults do.
+  the internal seed defaults do. Settings that an earlier release stored under
+  names that nothing reads any more follow in a section of their own.
+
+`config list` warns when such a former setting has another value than the one in
+force, and names both. `run` and `restart` do so once for each difference, after
+the services have started. An old `config.ini` or
+`config.local.ini` has no effect and gets a warning; when it selects another
+namespace than the one in force, `loaf` stops and names `cli.ini`.
+
+Without the Luntu image, the stored settings cannot be read. `build`, `import`,
+`docker`, `status` and `clean` then warn and use the shipped defaults, which
+for `build` includes the shipped image versions instead of pinned ones; every
+other command stops. `loaf build luntu` repairs this.
 
 `loaf config` has no `set`, `apply`, `ui-2-cli` or `cli-2-ui` subcommand, and
 `--save-only` is gone. Change settings in Luntu's web UI, which saves them to
@@ -731,13 +781,35 @@ Uses `--config-dir PATH` and `--namespace NAME`.
 
 ### secrets
 
-List the Open WebUI administrator sign-up, the initial OpenLIT account and
-password, the terminal server key and the Luntu accounts. By
-default, the command prints the names and locations, relative to the project.
-An account of Luntu without a stored password needs a new one:
-`loaf research ui-account NAME`. Use `-v` to print the values after confirmation.
-`--allow-secrets-printing` skips the question for non-interactive use.
-Uses `--config-dir PATH`.
+List the secrets of the deployment by name and use, and whether the settings
+database holds them encrypted. `-v` also prints the values, after a
+confirmation; `--allow-secrets-printing` skips the question for
+non-interactive use. Luntu's activity list then shows that values were printed,
+not the values.
+
+`loaf secrets encrypt` asks for the password of the Luntu account `admin`, or of
+an administrator when `admin` cannot sign in, and encrypts every secret in the
+settings database with it, like the prompt in Luntu. The stored first password
+of `admin` is deleted, so write it down first. From then on `-v` asks for that
+password. Services read their own copies and start without it. New and renewed
+secrets are encrypted without the password. A lost password loses no secret:
+`loaf research ui-account admin` sets a new one and returns the secrets to the
+unencrypted state until you encrypt them again. Luntu itself does not reset or
+delete the account that encrypts the secrets.
+
+`loaf secrets renew NAME` creates a new value and starts the services that use
+it again. It names them and asks first; `--yes` skips the question and
+`--dry-run` only shows them.
+
+`--password-stdin` reads the password from the first line of standard input, for
+`encrypt` and for `-v` with `--allow-secrets-printing`:
+
+```sh
+loaf secrets encrypt --password-stdin < password.txt
+loaf secrets -v --allow-secrets-printing --password-stdin < password.txt
+```
+
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--yes`.
 
 [OpenLIT sign-in](insight.md#openlit)
 
@@ -753,7 +825,7 @@ ETA. `-v` adds each test suite with its own counter and ETA. `-vv` adds each
 test name and result. The overall bar moves to the next line when there is
 too little room in the terminal. Tests disabled for the run contribute zero.
 Non-verbose runs save timings in `tests/runtime_measurements.json` under the
-system data directory or in `data/tests/` for a checkout. Each new run
+system data directory or in `data/tests/` for a checkout or portable project. Each new run
 contributes a quarter of the moving average. Skipped tests keep their
 previous timing, and removed cases are dropped.
 
@@ -765,7 +837,7 @@ test lacks a real measurement, the run starts with a note naming how many of
 the scored tests are estimated.
 
 Each non-verbose run replaces its log. The Debian default is `tests/test.log`
-under the system data directory, and the checkout default is
+under the system data directory, and the default of a checkout or portable project is
 `data/tests/test.log`. The file records individual results, captured test
 output, and failure tracebacks. The terminal prints the log path.
 [Configure the test log](configuration.md#test-log)

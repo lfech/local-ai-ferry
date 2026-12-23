@@ -8,6 +8,7 @@ each account; this module only carries the calls and the small local check for L
 from __future__ import annotations
 
 import asyncio
+import re
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -104,6 +105,9 @@ def research_permission(method: str, path: str) -> str:
         return "m.edit"
     if path == "/api/downloads":
         return "m.download"
+    # Whoever may start a job type may cancel their own job of that type: the route checks the run's type ("cancel").
+    if re.fullmatch(r"/api/runs/[^/]+/cancel", path):
+        return "cancel"
     # Keeping own trainings, datasets and presets is part of opening Research (r.view).
     if path == "/api/projects" or path.startswith("/api/projects/"):
         return "r.view"
@@ -114,9 +118,31 @@ def research_permission(method: str, path: str) -> str:
     return "r.run"
 
 
+# The permission that starts (and so cancels) each job type; training and every other type need r.run.
+CANCEL_PERMISSIONS = {"download": "m.download", "export": "r.publish"}
+
+
+def cancel_permission(kind) -> str:
+    return CANCEL_PERMISSIONS.get(kind, "r.run")
+
+
+# Issue 33: the permissions that reach the research of every account, to read it and to change it.
+READ_ALL, WRITE_ALL = "r.all", "r.all.write"
+
+
+def reaches_all(permissions, method: str, path: str) -> bool:
+    """Whether this request may use another account's item: reading needs r.all, a change also r.all.write. The
+    permission of the action itself (research_permission) still applies."""
+    held = set(permissions) if isinstance(permissions, (list, tuple, set)) else set()
+    needed = {READ_ALL} if research_permission(method, path) == "read" else {READ_ALL, WRITE_ALL}
+    return needed <= held
+
+
 def allowed(permissions, required: str) -> bool:
     held = set(permissions) if isinstance(permissions, (list, tuple, set)) else set()
     if required == "read":
         return bool(held & {"r.view", "r.all"})
+    if required == "cancel":
+        return bool(held & set(CANCEL_PERMISSIONS.values()) | held & {"r.run"})
     return required in held
 

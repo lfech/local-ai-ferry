@@ -578,7 +578,6 @@ run_logged bash -eu -c '
     "$launcher" setup config docs
     # Setup copies the model list in effect, here the packaged one.
     test -f config/models.ini
-    test -f config/models.local.ini
     test -f docs/README.md
     test -f docs/.loaf-docs
     version_report=$("$launcher" version)
@@ -586,6 +585,7 @@ run_logged bash -eu -c '
     grep -Eq "^Installation: +standalone executable " <<< "$version_report"
     "$launcher" docs readme | grep -q "^# Local AI Ferry"
     test ! -e .venv
+    test ! -e data/.venv
     test ! -e .git
     test ! -e python-package
     "$launcher" download --dry-run

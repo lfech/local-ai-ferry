@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -102,20 +103,99 @@ def validate_file(path: str | Path) -> dict:
             "errors": errors, "sample": sample}
 
 
-# One token covers at least about this many characters of a JSON row, which also counts quotes and escapes.
+# Without a tokenizer, a token counts as about this many ASCII characters; every other character (umlauts, Chinese,
+# Japanese, Korean, emoji) counts as a token of its own. English text has about four characters per token.
 CHARS_PER_TOKEN = 3
 TEMPLATE_TOKENS = 32
 
 
+def text_tokens(text: str) -> float:
+    """The estimated tokens of a text; generous for most languages, but no strict bound for every tokenizer."""
+    plain = len(text.encode("ascii", "ignore"))
+    return plain / CHARS_PER_TOKEN + (len(text) - plain)
+
+
 def row_tokens(path: str | Path) -> int | None:
-    """An upper bound of the tokens of the longest row: its characters over three plus the chat template; None when
-    the file cannot be read. The tokenizer is not run, so the bound is deliberately generous (RUI-11)."""
+    """The estimated tokens of the longest row, its JSON text plus the chat template; None when the file cannot be read.
+    The tokenizer is not run, so the estimate is deliberately generous (RUI-11)."""
     try:
         with open(path, encoding="utf-8") as stream:
-            longest = max((len(line.strip()) for line in stream), default=0)
+            longest = max((text_tokens(line.strip()) for line in stream), default=0)
     except (OSError, ValueError):
         return None
-    return -(-longest // CHARS_PER_TOKEN) + TEMPLATE_TOKENS if longest else None
+    return math.ceil(longest) + TEMPLATE_TOKENS if longest else None
+
+
+MESSAGE_TOKENS = 4
+
+
+def content_tokens(value) -> float:
+    """The estimated tokens of a message content: text, or the text parts of a list of parts."""
+    if isinstance(value, str):
+        return text_tokens(value)
+    if isinstance(value, list):
+        return sum(content_tokens(part.get("text")) if isinstance(part, dict) else content_tokens(part) for part in value)
+    return 0
+
+
+def sequence_tokens(row) -> list[int] | None:
+    """The estimated tokens of every sequence that MS-SWIFT builds from one row, without a tokenizer: the contents, the
+    chat template and a few tokens per message. A preference row is two sequences, the prompt with the chosen and with
+    the rejected answer; every other row is one."""
+    if not isinstance(row, dict):
+        return None
+    messages = message_pairs(row)
+    if isinstance(messages, list):
+        contents = [content_tokens(m.get("content", m.get("value"))) if isinstance(m, dict) else 0 for m in messages]
+        totals, count = [sum(contents)], len(contents)
+        rejected = row.get("rejected_response", row.get("rejected_messages"))
+        if isinstance(rejected, str):
+            totals.append(totals[0] - (contents[-1] if contents else 0) + text_tokens(rejected))
+        elif isinstance(rejected, list):
+            totals.append(sum(content_tokens(m.get("content", m.get("value"))) for m in rejected if isinstance(m, dict)))
+    else:
+        query = next((key for key in QUERY_KEYS if key in row), None)
+        response = next((key for key in RESPONSE_KEYS if key in row), None)
+        if query and response:
+            totals, count = [content_tokens(row[query]) + content_tokens(row[response])], 2
+        elif "text" in row:
+            totals, count = [content_tokens(row["text"])], 0
+        else:
+            return None
+    return [math.ceil(total) + TEMPLATE_TOKENS + MESSAGE_TOKENS * count for total in totals]
+
+
+def length_stats(paths, max_length: int) -> dict | None:
+    """`{rows, over, longest, tokens, kept_tokens, cut_tokens, samples_split}` of the rows of the files: how many exceed
+    `max_length` (with either sequence of a preference pair), the longest sequence, and the estimated tokens of all
+    sequences, of the rows that fit, and of all sequences cut to `max_length`; `samples_split` counts the samples that
+    `truncation_strategy split` makes. None when a file cannot be read."""
+    rows = over = longest = tokens = kept = cut = split = 0
+    try:
+        for path in paths:
+            with open(path, encoding="utf-8") as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        counts = sequence_tokens(json.loads(line))
+                    except ValueError:
+                        continue
+                    if counts is None:
+                        continue
+                    rows += 1
+                    tokens += sum(counts)
+                    longest = max(longest, *counts)
+                    cut += sum(min(count, max_length) for count in counts)
+                    if max(counts) > max_length:
+                        over += 1
+                    else:
+                        kept += sum(counts)
+                    split += max(1, -(-counts[0] // max_length)) if max_length > 0 else 1
+    except (OSError, UnicodeDecodeError):
+        return None
+    return {"rows": rows, "over": over, "longest": longest, "tokens": tokens, "kept_tokens": kept, "cut_tokens": cut,
+            "samples_split": split}
 
 
 def first_rows(path: str | Path, count: int = 20) -> list:

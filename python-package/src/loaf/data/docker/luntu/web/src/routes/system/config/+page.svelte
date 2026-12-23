@@ -1,22 +1,28 @@
 <script lang="ts">
-	import { app, can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { app, can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
+	import SealBanner from '../../../lib/SealBanner.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { system, type Config, type ConfigCheck, type Section, type Setting } from '../../../lib/system';
 
 	let data = $state<Config | null>(null);
 	let picked = $state('general');
-	// Unsaved edits live apart from the loaded data, so a reload never loses them.
-	let edits = $state<Record<string, string>>({});
+	// Unsaved edits live apart from the loaded data and outside the page, so neither a reload nor a visit to another page
+	// loses them.
+	const edits = app.edits;
 	let check = $state<ConfigCheck | null>(null);
 
-	const load = () => system.config().then((d) => {
+	const loader = new Loader(() => system.config().then((d) => {
 		data = d;
 		// An edit that equals the server value is saved (or reverted): drop it.
 		const server = new Map(d.sections.flatMap((s) => s.settings.map((x) => [x.key, x.value] as const)));
 		for (const k of Object.keys(edits)) if (server.get(k) === edits[k]) delete edits[k];
-	}).catch(fail);
-	reloadOnCommand(load, 5000);
+	}), () => data !== null);
+	reloadOnCommand(loader.run, 5000);
+	const discard = () => { for (const k of Object.keys(edits)) delete edits[k]; };
+	// Reloading or closing the tab does lose them: the browser asks first.
+	const unsaved = (e: BeforeUnloadEvent) => { if (keys.length) e.preventDefault(); };
 
 	const all = $derived(data?.sections.flatMap((s) => s.settings) ?? []);
 	const keys = $derived(Object.keys(edits));
@@ -36,7 +42,7 @@
 	};
 	const offReason = (s: Section) => {
 		const sw = s.switch ? all.find((x) => x.key === s.switch) : null;
-		return sw && value(sw) === 'false' ? 'Switch it on under General' : 'Chat (OpenWebUI) is off';
+		return sw && value(sw) === 'false' ? 'Switch it on under General' : 'Chat (Open WebUI) is off';
 	};
 	const section = $derived(data?.sections.find((s) => s.id === picked && !off(s)) ?? data?.sections[0]);
 	const blocks = (s: Section) => {
@@ -60,7 +66,7 @@
 	function status(s: Setting): [string, string] | null {
 		if (!('state' in s)) return null; // only the General rows tell what their service does
 		if (s.key in edits) return [edits[s.key] === 'true' ? 'Starts when you apply' : 'Stops when you apply', 'accent'];
-		if (greyed(s)) return ['Waiting for Chat (OpenWebUI)', 'muted'];
+		if (greyed(s)) return ['Waiting for Chat (Open WebUI)', 'muted'];
 		return s.state ? [s.state, s.tone ?? 'muted'] : null;
 	}
 
@@ -83,6 +89,8 @@
 	const bad = $derived(Object.keys(errors).length > 0);
 	const send = (type: 'config.save' | 'config.apply') => runCommand({ type, changes: { ...edits } });
 </script>
+
+<svelte:window onbeforeunload={unsaved} />
 
 {#snippet settingRow(s: Setting)}
 	{@const v = value(s)}
@@ -118,6 +126,7 @@
 
 <SystemPage id="config" title="Configuration"
 	note={may ? "Every setting lives here. loaf's shipped defaults filled this database on the first start." : 'You can look at every setting. Changing one needs the permission Change configuration.'}>
+	<SealBanner />
 	{#if data && section}
 		<div class="layout">
 			<div class="nav" role="group" aria-label="Sections">
@@ -154,7 +163,7 @@
 					<strong>{keys.length === 1 ? '1 change' : `${keys.length} changes`}</strong>
 					<div class="muted small">{hit.length ? `Applying recreates: ${hit.join(', ')}.` : 'Nothing has to restart.'}{check?.builds.length ? ` It builds: ${check.builds.join(', ')}.` : ''}</div>
 				</div>
-				<button class="btn" data-testid="discard" onclick={() => (edits = {})}>Discard</button>
+				<button class="btn" data-testid="discard" onclick={discard}>Discard</button>
 				<button class="btn" data-testid="save-later" disabled={locked || bad} onclick={() => send('config.save')}>Save for later</button>
 				<button class="btn primary" data-testid="save-apply" disabled={locked || bad} onclick={() => send('config.apply')}>Save and apply</button>
 			</div>
@@ -164,7 +173,7 @@
 				<button class="btn primary" data-testid="apply-saved" disabled={locked} onclick={() => runCommand({ type: 'config.apply', changes: {} })}>Apply what is saved</button>
 			</div>
 		{/if}
-	{:else}<div class="muted">Loading...</div>{/if}
+	{:else}<Loading {loader} />{/if}
 </SystemPage>
 
 <style>
@@ -187,7 +196,7 @@
 	.what { flex: 1 1 260px; }
 	.label { font-weight: 600; }
 	.how { flex: 0 1 250px; display: grid; gap: 3px; }
-	.bar { position: sticky; bottom: 12px; display: flex; flex-wrap: wrap; gap: 10px; align-items: center; border-color: var(--accent); }
+	.bar { position: sticky; bottom: calc(12px + var(--notes, 0px)); display: flex; flex-wrap: wrap; gap: 10px; align-items: center; border-color: var(--accent); }
 	.bar.pending { border-color: var(--line); }
 	.bar .what { flex: 1 1 260px; }
 	@media (prefers-reduced-motion: no-preference) { .row-set { transition: opacity 0.2s; } }

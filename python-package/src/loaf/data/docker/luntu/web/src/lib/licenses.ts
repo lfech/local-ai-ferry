@@ -53,7 +53,11 @@ export const THIRD_PARTY: Group[] = [
 		items: [
 			{ name: 'Svelte', use: 'Web interface', license: 'MIT', url: 'https://github.com/sveltejs/svelte/blob/main/LICENSE.md' },
 			{ name: 'SvelteKit', use: 'Web interface', license: 'MIT', url: 'https://github.com/sveltejs/kit/blob/main/LICENSE' },
-			{ name: 'aiohttp', use: 'Web server', license: 'Apache-2.0 and MIT', url: 'https://github.com/aio-libs/aiohttp/blob/master/LICENSE.txt' }
+			{ name: 'aiohttp', use: 'Web server', license: 'Apache-2.0 and MIT', url: 'https://github.com/aio-libs/aiohttp/blob/master/LICENSE.txt' },
+			{ name: 'PyNaCl', use: 'Encrypted secrets', license: 'Apache-2.0', url: 'https://github.com/pyca/pynacl/blob/1.6.2/LICENSE' },
+			{ name: 'libsodium', use: 'Encrypted secrets, part of PyNaCl', license: 'ISC', url: 'https://github.com/jedisct1/libsodium/blob/master/LICENSE' },
+			{ name: 'CFFI', use: 'Encrypted secrets', license: 'MIT', url: 'https://github.com/python-cffi/cffi/blob/main/LICENSE' },
+			{ name: 'pycparser', use: 'Encrypted secrets', license: 'BSD-3-Clause', url: 'https://github.com/eliben/pycparser/blob/main/LICENSE' }
 		]
 	},
 	{

@@ -26,7 +26,9 @@ from .progress import format_bytes
 
 
 PYTHON_PACKAGE_DIR = Path("python-package")
-RELEASE_DIR = assets.CHECKOUT_STORAGE / "dist"
+RELEASE_DIR = assets.DATA_FOLDER / "dist"
+# The virtualenv of a source checkout.
+VENV_DIR = assets.DATA_FOLDER / ".venv"
 PYTHON_WHEEL_DIR = INSTALL_CACHE / "wheels"
 # scripts/build-release.sh keeps its checked standalone Python downloads here for offline builds.
 PYTHON_RUNTIME_DIR = INSTALL_CACHE / "python"
@@ -136,10 +138,6 @@ def bundled_release() -> Path | None:
     return directory if (directory / ".loaf-release").is_file() else None
 
 
-LOCAL_MODELS_HEADER = (
-    "# This deployment's own model entries. They follow the entries of models.ini beside this file and stay out of Git.\n"
-    "# Add [models.chat.<name>] or [models.research.<name>] sections here to customize the model list.\n"
-)
 SYSTEM_GROUP = locks.SHARED_GROUP
 PREVIOUS_SUFFIX = ".old"
 
@@ -231,7 +229,7 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
 # Create a deployment's configuration directory with the model list from the highest lower layer.
 def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: str | None = "models.ini", *,
                           force: bool = False, hint: bool = True, system: bool = False) -> str | None:
-    """Create the model list in effect and an empty models.local.ini.
+    """Create the model list in effect.
 
     The model list is a copy of the highest lower layer's, so the deployment starts with the same selection. User
     settings live in Luntu's web UI. Existing files stay unless force replaces them; then return "kept".
@@ -250,10 +248,6 @@ def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: s
         if source is not None:
             results.add(create_file(directory / models_name, source.read_text(encoding="utf-8"), force=force,
                                     replacement=f"a copy of {source}" if hint else None, group=group))
-            model_path = directory / models_name
-            local_models = model_path.with_name(f"{model_path.stem}.local{model_path.suffix}")
-            results.add(create_file(local_models, LOCAL_MODELS_HEADER, force=force,
-                                    replacement="the empty local model list" if hint else None, group=group))
 
     return "kept" if results == {"kept"} else None
 
@@ -982,7 +976,7 @@ def wheels_are_current(wheels: Path, inputs: dict, record: str = WHEEL_CACHE_REC
 def prepare_python_wheels(project: Path, python: Path | None = None, *, allow_downloads: bool = False) -> Path:
     """Export the current launcher and its declared requirements as wheels."""
     if python is None:
-        environment = project / ".venv"
+        environment = project / VENV_DIR
         python = venv_python(environment)
         current_python = Path(sys.executable)
         if not interpreter_works(python, environment):
@@ -1059,6 +1053,11 @@ def publish_wheels(staging: Path, wheels: Path, record_name: str, inputs: dict) 
     for wheel in built:
         wheel.replace(wheels / wheel.name)
     record.replace(wheels / record.name)
+
+
+# What earlier releases generated beside the data folder. loaf neither uses nor removes it.
+def leftovers(project: Path) -> list[str]:
+    return [name for name in (".venv", "dist", "exports", ".run.lock") if (project / name).exists()]
 
 
 # The per-user test virtualenv lives inside the system deployment, named by UID.
@@ -1142,7 +1141,7 @@ def test_python(project: Path, *, system: bool = False) -> tuple[Path, Path | No
         # The virtualenv that runs loaf also runs loaf test.
         environment = Path(sys.prefix)
     elif (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
-        environment = project / ".venv"
+        environment = project / VENV_DIR
     elif assets.standalone_executable() is not None:
         # The standalone runtime ships pip but no ensurepip, so it installs into a private target.
         return Path(sys.executable), data_path(project, Path("dist/tests")) / "packages"
@@ -1213,7 +1212,7 @@ def install_test_packages(project: Path, *, system: bool = False, allow_download
 # Create or repair the checkout's virtualenv and keep the Debian packages it needs.
 def install_venv(project: Path) -> None:
     """Create or repair the checkout's virtualenv with pip, and keep the Debian packages it needs."""
-    environment = project / ".venv"
+    environment = project / VENV_DIR
     if environment.is_symlink() or (environment.exists() and not (environment / "pyvenv.cfg").is_file()):
         raise SetupError(f"{environment} is not a local Python virtualenv.")
     if environment.exists() and os.geteuid() != 0 and environment.stat().st_uid != os.geteuid():
@@ -1230,12 +1229,12 @@ def install_venv(project: Path) -> None:
         ensure_venv_support(base, debs)
 
         if environment.exists():
-            device = project.stat().st_dev
+            device = environment.parent.stat().st_dev
             staging = assets.disk_temp_dir()
             if staging.stat().st_dev != device:
                 # Renaming the old environment requires staging on the same filesystem.
                 temporary = Path(gettempdir()).resolve()
-                staging = temporary if temporary.stat().st_dev == device else project
+                staging = temporary if temporary.stat().st_dev == device else environment.parent
             previous = Path(mkdtemp(prefix=".loaf-venv-", dir=staging)) / ".venv"
             try:
                 environment.rename(previous)
@@ -1275,7 +1274,7 @@ EDITABLE_METADATA = ("pyproject.toml", "LICENSE.txt", "THIRD_PARTY_NOTICES.txt")
 # Install the checkout in editable mode, reinstalling only when its metadata changes.
 def install_editable(project: Path) -> None:
     """Install the checkout's launcher into its virtualenv in editable mode, from the cached wheels only."""
-    environment = project / ".venv"
+    environment = project / VENV_DIR
     python = venv_python(environment)
     if not interpreter_works(python, environment):
         raise SetupError(f"No working virtualenv at {environment}. Create it first with loaf setup venv.")

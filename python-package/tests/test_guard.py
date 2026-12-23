@@ -6,13 +6,15 @@ container is needed."""
 import asyncio
 import json
 import importlib.util
+import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import accounts, actor, commands, services, store, system
+from loaf import accounts, actor, commands, interrupts, luntu, services, store, system, transfer
 from tests import stock_defaults
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
@@ -97,14 +99,19 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.project.mkdir()
         self.engine = FakeEngine()
         self.engine.volumes_data = [volume("chats")]
-        self.store = store.Store(str(Path(self.temp.name) / "loaf.db"))
+        # Luntu's volume: the guard sees settings/ and its own keys, the helper container every folder of secrets/.
+        self.root = Path(self.temp.name) / "luntu"
+        (self.root / "settings").mkdir(parents=True)
+        self.store = store.Store(str(self.root / "settings/loaf.db"))
         self.addCleanup(self.store.close)
         self.store.set_secrets({guard.GATE_KEY: GATE_KEY, guard.GUARD_KEY: GUARD_KEY,
                                 guard.ACTOR_KEY: ACTOR_KEY})
         for name, permissions in PERMISSIONS.items():
             self.store.add_account(name, accounts.hash_password(PASSWORDS[name], n=1024), permissions)
         self.runtime = commands.Runtime(["--project-dir", str(self.project), "--namespace="], self.store, self.engine)
-        self.guard = guard.Guard(self.runtime)
+        self.guard = guard.Guard(self.runtime, self.root / "secrets/guard")
+        self.store.write_files(luntu.SECRET_FILES)
+        self.enterContext(mock.patch.object(luntu, "file_store", side_effect=lambda *_: self.helper()))
         self.client = TestClient(TestServer(guard.make_app(self.guard)))
         await self.client.start_server()
 
@@ -118,6 +125,12 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         temp = getattr(self, "temp", None)
         if temp is not None:
             temp.cleanup()
+
+    # What the helper container does: the store with every folder of the volume, over a connection of its own.
+    def helper(self):
+        target = store.Store(self.root / "settings/loaf.db")
+        self.addCleanup(target.close)
+        return target
 
     def headers(self, account=None, key=GUARD_KEY):
         headers = {"Authorization": f"Bearer {key}"}
@@ -225,7 +238,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(pause.status, 200)
 
         # A renewed actor key takes effect on the next request without a restart.
-        self.store.set_secrets({guard.ACTOR_KEY: "renewed-actor-key"})
+        self.store.renew_secret(guard.ACTOR_KEY, "renewed-actor-key", luntu.SECRET_FILES)
         self.assertEqual((await self.client.get("/me", headers=self.headers("admin"))).status, 401)
         renewed = {**base, actor.ACTOR_HEADER: actor.issue(b"renewed-actor-key", "admin", accounts.ALL)}
         self.assertEqual((await self.client.get("/me", headers=renewed)).status, 200)
@@ -233,7 +246,8 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_me_permissions_and_password(self):
         me = await self.call("GET", "/me")
         self.assertEqual(me, {"account": "admin", "name": "admin", "permissions": list(me["permissions"]),
-                              "role": "Administrator"})
+                              "role": "Administrator",
+                              "secrets": {"sealed": False, "account": "admin", "ask": True}})
         self.assertEqual(set(me["permissions"]), set(accounts.ALL))
         viewer = await self.call("GET", "/me", account="viewer")
         self.assertEqual(viewer["role"], "Viewer")
@@ -244,13 +258,16 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Research", [group["label"] for group in catalog["groups"]])
 
         self.store.set_secrets({accounts.FIRST_PASSWORD: "first-password-123"})
-        wrong = await self.call("POST", "/me/password", body={"current": "wrong-password", "new": "new-pass-1234"},
-                                expect=400)
-        self.assertEqual(wrong["error"], "The current password is wrong.")
-        short = await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"], "new": "short"},
+        wrong = await self.call("POST", "/auth/password", key=GATE_KEY,
+                                body={"current": "wrong-password", "new": "new-pass-1234"}, expect=400)
+        self.assertEqual(wrong["error"], "This is not the password of the Luntu account admin.")
+        short = await self.call("POST", "/auth/password", key=GATE_KEY, body={"current": PASSWORDS["admin"], "new": "short"},
                                 expect=400)
         self.assertEqual(short["error"], "A password has 12 to 256 characters.")
-        ok = await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"],
+        # Luntu's own key does not reach it, and its old route is gone.
+        await self.call("POST", "/auth/password", body={"current": PASSWORDS["admin"], "new": "x"}, expect=401)
+        await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"], "new": "x"}, expect=404)
+        ok = await self.call("POST", "/auth/password", key=GATE_KEY, body={"current": PASSWORDS["admin"],
                                                            "new": "new-admin-pass-123"})
         self.assertEqual(ok, {"ok": True})
         await self.sign_in("admin", PASSWORDS["admin"], expect=401)
@@ -271,30 +288,30 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(field, admin_row)
         denied = await self.call("GET", "/accounts", account="nobody", expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
-        denied = await self.call("POST", "/accounts", account="viewer",
+        denied = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="viewer",
                                  body={"name": "alice", "permissions": []}, expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "x.users".')
 
-        bad_name = await self.call("POST", "/accounts", account="manager",
+        bad_name = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",
                                    body={"name": "Alice", "permissions": []}, expect=400)
         self.assertIn("lower-case letters", bad_name["error"])
-        too_much = await self.call("POST", "/accounts", account="manager",
+        too_much = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",
                                    body={"name": "alice", "permissions": ["s.view", "s.config"]}, expect=409)
         self.assertEqual(too_much["error"], "You can give only permissions that you have.")
-        unknown = await self.call("POST", "/accounts", account="manager",
+        unknown = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",
                                   body={"name": "alice", "permissions": ["no.such"]}, expect=400)
         self.assertIn("Unknown permission", unknown["error"])
-        missing_dependency = await self.call("POST", "/accounts", account="admin",
+        missing_dependency = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="admin",
                                              body={"name": "alice", "permissions": ["s.services"]}, expect=400)
         self.assertIn("needs", missing_dependency["error"])
 
-        created = await self.call("POST", "/accounts", account="manager",
+        created = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",
                                   body={"name": "alice", "permissions": ["r.view"]}, expect=201)
         first_password = created["password"]
         self.assertTrue(first_password)
         self.assertEqual((created["id"], created["name"], created["role"], created["me"], created["last_admin"]),
                          ("alice", "alice", "Custom", False, False))
-        duplicate = await self.call("POST", "/accounts", account="manager",
+        duplicate = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",
                                     body={"name": "alice", "permissions": ["r.view"]}, expect=409)
         self.assertEqual(duplicate["error"], "The account alice exists already.")
         signed_in = await self.sign_in("alice", first_password)
@@ -323,20 +340,21 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
                                          body={"permissions": ["s.view", "s.config"]}, expect=409)
         self.assertEqual(stronger_grant["error"], "You can give only permissions that you have.")
 
-        renewed = await self.call("POST", "/accounts/alice/password", account="manager")
+        renewed = await self.call("POST", "/auth/accounts/alice/password", key=GATE_KEY, account="manager")
         new_password = renewed["password"]
         self.assertTrue(new_password and new_password != first_password)
         await self.sign_in("alice-2", first_password, expect=401)
         self.assertEqual((await self.sign_in("alice-2", new_password))["revision"], 3)
-        await self.call("POST", "/accounts/admin/password", account="manager", expect=409)
+        await self.call("POST", "/auth/accounts/admin/password", key=GATE_KEY, account="manager", expect=409)
 
         deleted = await self.call("DELETE", "/accounts/alice", account="manager")
         self.assertEqual(deleted, {"deleted": "alice"})
         await self.call("GET", "/auth/accounts/alice", key=GATE_KEY, expect=404)
         for method, path, body in (("POST", "/accounts/alice", {"name": "x"}),
-                                   ("POST", "/accounts/alice/password", None),
+                                   ("POST", "/auth/accounts/alice/password", None),
                                    ("DELETE", "/accounts/alice", None)):
-            missing = await self.call(method, path, account="manager", body=body, expect=404)
+            missing = await self.call(method, path, account="manager", body=body, expect=404,
+                                      key=GATE_KEY if path.startswith("/auth/") else GUARD_KEY)
             self.assertEqual(missing["error"], "No such account.")
 
         last_delete = await self.call("DELETE", "/accounts/admin", expect=409)
@@ -345,7 +363,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("last administrator", last_block["error"])
         last_demote = await self.call("POST", "/accounts/admin", body={"permissions": ["r.view"]}, expect=409)
         self.assertIn("last administrator", last_demote["error"])
-        second = await self.call("POST", "/accounts", body={"name": "second", "permissions": list(accounts.ALL)},
+        second = await self.call("POST", "/auth/accounts", key=GATE_KEY, body={"name": "second", "permissions": list(accounts.ALL)},
                                  expect=201)
         self.assertEqual(second["role"], "Administrator")
         await self.call("DELETE", "/accounts/admin")
@@ -419,15 +437,16 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(next(row for row in secrets if row["id"] == "luntu-guard-key")["stored"])
         denied = await self.call("GET", "/system/secrets", account="nobody", expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
-        shown = await self.call("POST", "/system/secrets/luntu-guard-key/show", account="admin")
+        shown = await self.call("POST", "/auth/secrets/luntu-guard-key/show", account="admin", key=GATE_KEY)
         self.assertEqual(shown, {"value": GUARD_KEY})
         activity = await self.call("GET", "/system/commands?limit=5", account="admin")
         row = next(entry for entry in activity if entry["command"] == "secret.show luntu-guard-key")
         self.assertEqual((row["title"], row["status"], row["result"], row["docker"], row["account"]),
                          ("Show Luntu guard key", "done", "shown, value not recorded", [], "admin"))
-        denied = await self.call("POST", "/system/secrets/luntu-guard-key/show", account="viewer", expect=403)
+        denied = await self.call("POST", "/auth/secrets/luntu-guard-key/show", account="viewer", key=GATE_KEY,
+                                 expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "x.secrets".')
-        missing = await self.call("POST", "/system/secrets/missing/show", account="admin", expect=404)
+        missing = await self.call("POST", "/auth/secrets/missing/show", account="admin", key=GATE_KEY, expect=404)
         self.assertEqual(missing["error"], "No such secret.")
 
         listed = self.runtime.view().default_models()
@@ -465,17 +484,17 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_audit_trail_records_actions_without_secrets(self):
         await self.sign_in("admin", "wrong-password-123", expect=401)
-        created = await self.call("POST", "/accounts", account="manager",
+        created = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",
                                   body={"name": "alice", "permissions": ["r.view"]}, expect=201)
         first_password = created["password"]
         updated = await self.call("POST", "/accounts/alice", account="manager",
                                   body={"name": "alice-2", "permissions": ["r.view", "s.view"]})
         self.assertEqual(updated["name"], "alice-2")
-        renewed = await self.call("POST", "/accounts/alice/password", account="manager")
+        renewed = await self.call("POST", "/auth/accounts/alice/password", key=GATE_KEY, account="manager")
         renewed_password = renewed["password"]
         deleted = await self.call("DELETE", "/accounts/alice", account="manager")
         self.assertEqual(deleted, {"deleted": "alice"})
-        changed = await self.call("POST", "/me/password", account="admin",
+        changed = await self.call("POST", "/auth/password", account="admin", key=GATE_KEY,
                                   body={"current": PASSWORDS["admin"], "new": "new-admin-pass-123"})
         self.assertEqual(changed, {"ok": True})
 
@@ -501,6 +520,9 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         delete_event = next(event for event in events if event["kind"] == "account.delete")
         self.assertEqual((delete_event["account"], delete_event["detail"]),
                          ("manager", {"id": "alice", "name": "alice-2"}))
+        # Names as they were at the event, also for the account that is deleted now; an unknown sign-in name has none.
+        self.assertEqual([(e["account_name"], e["target_name"]) for e in (create, update, renew_event, delete_event)],
+                         [("manager", "alice"), ("manager", "alice-2"), ("manager", "alice-2"), ("manager", "alice-2")])
         change = next(event for event in events if event["kind"] == "password.change")
         self.assertEqual(change["account"], "admin")
         text = json.dumps(events)
@@ -515,6 +537,24 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("limit", answer["error"])
         denied = await self.call("GET", "/system/audit", account="nobody", expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+        await self.sign_in("nobody-here", "wrong-password-123", expect=401)
+        unknown = (await self.call("GET", "/system/audit?limit=1", account="viewer"))[0]
+        self.assertEqual((unknown["account"], unknown["account_name"], unknown["target_name"]), ("nobody-here", None, None))
+
+    def test_a_database_without_names_in_its_audit_trail_gets_them(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "loaf.db"
+            before = sqlite3.connect(path)
+            before.execute("CREATE TABLE audit (id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, kind TEXT NOT NULL, "
+                           "account TEXT, detail TEXT NOT NULL DEFAULT '{}')")
+            before.execute("INSERT INTO audit (time, kind, account) VALUES ('2026-12-01T00:00:00Z', 'sign-in', 'eva')")
+            before.commit()
+            before.close()
+            database = store.Store(path)
+            self.addCleanup(database.close)
+            database.add_audit("account.delete", "gone", {"id": "gone", "name": "maria"})
+            self.assertEqual([(e["account_name"], e["target_name"]) for e in database.audit_events()],
+                             [("maria", "maria"), (None, None)])
 
     async def test_command_preview_refusals_are_logged(self):
         preview = await self.call("POST", "/system/commands/preview", account="operator",
@@ -624,6 +664,48 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["docker"], [])
         self.assertIn("no Docker command", entry["log"])
         self.assertEqual(self.store.settings()["openwebui.port"], "3001")
+
+    # RST-6: the stop of the guard's container interrupts a restore, waits for its way back and starts nothing again.
+    async def test_the_stop_of_the_guard_ends_a_command_after_its_way_back(self):
+        entered, back = threading.Event(), []
+
+        def restore(*_):
+            entered.set()
+            try:
+                for _ in range(1000):
+                    interrupts.check()
+                    time.sleep(0.01)
+            finally:
+                time.sleep(0.2)
+                back.append(interrupts.requested())
+
+        with mock.patch.object(commands, "run", restore):
+            started = await self.call("POST", "/system/commands", account="operator",
+                                      body={"type": "service.stop", "service": "telemetry"}, expect=202)
+            self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+            await self.client.close()
+        self.assertEqual(back, [True])
+        entry = self.store.command(int(started["id"]))
+        self.assertEqual(entry["status"], "failed")
+        self.assertIn("Luntu was stopped", entry["result"])
+        self.assertFalse(interrupts.requested())
+
+    async def test_a_start_of_the_guard_undoes_an_interrupted_restore_first(self):
+        with mock.patch.object(transfer, "recover_import") as recover:
+            self.guard._undo_interrupted_restore()
+            recover.assert_not_called()
+            self.assertEqual(self.store.commands(), [])
+            scope = self.runtime.scope()
+            note = transfer.import_note(scope.project_dir, scope.namespace)
+            note.parent.mkdir(exist_ok=True)
+            note.write_text("{}")
+            self.guard._undo_interrupted_restore()
+            recover.side_effect = transfer.TransferError("in use")
+            self.guard._undo_interrupted_restore()
+        self.assertEqual(recover.call_count, 2)
+        self.assertEqual([(row["title"], row["status"]) for row in self.store.commands()],
+                         [("Undo an interrupted restore", "failed"), ("Undo an interrupted restore", "done")])
+        self.assertEqual(self.store.commands()[0]["result"], "in use")
 
     async def test_luntu_stops_its_guard_only_after_the_activity_entry_is_done(self):
         order = []

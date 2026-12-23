@@ -228,7 +228,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_mode, o
         print(f"Authenticated {device} inference and chat storage passed.", flush=True)
         if chat_only:
             return
-        launch("export", "--no-terminal-server", "--yes", timeout=600)
+        launch("export", "--no-terminal-server", "--yes", "--backup-dir", str(source / "exports"), timeout=600)
         [bundle] = (source / "exports").iterdir()
         [archive] = bundle.glob("*.tar.gz")
         print(f"Export archive: {archive.stat().st_size:,} bytes", flush=True)

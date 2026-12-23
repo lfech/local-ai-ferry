@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { api } from '../../../lib/api';
-	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { confirmAction, runCommand } from '../../../lib/command.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
+	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import Offer from '../../../lib/Offer.svelte';
 	import { dateText, sizeText, system, type ModelRow, type SystemModels } from '../../../lib/system';
@@ -20,7 +21,11 @@
 	let exportPath = $state('');
 	let renaming = $state<{ kind: Kind; name: string; to: string } | null>(null);
 	const sorts = { chat: new Sort<Key>('name', { size: -1, time: -1 }), research: new Sort<Key>('name', { size: -1, time: -1 }) };
-	reloadOnCommand(() => system.models().then((d) => (data = d)).catch(fail), 5000);
+	const loader = new Loader(() => system.models().then((d) => (data = d)), () => data !== null);
+	reloadOnCommand(loader.run, 5000);
+	// An account that only downloads models sees no buttons for what it may not do.
+	const mayEdit = $derived(can('m.edit'));
+	const showEdit = $derived(mayEdit || can('s.view'));
 
 	const online = $derived(data?.online ?? false);
 	const rows = (k: Kind) => sorts[k].rows(data?.[k] ?? [], (m, key) => (key === 'name' ? m.name : key === 'size' ? m.size : m.time), (m) => m.name);
@@ -71,12 +76,13 @@
 	const remove = (k: Kind, m: ModelRow) => runCommand({ type: 'model.delete', kind: k, name: m.name });
 </script>
 
-<SystemPage id="models" title="Models" note="Every model of this deployment, for chat and for research.">
+<SystemPage id="models" title="Models" note={showEdit ? 'Every model of this deployment, for chat and for research.' : 'Every model of this deployment. This account can download, import and export models; renaming and deleting need the permission Rename and delete models.'}>
 	{#snippet actions()}
 		<button class="btn" data-testid="restore-defaults" disabled={!data?.missing_defaults.length || !online || !can('m.download')} onclick={() => runCommand({ type: 'models.restore' })}>Restore default models</button>
 	{/snippet}
 
-	{#if data?.error}<div class="card error small" role="alert">{data.error}<Offer text={data.error} onchanged={() => system.models().then((d) => (data = d)).catch(fail)} /></div>{/if}
+	{#if data === null && loader.error}<Loading {loader} />{/if}
+	{#if data?.error}<div class="card error small" role="alert">{data.error}<Offer text={data.error} onchanged={loader.run} /></div>{/if}
 	<div class="card dl">
 		<h2>Download from Hugging Face</h2>
 		<div class="row wrap end">
@@ -89,7 +95,7 @@
 			<button class="btn primary" data-testid="model-download" disabled={!data || !online || !can('m.download') || !valid} onclick={download}>Download</button>
 		</div>
 		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
-		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={() => system.models().then((d) => (data = d)).catch(fail)} />{/if}
+		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
 	</div>
 	<div class="card dl" data-testid="local-model-card">
 		<h2>Local model file or folder</h2>
@@ -125,7 +131,8 @@
 		{@const list = rows(g.kind)}
 		<section class="group">
 			<h2>{g.title}</h2>
-			{#if data === null}
+			{#if data === null && loader.error}<!-- shown above -->
+			{:else if data === null}
 				<div class="card flush" data-testid="models-loading" style="padding:0;overflow-x:auto">
 					<table class="mid" aria-busy="true" aria-label="Loading {g.title}">
 						<thead><tr><th>Name</th><th>Origin</th><th>Size</th><th>Downloaded</th><th></th></tr></thead>
@@ -164,7 +171,7 @@
 										{#if editing}
 											<button class="btn ghost icon-btn" title="Save name" aria-label="Save name" data-testid="model-rename-save" disabled={!can('m.edit')} onclick={rename}><Icon name="check" /></button>
 											<button class="btn ghost icon-btn" title="Cancel" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="close" /></button>
-										{:else}
+										{:else if showEdit}
 											<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {m.name}" data-testid="model-rename" disabled={!can('m.edit')} onclick={() => (renaming = { kind: g.kind, name: m.name, to: m.name })}><Icon name="pencil" /></button>
 											<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {m.name}" data-testid="model-delete" disabled={!can('m.edit')} onclick={() => remove(g.kind, m)}><Icon name="trash" /></button>
 										{/if}

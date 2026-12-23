@@ -9,7 +9,8 @@ settings database and decides whether an account exists, its password fits and i
 forwarded request carries the signed account headers X-Loaf-Account, X-Loaf-Account-Time and X-Loaf-Account-Signature
 (HMAC-SHA256 of "ACCOUNT\nTIME" with the signing key that only the gate and Luntu hold), plus a gate-signed actor token
 in X-Loaf-Actor with the account's permissions; the account is the stable internal id, so a renamed account keeps its
-data. Any such header that the browser sends is dropped. Failed sign-ins are limited per account before the guard sees
+data. Any such header that the browser sends is dropped. Requests that carry a password or answer with a secret
+(PASSWORD_PATHS) go to the guard and never to Luntu. Failed sign-ins are limited per account before the guard sees
 them, and the account is briefly locked after too many failures.
 """
 
@@ -53,8 +54,16 @@ LOGIN_FAILURES = 5
 LOGIN_LOCK_SECONDS = 60
 MAX_TRACKED_ACCOUNTS = 1024
 MAX_FORM_BYTES = 4096
+# Encrypting the secrets also starts a container and derives keys.
+PASSWORD_SECONDS = 120.0
 ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 HASH_FORMAT = re.compile(r"scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)")
+# The browser's requests that the guard answers instead of Luntu, and their paths there.
+PASSWORD_PATHS = {"/api/me/password": "/auth/password", "/api/system/secrets/seal": "/auth/secrets/seal",
+                  "/api/system/secrets/{id}/show": "/auth/secrets/{id}/show",
+                  "/api/accounts/{id}/password": "/auth/accounts/{id}/password"}
+# Luntu answers the list at this path, but a new account comes with its password.
+ACCOUNTS_PATH, NEW_ACCOUNT_PATH = "/api/accounts", "/auth/accounts"
 # Transport headers end at each hop; the gate sets the forwarding headers itself.
 HOP_HEADERS = {"connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te",
                "trailer", "transfer-encoding", "upgrade"}
@@ -159,9 +168,9 @@ LOGIN_CSP = ("default-src 'none'; style-src 'sha256-%s'; script-src 'sha256-%s';
 
 
 # --- Accounts and passwords: shared with loaf's training module, which writes the same format --- (RUI-3)
-def hash_password(password: str, *, n: int = 2 ** 14, r: int = 8, p: int = 1, salt: bytes | None = None) -> str:
+def hash_password(password: str, *, n: int = 2 ** 16, r: int = 8, p: int = 1, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
+    digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32, maxmem=128 * 2 ** 20)
     return f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
 
 
@@ -360,13 +369,14 @@ class Guard:
             await self.session.close()
             self.session = None
 
-    async def call(self, method: str, path: str, body=None):
-        from aiohttp import ClientError
+    async def call(self, method: str, path: str, body=None, headers=None, timeout: float | None = None):
+        from aiohttp import ClientError, ClientTimeout
         if self.session is None or self.session.closed:
             await self.start()
-        headers = {"Authorization": f"Bearer {self.bearer()}"}
+        headers = {**(headers or {}), "Authorization": f"Bearer {self.bearer()}"}
         try:
-            async with self.session.request(method, self.url + path, json=body, headers=headers) as response:
+            async with self.session.request(method, self.url + path, json=body, headers=headers,
+                                            timeout=ClientTimeout(total=timeout or self.timeout)) as response:
                 if response.status == 204:
                     return 204, {}
                 try:
@@ -381,6 +391,10 @@ class Guard:
 
     async def account(self, identifier: str):
         return await self.call("GET", f"/auth/accounts/{quote(identifier, safe='')}")
+
+    async def with_password(self, path: str, body: dict, account: str, actor_token: str):
+        return await self.call("POST", path, body, {ACCOUNT_HEADER: account, actor.ACTOR_HEADER: actor_token},
+                               PASSWORD_SECONDS)
 
 
 # --- The server --- (RUI-4)
@@ -475,7 +489,8 @@ def application(key: bytes, sessions=None, guard=None, actor_key: bytes = b""):
                     shown = answer.get("name") if isinstance(answer.get("name"), str) else account
                     failures.pop(account, None)
                     print(f"research-ui-gate: {shown} signed in", flush=True)
-                    response = web.Response(status=303, headers={"Location": "/luntu/", "Cache-Control": "no-store"})
+                    response = web.Response(status=303, headers={"Location": "/luntu/?signed-in",
+                                                                  "Cache-Control": "no-store"})
                     response.set_cookie(COOKIE, sessions.create(account_id, revision), max_age=SESSION_SECONDS,
                                         path=COOKIE_PATH, httponly=True, samesite="Strict")
                     return response
@@ -515,13 +530,8 @@ def application(key: bytes, sessions=None, guard=None, actor_key: bytes = b""):
                                      headers={"Cache-Control": "no-store"})
         return web.json_response(answer, headers={"Cache-Control": "no-store"})
 
-    async def forward(request):
-        # Only a path below the app prefix, never an absolute address, may follow Luntu's address.
-        if not request.raw_path.startswith(BASE_PATH + "/"):
-            return web.Response(status=404)
-        upstream = request.raw_path[len(BASE_PATH):]
-        if not upstream.startswith("/") or upstream.startswith("//"):
-            return web.Response(status=400)
+    async def signed_in(request):
+        """The account of the request's session and its actor token, or the answer that refuses the request."""
         token = request.cookies.get(COOKIE)
         entry = sessions.entry(token)
         account, revision = (entry[0], entry[1]) if entry else (None, None)
@@ -562,6 +572,48 @@ def application(key: bytes, sessions=None, guard=None, actor_key: bytes = b""):
             return bad_gateway(request, "the guard answered unexpected account permissions")
         if not same_origin(request.headers, request.scheme, request.host, request.method):
             return web.Response(status=403)
+        return account, actor_token
+
+    def with_password(path: str):
+        """Serve a request with a password or a shown secret from the guard: Luntu, which serves the pages, never sees it."""
+        async def handle(request):
+            entry = await signed_in(request)
+            if isinstance(entry, web.StreamResponse):
+                return entry
+            no_store = {"Cache-Control": "no-store"}
+            if request.method != "POST":
+                return web.json_response({"error": "Use POST."}, status=405, headers={**no_store, "Allow": "POST"})
+            # A reset sends no body.
+            length = request.content_length if request.body_exists else 0
+            if length is None or length > MAX_FORM_BYTES:
+                return web.json_response({"error": "The request is too large."}, status=413, headers=no_store)
+            try:
+                body = json.loads(await request.content.readexactly(length)) if length else {}
+            except (asyncio.IncompleteReadError, ValueError):
+                body = None
+            if not isinstance(body, dict):
+                return web.json_response({"error": "The body must be a JSON object."}, status=400, headers=no_store)
+            target = path.replace("{id}", quote(request.match_info.get("id", ""), safe=""))
+            try:
+                status, answer = await guard_client.with_password(target, body, *entry)
+            except GuardUnavailable as exc:
+                print(f"research-ui-gate: {path} failed: {exc}", flush=True)
+                return web.json_response({"error": "The command guard is not answering right now."}, status=502,
+                                         headers=no_store)
+            return web.json_response(answer, status=status, headers=no_store)
+        return handle
+
+    async def forward(request):
+        # Only a path below the app prefix, never an absolute address, may follow Luntu's address.
+        if not request.raw_path.startswith(BASE_PATH + "/"):
+            return web.Response(status=404)
+        upstream = request.raw_path[len(BASE_PATH):]
+        if not upstream.startswith("/") or upstream.startswith("//"):
+            return web.Response(status=400)
+        entry = await signed_in(request)
+        if isinstance(entry, web.StreamResponse):
+            return entry
+        account, actor_token = entry
         if request.headers.get("Upgrade"):
             return web.Response(status=501, text="WebSocket connections are not forwarded.")
 
@@ -626,6 +678,9 @@ def application(key: bytes, sessions=None, guard=None, actor_key: bytes = b""):
     app.router.add_route("GET", "/luntu/logout", sign_out)
     app.router.add_route("GET", "/luntu/health", health)
     app.router.add_route("GET", "/luntu/api/restore-status", restore_status)
+    for path, target in PASSWORD_PATHS.items():
+        app.router.add_route("*", BASE_PATH + path, with_password(target))
+    app.router.add_post(BASE_PATH + ACCOUNTS_PATH, with_password(NEW_ACCOUNT_PATH))
     app.router.add_route("*", "/{tail:.*}", forward)
     return app
 

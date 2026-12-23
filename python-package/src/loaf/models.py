@@ -248,60 +248,40 @@ def ini_entries(path: Path, source: str) -> Iterator[ChatModel | ResearchModel]:
             raise ModelFileError(f"{path}: [{section}] {exc}.") from exc
 
 
-# The optional list that appends to a model INI: models.ini has models.local.ini beside it, any other NAME.ini has
-# NAME.local.ini. It holds the entries of this installation, such as 'loaf model import' adds, and stays out of Git.
-def local_path(path: Path) -> Path:
-    return path.with_name(f"{path.stem}.local{path.suffix}")
+# Every entry of a model INI, in file order.
+def file_entries(path: Path) -> list[ChatModel | ResearchModel]:
+    try:
+        source = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raise ModelFileError(f"Cannot read model list {path}: no such file.") from None
+    except (OSError, UnicodeError) as exc:
+        raise ModelFileError(f"Cannot read model list {path}: {exc}") from exc
+    return list(ini_entries(path, source))
 
 
-# The entries of a model INI followed by those of its local list, each with the file that holds it.
-def listed_entries(path: Path) -> Iterator[tuple[Path, ChatModel | ResearchModel]]:
-    for ini in (path, local_path(path)):
-        try:
-            source = ini.read_text(encoding="utf-8-sig")
-        except FileNotFoundError:
-            if ini == path:
-                raise ModelFileError(f"Cannot read model list {ini}: no such file.") from None
-            continue
-        except (OSError, UnicodeError) as exc:
-            raise ModelFileError(f"Cannot read model list {ini}: {exc}") from exc
-        for entry in ini_entries(ini, source):
-            yield ini, entry
-
-
-# Read the model INI with its local list and reject duplicate names (MOD-7).
+# Read the model INI and reject duplicate names (MOD-7).
 def read(path: Path) -> ModelSet:
-    """Read the selected model INI and the local list beside it: the chat models and research models, each in file
-    order, the local entries last. A section in both files is an error that names both."""
+    """Read the selected model INI: the chat models and research models, each in file order."""
     if path.suffix.lower() != ".ini":
         raise ModelFileError(f"{path}: use a model INI file with [models.chat.<name>] and "
                              "[models.research.<name>] sections.")
 
-    chat: dict[str, tuple[Path, ChatModel]] = {}
-    research: dict[str, tuple[Path, ResearchModel]] = {}
-    sections: dict[str, Path] = {}
-    for ini, entry in listed_entries(path):
-        store, name = (CHAT, entry.section) if isinstance(entry, ChatModel) else (RESEARCH, entry.name)
-        key = f"models.{store}.{name}".lower()
-        if key in sections and sections[key] != ini:
-            raise ModelFileError(f"[models.{store}.{name}] is in {sections[key]} and in {ini}. "
-                                 "Keep it in one of them.")
-        sections[key] = ini
+    chat: dict[str, ChatModel] = {}
+    research: dict[str, ResearchModel] = {}
+    for entry in file_entries(path):
         if isinstance(entry, ChatModel):
             if entry.ollama_name.lower() in chat:
-                first = chat[entry.ollama_name.lower()][0]
-                raise ModelFileError(f"{ini}: [models.chat.{entry.section}] duplicate Ollama name {entry.ollama_name}"
-                                     + ("." if first == ini else f", also in {first}."))
-            chat[entry.ollama_name.lower()] = ini, entry
+                raise ModelFileError(f"{path}: [models.chat.{entry.section}] duplicate Ollama name {entry.ollama_name}.")
+            chat[entry.ollama_name.lower()] = entry
         else:
             if entry.name.lower() in research:
-                raise ModelFileError(f"{ini}: [models.research.{entry.name}] duplicate research model name.")
-            research[entry.name.lower()] = ini, entry
+                raise ModelFileError(f"{path}: [models.research.{entry.name}] duplicate research model name.")
+            research[entry.name.lower()] = entry
     if not chat and not research:
         raise ModelFileError(f"{path}: no models selected; add a [models.chat.<name>] or [models.research.<name>] "
                              "section.")
 
-    return ModelSet(tuple(entry for _, entry in chat.values()), tuple(entry for _, entry in research.values()))
+    return ModelSet(tuple(chat.values()), tuple(research.values()))
 
 
 # --- Hugging Face ---
@@ -686,7 +666,7 @@ def scratch_folder() -> TemporaryDirectory:
 
 # --- One model at a time: loaf model import and loaf model export ---
 # Describe a new path entry of the model INI for a local GGUF file or Hugging Face folder (MOD-5).
-def local_entry(ini: Path, name: str, path: Path) -> tuple[ModelSet, str]:
+def new_entry(ini: Path, name: str, path: Path) -> tuple[ModelSet, str]:
     """The model set holding the one new entry, and the INI text that adds it.
 
     A GGUF file or a folder with a Modelfile is a chat model, any other folder a research model. An existing entry of the same name is never replaced,
@@ -709,26 +689,27 @@ def local_entry(ini: Path, name: str, path: Path) -> tuple[ModelSet, str]:
             raise
         raise ModelFileError(f"--as {name}: {exc}.") from exc
 
-    for file, old in listed_entries(ini):
+    for old in file_entries(ini):
         if isinstance(old, ChatModel) == (store == CHAT) and (
                 (old.section.lower() == name.lower() or old.ollama_name == entry.ollama_name) if store == CHAT
                 else old.name.lower() == name.lower()):
-            raise ModelFileError(f"{file} has [models.{store}.{old.section if store == CHAT else old.name}] already. "
+            raise ModelFileError(f"{ini} has [models.{store}.{old.section if store == CHAT else old.name}] already. "
                                  "Choose another name with --as; loaf never changes an existing entry.")
-    target = local_path(ini)
-    if not os.access(target if target.exists() else target.parent, os.W_OK):
-        raise ModelFileError(f"{target} is not writable, so the entry cannot be added. Select another list with --models-file.")
+    # An update of loaf replaces its packaged list, so an entry there would be lost.
+    if ini.parent == assets.config_dir():
+        raise ModelFileError(f"{ini} is loaf's packaged model list. Create the list of this deployment with "
+                             "'loaf setup config', or select another one with --models-file.")
+    if not os.access(ini, os.W_OK):
+        raise ModelFileError(f"{ini} is not writable, so the entry cannot be added. Select another list with --models-file.")
 
     return models, f"[models.{store}.{name}]\npath = {path}\n"
 
 
-# Append the entry that local_entry made to the local list, after a blank line, and read the file back.
+# Append the entry that new_entry made to the model list, after a blank line, and read the file back.
 def add_entry(ini: Path, section: str, entry: ChatModel | ResearchModel) -> None:
-    """Append the section to the local list ini, which is created when missing, then parse the file again: exactly
-    one entry must be new and carry the entry's path. Otherwise the file is restored to its earlier bytes, or removed
-    when it was new, and the import is refused."""
-    existed = ini.exists()
-    original = ini.read_bytes() if existed else b""
+    """Append the section to the model list ini, then parse the file again: exactly one entry must be new and carry the
+    entry's path. Otherwise the file is restored to its earlier bytes and the import is refused."""
+    original = ini.read_bytes()
     text = original.decode("utf-8-sig")
     with ini.open("a", encoding="utf-8") as output:
         output.write(("" if not text or text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n") + section)
@@ -741,10 +722,7 @@ def add_entry(ini: Path, section: str, entry: ChatModel | ResearchModel) -> None
     except (ModelFileError, OSError, UnicodeError):
         ok = False
     if not ok:
-        if existed:
-            ini.write_bytes(original)
-        else:
-            ini.unlink()
+        ini.write_bytes(original)
         raise ModelFileError(f"{ini} did not read back with exactly the new entry for {entry.path}; it was "
                              "restored and nothing was added.")
 
@@ -966,3 +944,19 @@ def export_research(project: Path, namespace: str, name: str, destination: Path)
             if research_member(relative) and relative != MANIFEST:
                 copy_member(received, member, destination / relative, written)
         check_research_files(ResearchModel(name), [file.name for file in written])
+
+
+# Mark the models of the model list among those of the volumes, as inventory.py lists them, name every model's source and
+# return the listed models that are missing.
+def mark_defaults(found: dict, listed: ModelSet) -> list[str]:
+    names = {model.ollama_name: model.source if model.path is None else str(model.path) for model in listed.chat}
+    folders = {model.name: model.source for model in listed.research}
+    for entry in found["chat"]:
+        entry["default"] = entry["name"] in names
+        entry["source"] = names.get(entry["name"]) or entry["source"] or "Added on this host"
+    for entry in found["research"]:
+        entry["default"] = entry["path"] == f"/models/{entry['name']}" and entry["name"] in folders
+        entry["source"] = entry["source"] or "Added on this host"
+    chat = {entry["name"] for entry in found["chat"]}
+    research = {entry["name"] for entry in found["research"] if entry["default"]}
+    return [*(name for name in names if name not in chat), *(name for name in folders if name not in research)]

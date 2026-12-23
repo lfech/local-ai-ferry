@@ -6,7 +6,7 @@ authenticated web-search endpoint to query SearXNG. The test disables the web
 loader and embeddings so it checks the WebUI -> SearXNG path only.
 
 Run while connected, from the checkout:
-    .venv/bin/python python-package/tests/web_search_e2e.py
+    data/.venv/bin/python python-package/tests/web_search_e2e.py
 """
 
 from contextlib import closing

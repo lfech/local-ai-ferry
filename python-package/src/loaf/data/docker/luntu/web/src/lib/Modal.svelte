@@ -7,6 +7,8 @@
 	let dlg: HTMLDialogElement;
 	onMount(() => {
 		dlg.showModal();
+		// The browser puts the focus on the first button, which closes the dialog: a field marked for it comes first.
+		dlg.querySelector<HTMLElement>('[data-focus]')?.focus();
 		return () => dlg.close();
 	});
 </script>

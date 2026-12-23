@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from urllib.parse import unquote, urlsplit
 
-from tests import ROOT, TESTS_DIR
+from tests import DATA, ROOT, TESTS_DIR
 
 
 # All Markdown guides under docs/.
@@ -126,9 +126,51 @@ class DocumentationTests(unittest.TestCase):
         for command in cli.COMMAND_HELP:
             with self.subTest(command=command):
                 self.assertIn(f"\n### {command}\n", reference)
+                part = reference.split(f"\n### {command}\n", 1)[1].split("\n### ", 1)[0]
+                # Subcommands have a heading or a table row, or are words of the command in the text.
+                for name in cli.SUBCOMMAND_HELP.get(command, {}):
+                    with self.subTest(subcommand=name):
+                        self.assertRegex(part, rf"(?m)^#### {command} {name}$|^\| `{command} {name}[ `]|^- `{name}`")
         for flag in cli.GLOBAL_OPTIONS:
             with self.subTest(flag=flag):
                 self.assertIn(f"`{flag}", reference)
+
+    # The parts of the setup table are those that setup takes, in their order.
+    def test_setup_table_lists_every_part(self):
+        from loaf import cli
+
+        section = (ROOT / "docs/cli-help.md").read_text(encoding="utf-8").split("\n### setup\n", 1)[1].split("\n### ", 1)[0]
+        self.assertEqual(tuple(re.findall(r"(?m)^\| `([\w-]+)` \|", section)), cli.SETUP_PARTS)
+
+    # Purge removes the lock and empty folders, and nothing that an administrator made.
+    def test_debian_purge_removes_only_generated_files(self):
+        script = (DATA / "packaging/debian/postrm").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            settings, data = Path(folder) / "etc", Path(folder) / "var"
+            for path in (settings, data / "exports", data / "tests", data / "dist/install-cache"):
+                path.mkdir(parents=True)
+            for path in (data / ".run.lock", settings / "cli.ini", data / "exports/kept"):
+                path.write_text("x", encoding="utf-8")
+            # The unit reload belongs to the host.
+            script = script.replace("@SYSTEM_CONFIG_DIR@", str(settings)).replace("@SYSTEM_DATA_DIR@", str(data)) \
+                .replace("/run/systemd/system", f"{folder}/no-systemd")
+            for action in ("remove", "purge"):
+                subprocess.run(["sh", "-c", script, "postrm", action], check=True)
+                self.assertEqual((data / ".run.lock").exists(), action == "remove")
+            self.assertEqual(sorted(path.relative_to(folder).as_posix() for path in Path(folder).rglob("*")),
+                             ["etc", "etc/cli.ini", "var", "var/exports", "var/exports/kept"])
+            (settings / "cli.ini").unlink()
+            (data / "exports/kept").unlink()
+            subprocess.run(["sh", "-c", script, "postrm", "purge"], check=True)
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+    # Every folder of the package lies in its settings or data directory, the exports too.
+    def test_debian_installation_creates_only_its_own_directories(self):
+        script = (DATA / "packaging/debian/postinst").read_text(encoding="utf-8").replace("\\\n", " ")
+        created = [word for line in script.splitlines() if line.split()[:2] == ["install", "-d"]
+                   for word in line.split()[2:] if "/" in word or word.startswith("@")]
+        self.assertIn("@SYSTEM_DATA_DIR@/exports", created)
+        self.assertEqual([path for path in created if not path.startswith(("@SYSTEM_DATA_DIR@", "@SYSTEM_CONFIG_DIR@"))], [])
 
     # The settings table must match the shipped INI keys and values exactly.
     def test_settings_table_lists_every_setting_with_its_shipped_value(self):

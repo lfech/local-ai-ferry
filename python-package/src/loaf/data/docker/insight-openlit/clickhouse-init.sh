@@ -1,6 +1,11 @@
 #!/bin/bash
 set -e
 
+# clickhouse-client reads the password from its environment, and the image's entrypoint does not pass on what it read
+# from the file.
+CLICKHOUSE_PASSWORD="$(cat "$CLICKHOUSE_PASSWORD_FILE")"
+export CLICKHOUSE_PASSWORD
+
 echo "==================== ClickHouse Initialization ===================="
 
 

@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { app, can, mayOpen } from '../lib/app.svelte';
+	import Icon from '../lib/Icon.svelte';
 
+	const mayTrain = $derived(can('r.run') && (app.summary?.research.available ?? true));
 	// The Overview for accounts that see the system; otherwise the first training. The empty state explains the first step.
 	$effect(() => {
 		if (!app.loaded) return;
@@ -15,6 +17,13 @@
 	{#if app.loaded && !can('r.view') && !can('r.all')}
 		<p class="muted">This account has no page to open yet. An administrator can give it permissions.</p>
 	{:else}
-	<p class="muted">Create a training with the <strong>+</strong> button next to <strong>Training</strong> in the sidebar. A training guides you from data to a chat model: Data, Train, Evaluate, Release.</p>
+	<p class="muted">A training guides you from data to a chat model: Data, Train, Evaluate, Release.</p>
+	{#if mayTrain}
+		<div class="row wrap">
+			<button class="btn primary" data-testid="welcome-new" onclick={() => (app.creating = true)}><Icon name="plus" /> New project</button>
+			<a class="btn" href="#/datasets">Bring a dataset</a>
+			{#if mayOpen('models')}<a class="btn" href="#/system/models">Get a model</a>{/if}
+		</div>
+	{/if}
 	{/if}
 </div>

@@ -287,6 +287,13 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         guard_app.router.add_post("/auth/sign-in", guard_sign_in)
         guard_app.router.add_get("/auth/accounts/{id}", guard_account)
 
+        async def guard_password(request):
+            self.guard_seen.append((request.method, request.path, dict(request.headers), await request.json()))
+            return web.json_response(self.password_answer[0], status=self.password_answer[1])
+        self.password_answer = ({"ok": True}, 200)
+        for path in ("/auth/accounts", "/auth/accounts/{id}/password", "/auth/password", "/auth/secrets/seal", "/auth/secrets/{id}/show"):
+            guard_app.router.add_post(path, guard_password)
+
         async def guard_restore_status(request):
             self.guard_seen.append((request.method, request.path, dict(request.headers), None))
             if request.headers.get("Authorization") != f"Bearer {GUARD_KEY}":
@@ -359,6 +366,45 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         # Only that path is public: a POST or another file still needs the session.
         self.assertEqual((await self.client.post("/luntu/favicon.svg", allow_redirects=False)).status, 401)
         self.assertEqual((await self.client.get("/luntu/favicon.ico", allow_redirects=False)).status, 401)
+
+    # CFG-9: a password or a shown secret passes from the browser to the guard; the web app never gets the request.
+    async def test_requests_with_a_password_go_to_the_guard_and_never_to_luntu(self):
+        for path in self.gate.PASSWORD_PATHS:
+            self.assertEqual((await self.client.post("/luntu" + path, json={"password": "x"})).status, 401)
+        cookies = await self.sign_in()
+        for path, target in (("me/password", "/auth/password"), ("system/secrets/seal", "/auth/secrets/seal"),
+                             ("system/secrets/terminal-key/show", "/auth/secrets/terminal-key/show"),
+                             ("accounts/bob/password", "/auth/accounts/bob/password"), ("accounts", "/auth/accounts")):
+            with self.subTest(path=path):
+                url, body = f"/luntu/api/{path}", {"password": "Correct-Horse-1"}
+                for headers in ({"Origin": "http://localhost:3000"}, {"Sec-Fetch-Site": "same-site"}):
+                    self.assertEqual((await self.client.post(url, json=body, cookies=cookies, headers=headers)).status, 403)
+                self.assertEqual((await self.client.post(url, json={"password": "x" * 5000}, cookies=cookies)).status, 413)
+                self.assertEqual((await self.client.post(url, data="[1]", cookies=cookies)).status, 400)
+                if path != "accounts":
+                    self.assertEqual((await self.client.get(url, cookies=cookies)).status, 405)
+                self.assertFalse([call for call in self.guard_seen if call[1] == target])
+                # The browser's own account headers do not count here either.
+                reply = await self.client.post(url, json=body, cookies=cookies, headers={"X-Loaf-Account": "root"})
+                self.assertEqual((reply.status, await reply.json(), reply.headers["Cache-Control"]),
+                                 (200, {"ok": True}, "no-store"))
+                call = self.guard_seen[-1]
+                self.assertEqual((call[1], call[3], call[2]["X-Loaf-Account"]), (target, body, "alice"))
+                self.assertEqual(call[2]["Authorization"], f"Bearer {GUARD_KEY}")
+                self.assertEqual(actor.verify(ACTOR_KEY, call[2][actor.ACTOR_HEADER])["account"], "alice")
+        reply = await self.client.post("/luntu/api/accounts/bob/password", cookies=cookies)
+        self.assertEqual((reply.status, self.guard_seen[-1][3]), (200, {}))
+        self.password_answer = ({"error": "Too many wrong passwords."}, 429)
+        reply = await self.client.post("/luntu/api/me/password", json={}, cookies=cookies)
+        self.assertEqual((reply.status, await reply.json()), self.password_answer[::-1])
+        self.assertEqual(self.seen, [])
+        # The list of accounts still comes from Luntu.
+        await self.client.get("/luntu/api/accounts", cookies=cookies)
+        self.assertEqual(len(self.seen), 1)
+
+    async def test_a_sign_in_tells_the_app_that_it_is_new(self):
+        reply = await self.client.post("/luntu/login", data={"account": "alice", "password": "right"}, allow_redirects=False)
+        self.assertEqual((reply.status, reply.headers["Location"]), (303, "/luntu/?signed-in"))
 
     async def test_only_signed_in_requests_reach_luntu_and_carry_the_signed_account(self):
         reply = await self.client.get("/luntu/api/me")

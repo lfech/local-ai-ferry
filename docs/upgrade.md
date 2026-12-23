@@ -16,17 +16,50 @@ The model downloader's Compose service is now `ollama-download`; its image stays
 before upgrading so that no downloader container keeps the old name `NAMESPACE-ollama-online-1`. To remove
 one left over, run `docker stop NAMESPACE-ollama-online-1` and `docker rm NAMESPACE-ollama-online-1`.
 
-Secret files moved into one folder, `config/secrets/`, with names that follow their part and the suffix `.secret`. Move
-`config/terminal-server.key` to `config/secrets/terminal-server.secret`, `config/insight-openlit.env` to
-`config/secrets/insight-openlit.secret` and `config/research-ui.accounts` to `config/secrets/research-ui-accounts.secret`,
-with `research-ui.accounts.passwords` as `research-ui-passwords.secret`, `research-ui.signing.key` as
-`research-ui-signing.secret` and `luntu-runner.key` as `research-ui-runner.secret`. Make the folder owner-only (`chmod 700`)
-and adjust the `secret_file` and `accounts_file` settings if you set them. In the system deployment, create
-`/etc/loaf/secrets` (`sudo install -d -m 2770 -g docker /etc/loaf/secrets`) and move `/etc/loaf/terminal-server.key`
-into it as `terminal-server.secret`; the package does this for new installations only.
+The settings database holds the secrets and the Luntu accounts. This release does not read the secret files of loaf 0.12
+or older. To keep their secrets and accounts, upgrade such a deployment to loaf 0.13 first, start it once with `loaf run`
+as its upgrade guide describes, and then upgrade to this release. Otherwise the deployment starts with new secrets and only the account `admin`. The old
+files stay where they are, unused and in plain text: delete them. The `secret_file` and `accounts_file` settings are no
+longer read. [OpenLIT sign-in](insight.md#openlit)
 
-Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
-deployment. [OpenLIT sign-in](insight.md#openlit)
+## Upgrade from loaf 0.12 or 0.13
+
+Stop every running `loaf` command, and `loaf stop` the deployment, before you install the new release: the two releases
+neither see each other's lock nor read each other's lock file. A loaf 0.12 deployment is upgraded through 0.13 first (see above).
+
+Build the new images while connected, or load them from an export of this release, then start as before:
+
+```bash
+loaf build luntu
+loaf build openlit   # only with [openlit] enabled
+loaf build           # also the research worker image, about 27 GB with CUDA
+loaf run
+```
+
+The worker image `loaf/swift` is rebuilt because QLoRA needs bitsandbytes in it. Until you do, Luntu lists the QLoRA
+recipes as unavailable. Until the other images are rebuilt, loaf refuses what an older image cannot do.
+[Image missing or older than loaf](troubleshooting.md#image-missing-or-older-than-loaf)
+
+- Luntu now asks its administrator to confirm the password, which [encrypts the secrets](configuration.md#encrypt-the-secrets).
+- OpenLIT users are signed out once. At its start, OpenLIT takes over the `openlit-password` secret as the password of
+  its administrator, and updates its stored ClickHouse connection to the current `openlit-clickhouse` secret. [OpenLIT](insight.md#openlit)
+- `models.local.ini` is no longer read. Move its entries into the `models.ini` beside it, then delete the file.
+- `config/secrets/` is no longer read. The secrets are in Luntu's settings database; `loaf secrets` lists them. Delete the
+  folder when you have taken over what you need: its files are in plain text.
+- Generated files moved into the data folder: [Move generated files to the data folder](#move-generated-files-to-the-data-folder).
+  `loaf setup` names the old `.venv`, `exports`, `dist` and `.run.lock` that it finds; loaf does not move them.
+- If you renewed the OpenLIT password with an earlier release and have not started the new image since, run
+  `loaf secrets renew openlit-password` once more, so that OpenLIT takes it over.
+- Settings that loaf 0.12 stored under the earlier section names are not read. `loaf run` and `loaf restart` name a
+  value that differs from the one in force, once for each difference, after the services have started. `loaf config
+  list` shows the former names in a section of their own at any time. Set the values that you want to keep under the
+  [current names](#rename-configuration-sections) in Luntu's Configuration page.
+- A leftover `config.ini` or `config.local.ini` has no effect and gets a warning. When it selects another namespace
+  than the one in force, loaf stops; set `[launcher] namespace` in `config/cli.ini`.
+- Exports of loaf 0.12 that hold settings: `loaf import` refuses their `config` type before it changes anything.
+  `loaf import -config` imports the rest; set the settings in Luntu. The launcher in the export folder still imports
+  all of it.
+- `loaf docker prune` removes the untagged images that the new builds leave behind.
 
 ## Rename configuration sections
 
@@ -51,7 +84,7 @@ Run `loaf build`, `loaf download mcpo` and `loaf restart` after upgrading to a r
 - Settings now live only in Luntu's settings database. The user-facing `config.ini`, `config.local.ini`,
   `config.local.ui` and `.loaf-settings.ini` files are gone, and `loaf config` only lists. If a deployment still
   has settings only in those files, set them in Luntu's Configuration page before upgrading; `loaf setup config` now
-  creates only the model list and `models.local.ini`.
+  creates only the model list.
 - MCPO's prepared tools are bound to the image's content instead of its Docker ID.
 - OpenLIT runs behind a sign-in gate. [OpenLIT sign-in](insight.md#openlit)
 - Ollama is the only chat engine. Remove the `[vllm]` section from the deployment settings; vLLM serving, `loaf download vllm`,
@@ -103,8 +136,28 @@ key, from the active settings. `[transfer] default_volumes_included`,
 deployment, use [`loaf model export` and `loaf model import`](transfer.md#move-a-local-model).
 
 Rename `[transfer] export_dir` to `backup_dir`. `backup_version_min` is `archive_version_min` in current releases.
-The default backup folder remains `exports/` in the project and `/var/lib/loaf/exports` for the system deployment.
+The default is still `exports`, but a relative folder now starts at the [data folder](configuration.md#data-folder).
 The option is `--backup-dir`; `--export-dir` is refused with a message that names it.
+
+## Move generated files to the data folder
+
+Everything that loaf generates is now in the [data folder](configuration.md#data-folder) of the deployment. In a source
+checkout and in the project of the standalone executable that is `data/`; the Debian system deployment keeps its
+folders in `/var/lib/loaf`. loaf neither moves nor removes the files at the old places. `loaf setup` names those it finds:
+
+| Before | Now |
+| --- | --- |
+| `exports/` | `data/exports/` |
+| `.venv/` of a checkout | `data/.venv/` |
+| `dist/` with the installer cache, logs and test results | `data/install-cache/`, `data/logs/`, `data/tests/` and `data/dist/` for builds |
+| `.run.lock` | `data/.run.lock` |
+
+1. Let every running loaf command finish before you start the new release: the two releases do not see each other's lock.
+2. In a source checkout, run `python3 -m loaf install` as for a [new installation](installation.md#source-checkout) and activate `data/.venv`.
+3. Move the exports that import should find: `mkdir -p data && mv exports data/exports`. Or name the old folder with
+   `loaf import --backup-dir exports`.
+4. Remove the other old files when nothing uses them any more. Without the old installer cache, a connected
+   `loaf setup` downloads the packages again.
 
 ## Switch to native application accounts
 
@@ -159,16 +212,14 @@ from an export. `./loaf version` shows the release in use.
 Install the new release's package with apt, as for the
 [first installation](installation.md#debian-package). The package no longer
 ships a `/etc/loaf/config.ini` conffile, so dpkg has no settings file to
-replace; deployment settings live in Luntu's database. The package keeps an
-existing terminal server key. Build the images while connected with
+replace; deployment settings live in Luntu's database. Build the images while connected with
 `/usr/bin/loaf --system build`, or load newer images from an export.
 
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
-`[research.openlit]` and `[research.telemetry]` to `[openlit]` with `telemetry_enabled` and `telemetry_retry_seconds`; rename the secret
-file from `research-openlit.env` to `config/secrets/insight-openlit.secret`, so that OpenLIT's database keeps its passwords. Their
-sections follow only their own settings. `loaf run research` starts only Luntu, the research web UI, and the archive
+`[research.openlit]` and `[research.telemetry]` to `[openlit]` with `telemetry_enabled` and `telemetry_retry_seconds`. Their
+sections follow only their own settings. `loaf run luntu` starts only Luntu, the research web UI, and the archive
 type `insight-openlit` is now `telemetry`.
-Run `loaf --system setup insight-key` and `loaf --system build` before starting the upgraded
+Run `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
 release the kept volumes. [Insight](insight.md)
 

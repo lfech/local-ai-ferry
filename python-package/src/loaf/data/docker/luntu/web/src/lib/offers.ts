@@ -8,7 +8,7 @@ export type Offer =
 const SERVICES: [RegExp, string][] = [
 	[/No serving Ollama runs|Ollama is not running|Ollama is stopped|Ollama is not reachable|Ollama request failed|Connection refused|ConnectionRefusedError/i, 'ollama'],
 	[/the runner is not reachable|runner not reachable|The job runner is stopped|Job runner is stopped/i, 'runner'],
-	[/(?:Open WebUI|Chat(?: \(OpenWebUI\))?) is stopped|WebUI is not reachable/i, 'webui'],
+	[/(?:Open WebUI|Chat(?: \(Open ?WebUI\))?) is stopped|WebUI is not reachable/i, 'webui'],
 	[/(?:OpenLIT|Insight(?: \(OpenLIT\))?) is stopped|OpenLIT is not reachable/i, 'openlit'],
 ];
 

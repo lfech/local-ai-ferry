@@ -8,9 +8,9 @@
 	type Fact = { label: string; value: string; mono?: boolean };
 
 	let { title, testid, partstestid, facts = [], intro = '', nodes, selected = $bindable([]), confirmLabel,
-		danger = false, disabled = false, notes = true, folded = false, oncancel, onconfirm }:
+		danger = false, disabled = false, notes = true, folded = false, recommended, oncancel, onconfirm }:
 		{ title: string; testid: string; partstestid: string; facts?: Fact[]; intro?: string; nodes: BackupNode[];
-		  selected?: string[]; confirmLabel: string; danger?: boolean; disabled?: boolean; notes?: boolean; folded?: boolean;
+		  selected?: string[]; confirmLabel: string; danger?: boolean; disabled?: boolean; notes?: boolean; folded?: boolean; recommended?: string[];
 		  oncancel: () => void; onconfirm: () => void | Promise<void> } = $props();
 
 	const leaves = (n: BackupNode): BackupNode[] => (n.children?.length ? n.children.flatMap(leaves) : [n]);
@@ -35,9 +35,15 @@
 			</dl>
 		{/if}
 		{#if intro}<p class="small muted">{intro}</p>{/if}
+		{#if recommended}
+			<div class="row wrap">
+				<button class="btn" data-testid="{testid}-recommended" disabled={!recommended.length} onclick={() => (selected = [...recommended])}><Icon name="check" /> Recommended parts</button>
+				<button class="btn ghost" data-testid="{testid}-none" disabled={!selected.length} onclick={() => (selected = [])}>Select nothing</button>
+			</div>
+		{/if}
 		<PartTree {nodes} bind:selected={selected} testid={partstestid} notes={notes} {folded} />
 		<div class="row end">
-			<span class="small muted grow">Selected {chosen.count} {chosen.count === 1 ? 'part' : 'parts'}{#if chosen.size !== null} · {sizeText(chosen.size)}{/if}</span>
+			<span class="small muted grow">Selected {chosen.count} {chosen.count === 1 ? 'part' : 'parts'}{#if chosen.size !== null}{' · '}{sizeText(chosen.size)}{/if}</span>
 			<button class="btn" data-testid="{testid}-cancel" onclick={oncancel}>Cancel</button>
 			<button class="btn primary" class:danger={danger} data-testid="{testid}-go" {disabled} onclick={onconfirm}>{confirmLabel}</button>
 		</div>

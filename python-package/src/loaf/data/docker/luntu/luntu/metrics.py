@@ -106,7 +106,27 @@ def checkpoint_summary(trainer_state: str) -> dict:
     }
     if summary["epoch"] is None and (epoch := number(state.get("epoch"))) is not None:
         summary["epoch"] = epoch
+    # T9: the trainer names its best checkpoint so far (MS-SWIFT tracks the eval loss by default) and its metric value.
+    best = state.get("best_model_checkpoint")
+    if isinstance(best, str) and best.rstrip("/"):
+        summary["best_checkpoint"] = best.rstrip("/").rsplit("/", 1)[-1]
+        summary["best_metric"] = number(state.get("best_metric"))
     return summary
+
+
+def metric_label(name) -> str:
+    """The readable name of the metric that chooses the best checkpoint: MS-SWIFT's `loss` is the eval loss."""
+    name = name if isinstance(name, str) and name else "loss"
+    return "eval " + name.removeprefix("eval_").replace("_", " ")
+
+
+def seconds_per_step(text: str) -> float | None:
+    """The newest average seconds per optimizer step that the training log reports, or None."""
+    for line in reversed(text.splitlines()):
+        metric = parse_metric(line)
+        if metric and metric.get("speed", 0) > 0:
+            return round(1 / metric["speed"], 4)
+    return None
 
 
 # The prepare job (dataprep/prepare.py) prints `{"prepare_progress": {"phase": "convert", "done": 3, "total": 9}}` per

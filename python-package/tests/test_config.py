@@ -360,7 +360,7 @@ class ConfigTests(StockDefaultsTestCase):
                          "deb [trusted=yes] file:/run/loaf-apt/repository ./\n")
         generated = Path(before["LOAF_TERMINAL_APT_REPOSITORY_FILE"])
         self.assertFalse(generated.exists())
-        self.assertEqual(generated.parent, self.project / "dist/install-cache")
+        self.assertEqual(generated.parent, self.project / "data/install-cache")
         compose.prepare_step(start)
         self.assertEqual(generated.read_text(), before["LOAF_TERMINAL_APT_REPOSITORY_SOURCE"])
         # A changed source changes the terminal server's label, so the next start recreates it.
@@ -621,7 +621,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertNotIn("loaf-v2", plan)
         self.assertNotIn("hf.co/example/configured", plan)
         self.assertNotIn("hf.co/example/default", plan)
-        self.assertFalse((self.project / ".run.lock").exists())
+        self.assertFalse((self.project / "data/.run.lock").exists())
         run.assert_not_called()
         override_run.assert_not_called()
 

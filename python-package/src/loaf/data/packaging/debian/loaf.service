@@ -6,11 +6,11 @@ Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
 
-# Run the deployment attached so systemd tracks the Compose process. A deployment without a remembered run starts Luntu.
+# Run the deployment attached so systemd tracks the Compose process. It repeats the most recent run, or starts Luntu alone.
 [Service]
 Type=exec
 WorkingDirectory=@SYSTEM_DATA_DIR@
-ExecStart=/usr/bin/loaf --system run --attach
+ExecStart=/usr/bin/loaf --system run last --attach
 ExecStop=/usr/bin/loaf --system stop
 StandardOutput=null
 StandardError=journal

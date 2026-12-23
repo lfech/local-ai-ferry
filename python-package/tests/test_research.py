@@ -119,11 +119,9 @@ class SettingsTests(StockDefaultsTestCase):
     def test_insight_secrets_live_in_the_settings_database(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            secret_dir = root / "secrets"
-            secret_dir.mkdir()
             database = store.Store(root / "loaf.db")
             self.addCleanup(database.close)
-            luntu.fill(database, {}, secret_dir)
+            luntu.fill(database, {})
             values = database.secrets()
         for name in ("openlit-password", "openlit-clickhouse", "openlit-session", "terminal-key",
                      "luntu-signing-key", "luntu-runner-key"):
@@ -363,7 +361,7 @@ class ResearchApiTests(StockDefaultsTestCase):
         self.assertEqual(json.loads(output.getvalue())["fields"], {"description": "notes"})
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             self.invoke("research", "list", "--account", "alice")
-        self.assertIn("--account, --file and --field are only supported", errors.getvalue())
+        self.assertIn("--file and --field are only supported by research api", errors.getvalue())
         for arguments, message in (
             (("research", "api", "GET", "/api/projects", "--file", "f=missing"), "paths must be files"),
             (("research", "api", "GET", "/api/projects", "--field", "missing-equals"), "expected NAME=VALUE"),

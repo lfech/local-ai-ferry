@@ -143,7 +143,8 @@ def export(project: Path, *, force: bool = False) -> None:
 
     files = sources()
     base_url = release_url()
-    staging = project / f".loaf-docs-{os.getpid()}"
+    beside = assets.staging_dir(project)
+    staging = beside / f".loaf-docs-{os.getpid()}"
 
     try:
         for path in files:
@@ -157,7 +158,7 @@ def export(project: Path, *, force: bool = False) -> None:
         (staging / STAMP).write_text(version + "\n", encoding="utf-8")
 
         if target.exists():
-            previous = project / f".loaf-docs-{os.getpid()}-previous"
+            previous = beside / f".loaf-docs-{os.getpid()}-previous"
             target.rename(previous)
             staging.rename(target)
             shutil.rmtree(previous)

@@ -119,6 +119,20 @@
     },
     {
       "readonly": true,
+      "importable": false,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
+      "id": "samples:pcb-preference.jsonl",
+      "name": "pcb-preference.jsonl",
+      "project": null,
+      "rows": 640,
+      "format": "preference",
+      "source": "samples"
+    },
+    {
+      "readonly": true,
       "importable": true,
       "valid": true,
       "errors": [],
@@ -233,21 +247,23 @@
       "path": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-200",
       "run_id": "r1",
       "step": 200,
-      "train_loss": 1.82,
+      "train_loss": 1.88,
       "epoch": 1.0,
       "lr": 5e-05,
       "grad_norm": 1.5,
       "token_acc": 0.74,
       "eval": {
-        "loss": 1.91,
+        "loss": 1.97,
         "token_acc": 0.71,
         "general_qa": 0.31
       },
-      "eval_step": 300,
+      "eval_step": 200,
       "eval_runtime": 0.62,
       "eval_samples_per_second": 48.0,
       "eval_steps_per_second": 48.0,
-      "evaluation_source": "holdout 5% of training data"
+      "evaluation_source": "holdout 5% of training data",
+      "resumable": true,
+      "best": false
     },
     {
       "path": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
@@ -267,7 +283,9 @@
       "eval_runtime": 0.62,
       "eval_samples_per_second": 48.0,
       "eval_steps_per_second": 48.0,
-      "evaluation_source": "holdout 5% of training data"
+      "evaluation_source": "holdout 5% of training data",
+      "resumable": true,
+      "best": true
     },
     {
       "path": "/runs/luntu/mira/mira-notes/r10/checkpoint-100",
@@ -281,7 +299,9 @@
       "eval": {},
       "eval_step": null,
       "evaluation_source": null,
-      "_owner": "a-mira"
+      "_owner": "a-mira",
+      "resumable": true,
+      "best": false
     }
   ],
   "recipes": [
@@ -335,7 +355,10 @@
         "text",
         "messages"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
     },
     {
       "id": "pt-qlora",
@@ -391,7 +414,10 @@
         "text",
         "messages"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "qlora",
+      "available": true,
+      "reason": null
     },
     {
       "id": "pt-full",
@@ -439,7 +465,10 @@
         "text",
         "messages"
       ],
-      "artifact": "Full model"
+      "artifact": "Full model",
+      "method": "full",
+      "available": true,
+      "reason": null
     },
     {
       "id": "sft-lora",
@@ -491,7 +520,10 @@
         "messages",
         "query-response"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
     },
     {
       "id": "sft-qlora",
@@ -547,7 +579,10 @@
         "messages",
         "query-response"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "qlora",
+      "available": true,
+      "reason": null
     },
     {
       "id": "sft-full",
@@ -595,7 +630,10 @@
         "messages",
         "query-response"
       ],
-      "artifact": "Full model"
+      "artifact": "Full model",
+      "method": "full",
+      "available": true,
+      "reason": null
     },
     {
       "id": "dpo-lora",
@@ -648,7 +686,68 @@
       "formats": [
         "preference"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
+    },
+    {
+      "id": "dpo-qlora",
+      "command": "rlhf",
+      "title": "Preference tuning (DPO, QLoRA)",
+      "description": "DPO with a 4-bit base model, for less GPU memory.",
+      "stats": [
+        "last in cycle",
+        "slow \u00b7 lightest"
+      ],
+      "essentials": [
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "beta",
+          "label": "Preference strength (beta)"
+        }
+      ],
+      "defaults": {
+        "rlhf_type": "dpo",
+        "tuner_type": "lora",
+        "num_train_epochs": 1,
+        "learning_rate": 5e-05,
+        "max_length": 1024,
+        "global_batch_size": 8,
+        "beta": 0.1,
+        "lora_rank": 8,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05,
+        "quant_method": "bnb",
+        "quant_bits": 4
+      },
+      "version": 1,
+      "formats": [
+        "preference"
+      ],
+      "artifact": "LoRA adapter",
+      "method": "qlora",
+      "available": false,
+      "reason": "the worker image has no bitsandbytes, which QLoRA needs: rebuild it with loaf build (GPU variants only)"
     },
     {
       "id": "dpo-full",
@@ -696,7 +795,10 @@
       "formats": [
         "preference"
       ],
-      "artifact": "Full model"
+      "artifact": "Full model",
+      "method": "full",
+      "available": true,
+      "reason": null
     },
     {
       "id": "orpo-lora",
@@ -749,7 +851,10 @@
       "formats": [
         "preference"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
     },
     {
       "id": "simpo-lora",
@@ -802,7 +907,66 @@
       "formats": [
         "preference"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
+    },
+    {
+      "id": "cpo-lora",
+      "command": "rlhf",
+      "title": "Preference tuning (CPO, LoRA)",
+      "description": "Contrastive preference optimization, without a reference model.",
+      "stats": [
+        "last in cycle",
+        "slow \u00b7 light"
+      ],
+      "essentials": [
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "beta",
+          "label": "Preference strength (beta)"
+        }
+      ],
+      "defaults": {
+        "rlhf_type": "cpo",
+        "tuner_type": "lora",
+        "num_train_epochs": 1,
+        "learning_rate": 5e-05,
+        "max_length": 1024,
+        "global_batch_size": 8,
+        "beta": 2.0,
+        "lora_rank": 8,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05
+      },
+      "version": 1,
+      "formats": [
+        "preference"
+      ],
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
     },
     {
       "id": "kto-lora",
@@ -855,7 +1019,10 @@
       "formats": [
         "kto"
       ],
-      "artifact": "LoRA adapter"
+      "artifact": "LoRA adapter",
+      "method": "lora",
+      "available": true,
+      "reason": null
     }
   ],
   "runs": [
@@ -897,7 +1064,14 @@
       ],
       "error": null,
       "finished": null,
-      "progress": null
+      "progress": null,
+      "best": {
+        "checkpoint": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
+        "step": 300,
+        "metric": "eval_loss",
+        "value": 1.91
+      },
+      "notes": "Corpus without the datasheets."
     },
     {
       "id": "r2",
@@ -974,7 +1148,8 @@
       "checkpoints": [],
       "error": "CUDA out of memory",
       "finished": "2026-12-17T14:05:00Z",
-      "progress": null
+      "progress": null,
+      "notes": ""
     },
     {
       "id": "r10",
@@ -1966,6 +2141,20 @@
         "finished": "2026-12-19T10:40:02Z"
       },
       {
+        "id": "h1",
+        "type": "loaf",
+        "time": "2026-12-19T10:35:00Z",
+        "account": "op (host)",
+        "command": "loaf",
+        "title": "loaf build open-webui",
+        "docker": [
+          "docker compose build open-webui"
+        ],
+        "status": "failed",
+        "result": "The image could not be pulled.",
+        "finished": "2026-12-19T10:35:20Z"
+      },
+      {
         "id": "c3",
         "time": "2026-12-19T10:31:00Z",
         "account": "anna",
@@ -2068,6 +2257,83 @@
         "template": null,
         "gguf_sha256": "c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0a1b2",
         "measurement": null
+      }
+    ],
+    "audit": [
+      {
+        "id": 1,
+        "time": "2026-12-19T08:00:00Z",
+        "kind": "account.create",
+        "account": "a-anna",
+        "detail": {
+          "id": "a-tom",
+          "name": "tom",
+          "permissions": [
+            "s.view",
+            "s.services"
+          ]
+        },
+        "account_name": null,
+        "target_name": null
+      },
+      {
+        "id": 2,
+        "time": "2026-12-19T09:00:00Z",
+        "kind": "sign-in",
+        "account": "guest",
+        "detail": {
+          "name": "guest",
+          "result": "failed"
+        },
+        "account_name": null,
+        "target_name": null
+      },
+      {
+        "id": 3,
+        "time": "2026-12-19T09:05:00Z",
+        "kind": "sign-in",
+        "account": "a-anna",
+        "detail": {
+          "name": "anna",
+          "result": "ok"
+        },
+        "account_name": "anna",
+        "target_name": null
+      },
+      {
+        "id": 4,
+        "time": "2026-12-19T09:10:00Z",
+        "kind": "account.password",
+        "account": "a-anna",
+        "detail": {
+          "id": "a-mira",
+          "name": "mira"
+        },
+        "account_name": "anna",
+        "target_name": "mira"
+      },
+      {
+        "id": 5,
+        "time": "2026-12-19T09:20:00Z",
+        "kind": "token.create",
+        "account": "a-anna",
+        "detail": {
+          "scope": "metrics"
+        },
+        "account_name": "anna",
+        "target_name": null
+      },
+      {
+        "id": 6,
+        "time": "2026-12-19T09:30:00Z",
+        "kind": "account.update",
+        "account": "a-former",
+        "detail": {
+          "id": "a-gone",
+          "name": "newname"
+        },
+        "account_name": "former",
+        "target_name": "oldname"
       }
     ]
   }

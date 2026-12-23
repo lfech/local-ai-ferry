@@ -13,9 +13,9 @@ Generate the system-wide unit using the installed `loaf` under the account
 that will run the service. That account needs Docker access. The unit uses
 the selected project, Python environment, override directory and namespace.
 Like the Debian package's unit, it requires `docker.service` and starts after
-it. `ExecStart` runs `loaf run --attach`, which follows the logs of the
-started profile in the foreground; a deployment without a remembered run starts
-Luntu alone, and later starts repeat the last explicit run mode. Start offline
+it. `ExecStart` runs `loaf run last --attach`, which repeats the most recent
+`loaf run` with names (Luntu alone when none is recorded) and follows its logs in the foreground.
+`--mode luntu|chat|all|offline|online` starts that run at boot instead. Start offline
 serving with `loaf run offline` or `loaf run online`; generate the unit with
 `--cpu` for a host without NVIDIA GPU access. For the Debian package's system deployment on such a host,
 install the output of `/usr/bin/loaf --system integration systemd --cpu` as

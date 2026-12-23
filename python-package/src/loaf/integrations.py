@@ -92,7 +92,8 @@ def reverse_proxy_config(server: str, sites: Sequence[tuple[str | None, str, int
 
 
 # Render a systemd unit that keeps the deployment running attached (INT-1).
-def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False) -> str:
+def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False, mode: str = "last") -> str:
+    """The unit starts `loaf run MODE --attach`; the mode luntu is a run without names."""
     directory = str(project).replace("%", "%%")
 
     if "\n" in directory or "\r" in directory:
@@ -106,7 +107,7 @@ def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool 
     # The colon disables systemd's dollar expansion in the argument list.
     args = (":" + launcher[0], *launcher[1:])
     command = " ".join(json.dumps(arg.replace("%", "%%"), ensure_ascii=False) for arg in args)
-    serve = "run --cpu" if cpu else "run"
+    serve = " ".join(("run", *(() if mode == "luntu" else (mode,)), *(("--cpu",) if cpu else ())))
 
     return f"""\
 [Unit]

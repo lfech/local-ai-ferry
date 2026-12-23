@@ -59,6 +59,7 @@ export function createSystem(getFx, later) {
 		downUntil = 0;
 		pause = null;
 		seq = 4;
+		wrong = 0;
 		if (process.env.MOCK_WORKER === '0') sys().missing = ['swift'];
 	};
 	const isDown = () => Date.now() < downUntil;
@@ -131,13 +132,35 @@ export function createSystem(getFx, later) {
 		const cookie = /mock-as=([\w.-]+)/.exec(req.headers.cookie ?? '')?.[1];
 		const asked = url.searchParams.get('as');
 		const name = asked ?? cookie ?? process.env.MOCK_ACCOUNT ?? fx().account;
-		return { account: find(name) ?? accounts()[0], cookie: asked ? `mock-as=${asked}; Path=/luntu` : null };
+		if (asked) delete (fx().ended ?? {})[name]; // ?as= signs in again
+		return { account: find(name) ?? accounts()[0], cookie: asked ? `mock-as=${asked}; Path=/luntu` : null, ended: !!fx().ended?.[name] };
+	};
+	// Encrypted secrets: a password that starts with "wrong" is wrong, every other one is right.
+	const admins = () => accounts().filter((a) => same(a.permissions, ALL) && !a.blocked);
+	// As accounts.keepers: only `admin` is asked while it can do it, otherwise every administrator.
+	const keepers = () => { const able = admins(); return able.some((a) => a.id === 'admin') ? able.filter((a) => a.id === 'admin') : able; };
+	const secretState = (me) => {
+		const sealed = accounts().find((a) => a.id === sys().sealed)?.name ?? null;
+		return { sealed: !!sealed, account: sealed ?? (keepers().find((a) => a.id === me.id) ?? keepers()[0])?.name ?? null, ask: !sealed && keepers().some((a) => a.id === me.id) };
+	};
+	let wrong = 0;
+	const passwordProblem = (value, name, failed = () => {}) => {
+		if (wrong >= 5) return [429, { error: 'Too many wrong passwords. Try again in a minute.' }];
+		if (typeof value !== 'string' || !value) return [400, { error: 'The password is missing or not usable.' }];
+		if (value.startsWith('wrong')) return wrong++, failed({ result: 'wrong password' }), [400, { error: `This is not the password of the Luntu account ${name}.` }];
+		wrong = 0;
+		return null;
+	};
+	const audit = (kind, account, detail = {}) => {
+		const list = (sys().audit ??= []);
+		list.push({ id: (list.at(-1)?.id ?? 0) + 1, time: new Date().toISOString(), kind, account, detail, account_name: accounts().find((a) => a.id === account)?.name ?? null, target_name: accounts().find((a) => a.id === detail.id)?.name ?? null });
 	};
 	const can = (a, id) => a.permissions.includes(id);
 	const lastAdmin = (a) => same(a.permissions, ALL) && !a.blocked && accounts().filter((x) => same(x.permissions, ALL) && !x.blocked).length === 1;
-	const present = (a, me) => ({ id: a.id, name: a.name, permissions: a.permissions, role: roleOf(a.permissions), blocked: a.blocked, created: a.created, me: a.id === me.id, last_admin: lastAdmin(a) });
+	const present = (a, me) => ({ id: a.id, name: a.name, permissions: a.permissions, role: roleOf(a.permissions), blocked: a.blocked, created: a.created, me: a.id === me.id, last_admin: lastAdmin(a), ...(sys().sealed === a.id ? { encrypts: true } : {}) });
 
-	// Research items of other accounts: only with r.all, read only, with their owner. Shared samples pass.
+	// Research items of other accounts: only with r.all, read only, with their owner. Shared samples pass. Only the comparison
+	// uses this; the lists hold the own items (see mine).
 	const owner = (item) => item._owner ?? 'a-anna';
 	const view = (me, items) => items.flatMap(({ _owner, ...item }) => {
 		if (!_owner && item.source && !['upload', 'import', 'prepare', 'generate'].includes(item.source)) return [item];
@@ -146,6 +169,9 @@ export function createSystem(getFx, later) {
 		const who = accounts().find((a) => a.id === id);
 		return can(me, 'r.all') && who ? [{ ...item, owner: { id: who.id, name: who.name }, read_only: true }] : [];
 	});
+
+	// The lists hold the account's own items, also with r.all.
+	const mine = (me, items) => view(me, items).filter((item) => !item.read_only);
 
 	// ---- State of the deployment ----
 	const settings = () => sys().config.sections.flatMap((s) => s.settings);
@@ -298,7 +324,7 @@ export function createSystem(getFx, later) {
 			groups: Object.entries(groups).map(([title, services]) => ({ id: title.toLowerCase(), title, services }))
 		};
 	};
-	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null }));
+	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null, sealed: !!sys().sealed && !!value }));
 
 	// ---- Typed commands: check, preview, effect ----
 	const dockerName = (s) => (fx().online && s.onlineService ? s.onlineService : s.service);
@@ -329,13 +355,22 @@ export function createSystem(getFx, later) {
 			(sys().built ??= {})[id] = iso();
 		}, 1700);
 	}
+	// As the guard words it: the trainings that outlive a stop of Luntu.
+	const trainingsNote = () => {
+		const named = (status) => fx().runs.filter((r) => ['pt', 'sft', 'rlhf'].includes(r.type) && r.status === status).map((r) => `train-${r.type} ${r.id}`);
+		const [running, waiting] = [named('running'), named('waiting')];
+		const parts = [[running, 'running training'], [waiting, 'waiting training step']].filter(([n]) => n.length).map(([n, noun]) => `${n.length} ${noun}${n.length > 1 ? 's' : ''} (${n.join(', ')})`);
+		if (!parts.length) return '';
+		const [it, stays] = running.length + waiting.length > 1 ? ['them', 'stay'] : ['it', 'stays'];
+		return ` ${parts.join(' and ')} ${stays}: the next start of Luntu takes ${it} over, and you can cancel ${it} there.`;
+	};
 	const types = {
 		'service.start': { perm: 's.services', check: (b) => (service(b.service) ? null : 'Unknown service.'),
 			preview: (b) => ({ title: `Start ${service(b.service).name}?`, text: 'loaf starts it and waits until it is healthy.', docker: [`docker compose up -d --no-build --pull never --wait ${dockerName(service(b.service))}`], verb: 'Start' }),
 			run: (b) => { sys().stopped = sys().stopped.filter((x) => x !== b.service); } },
 		'service.stop': { perm: 's.services', check: (b) => (!service(b.service) ? 'Unknown service.' : null),
 			preview: (b) => service(b.service).self
-				? { title: 'Stop Luntu?', text: 'This page and the sign-in become unavailable until Luntu is started again on the host. Running jobs keep running in their workers; queued ones wait.', docker: ['docker compose stop research-ui-gate research-ui luntu-runner luntu-guard'], verb: 'Stop Luntu', danger: true, reconnects: false, stops_luntu: true, restart: 'loaf --project-dir /srv/ferry run' }
+				? { title: 'Stop Luntu?', text: `This web page and the sign-in become unavailable until Luntu is started again on the host. A running training goes on without Luntu and a waiting training step stays. Queued trainings are kept too. Commands that wait in the queue end, and a command that runs now is the last that Luntu records. Chat, insight and your data stay.${trainingsNote()}`, docker: ['docker compose stop research-ui-gate research-ui luntu-runner luntu-guard'], verb: 'Stop Luntu', danger: true, reconnects: false, stops_luntu: true, restart: 'loaf --project-dir /srv/ferry run' }
 				: { title: `Stop ${service(b.service).name}?`, text: 'Its data stays. Its container is removed; you can start it again here.', docker: [`docker compose rm --stop --force ${dockerName(service(b.service))}`], verb: 'Stop', danger: true },
 			// The fixture server keeps serving: the walk reloads the page to go on.
 			run: (b) => { if (!service(b.service).self) sys().stopped.push(b.service); } },
@@ -568,18 +603,21 @@ export function createSystem(getFx, later) {
 			pump();
 		}, total);
 	}
-	const listed = (c) => ({ id: c.id, time: c.time, account: c.account, command: c.command, title: c.title, docker: c.docker, status: c.status, result: c.result, finished: c.finished ?? null });
+	const listed = (c) => ({ id: c.id, type: c.type ?? null, time: c.time, account: c.account, command: c.command, title: c.title, docker: c.docker, status: c.status, result: c.result, finished: c.finished ?? null });
 
 	// Returns [status, data], or null when the request is not for this module.
 	function handle(m, [a, b, c, d], url, body, me) {
 		const deny = (perm) => [403, { error: `This account lacks the permission "${perm}".` }];
-		if (a === 'me' && !b) return [200, { account: me.id, name: me.name, permissions: me.permissions, role: roleOf(me.permissions) }];
+		if (a === 'me' && !b) return [200, { account: me.id, name: me.name, permissions: me.permissions, role: roleOf(me.permissions), secrets: secretState(me) }];
 		if (a === 'me' && b === 'password' && m === 'POST') {
-			if (body.current === 'wrong') return [400, { error: 'The current password is wrong.' }];
+			const problem = passwordProblem(body.current, me.name, (x) => audit('password.change', me.id, x));
+			if (problem) return problem;
 			if (typeof body.new !== 'string' || body.new.length < 12 || body.new.length > 256)
 				return [400, { error: 'The new password needs 12 to 256 characters.' }];
 			const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((pattern) => pattern.test(body.new)).length;
 			if (classes < 3) return [400, { error: 'The new password needs at least three of lower-case letters, upper-case letters, digits and symbols.' }];
+			(fx().ended ??= {})[me.name] = true;
+			audit('password.change', me.id, { result: 'ok' });
 			return [200, { ok: true }];
 		}
 		if (a === 'permissions') {
@@ -594,12 +632,13 @@ export function createSystem(getFx, later) {
 				if (!NAME.test(name)) return [400, { error: NAME_TEXT }];
 				if (find(name)) return [409, { error: `The account ${name} exists already.` }];
 				if (lacking(body.permissions)) return [409, { error: `You cannot give a permission that you lack: ${lacking(body.permissions)}.` }];
-				const x = { id: `a-${name}`, name, permissions: body.permissions ?? [], blocked: false, created: iso() };
+				const x = { id: name === 'admin' ? 'admin' : `a-${name}`, name, permissions: body.permissions ?? [], blocked: false, created: iso() };
 				accounts().push(x);
 				return [201, { ...present(x, me), password: pass() }];
 			}
 			const target = accounts().find((x) => x.id === b);
 			if (!target) return [404, { error: 'No such account.' }];
+			if (target.id === sys().sealed && (m === 'DELETE' || c === 'password')) return [409, { error: `The secrets are encrypted with the password of ${target.name}. Only the host can replace that password or delete the account: loaf research ui-account ${target.name}` }];
 			if (m === 'DELETE') return lastAdmin(target) ? [409, { error: 'The last administrator cannot be deleted.' }] : (fx().accounts = accounts().filter((x) => x !== target), [200, { deleted: target.id }]);
 			if (c === 'password') return [200, { password: pass() }];
 			if (lacking(target.permissions)) return [409, { error: 'This account has more permissions than yours.' }];
@@ -618,6 +657,7 @@ export function createSystem(getFx, later) {
 		if (a !== 'system') return null;
 		if (isDown()) return [502, { error: 'Luntu restarts.' }];
 		if (b === 'summary') return [200, summary()];
+		if (b === 'audit') return can(me, 's.view') ? [200, [...(sys().audit ?? [])].reverse().slice(0, Number(url.searchParams.get('limit') ?? 200))] : deny('s.view');
 		if (b === 'commands') {
 			if (m === 'POST') {
 				const t = types[body.type];
@@ -654,10 +694,25 @@ export function createSystem(getFx, later) {
 		if (b === 'models') return can(me, 's.view') || can(me, 'm.edit') || can(me, 'm.download') ? [200, models()] : deny('s.view');
 		if (b === 'exports') return can(me, 'r.publish') || can(me, 'r.run') || can(me, 'r.view') || can(me, 'r.all') ? [200, exportsList()] : deny('r.publish');
 		if (b === 'secrets') {
+			if (c === 'seal' && m === 'POST') {
+				if (sys().sealed) return [409, { error: 'The secrets are encrypted already.' }];
+				if (!secretState(me).ask) return [403, { error: 'This account is not asked to encrypt the secrets.' }];
+				const problem = passwordProblem(body.password, me.name, (x) => audit('secrets.seal', me.id, x));
+				if (problem) return problem;
+				sys().sealed = me.id;
+				audit('secrets.seal', me.id, { result: 'ok' });
+				return [200, { secrets: secretState(me) }];
+			}
 			if (d === 'show') {
 				if (!can(me, 'x.secrets')) return deny('x.secrets');
 				const s = sys().secrets.find((x) => x[0] === c);
 				if (!s?.[3]) return [404, { error: 'No such secret.' }];
+				if (sys().sealed) {
+					const owner = secretState(me).account;
+					if (!body.password) return [400, { error: `The secrets are encrypted. Enter the password of ${owner}.` }];
+					const problem = passwordProblem(body.password, owner, (x) => audit('secret.show', me.id, { secret: c, ...x }));
+					if (problem) return problem;
+				}
 				sys().commands.unshift({ id: `c${seq++}`, time: iso(), account: me.name, command: `secret.show ${c}`, title: `Show ${s[1]}`, docker: [], status: 'done', result: 'shown, value not recorded', finished: iso() });
 				return [200, { value: s[3] }];
 			}
@@ -701,5 +756,5 @@ export function createSystem(getFx, later) {
 		if (b === 'backups') return can(me, 's.view') ? [200, backups()] : deny('s.view');
 		return [404, { error: 'Not found.' }];
 	}
-	return { handle, actor, view, reset, isDown, paused, restoreStatus };
+	return { handle, actor, view, mine, reset, isDown, paused, restoreStatus };
 }

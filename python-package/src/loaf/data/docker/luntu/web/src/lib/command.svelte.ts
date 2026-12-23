@@ -5,6 +5,8 @@ import { system, type CommandBody, type Preview } from './system';
 
 export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger' | 'restart' | 'replaces'> {
 	docker: string[];
+	/** The button that changes nothing (default Cancel). */
+	keep?: string;
 	/** Runs when it is confirmed; throws to show its error in the dialog. */
 	run: () => Promise<unknown>;
 	done: (ok: boolean) => void;
@@ -40,3 +42,9 @@ export async function runCommand(body: CommandBody, onPreviewError?: (error: unk
 }
 
 export const errorText = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : String(e));
+
+/** The text of an error for the dialog or form it belongs to. An ended session shows the signed-out page instead. */
+export function dialogError(e: unknown): string {
+	if (e instanceof ApiError && e.status === 401) fail(e);
+	return errorText(e);
+}

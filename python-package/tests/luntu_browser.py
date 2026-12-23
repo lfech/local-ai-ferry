@@ -6,11 +6,12 @@ URL is Luntu or the fixture server of `npm run mock` in docker/luntu/web (with M
 It walks the project page, the Release export form, the advanced drawer, the run view and the export job list in light
 and dark theme, saves screenshots, and fails on console errors, requests that leave the origin, more than five settings
 on a step card, a missing autobatch chip, a host-folder file that cannot be imported, a validation dataset that does not
-reach the plan, a wrong export check or chart dots/line, steps that do not move while one is dragged, a sidebar that
+reach the plan, a wrong export check or chart line, steps that do not move while one is dragged, a sidebar that
 does not hide and return, or a theme that does not change the page.
 The control center is walked too, as several accounts (?as=NAME on the fixture server): the sidebar and its folding, locked
 entries, the confirmation dialog, sorting, configuration edits, secrets, the account panel, a Viewer without changing buttons,
-a Researcher without System, a missing worker image and a narrow window.
+a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, a chain of
+training steps with resume, notes and the comparison, the audit events, and load errors, row errors and notes. --only NAME runs one.
 """
 
 import argparse
@@ -43,7 +44,7 @@ def reorder_steps(page, out: pathlib.Path, theme: str, failures: list[str]) -> N
     titles = lambda: [t.strip() for t in page.get_by_test_id("step-retype").all_inner_texts()]
     numbers = lambda: [steps.nth(i).get_attribute("aria-label") for i in range(steps.count())]
     tops = lambda: [steps.nth(i).bounding_box()["y"] for i in range(steps.count())]
-    page.wait_for_function("[...document.querySelectorAll('.step')].every((s) => s.textContent.includes('auto:'))")
+    page.wait_for_function("[...document.querySelectorAll('.step')].slice(0, 2).every((s) => s.textContent.includes('auto:'))")
     page.wait_for_timeout(600)  # the plans are loaded, so the cards keep their height
     before, labels = titles(), numbers()
     page.evaluate("document.querySelector('main').scrollTop = document.querySelector('[data-reorder]').offsetTop - 120")
@@ -190,6 +191,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.get_by_test_id("new-project").click()
     page.get_by_test_id("project-name").fill("fresh")
     page.get_by_test_id("project-create").click()
+    page.get_by_test_id("stage-train").wait_for()
     page.get_by_test_id("stage-train").click()
     page.get_by_test_id("recipe-picker").wait_for(timeout=30000)
     check(page, page.locator(".step").count() == 0,
@@ -280,7 +282,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     check(page, host.get_by_role("row").filter(has_text="neorv32").get_by_role("button", name="Prepare").count() == 1,
           "a folder with other files offers Prepare", failures)
     host.get_by_role("row").filter(has_text="neorv32").get_by_role("button", name="Prepare").click()
-    page.wait_for_selector("text=Preparing neorv32")
+    page.wait_for_selector("text=Preparing. Follow it in")
     page.get_by_role("button", name="Train", exact=True).click()
 
     # A draft step card: at most five settings
@@ -299,9 +301,9 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     picker = page.get_by_test_id("recipe-picker")
     check(page, picker.count() == 1 and picker.get_by_test_id("recipe-pt-lora").count() == 1
           and picker.locator(".opt").first.get_attribute("data-testid") == "recipe-pt-lora"
-          and picker.locator(".opt").count() == 11 and picker.locator(".stat").count() == 22
+          and picker.locator(".opt").count() == 13 and picker.locator(".stat").count() == 26
           and all(picker.get_by_test_id(f"recipe-{rid}").count() == 1 for rid in ("kto-lora", "orpo-lora", "simpo-lora")),
-          "the step type name reopens the picker with cycle order, eleven recipes and 22 example stats", failures)
+          "the step type name reopens the picker with cycle order, thirteen recipes and 26 example stats", failures)
     page.get_by_test_id("picker-close").click()
     card.locator("select").nth(0).select_option(index=1)
     # Several datasets: the project's own seeds the step, a second one is added as a chip, the validation choice excludes both
@@ -325,7 +327,9 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     chip = card.locator(".chip")
     page.wait_for_function("[...document.querySelectorAll('.step .chip')].some((c) => c.textContent.includes('auto:'))")
     check(page, "auto: " in chip.last.inner_text() and " × " in chip.last.inner_text(), "autobatch chip shows 'auto: a × b on ...'", failures)
-    check(page, card.locator("select:not(.preset-select), input").count() + card.locator(".chip").count() <= 5, "a step card shows at most five settings", failures)
+    main = card.locator(".fields")
+    check(page, main.locator("select:not(.preset-select), input").count() + main.locator(".chip").count() <= 5, "a step card shows at most five settings in its first row", failures)
+    check(page, card.get_by_test_id("step-more").locator("input, select").count() <= 5, "the other essentials stand in a second row of at most five", failures)
     card.get_by_test_id("step-eval").select_option(label="pcb-val.jsonl")
     page.wait_for_function("[...document.querySelectorAll('.step .chip')].some((c) => c.textContent.includes('auto:'))")
     page.wait_for_timeout(600)
@@ -367,16 +371,16 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     loss_svg = page.locator("svg[aria-label='Loss over steps']")
     loss_dots = loss_svg.locator("circle.dot")
     loss_line = loss_svg.locator("polyline.series")
-    check(page, loss_line.count() == 1 and loss_dots.count() >= 5, "the loss chart has a line and dots for its points", failures)
-    line_count = len((loss_line.get_attribute("points") or "").split())
-    check(page, line_count == loss_dots.count(), f"the loss line connects every point ({line_count} points, {loss_dots.count()} dots)", failures)
-    before_dots = loss_dots.count()
-    page.wait_for_function("(n) => { const svg = document.querySelector('[data-testid=run-charts] svg'); return !!svg && svg.querySelectorAll('circle.dot').length > n; }",
-                           arg=before_dots, timeout=5000)
-    after_dots = loss_dots.count()
-    after_points = len((loss_line.get_attribute("points") or "").split())
-    check(page, after_dots > before_dots and after_points == after_dots,
-          "a live metric appends both a dot and its line segment", failures)
+    drawn = lambda: len((loss_line.get_attribute("points") or "").split())
+    before = drawn()
+    check(page, loss_line.count() == 1 and before >= 5 and loss_dots.count() == 0,
+          f"a long loss curve is a line without a dot for every point ({before} points)", failures)
+    page.wait_for_function("(n) => (document.querySelector('[data-testid=run-charts] svg polyline.series')?.getAttribute('points') ?? '').split(' ').length > n",
+                           arg=before, timeout=8000)
+    check(page, drawn() > before, "a live metric appends its line segment", failures)
+    loss_svg.hover()
+    check(page, loss_dots.count() == 1, "the cursor marks the value under it", failures)
+    page.mouse.move(1, 1)
     for width in (1280, 800):
         page.set_viewport_size({"width": width, "height": 860})
         page.wait_for_timeout(300)
@@ -420,8 +424,8 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
           "the runs screen labels run types as Training, Export, Prepare and Download", failures)
     training_row = page.locator("[data-run-id=r1]").inner_text()
     check(page, "Continued pre-training" in training_row and "Qwen3-4B" in training_row and "pcb-corpus" in training_row
-          and "LoRA" not in training_row,
-          "training runs use the generic title with the model and dataset names below it", failures)
+          and "LoRA" in training_row,
+          "training runs name their recipe, with the model and dataset names below it", failures)
     prepare_row = page.locator("[data-run-id=r8]").inner_text()
     check(page, "Prepare dataset" in prepare_row and "datasheets" in prepare_row,
           "prepare runs use the generic title with the dataset name below it", failures)
@@ -496,7 +500,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
 
     # Downloads exist only when online
     page.goto(url + "#/models")
-    page.wait_for_selector("text=Research models")
+    page.wait_for_selector("[data-testid=ollama-skeleton], [data-testid=ollama-models]")
     check(page, page.get_by_placeholder("owner/name").count() == 0,
           "the Models page has no Hugging Face download form (it lives in System Models)", failures)
     check(page, page.get_by_test_id("ollama-skeleton").count() == 1,
@@ -515,6 +519,9 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     check(page, page.get_by_test_id("checkpoint-group-table").get_by_test_id("checkpoint-delete").count() >= 1,
           "the Models page checkpoint list offers deletion", failures)
     page.get_by_test_id("checkpoint-group-table").get_by_test_id("checkpoint-delete").first.click()
+    page.wait_for_selector("[data-testid=confirm]")
+    check(page, "checkpoint-200" in page.get_by_test_id("confirm").inner_text(), "deleting a checkpoint asks first and names it", failures)
+    yes(page)
     page.wait_for_function("() => !document.querySelector('[data-testid=checkpoint-group-table]')?.innerText.includes('checkpoint-200')")
     check(page, "checkpoint-200" not in page.get_by_test_id("checkpoint-group-table").inner_text()
           and "checkpoint-300" in page.get_by_test_id("checkpoint-group-table").inner_text(),
@@ -554,6 +561,9 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     check(page, "replace-model:latest" not in page.get_by_test_id("ollama-models").inner_text(),
           "an Ollama model can be renamed from the models page", failures)
     renamed_row.get_by_test_id("ollama-delete").click()
+    page.wait_for_selector("[data-testid=confirm]")
+    check(page, "renamed-model" in page.get_by_test_id("confirm").inner_text(), "deleting a chat model asks first and names it", failures)
+    yes(page)
     page.wait_for_function("() => !document.querySelector('[data-testid=ollama-models]')?.innerText.includes('renamed-model:latest')")
     check(page, "granite-4.0-h-350m:latest" in page.get_by_test_id("ollama-models").inner_text(),
           "an Ollama model can be deleted from the models page", failures)
@@ -565,7 +575,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.goto(url + "#/checkpoints")
     page.wait_for_selector("text=Checkpoints")
     check(page, page.get_by_test_id("evaluation-repeat").count() >= 1,
-          "checkpoints list a repeat action for their training step", failures)
+          "checkpoints list Train again for their training step", failures)
     check(page, page.get_by_test_id("checkpoint-delete").count() >= 1,
           "the Checkpoints page offers checkpoint deletion", failures)
     page.goto(url + "#/evaluation")
@@ -606,6 +616,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
           and hosted.get_by_test_id("source-delete").count() == 0,
           "an uploaded source has a red trash can, a host folder none", failures)
     uploaded.get_by_test_id("source-delete").click()
+    yes(page)
     uploaded.wait_for(state="detached")
     check(page, page.get_by_test_id("source-row").filter(has_text="manuals").count() == 0,
           "deleting an uploaded source removes it from the list", failures)
@@ -644,6 +655,12 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     return background
 
 
+def yes(page) -> None:
+    """Confirms the open question; its dialog closes when the action has run."""
+    page.get_by_test_id("confirm-yes").click()
+    page.wait_for_selector("[data-testid=confirm]", state="detached")
+
+
 def settle(page, ms: int = 450) -> None:
     page.wait_for_timeout(ms)
 
@@ -670,7 +687,7 @@ def confirm(page, verb: str | None = None) -> None:
 def changing_buttons(page) -> list[str]:
     """Enabled buttons of the page that change something: not the sorting, sections, inspection and kind choices."""
     return page.evaluate("""() => [...document.querySelectorAll('main button:not(:disabled)')]
-        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
+        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|view-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
         .map((b) => b.textContent.trim() || b.getAttribute('aria-label') || b.dataset.testid)""")
 
 
@@ -681,7 +698,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     settle(page)
     check(page, "#/system/overview" in page.url, "the start page opens the Overview for an account that sees the system", failures)
     top = [page.get_by_test_id(f"side-{n}").bounding_box()["y"] for n in ("overview", "chat", "insight", "research", "system")]
-    check(page, top == sorted(top), "the sidebar lists Overview, Chat (OpenWebUI), Insight (OpenLIT), Research and System in this order", failures)
+    check(page, top == sorted(top), "the sidebar lists Overview, Chat (Open WebUI), Insight (OpenLIT), Research and System in this order", failures)
     check(page, "Online" in page.get_by_test_id("side-overview").inner_text(), "Overview shows the mode pill", failures)
     for name, port in (("chat", "3000"), ("insight", "3001")):
         link = page.get_by_test_id(f"side-{name}")
@@ -768,7 +785,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     page.wait_for_timeout(200)
     first = page.locator("[data-testid=activity-row]", has_text="service.stop telemetry").first
     check(page, first.get_by_test_id("activity-title").inner_text().startswith("Stop"), "an Activity entry has a short description", failures)
-    first.get_by_test_id("activity-open").click()
+    first.get_by_test_id("activity-title").click()
     page.wait_for_selector("dialog[open] [data-testid=command-detail]")
     check(page, "docker compose rm --stop --force insight-telemetry" in page.get_by_test_id("command-docker").inner_text()
           and "service.stop telemetry" in page.get_by_test_id("command-request").inner_text(), "the full command opens in a popup", failures)
@@ -776,6 +793,566 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     page.get_by_role("button", name="Close details").click()
     page.wait_for_timeout(200)
     check(page, page.locator("dialog[open]").count() == 0 and "?c=" not in page.url, "the command popup closes with its x", failures)
+
+
+def audit_events(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """Activity: changes of the host's command line are marked, and sign-ins and account changes have their own list."""
+    open_page(page, url, "activity")
+    host = page.locator("[data-testid=activity-row]", has_text="loaf build open-webui")
+    check(page, host.count() == 1 and host.get_by_test_id("activity-host").inner_text() == "command line" and "op (host)" in host.inner_text()
+          and "failed" in host.inner_text() and page.get_by_test_id("activity-host").count() == 1,
+          "a change made on the host is marked as one of the command line", failures)
+    host.get_by_test_id("activity-title").click()
+    page.get_by_test_id("command-detail").wait_for()
+    check(page, "Command line on the host" in page.get_by_test_id("command-detail").inner_text()
+          and page.get_by_test_id("command-request").inner_text() == "loaf build open-webui", "its popup shows the command line", failures)
+    page.get_by_role("button", name="Close details").click()
+    page.get_by_test_id("activity-view").get_by_role("button", name="Accounts and sign-ins").click()
+    page.get_by_test_id("audit-row").first.wait_for()
+    settle(page)
+    row = lambda kind: page.locator(f"[data-testid=audit-row][data-kind='{kind}']")
+    check(page, page.get_by_test_id("activity-table").count() == 0 and "Sign-in failed" in row("sign-in").last.inner_text()
+          and "guest" in row("sign-in").last.inner_text() and "Signed in" in row("sign-in").first.inner_text(),
+          "sign-ins are listed with the name that was used, failed ones included", failures)
+    check(page, "Created the account tom" in row("account.create").inner_text() and "anna" in row("account.create").inner_text()
+          and "s.services" in row("account.create").inner_text() and "a-" not in " ".join(names(page, "[data-testid=audit-row] td:nth-child(2)")),
+          "account changes name the account and who made them, not its number", failures)
+    renamed = row("account.update").inner_text()
+    check(page, "former" in renamed and "Changed the account oldname" in renamed and "name: newname" in renamed and "a-gone" not in renamed,
+          "an event keeps the names of accounts that are gone, and shows a new name", failures)
+    check(page, "Token create" in row("token.create").inner_text() and "scope: metrics" in row("token.create").inner_text(), "an unknown kind stays readable", failures)
+    page.screenshot(path=str(out / f"{theme}-audit.png"))
+    # Refused attempts are titled as such, and the list of commands rests while it is hidden.
+    for path, password in (("seal", "wrong-one"), ("seal", "right-one"), ("openlit-password/show", "wrong-one")):
+        page.request.post(f"{url}api/system/secrets/{path}", data={"password": password})
+    asked: list[str] = []
+    count = lambda r: asked.append(r.url) if "system/commands?" in r.url else None
+    page.on("request", count)
+    row("secret.show").wait_for()
+    check(page, "Showing a secret failed" in row("secret.show").inner_text() and "wrong password" in row("secret.show").inner_text()
+          and "Encrypting the secrets failed" in row("secrets.seal").last.inner_text() and "Encrypted the secrets" in row("secrets.seal").first.inner_text(),
+          "a wrong password is listed as a failed attempt", failures)
+    page.wait_for_timeout(5500)
+    check(page, not asked, "the commands are not read while the sign-ins are shown", failures)
+    page.get_by_test_id("view-commands").click()
+    page.get_by_test_id("activity-row").first.wait_for()
+    page.wait_for_timeout(300)
+    check(page, len(asked) >= 1, "going back to the commands reads them at once", failures)
+    page.remove_listener("request", count)
+    page.request.post(url + "api/mock/reset")
+    page.reload()
+    page.wait_for_selector("main h1")
+
+
+def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The secrets of the deployment are encrypted with the Luntu password: asked after a sign-in and on Configuration."""
+    page.goto(url + "?as=lea&signed-in")
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, page.get_by_test_id("seal-dialog").count() == 0, "an account that is no administrator is not asked", failures)
+    page.goto(url + "?as=anna")
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, page.get_by_test_id("seal-dialog").count() == 0, "a visit without a sign-in does not open the dialog", failures)
+    page.goto(url + "?signed-in")
+    dialog = page.get_by_test_id("seal-dialog")
+    dialog.wait_for()
+    settle(page)
+    text = dialog.inner_text()
+    check(page, "signed-in" not in page.url and "Write the Luntu password of anna down" in text and "showing a secret needs this password" in text
+          and "on the host only" in text and page.evaluate("document.activeElement.dataset.testid") == "seal-password",
+          "a sign-in asks to keep the password, puts the cursor into the field and leaves a clean address", failures)
+    check(page, page.get_by_test_id("seal-password").get_attribute("autocomplete") == "current-password" and page.get_by_test_id("seal-go").is_disabled(),
+          "password managers know the field, and an empty one cannot be sent", failures)
+    page.screenshot(path=str(out / f"{theme}-seal-dialog.png"))
+    page.get_by_test_id("seal-password").fill("wrong-one")
+    page.keyboard.press("Enter")
+    dialog.get_by_test_id("seal-error").wait_for()
+    check(page, "not the password of the Luntu account anna" in dialog.get_by_test_id("seal-error").inner_text()
+          and page.get_by_test_id("seal-password").input_value() == "", "a wrong password is named inside the dialog and the field is emptied", failures)
+    dialog.get_by_test_id("seal-later").click()
+    check(page, dialog.count() == 0, "Later closes the dialog", failures)
+    open_page(page, url, "config")
+    banner = page.get_by_test_id("seal-banner")
+    check(page, banner.count() == 1 and banner.get_by_test_id("seal-password").is_visible(), "Configuration asks at its top, with the field", failures)
+    page.screenshot(path=str(out / f"{theme}-seal-banner.png"))
+    page.get_by_test_id("seal-banner-close").click()
+    page.reload()
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, banner.count() == 0, "a closed banner stays closed", failures)
+    page.goto(url + "?signed-in")
+    page.get_by_test_id("seal-later").click()
+    open_page(page, url, "config")
+    check(page, banner.count() == 1, "the next sign-in brings the banner back", failures)
+    for _ in range(4):
+        banner.get_by_test_id("seal-password").fill("wrong-again")
+        banner.get_by_test_id("seal-go").click()
+        page.wait_for_function("() => document.querySelector('[data-testid=seal-password]')?.value === '' && !document.querySelector('[data-testid=seal-password]').disabled")
+    banner.get_by_test_id("seal-password").fill("right-one")
+    banner.get_by_test_id("seal-go").click()
+    page.wait_for_selector("text=Too many wrong passwords")
+    check(page, banner.count() == 1, "too many wrong passwords are refused for a minute, in the banner", failures)
+    page.request.post(url + "api/mock/reset")
+    banner.get_by_test_id("seal-password").fill("right-one")
+    banner.get_by_test_id("seal-go").click()
+    page.get_by_test_id("seal-banner-done").wait_for()
+    check(page, banner.count() == 0 and "anna" in page.get_by_test_id("seal-banner-done").inner_text(), "the banner encrypts too and confirms it", failures)
+    page.get_by_test_id("seal-done-close").click()
+    check(page, page.get_by_test_id("seal-banner-done").count() == 0, "its confirmation closes", failures)
+    page.request.post(url + "api/mock/reset")
+    open_page(page, url, "secrets")
+    page.reload()
+    page.get_by_test_id("secret-row").first.wait_for()
+    check(page, "Not encrypted" in page.get_by_test_id("secrets-state").inner_text(), "Secrets says that the values are not encrypted", failures)
+    page.get_by_test_id("seal-open").click()
+    page.get_by_test_id("seal-password").fill("right-one")
+    page.get_by_test_id("seal-go").click()
+    page.get_by_test_id("seal-done").wait_for()
+    page.screenshot(path=str(out / f"{theme}-seal-done.png"))
+    page.get_by_test_id("seal-done").click()
+    check(page, "anna" in page.get_by_test_id("secrets-state").inner_text() and page.get_by_test_id("seal-open").count() == 0,
+          "Secrets names the account whose password encrypts them", failures)
+    page.screenshot(path=str(out / f"{theme}-secrets-sealed.png"))
+    row = page.locator("[data-secret=openlit-password]")
+    row.get_by_test_id("secret-eye").click()
+    page.get_by_test_id("secret-unlock").wait_for()
+    page.get_by_test_id("secret-password").fill("wrong-one")
+    page.get_by_test_id("secret-unlock-go").click()
+    page.get_by_test_id("secret-unlock-error").wait_for()
+    check(page, "mock" not in row.inner_text() and page.get_by_test_id("secret-password").input_value() == "",
+          "an encrypted secret asks for the password, and a wrong one shows nothing", failures)
+    page.screenshot(path=str(out / f"{theme}-secret-unlock.png"))
+    page.get_by_test_id("secret-password").fill("right-one")
+    page.keyboard.press("Enter")
+    page.wait_for_selector("text=mock-openlit-password")
+    check(page, page.get_by_test_id("secret-unlock").count() == 0, "the right password shows the value", failures)
+    row.get_by_test_id("secret-eye").click()
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    row.get_by_test_id("secret-copy").click()
+    page.get_by_test_id("secret-password").fill("right-one")
+    page.get_by_test_id("secret-unlock-go").click()
+    page.wait_for_function("() => document.querySelector('[data-secret=openlit-password] [data-testid=secret-copy]')?.getAttribute('aria-label') === 'Copied OpenLIT password'")
+    check(page, "mock" not in row.inner_text(), "copy asks for the password each time and keeps the value hidden", failures)
+    # Browsers allow copying only as the direct answer to the click: the copy starts before the server has answered.
+    page.evaluate("() => { const c = navigator.clipboard, write = c.write.bind(c); window.copies = 0; c.write = (x) => { window.copies++; return write(x); }; }")
+    held = []
+    page.route("**/openlit-password/show", held.append)
+    row.get_by_test_id("secret-copy").click()
+    page.get_by_test_id("secret-password").fill("right-one")
+    page.get_by_test_id("secret-unlock-go").click()
+    page.wait_for_timeout(300)
+    check(page, len(held) == 1 and page.evaluate("window.copies") == 1, "an encrypted secret is given to the clipboard while its value is on the way", failures)
+    held[0].continue_()
+    page.get_by_test_id("secret-unlock").wait_for(state="detached")
+    check(page, page.evaluate("navigator.clipboard.readText()") == "mock-openlit-password", "the value arrives in the clipboard", failures)
+    page.unroute("**/openlit-password/show")
+    # A browser that refuses to copy shows the value instead.
+    page.evaluate("() => { navigator.clipboard.write = navigator.clipboard.writeText = () => Promise.reject(new Error('refused')); }")
+    row.get_by_test_id("secret-copy").click()
+    page.get_by_test_id("secret-password").fill("wrong-one")
+    page.get_by_test_id("secret-unlock-go").click()
+    page.get_by_test_id("secret-unlock-error").wait_for()
+    page.get_by_test_id("secret-password").fill("right-one")
+    page.get_by_test_id("secret-unlock-go").click()
+    row.get_by_test_id("secret-error").wait_for()
+    check(page, "mock-openlit-password" in row.inner_text() and "Select the value" in row.get_by_test_id("secret-error").inner_text()
+          and page.get_by_test_id("secret-unlock").count() == 0, "without a clipboard the value is shown to be selected", failures)
+    row.get_by_test_id("secret-eye").click()
+    check(page, "mock" not in row.inner_text() and row.get_by_test_id("secret-error").count() == 0, "hiding it removes the hint too", failures)
+    row.get_by_test_id("secret-renew").click()
+    page.get_by_test_id("confirm").wait_for()
+    check(page, page.get_by_test_id("secret-unlock").count() == 0, "renewing needs no password", failures)
+    page.get_by_test_id("confirm-cancel").click()
+    # An ended session shows the signed-out page at once, also from within a dialog.
+    page.route("**/openlit-password/show", lambda route: route.fulfill(status=401, content_type="application/json", body="{}"))
+    row.get_by_test_id("secret-eye").click()
+    page.get_by_test_id("secret-password").fill("right-one")
+    page.get_by_test_id("secret-unlock-go").click()
+    page.get_by_test_id("signed-out").wait_for()
+    check(page, page.locator("dialog[open]").count() == 0 and "Planned training steps stay" in page.get_by_test_id("signed-out").inner_text(),
+          "an ended session closes the dialog and says what stays", failures)
+    page.unroute("**/openlit-password/show")
+    page.goto(url + "?signed-in")
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, page.get_by_test_id("seal-dialog").count() == 0, "with encrypted secrets a sign-in asks no more", failures)
+    # The account whose password encrypts them cannot get another password here, and stays.
+    page.get_by_test_id("account-open").click()
+    page.get_by_test_id("tab-accounts").click()
+    page.get_by_role("button", name="Edit anna").click()
+    check(page, "loaf research ui-account anna" in page.get_by_test_id("account-encrypts").inner_text() and page.get_by_test_id("account-delete").count() == 0
+          and page.get_by_role("button", name="Create a new password").count() == 0,
+          "the encrypting account says why its password and the account can only be changed on the host", failures)
+    page.screenshot(path=str(out / f"{theme}-account-encrypts.png"))
+    page.get_by_role("button", name="Back to accounts").click()
+    page.get_by_role("button", name="Edit tom").click()
+    check(page, page.get_by_test_id("account-encrypts").count() == 0 and page.get_by_test_id("account-delete").count() == 1, "another account keeps both controls", failures)
+    # The own password ends every session, this one included.
+    page.get_by_test_id("tab-mine").click()
+    page.get_by_test_id("password-current").fill("right-one")
+    for field in ("new", "repeat"):
+        page.get_by_test_id(f"password-{field}").fill("A-new-long-password-1")
+    page.get_by_test_id("password-change").click()
+    page.get_by_test_id("password-changed").wait_for()
+    check(page, "sign in again" in page.get_by_test_id("account-panel").inner_text().lower(), "a changed password says that every session ended", failures)
+    page.reload()
+    page.get_by_test_id("signed-out").wait_for()
+    check(page, page.get_by_test_id("signed-out").get_by_role("link").count() == 1, "an ended session shows a page with the way back to the sign-in", failures)
+    page.screenshot(path=str(out / f"{theme}-signed-out.png"))
+    page.request.post(url + "api/mock/reset")
+    # While the account admin can encrypt them, no other administrator is asked.
+    page.goto(url + "?as=anna")
+    everything = page.request.get(url + "api/me").json()["permissions"]
+    page.request.post(url + "api/accounts", data={"name": "admin", "permissions": everything})
+    page.goto(url + "?signed-in")
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, page.get_by_test_id("seal-dialog").count() == 0, "another administrator than admin is not asked", failures)
+    open_page(page, url, "config")
+    check(page, page.get_by_test_id("seal-banner").count() == 0, "and gets no banner", failures)
+    open_page(page, url, "secrets")
+    page.get_by_test_id("secret-row").first.wait_for()
+    check(page, "admin is asked to encrypt them" in page.get_by_test_id("secrets-state").inner_text() and page.get_by_test_id("seal-open").count() == 0,
+          "Secrets names admin as the one who is asked", failures)
+    page.goto(url + "?as=admin&signed-in")
+    page.get_by_test_id("seal-dialog").wait_for()
+    check(page, "of admin" in page.get_by_test_id("seal-dialog").inner_text(), "admin is asked", failures)
+    page.request.post(url + "api/mock/reset")
+    page.goto(url + "?as=anna")
+    page.wait_for_selector("main h1")
+
+
+def training_chain(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """PT, SFT and DPO planned at once, kept, started together and following each other's result; resume, notes and compare."""
+    end = lambda run, status: page.request.post(f"{url}api/runs/{run}/mock-finish", data={"status": status})
+    listed = lambda: page.request.get(url + "api/runs").json()
+    page.goto(url + "#/trainings/p2")
+    page.get_by_test_id("stage-train").click()
+    if page.get_by_test_id("recipe-picker").count() == 0:
+        page.get_by_test_id("add-step").click()
+    picker = page.get_by_test_id("recipe-picker")
+    check(page, picker.get_by_test_id("recipe-dpo-qlora").is_disabled() and "bitsandbytes" in picker.get_by_test_id("recipe-reason").inner_text(),
+          "a recipe that the worker image cannot run is listed with its reason", failures)
+    page.screenshot(path=str(out / f"{theme}-recipes.png"))
+    picker.get_by_test_id("recipe-pt-lora").click()
+    for recipe in ("sft-lora", "dpo-lora"):
+        page.get_by_test_id("add-step").click()
+        page.get_by_test_id(f"recipe-{recipe}").click()
+    steps = page.get_by_test_id("train-step")
+    check(page, steps.count() == 3 and page.get_by_test_id("start-all").is_disabled()
+          and "see the marked steps" in page.locator("main").inner_text(), "three steps are planned, and cannot start without data", failures)
+    check(page, steps.nth(2).get_by_test_id("step-needs-data").count() == 1 or steps.nth(2).get_by_test_id("dataset-chip").count() == 0,
+          "a preference step does not preselect data of another format", failures)
+    first_model = steps.nth(0).get_by_test_id("step-model")
+    first_model.select_option("/models/qwen2.5-0.5b-instruct")
+    for i, data in enumerate(("pcb-corpus", "pcb-qa v2", "pcb-preference.jsonl")):
+        if steps.nth(i).get_by_test_id("dataset-chip").count() == 0:
+            steps.nth(i).get_by_test_id("step-dataset").select_option(label=data)
+    chosen = [steps.nth(i).get_by_test_id("step-model").locator("option:checked").inner_text() for i in (1, 2)]
+    check(page, all("step" in c.lower() for c in chosen), f"a later step starts from the result of the one before it (got {chosen})", failures)
+    page.wait_for_function("document.querySelectorAll('[data-testid=step-cost]').length === 3")
+    # A model whose chat template is ambiguous: the choice is needed, and later steps take it over.
+    box = steps.nth(1).get_by_test_id("step-template-box")
+    box.wait_for()
+    check(page, "cannot tell which one" in box.inner_text() and page.get_by_test_id("start-all").is_disabled()
+          and steps.nth(1).locator("ul.error").count() == 0 and steps.nth(0).get_by_test_id("step-template-box").count() == 0,
+          "an ambiguous chat template asks for a choice, names the reason once and blocks the start", failures)
+    page.screenshot(path=str(out / f"{theme}-template.png"), full_page=True)
+    box.scroll_into_view_if_needed()
+    page.screenshot(path=str(out / f"{theme}-template-view.png"))
+    box.get_by_test_id("step-template").select_option("qwen2_5")
+    page.wait_for_function("() => !document.querySelector('[data-testid=start-all]').disabled")
+    check(page, "You chose" in box.inner_text() and steps.nth(2).get_by_test_id("step-template-box").count() == 0,
+          "the chosen template unlocks the start and goes on to the next step", failures)
+    first_model.select_option("/models/Qwen3-4B")
+    page.wait_for_function("() => !document.querySelector('[data-testid=start-all]').disabled")
+    facts = steps.nth(1).get_by_test_id("step-plan").inner_text()
+    check(page, "steps" in facts and "tokens" in facts and "GiB" in facts, "a step names its steps, tokens and memory", failures)
+    check(page, page.get_by_test_id("step-reference").count() == 0 and steps.nth(2).get_by_test_id("step-pending").count() == 1,
+          "no reference model is named while the step before is only planned", failures)
+    last_model = steps.nth(2).get_by_test_id("step-model")
+    planned = last_model.input_value()
+    last_model.select_option("/models/Qwen3-4B")
+    steps.nth(2).get_by_test_id("step-reference").wait_for()
+    check(page, page.get_by_test_id("step-reference").count() == 1, "only a preference step names its reference model", failures)
+    last_model.select_option(planned)
+    steps.nth(2).get_by_test_id("step-reference").wait_for(state="detached")
+    page.wait_for_function("() => !document.querySelector('[data-testid=start-all]').disabled")
+    rate = steps.nth(1).locator("[data-setting=learning_rate]")
+    check(page, rate.input_value() == "0.0001" and rate.evaluate("e => e.scrollWidth <= e.clientWidth"), "the learning rate is not cut off", failures)
+    long = steps.nth(1).get_by_test_id("step-long-rows")
+    check(page, "left out of training" in long.inner_text(), "rows that are too long are named", failures)
+    page.screenshot(path=str(out / f"{theme}-chain.png"), full_page=True)
+    page.locator("main").evaluate("m => m.scrollTop = 500")
+    page.screenshot(path=str(out / f"{theme}-chain-scrolled.png"))
+    long.get_by_test_id("step-long-fix").click()
+    long.wait_for(state="detached")
+    check(page, steps.nth(1).locator("[data-setting=max_length]").input_value() == "2310", "one click sets the length that keeps every row", failures)
+    stop = steps.nth(1).get_by_test_id("step-early-stop")
+    steps.nth(1).get_by_test_id("step-eval").select_option("none")
+    check(page, stop.is_disabled(), "early stopping needs an evaluation", failures)
+    steps.nth(1).get_by_test_id("step-eval").select_option(index=0)
+    stop.fill("3")
+    stop.blur()
+    steps.nth(1).get_by_text("Training stops after 3 evaluations").wait_for()
+    # Built-in presets help and cannot be overwritten.
+    steps.nth(1).get_by_test_id("step-preset").select_option(label="DoRA")
+    check(page, "Weight-decomposed" in steps.nth(1).get_by_test_id("step-preset-help").inner_text(), "a built-in preset explains itself", failures)
+    check(page, stop.input_value() == "3", "a built-in preset keeps the other settings of the step", failures)
+    steps.nth(1).get_by_test_id("step-advanced").click()
+    page.get_by_test_id("preset-name").fill("DoRA")
+    check(page, page.get_by_test_id("preset-builtin").count() == 1 and page.get_by_test_id("preset-save").is_disabled()
+          and page.get_by_test_id("preset-delete").count() == 0, "a built-in preset cannot be changed or deleted", failures)
+    page.get_by_test_id("preset-name").fill("mine")
+    page.get_by_test_id("preset-save").click()
+    page.wait_for_selector("dialog[open]", state="detached")
+    steps.nth(1).get_by_test_id("step-advanced").click()
+    page.get_by_test_id("preset-delete").click()
+    page.get_by_test_id("confirm").wait_for()
+    page.screenshot(path=str(out / f"{theme}-preset-delete.png"))
+    yes(page)
+    page.wait_for_selector("text=Deleted preset")
+    page.get_by_test_id("drawer-done").click()
+    # The plan survives leaving the page and a reload.
+    page.goto(url + "#/jobs")
+    page.get_by_test_id("runs-table").wait_for()
+    page.goto(url + "#/trainings/p2")
+    steps.nth(2).wait_for()
+    page.reload()
+    steps.nth(2).wait_for()
+    check(page, steps.count() == 3 and steps.nth(1).get_by_test_id("step-early-stop").input_value() == "3", "planned steps are kept with their settings", failures)
+    page.wait_for_function("() => !document.querySelector('[data-testid=start-all]')?.disabled")
+    page.get_by_test_id("start-all").click()
+    steps.first.wait_for(state="detached")
+    chain = [r for r in listed() if r.get("project") == "p2" and r["id"] != "r6"]
+    by_id = sorted(chain, key=lambda r: int(r["id"][1:]))
+    check(page, by_id[0]["status"] in ("queued", "running") and [r["status"] for r in by_id[1:]] == ["waiting", "waiting"] and by_id[2]["after"]["run"] == by_id[1]["id"],
+          f"all steps start at once: the first runs, the others wait for it ({[r['status'] for r in by_id]})", failures)
+    page.get_by_test_id("run-waiting").first.wait_for()
+    texts = names(page, "[data-testid=run-waiting]")
+    first_number = int(page.locator("[data-testid=run-card] .num").first.inner_text()) + page.get_by_test_id("run-card").count() - 3
+    check(page, texts == [f"Starts when step {first_number + i} succeeds." for i in (0, 1)], f"waiting steps name the number of the step before them (got {texts})", failures)
+    page.screenshot(path=str(out / f"{theme}-chain-waiting.png"))
+    first, second, third = (r["id"] for r in by_id)
+    end(first, "succeeded")
+    page.goto(f"{url}#/jobs/{second}")
+    page.get_by_test_id("run-result").wait_for()
+    check(page, "checkpoint-40" in page.get_by_test_id("run-result").inner_text() and first in page.get_by_test_id("run-result").inner_text(),
+          "the next step continues from the best checkpoint of the one before it", failures)
+    page.goto(f"{url}#/jobs/{third}")
+    page.get_by_test_id("run-waiting").wait_for()
+    check(page, page.get_by_role("progressbar").count() == 0 and second in (page.get_by_test_id("run-waiting").get_by_role("link").get_attribute("href") or ""),
+          "a waiting step has no progress and links to the step before it", failures)
+    # Cancelling asks, and takes the waiting step along.
+    page.goto(f"{url}#/jobs/{second}")
+    page.get_by_test_id("run-cancel").click()
+    page.get_by_test_id("confirm").wait_for()
+    page.get_by_test_id("confirm-cancel").click()
+    check(page, page.get_by_test_id("run-cancel").count() == 1, "cancelling a training asks first and can be left", failures)
+    page.get_by_test_id("run-cancel").click()
+    yes(page)
+    state = {r["id"]: r for r in listed()}
+    check(page, state[second]["status"] == "cancelled" and state[third]["status"] == "cancelled" and "was cancelled" in state[third]["error"],
+          "a cancelled step cancels the step that waits for it", failures)
+    page.goto(f"{url}#/jobs/{third}")
+    page.get_by_test_id("run-error").wait_for()
+    check(page, "did not start" in page.get_by_test_id("run-error").inner_text()
+          and page.get_by_test_id("run-error").bounding_box()["y"] < 400, "a step that did not start says why, right under its title", failures)
+    # A step that never started is queued again behind the step before it, once that one can give a result.
+    check(page, page.get_by_test_id("run-resume").count() == 0, "a step that never started offers no Resume", failures)
+    page.get_by_test_id("run-repeat").click()
+    page.get_by_test_id("confirm-yes").click()
+    page.get_by_test_id("confirm-error").wait_for()
+    check(page, "Train that step again first" in page.get_by_test_id("confirm-error").inner_text(), "without a good earlier step the dialog says what to do first", failures)
+    page.get_by_test_id("confirm-cancel").click()
+    # A run without an origin can be a repetition by an earlier Luntu: it is taken while no origin leads to a newer step.
+    def lookalike() -> str:
+        same = page.request.get(f"{url}api/runs/{second}").json()
+        return page.request.post(f"{url}api/runs", data={"project": same["project"], "recipe": same["recipe"], "model": same["model"],
+                                                         "datasets": [d["id"] for d in same["datasets"]], "overrides": {}}).json()["id"]
+    guessed = lookalike()
+    page.get_by_test_id("run-repeat").click()
+    yes(page)
+    page.get_by_test_id("run-waiting").wait_for()
+    check(page, guessed in page.get_by_test_id("run-waiting").inner_text(), "without an origin it waits for the newest run of the same step", failures)
+    # The repetition failed too and was repeated: the origins lead to the newest one, not to the newer look-alike.
+    failed = page.request.post(f"{url}api/runs/{second}/repeat", data={}).json()["id"]
+    end(failed, "failed")
+    again = page.request.post(f"{url}api/runs/{failed}/repeat", data={}).json()["id"]
+    lookalike()
+    page.goto(f"{url}#/jobs/{third}")
+    page.get_by_test_id("run-repeat").click()
+    yes(page)
+    page.get_by_test_id("run-waiting").wait_for()
+    check(page, again in page.get_by_test_id("run-waiting").inner_text(), "it then waits for the repeated earlier step", failures)
+    end(first, "failed")
+    page.goto(f"{url}#/jobs/{first}")
+    page.get_by_test_id("run-resume").wait_for()
+    check(page, page.get_by_test_id("run-repeat").inner_text() == "Train again" and "CUDA out of memory" in page.get_by_test_id("run-error").inner_text(),
+          "a failed step offers Resume and Train again beside its error", failures)
+    page.screenshot(path=str(out / f"{theme}-run-resume.png"))
+    page.get_by_test_id("run-resume").click()
+    yes(page)
+    page.get_by_test_id("run-origin").wait_for()
+    check(page, first in page.get_by_test_id("run-origin").inner_text() and "step 80" in page.get_by_test_id("run-origin").inner_text(),
+          "a resumed step names where it comes from", failures)
+    page.goto(url + "#/jobs/r6")
+    page.get_by_test_id("run-repeat").wait_for()
+    check(page, page.get_by_test_id("run-resume").count() == 0, "a step without a usable checkpoint offers only Train again", failures)
+    page.goto(url + "#/trainings/p2")
+    page.get_by_test_id("run-card").first.wait_for()
+    check(page, page.get_by_test_id("run-resume").count() == 0 and page.get_by_test_id("run-repeat").count() > 0, "a run card offers no Resume, its details do", failures)
+
+
+def notes_and_compare(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """Notes of a step, the comparison of two steps, evaluating one checkpoint and copying a run's settings."""
+    page.goto(url + "#/jobs/r1")
+    page.get_by_test_id("run-notes").wait_for()
+    check(page, "without the datasheets" in page.get_by_test_id("run-notes").inner_text() and "step 300" in page.get_by_test_id("run-best").inner_text(),
+          "a step shows its notes and its best checkpoint", failures)
+    page.get_by_test_id("run-notes-edit").click()
+    page.get_by_test_id("run-notes-input").fill("mock-fail")
+    page.get_by_test_id("run-notes-save").click()
+    page.get_by_test_id("run-notes-error").wait_for()
+    check(page, page.get_by_test_id("run-notes-input").input_value() == "mock-fail", "a failed save keeps the text and says so", failures)
+    page.get_by_test_id("run-notes-input").fill("Rank 16 next.")
+    page.get_by_test_id("run-notes-save").click()
+    page.get_by_test_id("run-notes-input").wait_for(state="detached")
+    page.reload()
+    page.get_by_test_id("run-notes").wait_for()
+    check(page, "Rank 16 next." in page.get_by_test_id("run-notes").inner_text(), "notes are saved", failures)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    page.get_by_test_id("copy-settings").click()
+    page.wait_for_timeout(200)
+    copied = page.evaluate("navigator.clipboard.readText()")
+    check(page, "# recipe: pt-lora" in copied and "\nlearning_rate: " in copied and "\nglobal_batch_size: 32" in copied
+          and not any(name in copied for name in ("adapters", "val_dataset", "per_device_train", "gradient_accumulation")),
+          "the resolved settings of a run can be copied without its paths and batch split", failures)
+    # Compare: chosen in Jobs.
+    page.goto(url + "#/jobs")
+    page.locator("[data-run-id=r1]").get_by_test_id("run-compare").check()
+    check(page, page.get_by_test_id("compare-open").get_attribute("aria-disabled") == "true", "one step alone cannot be compared", failures)
+    page.locator("[data-run-id=r2]").get_by_test_id("run-compare").check()
+    page.get_by_test_id("compare-open").click()
+    page.get_by_test_id("compare-finals").wait_for()
+    page.wait_for_function("document.querySelectorAll('[data-testid=compare-charts] svg polyline').length >= 2")
+    check(page, "learning_rate" in page.get_by_test_id("compare-arguments").inner_text() or page.get_by_test_id("compare-arguments").locator("tr").count() > 1,
+          "the comparison lists the settings that differ", failures)
+    check(page, page.get_by_test_id("compare-data-differs").count() == 1, "different data is named, because the losses then do not compare", failures)
+    page.wait_for_timeout(800)
+    for width in (1280, 780, 400):
+        page.set_viewport_size({"width": width, "height": 860})
+        page.wait_for_timeout(400)
+        check(page, no_overflow(page), f"{theme}: the comparison does not scroll sideways at {width} px", failures)
+        page.screenshot(path=str(out / f"{theme}-compare-{width}.png"))
+    page.set_viewport_size({"width": 1280, "height": 860})
+    settle(page)
+    page.goto(url + "#/compare?a=r1&b=r1")
+    page.get_by_test_id("compare-hint").wait_for()
+    check(page, "two different" in page.get_by_test_id("compare-hint").inner_text(), "a step is not compared with itself", failures)
+    page.goto(url + "#/compare?a=r1&b=r999")
+    page.get_by_test_id("load-error").wait_for()
+    check(page, "no such run" in page.get_by_test_id("load-error").inner_text(), "a missing step is named on the page", failures)
+    # A checkpoint opens its evaluation; Train again asks.
+    page.goto(url + "#/checkpoints")
+    page.get_by_test_id("checkpoint-row").first.wait_for()
+    check(page, page.locator("[data-testid=checkpoint-row]", has_text="checkpoint-300").get_by_test_id("checkpoint-best").count() == 1, "the best checkpoint of a step is marked", failures)
+    page.locator("[data-testid=checkpoint-row]", has_text="checkpoint-200").get_by_test_id("checkpoint-evaluate").click()
+    page.get_by_test_id("evaluation-form").wait_for()
+    check(page, page.get_by_test_id("evaluation-checkpoint").input_value().endswith("checkpoint-200"), "Evaluate opens the form with that checkpoint", failures)
+    page.goto(url + "#/checkpoints")
+    runs = len(page.request.get(url + "api/runs").json())
+    page.get_by_test_id("evaluation-repeat").first.click()
+    page.get_by_test_id("confirm").wait_for()
+    page.keyboard.press("Escape")
+    check(page, len(page.request.get(url + "api/runs").json()) == runs, "Train again asks before it starts a training", failures)
+    page.goto(url + "#/evaluation")
+    page.get_by_test_id("model-evaluation").wait_for()
+    target, base = page.get_by_test_id("model-evaluation-target"), page.get_by_test_id("model-evaluation-base")
+    page.wait_for_function("document.querySelectorAll('[data-testid=model-evaluation-target] option').length > 1")
+    check(page, target.input_value() != base.input_value(), "a model evaluation starts with two different models", failures)
+    base.select_option(target.input_value())
+    check(page, page.get_by_test_id("model-evaluation-same").count() == 1 and page.get_by_test_id("model-evaluation-start").is_disabled(),
+          "a model is not compared with itself", failures)
+    base.select_option(index=0)
+    if base.input_value() == target.input_value():
+        base.select_option(index=1)
+    page.get_by_test_id("model-evaluation-prompts").fill("Which language? | VHDL")
+    page.get_by_test_id("model-evaluation-start").click()
+    page.get_by_test_id("model-evaluations").get_by_test_id("evaluation-difference").first.wait_for()
+    check(page, "better" in page.get_by_test_id("model-evaluations").inner_text(), "the difference of an evaluation says which one is better", failures)
+    page.screenshot(path=str(out / f"{theme}-evaluation.png"))
+
+
+def feedback(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """What the page says: load errors with Retry, a command that ended, kept edits, job ends, tab titles, row errors."""
+    page.goto(url + "#/jobs/r999")
+    page.get_by_test_id("load-error").wait_for()
+    check(page, page.locator("text=Loading").count() == 0, "a job that does not exist says so instead of loading forever", failures)
+    page.route("**/api/runs", lambda route: route.fulfill(status=500, content_type="application/json", body='{"error": "The runner does not answer."}'))
+    page.goto(url + "#/jobs")
+    page.get_by_test_id("load-error").wait_for()
+    check(page, "The runner does not answer." in page.get_by_test_id("load-error").inner_text(), "a failed load shows its reason in place", failures)
+    page.screenshot(path=str(out / f"{theme}-load-error.png"))
+    page.unroute("**/api/runs")
+    page.get_by_test_id("load-retry").click()
+    page.get_by_test_id("runs-table").wait_for()
+    created = {r["id"]: r["created"] for r in page.request.get(url + "api/runs").json()}
+    first = page.get_by_test_id("run-row").first.get_attribute("data-run-id")
+    check(page, created[first] == max(created.values()), f"Jobs lists the newest first (got {first})", failures)
+    check(page, page.title().startswith("Jobs"), f"the tab names the page (got {page.title()!r})", failures)
+    # An error of a row stays at the row.
+    page.goto(url + "#/datasets")
+    page.get_by_test_id("dataset-rename").first.wait_for()
+    page.route("**/api/datasets/*/rename", lambda route: route.fulfill(status=409, content_type="application/json", body='{"error": "A dataset of this name exists already."}'))
+    page.get_by_test_id("dataset-rename").first.click()
+    page.get_by_test_id("dataset-rename-input").fill("other")
+    page.get_by_test_id("dataset-rename-save").click()
+    page.get_by_test_id("row-error").wait_for()
+    check(page, "exists already" in page.get_by_test_id("row-error").inner_text(), "a refused rename says why at its row", failures)
+    page.unroute("**/api/datasets/*/rename")
+    # Configuration keeps edits; a command that ended says so.
+    open_page(page, url, "config")
+    page.get_by_test_id("section-ollama").click()
+    page.get_by_label("Context length").fill("4096")
+    page.get_by_label("Context length").blur()
+    page.locator("nav.side").get_by_role("link", name="Jobs").click()
+    page.get_by_test_id("runs-table").wait_for()
+    page.locator("nav.side").get_by_role("link", name="Configuration").click()
+    page.get_by_test_id("section-ollama").wait_for()
+    check(page, page.get_by_test_id("edit-bar").count() == 1, "unsaved settings are still there after a visit to another page", failures)
+    page.get_by_test_id("discard").click()
+    open_page(page, url, "overview")
+    page.locator("[data-service=telemetry]").get_by_test_id("service-toggle").click()
+    page.get_by_test_id("confirm-yes").click()
+    page.get_by_test_id("command-done").wait_for(timeout=15000)
+    check(page, "Telemetry" in page.get_by_test_id("command-done").inner_text(), "a finished command says so", failures)
+    page.screenshot(path=str(out / f"{theme}-command-done.png"))
+    # A training that ends is noted on every page.
+    page.goto(url + "#/datasets")
+    for width in (780, 400):
+        page.set_viewport_size({"width": width, "height": 860})
+        page.wait_for_timeout(400)
+        check(page, no_overflow(page), f"{theme}: Datasets does not scroll sideways at {width} px", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.wait_for_timeout(5000)
+    page.request.post(url + "api/runs/r2/mock-finish", data={"status": "succeeded"})
+    page.get_by_test_id("job-ended").wait_for(timeout=30000)
+    check(page, page.get_by_test_id("job-ended").get_by_role("link").count() >= 1, "the end of an own training is noted with a link", failures)
+    page.screenshot(path=str(out / f"{theme}-job-ended.png"))
+    # The recommended parts of an export.
+    open_page(page, url, "backups")
+    page.get_by_test_id("backup-new").click()
+    boxes = page.locator("dialog[open] input[type=checkbox]")
+    boxes.first.wait_for()
+    chosen = lambda: page.locator("dialog[open]").evaluate("d => [...d.querySelectorAll('input[type=checkbox]')].filter((c) => c.checked || c.indeterminate).length")
+    empty = chosen()
+    page.get_by_test_id("backup-create-recommended").click()
+    check(page, empty == 0 and chosen() > 0 and page.get_by_test_id("backup-create-go").is_enabled(), "an export starts empty, and one click checks the recommended parts", failures)
+    page.get_by_test_id("backup-create-none").click()
+    check(page, chosen() == 0 and page.get_by_test_id("backup-create-go").is_disabled(), "Select nothing clears them again", failures)
+    page.keyboard.press("Escape")
 
 
 def sorting(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
@@ -962,6 +1539,7 @@ def secrets(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, page.get_by_test_id("confirm-yes").inner_text() == "Renew", "renewing a secret asks first", failures)
     page.get_by_test_id("confirm-cancel").click()
     open_page(page, url, "activity")
+    page.get_by_test_id("activity-row").first.wait_for()
     check(page, any("secret.show openlit-password" in r and "mock" not in r for r in names(page, "[data-testid=activity-row]")),
           "Activity notes a display without the value", failures)
 
@@ -977,14 +1555,17 @@ def account_panel(page, url: str, theme: str, out: pathlib.Path, failures: list[
     page.get_by_role("radio", name="System").click()
     check(page, page.evaluate("document.documentElement.dataset.theme") is None, "System follows the browser again", failures)
     page.get_by_role("radio", name=theme.capitalize()).click()
-    page.get_by_label("Current password").fill("wrong")
-    page.get_by_label("New password").fill("a-new-long-password")
-    page.get_by_role("button", name="Change password").click()
+    page.get_by_test_id("password-current").fill("wrong")
+    page.get_by_test_id("password-new").fill("a-new-long-password")
+    page.get_by_test_id("password-repeat").fill("a-new-long-passwort")
+    check(page, page.get_by_test_id("password-mismatch").is_visible() and page.get_by_test_id("password-change").is_disabled(),
+          "two different new passwords are named and cannot be sent", failures)
+    page.get_by_test_id("password-repeat").fill("a-new-long-password")
+    page.get_by_test_id("password-change").click()
     page.wait_for_selector("dialog[open] .error")
-    check(page, "wrong" in page.locator("dialog[open] .error").inner_text(), "a wrong current password is reported", failures)
-    page.get_by_label("Current password").fill("right-one")
-    page.get_by_role("button", name="Change password").click()
-    page.wait_for_selector("text=Your password is changed")
+    check(page, "not the password" in page.locator("dialog[open] .error").inner_text(), "a wrong current password is reported", failures)
+    check(page, all(page.get_by_test_id(f"password-{n}").input_value() == "" for n in ("current", "new", "repeat")),
+          "the password fields are empty after the request", failures)
     page.screenshot(path=str(out / f"{theme}-account-mine.png"))
     page.keyboard.press("Escape")
     settle(page, 150)
@@ -1077,19 +1658,22 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
         check(page, changing_buttons(page) == [], f"a Viewer has no changing button on {name}: {changing_buttons(page)}", failures)
     open_page(page, url, "secrets")
     check(page, page.locator("[data-testid=secret-eye]:not(:disabled)").count() == 0, "a Viewer cannot show a secret", failures)
-    page.goto(url + "#/trainings/p1")
-    page.get_by_test_id("training-title-input").wait_for()
-    check(page, page.get_by_test_id("add-step").count() == 0 and page.get_by_role("button", name="Delete").count() == 0
-          and page.get_by_test_id("training-title-input").is_disabled(), "a Viewer cannot change a training", failures)
+    check(page, page.get_by_test_id("project-link").count() == 0, "the sidebar lists the own trainings only", failures)
     page.goto(url + "#/trainings/p3")
-    page.wait_for_selector("text=Training of mira")
+    page.get_by_test_id("load-error").wait_for()
+    check(page, "belongs to another account" in page.locator("main").inner_text() and page.get_by_test_id("add-step").count() == 0,
+          "a training of another account does not open", failures)
     page.goto(url + "#/jobs")
-    page.get_by_test_id("run-row").first.wait_for()
-    check(page, page.get_by_test_id("job-delete").count() == 0 and "mira" in page.locator("main").inner_text(),
-          "a Viewer sees other accounts' jobs with the owner and cannot delete them", failures)
+    page.wait_for_selector("text=No jobs yet")
+    check(page, page.get_by_test_id("run-row").count() == 0, "Jobs lists the own jobs only", failures)
+    page.goto(url + "#/compare?a=r1&b=r10")
+    page.get_by_test_id("compare-finals").wait_for()
+    check(page, page.get_by_test_id("load-error").count() == 0, "a Viewer compares trainings of other accounts", failures)
+    refused = page.request.patch(url + "api/runs/r10", data={"notes": "x"})
+    check(page, refused.status == 404, "notes on a training of another account are refused", failures)
     page.goto(url + "#/datasets")
-    page.wait_for_selector("text=mira-qa")
-    check(page, page.get_by_test_id("dataset-rename").count() == 0 and page.get_by_test_id("dataset-delete").count() == 0
+    page.get_by_test_id("datasets-table").wait_for()
+    check(page, "mira-qa" not in page.locator("main").inner_text() and page.get_by_test_id("dataset-rename").count() == 0 and page.get_by_test_id("dataset-delete").count() == 0
           and page.get_by_test_id("generate-start").count() == 0, "a Viewer cannot change datasets", failures)
     page.goto(url + "#/checkpoints")
     settle(page)
@@ -1204,6 +1788,8 @@ def stop_luntu(page, url: str, theme: str, out: pathlib.Path, failures: list[str
     luntu = page.locator("[data-service=luntu]")
     luntu.get_by_test_id("service-toggle").click()
     page.wait_for_selector("[data-testid=confirm]")
+    check(page, "1 running training (train-sft r2) stays: the next start of Luntu takes it over" in page.get_by_test_id("confirm").inner_text(),
+          "stopping Luntu names the trainings that stay", failures)
     check(page, "unavailable" in page.get_by_test_id("confirm").inner_text() and "run" in page.get_by_test_id("confirm-restart").inner_text(),
           "stopping Luntu warns that the page goes away and names the command that brings it back", failures)
     page.get_by_test_id("confirm-yes").click()
@@ -1411,7 +1997,7 @@ def parity_controls(page, url: str, theme: str, out: pathlib.Path, failures: lis
     page.wait_for_selector("[data-testid=measure-dialog]", state="detached")
 
 
-def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str], only: str | None = None) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
     page = context.new_page()
@@ -1422,9 +2008,12 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.on("request", lambda r: not r.url.startswith((origin, "data:")) and problems.append("external: " + r.url))
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
-    steps = (sidebar_and_dialogs, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups, stop_luntu)
+    steps = (sidebar_and_dialogs, audit_events, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups,
+             stop_luntu, training_chain, notes_and_compare, feedback, sealing)
     if theme == "light":
         steps = (parity_controls,) + steps
+    if only:
+        steps = [step for step in steps if step.__name__ in only.split(",")]
     for step in steps:
         try:
             step(page, url, theme, out, failures)
@@ -1438,8 +2027,11 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         page.screenshot(path=str(out / f"{theme}-{name}.png"))
     # Luntu is recreated during the walk (502), and a wrong password and an invalid account name are refused on purpose.
-    # A restore pauses Luntu, which then answers 503.
-    problems = [p for p in problems if "502" not in p and "503" not in p and not ("400" in p and p.endswith(("/api/me/password", "/api/accounts")))]
+    # A restore pauses Luntu, which then answers 503. The steps about failures get refused requests on purpose, 401 after the
+    # own password changed included.
+    refused = ("/api/me/password", "/api/accounts", "/secrets/seal", "/show", "/resume", "/api/runs", "/r999", "b=r999", "/api/runs/r1", "/rename")
+    problems = [p for p in problems if not any(code in p for code in ("502", "503", "401"))
+                and not (any(f"status of {code}" in p for code in ("400", "404", "409", "429", "500")) and p.split("?")[0].endswith(refused) or "b=r999" in p or "/r999" in p)]
     check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
     context.close()
     page = None
@@ -1455,6 +2047,7 @@ def main() -> int:
     parser.add_argument("--out", default=".")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--control-only", action="store_true", help="walk only the control center (faster while working on it)")
+    parser.add_argument("--only", help="run only these steps of the control center, separated by commas (with --control-only)")
     args = parser.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -1464,7 +2057,7 @@ def main() -> int:
         base = args.url.rstrip("/") + "/"
         colors = {} if args.control_only else {t: walk(browser, base, t, out, args.offline, failures) for t in ("light", "dark")}
         for theme in () if args.offline else ("light", "dark"):
-            control_center(browser, base, theme, out, failures)
+            control_center(browser, base, theme, out, failures, args.only)
         browser.new_context().new_page().request.post(base + "api/mock/reset")
         if not args.control_only:
             # System theme (the default) follows the browser's color scheme; the account menu switches it.

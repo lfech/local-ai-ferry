@@ -1784,7 +1784,7 @@
     [
       "cpo_alpha",
       "float",
-      "refused"
+      "safe"
     ],
     [
       "delta",
@@ -1794,7 +1794,7 @@
     [
       "desirable_weight",
       "float",
-      "refused"
+      "safe"
     ],
     [
       "discopop_tau",
@@ -1879,7 +1879,7 @@
     [
       "label_smoothing",
       "float",
-      "refused"
+      "safe"
     ],
     [
       "lam",
@@ -2144,7 +2144,7 @@
     [
       "rpo_alpha",
       "float",
-      "refused"
+      "safe"
     ],
     [
       "scale_rewards",
@@ -2174,7 +2174,7 @@
     [
       "simpo_gamma",
       "float",
-      "refused"
+      "safe"
     ],
     [
       "sleep_level",
@@ -2259,7 +2259,7 @@
     [
       "undesirable_weight",
       "float",
-      "refused"
+      "safe"
     ],
     [
       "use_gym_env",

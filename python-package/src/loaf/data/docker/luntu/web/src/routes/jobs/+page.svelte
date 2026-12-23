@@ -1,8 +1,10 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, ACTIVE, type Run } from '../../lib/api';
-	import { app, can, fail, projectName } from '../../lib/app.svelte';
-	import { runDetail, runTitle, when } from '../../lib/util';
+	import { app, can, Loader, projectName } from '../../lib/app.svelte';
+	import { cancelRun, deleteRun, mayCancel } from '../../lib/actions';
+	import { isTraining, runDetail, runTitle, when } from '../../lib/util';
+	import Loading from '../../lib/Loading.svelte';
 	import Icon from '../../lib/Icon.svelte';
 	import SortHead from '../../lib/SortHead.svelte';
 	import { Sort } from '../../lib/sort.svelte';
@@ -16,24 +18,14 @@
 	let statusFilter = $state('all');
 	const sort = new Sort<SortKey>('created', { created: -1 });
 
-	const load = () => api.runs().then((r) => (runs = r)).catch(fail);
-	let deleting = $state<string | null>(null);
-	let cancelling = $state<string | null>(null);
-	async function cancelRun(r: Run) {
-		cancelling = String(r.id);
-		try {
-			await api.cancel(r.id);
-			await load();
-		} catch (e) { fail(e); } finally { cancelling = null; }
-	}
-	async function removeRun(r: Run) {
-		if (!confirm(`Delete job ${r.id}?`)) return;
-		deleting = String(r.id);
-		try {
-			await api.deleteRun(r.id);
-			await load();
-		} catch (e) { fail(e); } finally { deleting = null; }
-	}
+	const loader = new Loader(() => api.runs().then((r) => (runs = r)), () => runs !== null);
+	const load = loader.run;
+	const then = async (asked: Promise<unknown>) => { if (await asked) await load(); };
+	// Two finished or running trainings can be compared: their curves and what differs in their settings.
+	let picked = $state<string[]>([]);
+	const chosen = $derived(picked.filter((id) => runs?.some((r) => String(r.id) === id)));
+	const comparable = (r: Run) => isTraining(r) && !['waiting', 'queued'].includes(r.status);
+	const pick = (id: string) => (picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id].slice(-2));
 	onMount(() => {
 		load();
 		const t = setInterval(() => runs?.some((r) => ACTIVE.includes(r.status)) && load(), 5000);
@@ -47,7 +39,7 @@
 		if (raw === 'generate') return { key: 'generate', label: 'Generate' };
 		if (raw === 'download') return { key: 'download', label: 'Download' };
 		if (raw === 'promote') return { key: 'promote', label: 'Research model' };
-		if (raw === 'pt' || raw === 'sft' || raw.startsWith('train')) return { key: 'training', label: 'Training' };
+		if (raw === 'pt' || raw === 'sft' || raw === 'rlhf' || raw.startsWith('train')) return { key: 'training', label: 'Training' };
 		return { key: raw || 'other', label: raw ? raw[0].toUpperCase() + raw.slice(1) : 'Run' };
 	};
 	const runName = (r: Run) => runTitle(r);
@@ -110,9 +102,9 @@
 <div class="page">
 	<h1>Jobs</h1>
 	{#if runs === null}
-		<div class="muted">Loading...</div>
+		<Loading {loader} />
 	{:else if !runs.length}
-		<p class="muted">No jobs yet. Start a training step in a training.</p>
+		<p class="muted">No jobs yet. Trainings, downloads, imports and exports appear here with their progress.</p>
 	{:else}
 		<div class="card row wrap" data-testid="runs-filters">
 			<label class="field">
@@ -143,6 +135,14 @@
 			{#if filtersActive}<button class="btn ghost" data-testid="runs-filter-clear" onclick={clearFilters}>Clear filters</button>{/if}
 		</div>
 
+		{#if chosen.length}
+			<div class="card row wrap" data-testid="compare-bar">
+				<span class="grow">{chosen.length === 1 ? 'One training selected. Select a second one to compare them.' : 'Two trainings selected.'}</span>
+				<button class="btn" onclick={() => (picked = [])}>Clear</button>
+				<a class="btn primary" class:off={chosen.length < 2} aria-disabled={chosen.length < 2} data-testid="compare-open"
+					href={chosen.length < 2 ? undefined : `#/compare?a=${encodeURIComponent(chosen[0])}&b=${encodeURIComponent(chosen[1])}`}>Compare</a>
+			</div>
+		{/if}
 		{#if !visible.length}
 			<div class="card muted">No jobs match the filters.</div>
 		{:else}
@@ -150,6 +150,7 @@
 				<table data-testid="runs-table">
 					<thead>
 						<tr>
+							<th class="pick"><span class="sr">Compare</span></th>
 							<SortHead {sort} key="name" label="Name" testid="runs-sort-name" />
 							<SortHead {sort} key="type" label="Type" testid="runs-sort-type" />
 							<SortHead {sort} key="project" label="Training" testid="runs-sort-project" />
@@ -161,6 +162,7 @@
 					<tbody>
 						{#each visible as r (r.id)}
 							<tr data-testid="run-row" data-run-id={r.id} data-run-type={runType(r).key}>
+								<td class="pick">{#if comparable(r)}<input type="checkbox" title="Compare this training" aria-label="Compare {runName(r)} {r.id}" data-testid="run-compare" checked={chosen.includes(String(r.id))} onchange={() => pick(String(r.id))} />{/if}</td>
 								<td><a href="#/jobs/{r.id}">{runName(r)}</a>{#if runSubtitle(r)}<div class="muted small">{runSubtitle(r)}</div>{/if}{#if r.owner}<div class="muted small">{r.owner.name}</div>{/if}</td>
 								<td><span class="pill">{runType(r).label}</span></td>
 								<td>{projectLabel(r)}</td>
@@ -170,15 +172,15 @@
 								</td>
 								<td class="muted">{when(r.created)}</td>
 								<td class="actions">
-									{#if !r.read_only && can('r.run')}
-										{#if ACTIVE.includes(r.status)}
+									{#if mayCancel(r)}
 											<button class="btn ghost icon-btn" title="Cancel job" aria-label="Cancel job {r.id}"
-												data-testid="job-cancel" disabled={cancelling === String(r.id)}
-												onclick={() => cancelRun(r)}><Icon name="stop" /></button>
-										{/if}
+												data-testid="job-cancel"
+												onclick={() => then(cancelRun(r))}><Icon name="stop" /></button>
+									{/if}
+									{#if !r.read_only && can('r.run')}
 										<button class="btn ghost icon-btn danger" title={ACTIVE.includes(r.status) ? 'Cancel the job before deleting it' : 'Delete job'}
-											aria-label="Delete job {r.id}" data-testid="job-delete" disabled={ACTIVE.includes(r.status) || deleting === String(r.id)}
-											onclick={() => removeRun(r)}><Icon name="trash" /></button>
+											aria-label="Delete job {r.id}" data-testid="job-delete" disabled={ACTIVE.includes(r.status)}
+											onclick={() => then(deleteRun(r))}><Icon name="trash" /></button>
 									{/if}
 								</td>
 							</tr>
@@ -194,5 +196,7 @@
 	.card.row { align-items: flex-end; padding: 12px 14px; }
 	.field { flex: 1 1 140px; }
 	.field.search { flex: 2 1 220px; }
+	.pick { width: 28px; padding-right: 0; }
+	.off { opacity: 0.5; cursor: not-allowed; }
 	.actions { white-space: nowrap; text-align: right; }
 </style>

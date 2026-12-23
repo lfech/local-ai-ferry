@@ -66,7 +66,7 @@
 			{#if job}
 				<div class="dl-progress" data-testid="download-progress">
 					<div class="bar" role="progressbar" aria-valuenow={pct ?? 0} aria-valuemin="0" aria-valuemax="100" aria-label="Download progress"><i style="width:{pct ?? 0}%"></i></div>
-					<div class="small muted">{job.status}{#if pct !== null} · {pct} %{/if}{#if job.error} · {job.error}{/if}</div>
+					<div class="small muted">{job.status}{#if pct !== null}{' '}· {pct} %{/if}{#if job.error}{' '}· {job.error}{/if}</div>
 				</div>
 			{/if}
 		{/if}

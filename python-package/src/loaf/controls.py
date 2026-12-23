@@ -144,7 +144,7 @@ SECTIONS = (
         _number("openlit.telemetry_retry_seconds", "Keep traces for", "Seconds to retry while OpenLIT does not answer."),
     ), switch="openlit.enabled"),
     Section("transfer", "Export and import", "Defaults of loaf export. No service restarts.", (), (
-        Row("transfer.backup_dir", "Backup folder", "In the project, or an absolute path."),
+        Row("transfer.backup_dir", "Backup folder", "An absolute path, or one relative to the data directory of the deployment. Default exports."),
         _number("transfer.compression_level", "Compression", "gzip level, 0 to 9."),
         Row("transfer.default_volumes_included", "Data", "The volumes of an export without types."),
         Row("transfer.default_images_included", "Images", "The image groups of an export without types."),

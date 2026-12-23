@@ -1,4 +1,4 @@
-# Python environments and build output
+# Python bytecode and pip/setuptools build output
 __pycache__/
 *.py[co]
 *.egg-info/
@@ -6,30 +6,9 @@ __pycache__/
 /python-package/build/
 /python-package/dist/
 
-# Generated data and config defaults for packaging
+# Everything loaf generates for the checkout deployment (CFG-9)
 /data/
-/config-default/
 
-# Installer cache and generated setup files
-.run.lock
-/config/apt-test-repository.list
-
-# Environment overrides and terminal credentials
+# User files: Compose environment overrides
 .env
 .env.*
-!.env.example
-/config/secrets/
-login.env
-# Deployment backups and model exports
-/exports/
-local-ai-ferry.tar.gz
-*_local-ai-ferry.tar.gz
-*_local-ai-ferry-[0-9]*.tar.gz
-*_local-ai-ferry/
-*_local-ai-ferry-[0-9]*/
-
-# Temporary release notes
-/release*.md
-
-# This installation's own model entries
-/config/models.local.ini

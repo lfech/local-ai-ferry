@@ -18,7 +18,7 @@ class Group(NamedTuple):
 # testing.grouped_suites() runs the shortest group, suite and test first.
 FUNCTIONAL_GROUPS = (
     Group("Configuration and credentials", "cli", 0.03, (
-        "test_acceleration.AccelerationTests", "test_secrets", "test_config")),
+        "test_acceleration.AccelerationTests", "test_secrets", "test_vault", "test_config")),
     Group("Setup, deployment and cleanup", "cli", 0.05, (
         "test_testdeps", "test_deployment", "test_cleanup", "test_cleanup_dist", "test_locks", "test_setup", "test_readiness")),
     Group("Command line", "cli", 0.03, (
@@ -28,7 +28,7 @@ FUNCTIONAL_GROUPS = (
         "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
         "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests", "test_mcpo.McpoDefinitionTests", "test_packagelocks",
         "test_mcpo_docker", "test_mcpo_payload", "test_mcpo_runtime")),
-    Group("Research and insight", "cli", 0.05, ("test_research", "test_training", "test_swift_export", "test_luntu_gate", "test_guard", "test_commands", "test_backups",
+    Group("Research and insight", "cli", 0.05, ("test_host_commands", "test_research", "test_training", "test_swift_export", "test_luntu_gate", "test_guard", "test_commands", "test_backups", "test_interrupted_import",
                                                  "test_luntu_autobatch", "test_luntu_backend", "test_luntu_runner",
                                                  "test_dataprep.RouteTests", "test_dataprep.CorpusTests",
                                                  "test_dataprep.LibreOfficeTests", "test_dataprep.ConvertDocumentTests",

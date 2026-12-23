@@ -179,17 +179,6 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             with patch.object(cli.Compose, "execute") as execute, redirect_stdout(io.StringIO()):
                 self.assertEqual(cli.main(["run", "chat", "--project-dir", folder, "--dry-run"]), 0)
                 execute.assert_not_called()
-            self.assertFalse((project / "config/secrets").exists())
-
-            # A legacy key file with an unusable value is refused without echoing its contents.
-            invalid = "a" * 32 + " b"
-            secret_dir = project / "config/secrets"
-            secret_dir.mkdir()
-            (secret_dir / "terminal-server.secret").write_text(invalid)
-            with self.assertRaises(luntu.LuntuError) as raised:
-                luntu.imported_secrets(secret_dir)
-            self.assertIn("Terminal server key", str(raised.exception))
-            self.assertNotIn(invalid, str(raised.exception))
 
             # The terminal requires WebUI authentication.
             settings.write_text("[openwebui]\nauth=false\n[open_terminal]\nenabled=true\n")
@@ -197,21 +186,6 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main(["run", "chat", "--project-dir", folder, "--dry-run"]), 1)
             self.assertIn("requires [openwebui] auth = true", errors.getvalue())
             execute.assert_not_called()
-
-    # A legacy terminal key file is imported only within the key length limits.
-    def test_legacy_terminal_key_file_is_imported_with_length_limits(self):
-        with TemporaryDirectory() as folder:
-            secret_dir = Path(folder) / "secrets"
-            secret_dir.mkdir()
-            key = secret_dir / "terminal-server.secret"
-            key.write_bytes(b"a" * 512 + b"\r\n")
-            self.assertEqual(luntu.imported_secrets(secret_dir)["terminal-key"], "a" * 512)
-            key.write_bytes(b"a" * 256 + b"\n" + b"a" * 256)
-            with self.assertRaises(luntu.LuntuError):
-                luntu.imported_secrets(secret_dir)
-            key.write_bytes(b"a" * 513)
-            with self.assertRaises(luntu.LuntuError):
-                luntu.imported_secrets(secret_dir)
 
     # A configured but missing APT source fails before services are changed.
     def test_missing_runtime_apt_source_fails_before_changing_services(self):
@@ -1733,8 +1707,6 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             command(["docker", "image", "rm", tags[-1]])
             restored = transfer.restore(project, transfer.open_archive(archive), namespace=namespace)
             self.assertEqual(restored.types, ("images", "chats", "terminals"))
-            # The bearer key stays in the settings database; restore creates no secret file.
-            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertEqual(volume_shell(f"cat /users/{folder_name}/code.c; stat -c ' %u:%g' /users/{folder_name}/code.c;"
                                           f" stat -c ' %a' /users/{folder_name}").split(),
                              ["persistent", "work", "1000:1000", "700"])

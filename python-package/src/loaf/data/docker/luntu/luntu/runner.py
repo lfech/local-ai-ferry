@@ -14,6 +14,7 @@ import logging
 import os
 from pathlib import Path
 import re
+import signal
 import time
 
 from aiohttp import web
@@ -22,7 +23,8 @@ from loaf import actor
 
 from . import autobatch, jobs, metrics
 from .dockerapi import Docker, DockerError
-from .template import (LABEL_ACCOUNT, LABEL_JOB, LABEL_NAMESPACE, LABEL_TYPE, Config, container_body, download_body,
+from .template import (LABEL_ACCOUNT, LABEL_JOB, LABEL_NAMESPACE, LABEL_PARKED, LABEL_QUEUED, LABEL_RESULT, LABEL_TYPE, Config,
+                       container_body, download_body, parked_body,
                        evaluate_body, export_convert_body, export_discard_body, export_finish_body,
                        export_prepare_body, export_register_body, generate_body, prepare_body,
                        promote_convert_body, promote_helper_body, train_body, volume_mount)
@@ -31,13 +33,22 @@ from .workers import source
 LOG = logging.getLogger("luntu.runner")
 PORT = 8090
 SWIFT_FOLDER = "/opt/loaf-swift"
-ACTIVE = ("queued", "running", "retrying")
+ACTIVE = ("waiting", "queued", "running", "retrying")
+# The permission that starts a job type, which also cancels the account's own job of that type.
+CANCEL_PERMISSIONS = {jobs.DOWNLOAD_TYPE: "m.download", jobs.EXPORT_TYPE: "r.publish"}
+# What the runner asks the worker image whether it holds: optional packages that recipes need (T1).
+PACKAGES = ("bitsandbytes",)
+PACKAGES_PROBE = ("import importlib.metadata as m, json\nfound = {}\nfor name in %r:\n    try:\n"
+                  "        found[name] = m.version(name)\n    except m.PackageNotFoundError:\n        found[name] = None\n"
+                  "print(json.dumps(found))" % (PACKAGES,))
 MAX_LOG_LINES = 2000
 # The grace period of `docker stop`: the worker passes SIGTERM to all its processes, so a longer wait only delays a hang.
 STOP_SECONDS = 10
 GPU_CACHE_SECONDS = 5
 FINGERPRINT = re.compile(r"[0-9a-f]{1,64}")
 KEEP_FINISHED_SECONDS = 3600
+# How long a waiting step rests after a temporary problem (no worker image yet, Docker busy) before the next look.
+RELEASE_RETRY_SECONDS = 30
 RESEARCH_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 
 
@@ -66,6 +77,9 @@ class Job:
     done_at: float | None = None
     phase: str | None = None
     progress: float | None = None
+    # T8: the parked container that keeps a waiting or queued training across restarts, and the result it started from.
+    parked: str | None = None
+    result: dict | None = None
 
     @property
     def id(self) -> str:
@@ -87,6 +101,10 @@ class Job:
                 shown["progress"] = self.progress
             if self.phase is not None:
                 shown["phase"] = self.phase
+        if self.result:
+            shown["result"] = self.result
+        if self.spec.get("after"):
+            shown["after"] = self.spec["after"]
         return {**shown, "id": self.id, "type": self.spec.get("type"), "status": self.status, "attempt": len(self.attempts),
                 "attempts": self.attempts, "autobatch": self.autobatch, "exit_code": self.exit_code,
                 "error": self.error, "created": self.created, "started": self.started, "finished": self.finished}
@@ -111,6 +129,11 @@ class Runner:
         self.models_cache: tuple[str, dict] | None = None
         self.image_id: str | None = None
         self.tasks: list[asyncio.Task] = []
+        self.releasing: set[str] = set()
+        # The watchers of workers that an earlier runner started: the next job of the train lane waits for them.
+        self.adopted: set[asyncio.Task] = set()
+        # Set while the runner stops: running workers stay for the next runner's adopt(), parked trainings stay too.
+        self.stopping = False
 
     # --- Short-lived probe workers: schema, GPUs, model types ---
     async def probe(self, command: list[str], *, mounts=(), device_ids=(), network: str = "none", env=None,
@@ -128,7 +151,22 @@ class Runner:
                 raise RuntimeError(f"probe exited with {code}: {(err or out).strip()[-300:]}")
             return out
         finally:
-            await self.docker.remove(container)
+            # Bug 8: a cancelled request or a stopping runner must not cancel the removal and leave the probe behind.
+            await self.remove_quietly(container)
+
+    async def remove_quietly(self, container: str):
+        """Remove a container even when the calling task is being cancelled; a failure is only logged."""
+        task = asyncio.ensure_future(self.docker.remove(container))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait_for(asyncio.shield(task), 30)
+            except Exception as exc:  # the probe is removed at the next start at the latest
+                LOG.info("removing %s failed: %s", container, exc)
+            raise
+        except Exception as exc:
+            LOG.info("removing %s failed: %s", container, exc)
 
     async def get_image_id(self) -> str:
         if not self.image_id:
@@ -152,12 +190,27 @@ class Runner:
                         cache.write_text(json.dumps(dump), encoding="utf-8")
                     except OSError:
                         LOG.info("the schema cache %s is not writable; keeping it in memory", cache)
+                packages = dump.get("packages")
+                if not isinstance(packages, dict) or set(PACKAGES) - set(packages):
+                    # Images built before the schema carried the packages: ask the image once.
+                    try:
+                        packages = last_json_line(await self.probe(["-I", "-c", PACKAGES_PROBE], timeout=120))
+                    except Exception as exc:
+                        LOG.warning("the package probe failed: %s", exc)
+                        packages = None
+                    if isinstance(packages, dict):
+                        dump["packages"] = packages
+                        try:
+                            cache.write_text(json.dumps(dump), encoding="utf-8")
+                        except OSError:
+                            pass
                 for name, part in dump["commands"].items():
                     groups = [{"name": g["name"], "fields": [f for f in g["fields"] if not jobs.is_refused(f["name"])
                                                              and f["name"] not in jobs.MANAGED]} for g in part["groups"]]
                     self.schemas[name] = {"swift_version": dump["swift_version"], "groups": [g for g in groups if g["fields"]],
                                           "refused": list(jobs.REFUSED) + [f"{p}*" for p in jobs.REFUSED_PREFIXES],
-                                          "managed": list(jobs.MANAGED), "image_id": image_id}
+                                          "managed": list(jobs.MANAGED), "image_id": image_id,
+                                          "packages": dump.get("packages") if isinstance(dump.get("packages"), dict) else None}
             return self.schemas[command]
 
     async def field_index(self) -> dict[str, dict]:
@@ -272,17 +325,163 @@ class Runner:
             errors.append("a job with this id exists")
         if errors:
             return None, errors
+        after = spec.get("after")
+        if after:
+            earlier = self.jobs.get(after)
+            if earlier is not None and (earlier.spec.get("account") != spec.get("account")
+                                        or earlier.spec.get("type") not in jobs.TRAIN_TYPES):
+                return None, ["after must be a training run of the same account"]
+            if earlier is not None and earlier.status in ("failed", "cancelled"):
+                return None, [f"the previous step {after} {earlier.status}, so this step cannot wait for it"]
+            job = Job(spec, status="waiting")
+            self.jobs[job.id] = job
+            try:
+                job.parked = await self.docker.create(f"{self.config.namespace}-luntu-{job.id}-waiting",
+                                                      parked_body(self.config, spec))
+            except Exception:
+                del self.jobs[job.id]
+                raise
+            if earlier is None or earlier.status not in ACTIVE:
+                self.tasks.append(asyncio.ensure_future(self.release(job)))
+            return job, []
         job = Job(spec)
         self.jobs[job.id] = job
+        if spec["type"] in jobs.TRAIN_TYPES:
+            try:
+                job.parked = await self.park_queued(job)
+            except Exception:
+                del self.jobs[job.id]
+                raise
         await self.queues["download" if spec["type"] == jobs.DOWNLOAD_TYPE else "train"].put(job)
         return job, []
 
-    async def cancel(self, job: Job):
+    # T8: a waiting job starts when the run named in `after` succeeds, from that run's result, and is cancelled when it
+    # fails or is cancelled. The runner reads the outcome and the checkpoints from the run's folder in a probe.
+    async def outcome(self, job: Job) -> dict:
+        spec = job.spec
+        folder = f"ui/luntu/{spec['account']}/{spec['project']}/{spec['after']}"
+        out = await self.probe(["-I", "-c", source("result")], timeout=120, env={"LOAF_LUNTU_INPUTS": json.dumps(jobs.located_inputs(spec))},
+                               mounts=[volume_mount(self.config.training_volume, "/run", subpath=folder, readonly=True),
+                                       volume_mount(self.config.models_volume, "/models", readonly=True),
+                                       volume_mount(self.config.datasets_volume, "/datasets", readonly=True)])
+        answer = last_json_line(out)
+        if not isinstance(answer, dict):
+            raise RuntimeError("the result probe printed no JSON object")
+        return answer
+
+    async def park_queued(self, job: Job) -> str:
+        """Record a queued training with its place in the queue; the record goes when its worker runs."""
+        body = parked_body(self.config, job.spec, time.time_ns())
+        if job.result:
+            body["Labels"][LABEL_RESULT] = json.dumps(job.result)
+        return await self.docker.create(f"{self.config.namespace}-luntu-{job.id}-queued", body)
+
+    async def release(self, job: Job):
+        # One release at a time per job: the earlier run's end and a restart can both trigger it.
+        if job.status != "waiting" or job.id in self.releasing or self.stopping:
+            return
+        self.releasing.add(job.id)
+        try:
+            await self.release_once(job)
+        finally:
+            self.releasing.discard(job.id)
+
+    async def release_once(self, job: Job):
+        after = job.spec["after"]
+        earlier = self.jobs.get(after)
+        if earlier is not None and earlier.status in ACTIVE:
+            return
+        try:
+            found = await self.outcome(job)
+        except Exception as exc:
+            LOG.warning("the result of %s cannot be read: %s", after, exc)
+            return self.retry_release(job, f"waiting: the result of the previous step {after} cannot be read yet")
+        if job.status != "waiting":
+            return
+        status = earlier.status if earlier is not None else ("succeeded" if found.get("exit_code") == 0 else "failed")
+        if status != "succeeded":
+            word = "was cancelled" if status == "cancelled" else "failed"
+            return await self.end_waiting(job, f"the previous step {after} {word}, so this step did not start")
+        missing = found.get("missing")
+        if isinstance(missing, list) and missing:
+            words = [f"the {'model' if str(path).startswith('/models/') else 'dataset'} {jobs.input_name(path)}"
+                     for path in missing]
+            return await self.end_waiting(job, f"the step cannot start: {', '.join(words)} no longer exists"[:300])
+        spec = job.spec
+        if jobs.uses_checkpoint(spec) and any(value == jobs.RESULT for value in jobs.result_values(spec)):
+            chosen = found.get("best") or found.get("last")
+            if not chosen:
+                return await self.end_waiting(job, f"the previous step {after} left no checkpoint to continue from")
+            rule = "best" if found.get("best") else "last"
+            spec = jobs.with_result(spec, chosen)
+            job.result = {"run": after, "checkpoint": chosen, "rule": rule,
+                          "step": int(chosen.rsplit("-", 1)[1]),
+                          "metric": found.get("metric") if rule == "best" else None,
+                          "value": found.get("value") if rule == "best" else None}
+        try:
+            fields = await self.field_index()
+        except Exception as exc:
+            LOG.warning("the settings schema for %s is not available: %s", job.id, exc)
+            job.result = None
+            return self.retry_release(job, "waiting: the worker image is not available yet")
+        if job.status != "waiting":
+            return
+        errors = jobs.validate_job({k: v for k, v in spec.items() if k != "after"}, fields,
+                                   online=self.config.online and bool(self.config.online_network))
+        if errors:
+            return await self.end_waiting(job, ("the step cannot start: " + "; ".join(errors))[:300])
+        waiting, job.spec = job.spec, spec
+        try:
+            queued = await self.park_queued(job)
+        except Exception as exc:
+            LOG.warning("%s cannot be queued: %s", job.id, exc)
+            job.spec, job.result = waiting, None
+            return self.retry_release(job, "waiting: the step cannot be queued yet")
+        if job.status != "waiting":  # cancelled meanwhile
+            return await self.remove_quietly(queued)
+        record, job.parked = job.parked, queued
+        job.status, job.error = "queued", None
+        await self.queues["train"].put(job)
+        if record:
+            await self.remove_quietly(record)
+
+    def retry_release(self, job: Job, note: str):
+        """Keep a waiting step parked after a temporary problem and look again later."""
+        if job.status != "waiting" or self.stopping:
+            return
+        job.error = note
+
+        async def later():
+            await asyncio.sleep(RELEASE_RETRY_SECONDS)
+            await self.release(job)
+        self.tasks.append(asyncio.ensure_future(later()))
+
+    async def end_waiting(self, job: Job, reason: str):
+        await self.unpark(job)
+        if job.status == "waiting":
+            self.finish(job, "cancelled", reason)
+
+    async def unpark(self, job: Job):
+        if job.parked:
+            container, job.parked = job.parked, None
+            await self.remove_quietly(container)
+
+    def release_followers(self, finished: Job):
+        if self.stopping:
+            return
+        for waiting in [j for j in self.jobs.values() if j.status == "waiting" and j.spec.get("after") == finished.id]:
+            self.tasks.append(asyncio.ensure_future(self.release(waiting)))
+
+    async def cancel(self, job: Job, reason: str | None = None):
         if job.status not in ACTIVE:
             return
         job.cancelled = True
-        if job.status == "queued":
+        if job.status == "waiting":
+            await self.unpark(job)
+            self.finish(job, "cancelled", reason or "cancelled while waiting for the previous step")
+        elif job.status == "queued":
             self.finish(job, "cancelled")
+            await self.unpark(job)
         elif job.container:
             await self.docker.stop(job.container, STOP_SECONDS)
 
@@ -291,6 +490,7 @@ class Runner:
         job.error = error or job.error
         if job.spec.get("type") in (jobs.EXPORT_TYPE, jobs.PROMOTE_TYPE) and status != "running":
             job.phase = None
+        self.release_followers(job)
 
     # RUI-11
     def batch_for(self, job: Job, gpus: dict) -> dict:
@@ -306,6 +506,7 @@ class Runner:
                     "reason": "settings of the job", "estimate_mib": None, "fits": True}
         info = autobatch.ModelInfo.from_dict(request["model"])
         overrides = {key: request[key] for key in ("nproc", "per_device_batch", "grad_accum") if request.get(key)}
+        method = autobatch.profile(jobs.TRAIN_TYPES.get(spec.get("type")), jobs.swift_arguments(spec))
         return autobatch.plan(
             info, method="full" if arguments.get("tuner_type") == "full" else "lora",
             dtype=str(arguments.get("torch_dtype") or ("float32" if not available else info.dtype)),
@@ -313,7 +514,7 @@ class Runner:
             checkpointing=bool(arguments.get("gradient_checkpointing", True)), global_batch=request["global_batch"],
             gpus=available, lora_rank=int(arguments.get("lora_rank") or 8), overrides=overrides,
             row_tokens=request.get("row_tokens"), quant_bits=autobatch.quantization_bits(arguments),
-            packing=bool(arguments.get("packing")))
+            packing=bool(arguments.get("packing")), **method)
 
     async def run_container(self, job: Job, name: str, body: dict, *, follow_log: bool = False,
                             respect_cancel: bool = True, memory_guard_mib: float | None = None,
@@ -329,6 +530,8 @@ class Runner:
         account = job.spec.get("account")
         if isinstance(account, str) and account:
             body = {**body, "Labels": {**body.get("Labels", {}), LABEL_ACCOUNT: account}}
+        if job.result:
+            body = {**body, "Labels": {**body.get("Labels", {}), LABEL_RESULT: json.dumps(job.result)}}
         container = await self.docker.create(name, body)
         if respect_cancel:
             job.container = container
@@ -337,6 +540,7 @@ class Runner:
             if respect_cancel and job.cancelled:
                 raise Cancelled()
             await self.docker.start(container)
+            await self.unpark(job)
             if respect_cancel and job.cancelled:
                 await self.docker.stop(container, STOP_SECONDS)
             waiting = asyncio.ensure_future(self.docker.wait(container))
@@ -372,7 +576,8 @@ class Runner:
         finally:
             if respect_cancel:
                 job.container = None
-            await self.docker.remove(container)
+            if not self.stopping:
+                await self.docker.remove(container)
 
     async def run_train(self, job: Job):
         spec = job.spec
@@ -635,7 +840,11 @@ class Runner:
     async def lane(self, name: str):
         while True:
             job = await self.queues[name].get()
+            # One job at a time also after a restart: a worker of the earlier runner may still use the GPU.
+            if name == "train" and self.adopted:
+                await asyncio.wait(self.adopted)
             if job.status != "queued":
+                await self.unpark(job)
                 continue
             job.started = now()
             try:
@@ -660,12 +869,52 @@ class Runner:
             except Exception as exc:
                 LOG.exception("job %s failed", job.id)
                 self.finish(job, "cancelled" if job.cancelled else "failed", f"{type(exc).__name__}: {exc}"[:300])
+            finally:
+                if not self.stopping:
+                    await self.unpark(job)
 
     async def adopt(self):
-        """After a restart: workers that still run keep their job; stopped ones are removed (Luntu reads their manifest)."""
-        for item in await self.docker.list(LABEL_JOB):
+        """After a restart: workers that still run keep their job; stopped ones are removed (Luntu reads their manifest).
+        Parked trainings wait again, or queue again in their former order."""
+        waiting, queued = [], []
+        found = [item for item in await self.docker.list(LABEL_JOB)
+                 if item["Labels"].get(LABEL_NAMESPACE) == self.config.namespace]
+        # A record whose worker has started is a leftover of a runner that ended at that moment, and so is the waiting
+        # record of a step that already queues.
+        begun = {item["Labels"][LABEL_JOB] for item in found
+                 if not item["Labels"].get(LABEL_PARKED) and item["State"] != "created"}
+        lined_up = {item["Labels"][LABEL_JOB] for item in found if item["Labels"].get(LABEL_QUEUED)}
+        for item in found:
             labels = item["Labels"]
-            if labels.get(LABEL_NAMESPACE) != self.config.namespace or labels[LABEL_JOB] == "probe":
+            if labels[LABEL_JOB] == "probe":
+                # Bug 8: probes are short-lived; whatever remains of this namespace's probes is a leftover.
+                await self.remove_quietly(item["Id"])
+                continue
+            if labels.get(LABEL_PARKED):
+                place = labels.get(LABEL_QUEUED)
+                if labels[LABEL_JOB] in begun or (labels[LABEL_JOB] in lined_up and not place):
+                    await self.remove_quietly(item["Id"])
+                    continue
+                # Only a record that is invalid itself is dropped. The arguments are validated again at the release, which
+                # waits when the worker image or its schema is not available yet.
+                try:
+                    spec = json.loads(labels[LABEL_PARKED])
+                    errors = jobs.validate_ids(spec) if isinstance(spec, dict) else ["it is no object"]
+                    if not errors and (spec["id"] != labels[LABEL_JOB] or spec.get("type") not in jobs.TRAIN_TYPES
+                                       or not (place.isdigit() if place else isinstance(spec.get("after"), str))):
+                        errors = ["it is no waiting or queued training"]
+                except ValueError as exc:
+                    errors = [str(exc)]
+                if errors:
+                    LOG.warning("dropping the waiting job %s: %s", labels[LABEL_JOB], "; ".join(errors)[:300])
+                    await self.remove_quietly(item["Id"])
+                    continue
+                job = Job(spec, status="queued" if place else "waiting", parked=item["Id"], result=self.result_of(labels))
+                self.jobs[job.id] = job
+                if place:
+                    queued.append((int(place), job))
+                else:
+                    waiting.append(job)
                 continue
             if item["State"] != "running":
                 await self.docker.remove(item["Id"])
@@ -674,9 +923,25 @@ class Runner:
             if labels.get(LABEL_ACCOUNT):
                 spec["account"] = labels[LABEL_ACCOUNT]
             job = Job(spec, status="running", started=now())
-            job.container = item["Id"]
+            job.container, job.result = item["Id"], self.result_of(labels)
             self.jobs[job.id] = job
-            self.tasks.append(asyncio.ensure_future(self.watch(job)))
+            task = asyncio.ensure_future(self.watch(job))
+            self.tasks.append(task)
+            if spec["type"] != jobs.DOWNLOAD_TYPE:
+                self.adopted.add(task)
+                task.add_done_callback(self.adopted.discard)
+        for _, job in sorted(queued, key=lambda entry: entry[0]):
+            await self.queues["train"].put(job)
+        for job in waiting:
+            self.tasks.append(asyncio.ensure_future(self.release(job)))
+
+    @staticmethod
+    def result_of(labels: dict) -> dict | None:
+        try:
+            return json.loads(labels[LABEL_RESULT]) if labels.get(LABEL_RESULT) else None
+        except ValueError:
+            LOG.info("the result label of %s is not readable", labels.get(LABEL_JOB))
+            return None
 
     async def watch(self, job: Job):
         container = job.container
@@ -706,6 +971,11 @@ def make_app(runner: Runner) -> web.Application:
         if any(permission not in claims["permissions"] for permission in allowed_permissions):
             return web.json_response({"error": "forbidden"}, status=403)
         return claims
+
+    def acts_for(claims, account) -> bool:
+        """A job of the signed-in account, or of another one for an account that changes all research (Issue 33)."""
+        return account == claims["account"] or (
+            isinstance(account, str) and {"r.all", "r.all.write"} <= set(claims["permissions"]))
 
     def research_model_path(value):
         if not isinstance(value, str):
@@ -738,7 +1008,7 @@ def make_app(runner: Runner) -> web.Application:
         claims = require_actor(request, required)
         if not isinstance(claims, dict):
             return claims
-        if spec.get("account") != claims["account"]:
+        if not acts_for(claims, spec.get("account")):
             return web.json_response({"error": "not your account"}, status=403)
         if spec.get("admin") and "x.users" not in (claims.get("permissions") or ()):
             return web.json_response({"error": "admin export replacement needs x.users"}, status=403)
@@ -751,13 +1021,31 @@ def make_app(runner: Runner) -> web.Application:
         return web.json_response(find(request).public())
 
     async def cancel_job(request):
-        claims = require_actor(request, "r.run")
+        claims = require_actor(request)
         if not isinstance(claims, dict):
             return claims
+        if not {"r.run", *CANCEL_PERMISSIONS.values()} & set(claims["permissions"]):
+            return web.json_response({"error": "forbidden"}, status=403)
         job = find(request)
-        if job.spec.get("account") != claims["account"]:
+        # Whoever may start a job type may cancel their own job of that type.
+        if CANCEL_PERMISSIONS.get(job.spec.get("type"), "r.run") not in claims["permissions"]:
+            return web.json_response({"error": "forbidden"}, status=403)
+        if not acts_for(claims, job.spec.get("account")):
             return web.json_response({"error": "not your account"}, status=403)
         await runner.cancel(job)
+        return web.json_response(job.public())
+
+    async def withdraw_job(request):
+        """Luntu ends a step that still waits when its account may not run it any more. No actor token exists then, so
+        the runner key is enough; the route ends nothing that has started."""
+        job = find(request)
+        try:
+            reason = (await request.json()).get("reason")
+        except (ValueError, AttributeError):
+            return web.json_response({"error": "the body must be an object"}, status=400)
+        if job.status != "waiting":
+            return web.json_response({"error": f"the job is {job.status}, not waiting"}, status=409)
+        await runner.cancel(job, str(reason)[:300] if reason else None)
         return web.json_response(job.public())
 
     async def job_log(request):
@@ -903,7 +1191,8 @@ def make_app(runner: Runner) -> web.Application:
 
     app = web.Application(middlewares=[authenticate, errors], client_max_size=1 << 20)
     app.add_routes([web.get("/health", health), web.post("/jobs", post_job), web.get("/jobs/{id}", get_job),
-                    web.post("/jobs/{id}/cancel", cancel_job), web.get("/jobs/{id}/log", job_log),
+                    web.post("/jobs/{id}/cancel", cancel_job),
+                    web.post("/jobs/{id}/withdraw", withdraw_job), web.get("/jobs/{id}/log", job_log),
                     web.get("/gpus", gpus), web.get("/schema/{command}", schema), web.get("/models", models),
                     web.get("/ollama/models", ollama_models), web.post("/models/rename", rename_research_model),
                     web.post("/ollama/delete", ollama_delete),
@@ -929,9 +1218,15 @@ async def serve(config: Config):
     await app_runner.setup()
     await web.TCPSite(app_runner, "0.0.0.0", PORT).start()
     LOG.info("luntu-runner listens on %s for namespace %s", PORT, config.namespace)
+    # `docker stop` sends SIGTERM: the runner ends, its workers go on and the next runner adopts them.
+    stop = asyncio.Event()
+    for number in (signal.SIGTERM, signal.SIGINT):
+        asyncio.get_running_loop().add_signal_handler(number, stop.set)
     try:
-        await asyncio.Event().wait()
+        await stop.wait()
+        LOG.info("stopping; running jobs go on; waiting and queued trainings stay for the next start")
     finally:
+        runner.stopping = True
         for task in runner.tasks:
             task.cancel()
         await app_runner.cleanup()

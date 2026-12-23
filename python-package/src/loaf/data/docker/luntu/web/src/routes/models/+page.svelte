@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, ACTIVE, type ExportCheck, type ExportOptions, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
-	import { can, fail, reloadOnCommand } from '../../lib/app.svelte';
-	import { errorText, runCommand } from '../../lib/command.svelte';
+	import { can, fail, Loader, mayOpen, reloadOnCommand } from '../../lib/app.svelte';
+	import { deleteCheckpoint } from '../../lib/actions';
+	import { confirmAction, errorText, runCommand } from '../../lib/command.svelte';
 	import { system, type SystemExport, type SystemExports } from '../../lib/system';
-	import { bytes, num } from '../../lib/util';
+	import { bytes, checkpointName, num } from '../../lib/util';
+	import Loading from '../../lib/Loading.svelte';
 	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
 	import Modal from '../../lib/Modal.svelte';
@@ -35,7 +37,6 @@
 	let polling: ReturnType<typeof setInterval> | undefined;
 	let lastInfoRun = '';
 	let expandedProjects = $state<string[]>([]);
-	let deletingCheckpoint = $state<string | null>(null);
 	let promoteProject = $state('');
 	let promoteCheckpoint = $state('');
 	let promoteName = $state('');
@@ -70,6 +71,8 @@
 		return [...groups.values()].map((g) => ({ ...g, checkpoints: g.checkpoints.slice().sort((a: any, b: any) => (a.step ?? 0) - (b.step ?? 0)) }))
 			.sort((a, b) => a.name.localeCompare(b.name));
 	});
+	// Steps of one training repeat their numbers, so the job is named too.
+	const checkpointLabel = (c: { path: string; run_id?: string | number; best?: boolean }) => `${checkpointName(c.path)}${c.run_id !== undefined ? ` of ${c.run_id}` : ''}${c.best ? ' (best)' : ''}`;
 	function toggleProject(id: string) {
 		expandedProjects = expandedProjects.includes(id) ? expandedProjects.filter((x) => x !== id) : [...expandedProjects, id];
 	}
@@ -134,6 +137,7 @@
 		return exportsData.exports.filter((x) => !x.chat || !served.has(x.chat));
 	});
 
+	const loader = new Loader(loadModels, () => m !== null);
 	async function loadModels() {
 		m = await api.models();
 		const readable = (m.models ?? []).filter((x) => x.readable !== false && x.export_name);
@@ -334,18 +338,14 @@
 		}
 	}
 	async function removeModel(name: string) {
-		if (!confirm(`Delete Ollama model "${name}"?`)) return;
-		busy = true;
+		const ok = await confirmAction({
+			title: `Delete ${name}?`, text: 'The model leaves Ollama and Open WebUI. Chats that used it need another model. The checkpoint it came from stays.',
+			verb: 'Delete', danger: true, run: () => api.deleteOllamaModel(name)
+		});
+		if (!ok) return;
 		ollamaError = '';
-		try {
-			await api.deleteOllamaModel(name);
-			await Promise.all([loadModels(), loadOllama(), loadExports()]);
-			await checkExport();
-		} catch (e) {
-			ollamaError = e instanceof Error ? e.message : String(e);
-		} finally {
-			busy = false;
-		}
+		await Promise.all([loader.run(), loadOllama(), loadExports()]);
+		await checkExport();
 	}
 	function beginRename(name: string) {
 		renaming = name;
@@ -435,18 +435,10 @@
 	}
 
 	async function removeCheckpoint(path: string) {
-		if (!confirm(`Delete checkpoint ${path}?`)) return;
-		deletingCheckpoint = path;
-		try {
-			await api.deleteCheckpoint(path);
-			await Promise.all([loadModels(), loadRuns()]);
-			if (selectedCheckpoint === path) selectedCheckpoint = '';
-			if (promoteCheckpoint === path) promoteCheckpoint = '';
-		} catch (e) {
-			fail(e);
-		} finally {
-			deletingCheckpoint = null;
-		}
+		if (!(await deleteCheckpoint(path))) return;
+		if (selectedCheckpoint === path) selectedCheckpoint = '';
+		if (promoteCheckpoint === path) promoteCheckpoint = '';
+		await Promise.all([loader.run(), loadRuns().catch(fail)]);
 	}
 	async function createResearchModel() {
 		const name = promoteName.trim().toLowerCase();
@@ -468,7 +460,7 @@
 	}
 
 	onMount(() => {
-		loadModels().catch(fail);
+		void loader.run();
 		loadOllama();
 		loadExports();
 		loadExportOptions();
@@ -491,122 +483,13 @@
 </script>
 
 <div class="page">
-	<h1>Models</h1>
+	<h1>Publish to Chat</h1>
+	<p class="muted">Export a training checkpoint or a research model to Ollama, so that it can be chosen in Open WebUI. {#if mayOpen('models')}Every model of the deployment is under <a href="#/system/models">Models</a>.{/if}</p>
 	{#if m === null}
-		<div class="muted">Loading...</div>
+		<Loading {loader} />
 	{:else}
-		<h2>Research models (Luntu)</h2>
-		{#if m.models.length}
-			<div class="card" style="padding:0;overflow-x:auto" data-testid="research-models">
-				<table>
-					<thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Path</th><th></th></tr></thead>
-					<tbody>
-						{#each m.models as x (x.path)}
-							<tr>
-								<td>
-									{#if renamingModel === x.path}
-										<input bind:value={renameModelValue} aria-label="New research model name" data-testid="research-rename-input" disabled={busy}
-											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveModelRename(x); } if (e.key === 'Escape') renamingModel = null; }} />
-									{:else}
-										{x.name}{#if !x.readable} <span class="pill failed" title={x.error ?? ''}>unreadable</span>{/if}
-									{/if}
-								</td>
-								<td>{x.model_type ?? ''}</td><td>{bytes(x.size_bytes)}</td><td class="mono">{x.path}</td>
-								<td><div class="btns">
-									{#if renamingModel === x.path}
-										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
-										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
-									{:else if can('m.edit')}
-										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
-										<button class="btn ghost icon-btn danger" title="Delete research model" aria-label="Delete {x.name}" data-testid="research-delete" disabled={busy} onclick={() => removeResearchModel(x)}><Icon name="trash" /></button>
-									{/if}
-								</div></td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		{:else}
-			<p class="muted">No research model yet. Import one with <span class="mono">loaf model</span> on the host.</p>
-		{/if}
-
-		<h2>Checkpoints</h2>
-		{#if can('r.run')}
-		<div class="card" data-testid="promote-model-form">
-			<h3>Create research model from checkpoint</h3>
-			<div class="row wrap">
-				<label class="field">
-					<span>Training</span>
-					<select bind:value={promoteProject} data-testid="promote-training">
-						{#if !projects.length}<option value="">No training</option>{/if}
-						{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
-					</select>
-				</label>
-				<label class="field">
-					<span>Checkpoint</span>
-					<select bind:value={promoteCheckpoint} data-testid="promote-checkpoint">
-						{#if !promoteTrainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
-						{#each promoteTrainingCheckpoints as c (c.path)}
-							<option value={c.path}>step {c.step ?? ''} · {c.path}</option>
-						{/each}
-					</select>
-				</label>
-				<label class="field">
-					<span>Research model name</span>
-					<input bind:value={promoteName} placeholder="new-model" autocomplete="off" spellcheck="false" data-testid="promote-name"
-						onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void createResearchModel(); } }} />
-				</label>
-				<button class="btn" data-testid="promote-start" disabled={promoting || !promoteRunId || !promoteCheckpoint || !promoteName.trim()}
-					onclick={createResearchModel}>{promoting ? 'Creating...' : 'Create model'}</button>
-			</div>
-			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
-			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
-		</div>
-		{/if}
-		{#if promoteJobs.length}
-			<div class="stack" data-testid="promote-jobs">
-				{#each promoteJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadModels().catch(() => {}); }} />{/each}
-			</div>
-		{/if}
-
-		{#if checkpointGroups.length}
-			<div class="stack" data-testid="model-checkpoints">
-				{#each checkpointGroups as group (group.id)}
-					{@const open = expandedProjects.includes(group.id)}
-					<div class="card checkpoint-group">
-						<div class="row">
-							<button class="btn ghost icon-btn" aria-label={open ? 'Collapse checkpoints' : 'Expand checkpoints'} aria-expanded={open}
-								data-testid="checkpoint-group-toggle" onclick={() => toggleProject(group.id)}><span class="arrow" class:open>{open ? '▾' : '▸'}</span></button>
-							{#if group.projectId}
-								<a href="#/trainings/{group.projectId}" data-testid="checkpoint-group-link">{group.name}</a>
-							{:else}
-								<strong>{group.name}</strong>
-							{/if}
-							{#if group.checkpoints[0]?.owner}<span class="muted small">{group.checkpoints[0].owner.name}</span>{/if}
-							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
-						</div>
-						{#if open}
-							<div style="padding:0;overflow-x:auto">
-								<table data-testid="checkpoint-group-table">
-									<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Run</th><th></th></tr></thead>
-									<tbody>
-										{#each group.checkpoints as c (c.path)}
-											<tr><td class="mono checkpoint-path">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
-												<td>{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c.path)}><Icon name="trash" /></button>{/if}</td></tr>
-										{/each}
-									</tbody>
-								</table>
-							</div>
-						{/if}
-					</div>
-				{/each}
-			</div>
-		{:else}
-			<p class="muted">Checkpoints appear when a training run saves them.</p>
-		{/if}
-
 		{#if can('r.publish')}
-		<h2>Export to OpenWebUI</h2>
+		<h2>Export to Open WebUI</h2>
 		<div class="card" data-testid="model-export-form">
 			<div class="row wrap">
 				<label class="field">
@@ -629,7 +512,7 @@
 						<select bind:value={selectedCheckpoint} onchange={scheduleCheck} data-testid="model-export-checkpoint">
 							{#if !trainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
 							{#each trainingCheckpoints as c (c.path)}
-								<option value={c.path}>step {c.step ?? ''} · {c.path}</option>
+								<option value={c.path} title={c.path}>{checkpointLabel(c)}</option>
 							{/each}
 						</select>
 					</label>
@@ -659,7 +542,7 @@
 						<input bind:value={exportTemplate} data-testid="model-export-template" placeholder="MS-SWIFT template (default from checkpoint)" autocomplete="off" spellcheck="false" />
 					</label>
 				{/if}
-				<button class="btn" data-testid="model-export-start"
+				<button class="btn primary" data-testid="model-export-start"
 					disabled={checking || exporting || missingSource || !exportName.trim() || blocked}
 					onclick={startExport}>{exporting ? 'Exporting...' : exportCheck?.reason === 'replace' ? 'Replace and export' : 'Export'}</button>
 			</div>
@@ -677,7 +560,7 @@
 			</div>
 		{/if}
 
-		<h2>Chat models (OpenWebUI)</h2>
+		<h2>Chat models (Open WebUI)</h2>
 		{#if exportsData === null && !exportsError}
 			<div class="small muted" data-testid="exports-loading">Loading exports...</div>
 		{:else if exportsError}
@@ -730,7 +613,7 @@
 										{x.name}
 										{#if ex}
 											<div class="small muted export-facts" data-testid="ollama-export-info">
-												export {ex.name}{#if ex.quantization} · {ex.quantization}{/if}{#if ex.kept} · kept{/if}{#if !ex.served} · not served{/if}
+												export {ex.name}{#if ex.quantization}{' '}· {ex.quantization}{/if}{#if ex.kept}{' '}· kept{/if}{#if !ex.served}{' '}· not served{/if}
 											</div>
 											{#if ex.measurement}
 												<div class="small muted" data-testid="ollama-measurement">
@@ -783,12 +666,122 @@
 						<li data-testid="unserved-export">
 							<span class="mono">{e.name}</span>
 							<span class="small muted">
-								{e.chat ?? 'not imported'}{#if e.quantization} · {e.quantization}{/if}{#if e.kept} · kept{/if}{#if e.measurement} · measured {Number(e.measurement.score).toFixed(4)} on {e.measurement.dataset.name} ({e.measurement.samples} samples){/if}
+								{e.chat ?? 'not imported'}{#if e.quantization}{' '}· {e.quantization}{/if}{#if e.kept}{' '}· kept{/if}{#if e.measurement}{' '}· measured {Number(e.measurement.score).toFixed(4)} on {e.measurement.dataset.name} ({e.measurement.samples} samples){/if}
 							</span>
 						</li>
 					{/each}
 				</ul>
 			</div>
+		{/if}
+
+		<h2>Research models from checkpoints</h2>
+		{#if can('r.run')}
+		<div class="card" data-testid="promote-model-form">
+			<h3>Create research model from checkpoint</h3>
+			<div class="row wrap">
+				<label class="field">
+					<span>Training</span>
+					<select bind:value={promoteProject} data-testid="promote-training">
+						{#if !projects.length}<option value="">No training</option>{/if}
+						{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+					</select>
+				</label>
+				<label class="field">
+					<span>Checkpoint</span>
+					<select bind:value={promoteCheckpoint} data-testid="promote-checkpoint">
+						{#if !promoteTrainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
+						{#each promoteTrainingCheckpoints as c (c.path)}
+							<option value={c.path} title={c.path}>{checkpointLabel(c)}</option>
+						{/each}
+					</select>
+				</label>
+				<label class="field">
+					<span>Research model name</span>
+					<input bind:value={promoteName} placeholder="new-model" autocomplete="off" spellcheck="false" data-testid="promote-name"
+						onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void createResearchModel(); } }} />
+				</label>
+				<button class="btn" data-testid="promote-start" disabled={promoting || !promoteRunId || !promoteCheckpoint || !promoteName.trim()}
+					onclick={createResearchModel}>{promoting ? 'Creating...' : 'Create model'}</button>
+			</div>
+			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
+			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
+		</div>
+		{/if}
+		{#if promoteJobs.length}
+			<div class="stack" data-testid="promote-jobs">
+				{#each promoteJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadModels().catch(() => {}); }} />{/each}
+			</div>
+		{/if}
+
+		{#if checkpointGroups.length}
+			<div class="stack" data-testid="model-checkpoints">
+				{#each checkpointGroups as group (group.id)}
+					{@const open = expandedProjects.includes(group.id)}
+					<div class="card checkpoint-group">
+						<div class="row">
+							<button class="btn ghost icon-btn" aria-label={open ? 'Collapse checkpoints' : 'Expand checkpoints'} aria-expanded={open}
+								data-testid="checkpoint-group-toggle" onclick={() => toggleProject(group.id)}><span class="arrow" class:open>{open ? '▾' : '▸'}</span></button>
+							{#if group.projectId}
+								<a href="#/trainings/{group.projectId}" data-testid="checkpoint-group-link">{group.name}</a>
+							{:else}
+								<strong>{group.name}</strong>
+							{/if}
+							{#if group.checkpoints[0]?.owner}<span class="muted small">{group.checkpoints[0].owner.name}</span>{/if}
+							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
+						</div>
+						{#if open}
+							<div style="padding:0;overflow-x:auto">
+								<table data-testid="checkpoint-group-table">
+									<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Run</th><th></th></tr></thead>
+									<tbody>
+										{#each group.checkpoints as c (c.path)}
+											<tr><td class="mono checkpoint-path" title={c.path}>{checkpointName(c.path)}{#if c.best} <span class="pill succeeded">best</span>{/if}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
+												<td>{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" onclick={() => removeCheckpoint(c.path)}><Icon name="trash" /></button>{/if}</td></tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{:else}
+			<p class="muted">Checkpoints appear when a training run saves them.</p>
+		{/if}
+
+		<h2>Research models</h2>
+		{#if m.models.length}
+			<div class="card" style="padding:0;overflow-x:auto" data-testid="research-models">
+				<table>
+					<thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Path</th><th></th></tr></thead>
+					<tbody>
+						{#each m.models as x (x.path)}
+							<tr>
+								<td>
+									{#if renamingModel === x.path}
+										<input bind:value={renameModelValue} aria-label="New research model name" data-testid="research-rename-input" disabled={busy}
+											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveModelRename(x); } if (e.key === 'Escape') renamingModel = null; }} />
+									{:else}
+										{x.name}{#if !x.readable} <span class="pill failed" title={x.error ?? ''}>unreadable</span>{/if}
+									{/if}
+								</td>
+								<td>{x.model_type ?? ''}</td><td>{bytes(x.size_bytes)}</td><td class="mono">{x.path}</td>
+								<td><div class="btns">
+									{#if renamingModel === x.path}
+										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
+										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
+									{:else if can('m.edit')}
+										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
+										<button class="btn ghost icon-btn danger" title="Delete research model" aria-label="Delete {x.name}" data-testid="research-delete" disabled={busy} onclick={() => removeResearchModel(x)}><Icon name="trash" /></button>
+									{/if}
+								</div></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{:else}
+			<p class="muted">No research model yet. Import one with <span class="mono">loaf model</span> on the host.</p>
 		{/if}
 
 		{#if measureTarget}

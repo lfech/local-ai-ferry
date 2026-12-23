@@ -14,7 +14,7 @@ import threading
 import time
 from typing import Callable, Iterable, Mapping, Sequence
 
-from . import config, insight, training, transfer
+from . import assets, config, insight, training, transfer
 
 # The folder of an export: the minute, the namespace name when there is one, and the bundle name.
 FOLDER = re.compile(r"[0-9]{8}-[0-9]{4}_(?:[A-Za-z0-9][A-Za-z0-9._-]*_)?" + re.escape(transfer.BUNDLE_NAME) + r"(?:-[0-9]+)?")
@@ -83,7 +83,7 @@ def create_part_sizes(scope) -> dict[str, int | None]:
         transfer.config_entries(scope.config_dir, mcpo_definition=mcpo_path))["bytes"])
     sizes["installers"] = measured(lambda: transfer.entry_stats(
         transfer.installer_entries(scope.project_dir, prepare_wheels=False, warn=False))["bytes"])
-    sizes["source"] = measured(lambda: transfer.entry_stats(transfer.source_entries(scope.project_dir))["bytes"])
+    sizes["source"] = measured(lambda: transfer.entry_stats(transfer.source_entries(scope.project_dir, backup_dir(scope)))["bytes"])
 
     try:
         tags = transfer.image_groups(scope.settings, scope.namespace)
@@ -222,7 +222,7 @@ def pauses_luntu(kinds: Iterable[str], *, restore: bool = True) -> bool:
 
 # --- The folders ---
 def backup_dir(scope) -> Path:
-    return (scope.project_dir / scope.settings.backup_dir).resolve()
+    return (assets.storage_dir(scope.project_dir) / scope.settings.backup_dir).resolve()
 
 
 def writable(directory: Path) -> bool:
@@ -230,6 +230,15 @@ def writable(directory: Path) -> bool:
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
     return probe.is_dir() and os.access(probe, os.W_OK | os.X_OK)
+
+
+def require_writable(directory: Path) -> None:
+    """Refuse an export folder that cannot be written, before anything stops for the export."""
+    if not writable(directory):
+        problem = "write to" if directory.exists() else "create"
+        raise BackupError(f"loaf cannot {problem} the export folder {directory}. Give this account write access to it, choose "
+                          "another folder with --backup-dir PATH, or change the setting [transfer] backup_dir (Luntu: "
+                          "Configuration, Backup folder).")
 
 
 def folder_size(folder: Path) -> int:
@@ -441,6 +450,19 @@ def archive_of(folder: Path, minimum: int) -> transfer.Archive:
         raise BackupError("The folder holds no single loaf archive.")
     return transfer.open_archive(folder if (folder / transfer.LAUNCHER).is_file() else archive, minimum=minimum,
                                  verify_launcher=False)
+
+
+# What a restore that replaces data tells before it is confirmed, on Luntu's page and for loaf import --replace.
+def replacement_text(kinds: Iterable[str]) -> str:
+    kinds = [kind for kind in transfer.TYPES if kind in set(kinds)]
+    aside = [kind for kind in kinds if kind in transfer.MANAGED_VOLUMES or kind in transfer.SERVICE_TYPES]
+    direct = [kind for kind in kinds if kind not in aside]
+    return " ".join((
+        *((f"The current data of {labels(aside)} is moved aside once the archive has been checked, and put back if the "
+           "restore fails.",) if aside else ()),
+        *((f"What the archive holds of {labels(direct)} replaces the present version directly. It is not put back if a "
+           "later step fails.",) if direct else ()),
+        *(("The secrets of this deployment stay.",) if "luntu" in kinds else ())))
 
 
 def delete_folder(scope, name: str) -> None:

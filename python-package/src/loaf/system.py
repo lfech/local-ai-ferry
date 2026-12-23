@@ -15,7 +15,7 @@ import socket
 import subprocess
 from typing import Sequence
 
-from . import accounts, assets, config, controls, insight, luntu, models, packagelocks, services, training, transfer
+from . import accounts, assets, config, controls, insight, inventory, luntu, models, packagelocks, services, training, transfer
 from .engine import Engine, EngineError
 from .store import RemoteStore, Store
 
@@ -360,9 +360,9 @@ class View:
 
     # --- Secrets ---
     def secrets(self) -> list[dict]:
-        times = self.store.secret_times()
+        times, sealed = self.store.secret_times(), self.store.vault() is not None
         return [{"id": secret.id, "name": secret.name, "help": secret.help, "stored": secret.id in times,
-                 "renew": bool(secret.services), "time": times.get(secret.id)}
+                 "renew": bool(secret.services), "time": times.get(secret.id), "sealed": sealed and secret.id in times}
                 for secret in used_secrets(self.settings) if secret.id in times or secret.id != accounts.FIRST_PASSWORD]
 
     # --- Models ---
@@ -381,36 +381,22 @@ class View:
             found, error = {"chat": [], "research": []}, str(exc)
         try:
             listed = self.default_models()
-            names = {model.ollama_name: model.source if model.path is None else str(model.path) for model in listed.chat}
-            folders = {model.name: model.source for model in listed.research}
+            problem = None
         except (OSError, models.ModelError) as exc:
-            names, folders, error = {}, {}, error or str(exc)
-        for entry in found["chat"]:
-            entry["default"] = entry["name"] in names
-            entry["source"] = names.get(entry["name"]) or entry["source"] or "Added on this host"
-        for entry in found["research"]:
-            entry["default"] = entry["path"] == f"/models/{entry['name']}" and entry["name"] in folders
-            entry["source"] = entry["source"] or "Added on this host"
-        present = {entry["name"] for entry in found["chat"]}, {entry["name"] for entry in found["research"] if entry["default"]}
-        missing = [] if error else [*(name for name in names if name not in present[0]),
-                                    *(name for name in folders if name not in present[1])]
+            listed, problem = models.ModelSet(), str(exc)
+        missing = models.mark_defaults(found, listed)
+        error = error or problem
+        if error:
+            missing = []
         return {**found, "missing_defaults": missing, "online": self.settings.online, "error": error}
 
     # Read the model volumes in a container of Luntu's image without a network; inventory.py is what runs there.
     def inventory(self) -> dict:
         volumes = {volume["Name"] for volume in self.engine.volumes()}
-        mounts = [(f"{self.namespace}-{key}", target) for key, target in (
-            ("models", "/chat"), ("models-research", "/research"), ("models-training", "/training"))
-            if f"{self.namespace}-{key}" in volumes]
-        result = subprocess.run(
-            ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt",
-             "no-new-privileges:true", "--user", f"{luntu.USER}:{luntu.USER}", "--workdir", "/opt/loaf",
-             *(option for name, target in mounts for option in ("--volume", f"{name}:{target}:ro")),
-             "--entrypoint", "python3", own_image(self.engine), "-m", "loaf.inventory"],
-            capture_output=True, text=True, check=False)
-        if result.returncode:
-            raise EngineError((result.stderr.strip().splitlines() or ["The model volumes cannot be read."])[-1])
-        return json.loads(result.stdout)
+        try:
+            return inventory.read_volumes(own_image(self.engine), self.namespace, volumes)
+        except OSError as exc:
+            raise EngineError(str(exc)) from exc
 
 
 # The image that this process runs on, so that helpers match the running Luntu even after a build.

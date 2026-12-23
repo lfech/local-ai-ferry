@@ -85,6 +85,40 @@ const forgetOllama = (name) => {
 	if (!fx.ollama) return;
 	for (const kind of ['kept', 'other', 'exported']) fx.ollama[kind] = (fx.ollama[kind] ?? []).filter((x) => normalizeName(x) !== name);
 };
+const isStep = (r) => ['pt', 'sft', 'rlhf'].includes(r.type);
+const ACTIVE = ['waiting', 'queued', 'running', 'retrying'];
+// The steps that wait for this one follow its end: they start from its result, or are cancelled with it.
+const stepEnded = (run) => {
+	for (const next of fx.runs.filter((r) => r.status === 'waiting' && r.after?.run === run.id)) {
+		next.waiting = null;
+		if (run.status !== 'succeeded') {
+			Object.assign(next, { status: 'cancelled', finished: new Date().toISOString(), error: `the previous step ${run.id} ${run.status === 'failed' ? 'failed' : 'was cancelled'}, so this step did not start` });
+			stepEnded(next);
+			continue;
+		}
+		const cp = resultCheckpoint(run);
+		Object.assign(next, { status: 'running', progress: 0.05, model: cp?.path ?? next.model, after: { run: run.id, status: run.status },
+			result: { run: run.id, checkpoint: cp?.path, step: cp?.step, rule: cp?.best ? 'best' : 'last', metric: 'eval_loss', metric_label: cp?.best ? 'eval loss' : null, value: cp?.eval?.loss ?? null } });
+	}
+};
+// Ends a running step as the worker would: with two checkpoints, the first one the better.
+const finishStep = (run, status = 'succeeded') => {
+	Object.assign(run, { status, progress: status === 'succeeded' ? 1 : run.progress, finished: new Date().toISOString(), error: status === 'failed' ? 'CUDA out of memory' : null });
+	if (status === 'succeeded') {
+		const dir = `/runs/luntu/anna/${run.project}/${run.id}`;
+		fx.checkpoints.push(
+			{ path: `${dir}/checkpoint-40`, run_id: run.id, step: 40, train_loss: 1.21, epoch: 0.5, lr: 5e-5, token_acc: 0.78, eval: { loss: 1.12, token_acc: 0.76 }, eval_step: 40, evaluation_source: 'holdout 5% of training data', best: true, resumable: true },
+			{ path: `${dir}/checkpoint-80`, run_id: run.id, step: 80, train_loss: 0.94, epoch: 1, lr: 1e-5, token_acc: 0.83, eval: { loss: 1.19, token_acc: 0.75 }, eval_step: 80, evaluation_source: 'holdout 5% of training data', best: false, resumable: true });
+		run.best = { checkpoint: `${dir}/checkpoint-40`, step: 40, metric: 'eval_loss', metric_label: 'eval loss', value: 1.12 };
+	}
+	stepEnded(run);
+};
+// One run in detail also has its resolved settings; lists do not.
+const inDetail = (r) => !isStep(r) ? r : { ...r, checkpoints: runCheckpoints(r), arguments: { ...(fx.recipes.find((q) => q.id === r.recipe)?.defaults ?? {}), ...(r.overrides ?? {}), global_batch_size: undefined,
+	...(String(r.model).includes('checkpoint-') ? { adapters: ['/ckpt/checkpoint-300'] } : {}), val_dataset: ['/datasets/accounts/d2/val.jsonl'],
+	per_device_train_batch_size: r.autobatch?.per_device_batch ?? 4, gradient_accumulation_steps: r.autobatch?.grad_accum ?? 8 } };
+// The worker takes a queued step after a moment.
+const begin = (r, progress) => setTimeout(() => { if (r.status === 'queued') Object.assign(r, { status: 'running', progress }); }, 600);
 const nextRunId = () => {
 	let n = fx.runs.length + 1;
 	while (fx.runs.some((r) => String(r.id) === `r${n}`)) n++;
@@ -98,6 +132,12 @@ const newestCheckpoint = (run) => {
 	const found = runCheckpoints(run);
 	return found.length ? found.reduce((best, next) => ((next.step ?? 0) > (best.step ?? 0) ? next : best)) : null;
 };
+const resultCheckpoint = (run) => runCheckpoints(run).find((c) => c.best) ?? newestCheckpoint(run);
+const BUILTIN = [
+	['DoRA', { use_dora: true }, 'Weight-decomposed LoRA: often a little better than LoRA at the same rank, somewhat slower.'],
+	['rsLoRA', { use_rslora: true }, 'Rank-stabilized scaling (alpha / sqrt(rank)): keeps higher ranks stable.'],
+	['NEFTune', { neftune_noise_alpha: 5 }, 'Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets.']];
+const builtins = (command) => BUILTIN.filter(([name]) => name !== 'NEFTune' || command === 'sft').map(([name, overrides, description]) => ({ name, command, builtin: true, overrides, description }));
 const defaultExportName = (run) => {
 	const project = fx.projects.find((p) => String(p.id) === String(run?.project));
 	const source = String(run?.model ?? '').split('/').filter(Boolean).pop() ?? '';
@@ -185,6 +225,10 @@ function plan(b) {
 	const o = b.overrides ?? {};
 	const errors = [];
 	if (!r) errors.push('Unknown recipe.');
+	if (r?.available === false) errors.push(r.reason);
+	const before = b.after ? fx.runs.find((x) => x.id === String(b.after)) : null;
+	if (b.after && !(before && isStep(before) && String(before.project) === String(b.project) && [...ACTIVE, 'succeeded'].includes(before.status))) errors.push('after must be a training step of the same training');
+	if (b.model === '@result' && !b.after) errors.push('@result needs after');
 	const ids = Array.isArray(b.datasets) ? b.datasets : [];
 	const chosen = ids.map((id) => fx.datasets.find((x) => x.id === String(id)));
 	const accepts = Array.isArray(r?.formats) ? r.formats : r?.command === 'pt' ? ['text', 'messages'] : r?.command === 'rlhf' ? ['preference'] : ['messages', 'query-response'];
@@ -195,12 +239,42 @@ function plan(b) {
 		else if (d.format && !accepts.includes(d.format)) errors.push(`dataset ${d.name}: ${r.command} training needs ${accepts.join(' or ')} rows, this dataset has ${d.format}`);
 	});
 	if (b.val_dataset && ids.includes(String(b.val_dataset))) errors.push('the validation dataset must not be one of the training datasets');
-	if (!fx.models.some((m) => m.path === b.model && m.readable) && !fx.checkpoints.some((c) => c.path === b.model)) errors.push(`model ${b.model} is not available: not listed`);
+	if (b.model !== '@result' && !fx.models.some((m) => m.path === b.model && m.readable) && !fx.checkpoints.some((c) => c.path === b.model)) errors.push(`model ${b.model} is not available: not listed`);
 	for (const k of Object.keys(o)) if (schema.refused.includes(k)) errors.push(`${k} is refused`);
 	const v = fx.datasets.find((x) => x.id === String(b.val_dataset));
 	if (b.val_dataset && !v) errors.push('no such dataset');
 	else if (v?.importable) errors.push(`import ${v.name} first`);
 	else if (v && v.status !== 'ok') errors.push(`dataset ${v.name} has errors: ${v.errors[0]}`);
+	// The model qwen2.5-0.5b-instruct fits several chat templates, as the real one does.
+	const tpl = ['qwen2_5', 'qwen', 'chatml'];
+	const ambiguous = String(b.model).includes('qwen2.5-0.5b') && r?.command !== 'pt';
+	const chosenTemplate = o.template ?? null;
+	const template = !chosenTemplate && ambiguous
+		? { value: null, choices: tpl, needed: true, reason: `Choose a chat template: MS-SWIFT cannot tell which one this model uses. Several equal the model's own one: ${tpl.join(', ')}.` }
+		: { value: chosenTemplate ?? 'qwen3', choices: ambiguous ? tpl : [chosenTemplate ?? 'qwen3'], needed: false, reason: chosenTemplate ? `You chose the chat template ${chosenTemplate}.` : 'Chat template qwen3, as MS-SWIFT assigns it to this model.' };
+	if (template.needed) errors.push(template.reason);
+	const evaluates = !!v || Number(o.split_dataset_ratio ?? r?.defaults?.split_dataset_ratio ?? 0) > 0;
+	if (o.early_stop_interval && !evaluates) errors.push('early stopping needs an evaluation: hold out a share of the data or choose a validation dataset');
+	const known = chosen.filter(Boolean);
+	const rows = known.reduce((n, d) => n + (d.rows ?? 0), 0);
+	const maxLength = Number(o.max_length ?? r?.defaults?.max_length ?? 2048);
+	const longest = known.some((d) => d.id === 'd2') ? 2310 : 1400;
+	const over = r?.command !== 'pt' && longest > maxLength ? Math.ceil(rows * 0.031) : 0;
+	const epochs = Number(o.num_train_epochs ?? r?.defaults?.num_train_epochs ?? 1);
+	const steps = Math.max(1, Math.ceil((rows * epochs) / 32));
+	const fromAdapter = b.model === '@result' || String(b.model).startsWith('/runs/');
+	const extra = {
+		template,
+		length: known.length ? { rows, max_length: maxLength, longest, over, strategy: r?.command === 'pt' ? 'split' : 'delete', action: r?.command === 'pt' ? 'split' : 'dropped', keep_all: Math.max(maxLength, longest), limit: 40960, advice: over ? `Max length ${longest} would keep all of them whole.` : null, estimated: true,
+			text: over ? `About ${over} of ${rows} rows are longer than ${maxLength} tokens and will be left out of training. Max length ${longest} would keep all of them whole.` : `All ${rows} rows fit into ${maxLength} tokens.` } : null,
+		cost: known.length ? { rows, train_rows: rows, samples: rows, epochs, steps, tokens: rows * 420 * epochs, estimate_mib: 15800, seconds: r?.command === 'sft' ? 2650 : null, speed: null,
+			text: `${steps} steps, about ${((rows * 420 * epochs) / 1e6).toFixed(2)} M tokens, about 15.4 GiB per GPU${r?.command === 'sft' ? ', about 44 min (from run r1)' : ''}.` } : null,
+		reference: /^(dpo|kto)/.test(b.recipe) ? (/full/.test(b.recipe) ? { kind: 'copy', path: b.model, text: 'Reference: a frozen copy of the start model, which needs memory of its own.' }
+			: fromAdapter ? { kind: 'adapter', path: '/ckpt/@result', text: 'Reference: the LoRA adapter of the previous step (the model before this step).' }
+			: { kind: 'base', path: b.model, text: 'Reference: the base model that this step starts from.' }) : null,
+		...(before ? { after: { run: before.id, status: before.status, title: before.title, result: 'best checkpoint when the step evaluates, else the last one' } } : {}),
+		early_stop: o.early_stop_interval && evaluates ? { patience: o.early_stop_interval, text: `Training stops after ${o.early_stop_interval} evaluations without a better eval loss.` } : null
+	};
 	const nproc = o.NPROC_PER_NODE ?? 1;
 	const pd = o.per_device_train_batch_size ?? 4;
 	const ga = o.gradient_accumulation_steps ?? 8;
@@ -209,7 +283,7 @@ function plan(b) {
 	delete args.NPROC_PER_NODE;
 	delete args.global_batch_size;
 	const yaml = Object.entries(args).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n') + '\n';
-	return { arguments: args, yaml, errors, autobatch: { nproc, per_device_batch: pd, grad_accum: ga, global_batch: nproc * pd * ga, estimate_mib: 15800, reason: 'GPU 0 has 23.1 GiB free; a 4B model with LoRA at length 2048 needs about 15.4 GiB at batch 4, keeping the recipe global batch of 32.' } };
+	return { arguments: args, yaml, errors, ...extra, autobatch: { fits: true, min_global: 1, nproc, per_device_batch: pd, grad_accum: ga, global_batch: nproc * pd * ga, estimate_mib: 15800, reason: 'GPU 0 has 23.1 GiB free; a 4B model with LoRA at length 2048 needs about 15.4 GiB at batch 4, keeping the recipe global batch of 32.' } };
 }
 
 // A fake run: replays 40 steps, then ticks one step every 600 ms.
@@ -256,6 +330,11 @@ function events(req, res, id) {
 		}, 1500);
 		return void req.on('close', () => clearInterval(t));
 	}
+	if (run.status === 'queued') {
+		send('status', { status: 'queued' });
+		const t = setInterval(() => { if (run.status !== 'queued') { clearInterval(t); res.end(); } }, 200); // the page connects again
+		return void req.on('close', () => clearInterval(t));
+	}
 	const done = run.status !== 'running';
 	const n = done ? 150 : 40;
 	send('status', { status: 'running', progress: 0 });
@@ -291,7 +370,7 @@ http.createServer(async (req, res) => {
 	if (p === '/luntu/login') {
 		if (req.method === 'POST') {
 			for await (const _ of req);
-			res.writeHead(303, { 'Set-Cookie': 'mock=1; Path=/luntu', Location: '/luntu/' });
+			res.writeHead(303, { 'Set-Cookie': 'mock=1; Path=/luntu', Location: '/luntu/?signed-in' });
 			return res.end();
 		}
 		res.writeHead(200, { 'Content-Type': 'text/html' });
@@ -332,11 +411,12 @@ http.createServer(async (req, res) => {
 		return res.end('<h1>502 Bad Gateway</h1>');
 	}
 	const me = act.account;
+	if (act.ended) return json(res, {}, 401);
 	const answer = system.handle(m, [a, b, c, d], url, body, me);
 	if (answer) return json(res, answer[1], answer[0]);
 	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
 	if (a === 'export' && b === 'options' && m === 'GET') return json(res, { quantizations: EXPORT_QUANTIZATIONS, default: 'Q8_0', template: null });
-	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: 1, queued: 0, cpu: 14, memory_total_mib: 65536, memory_used_percent: 41.5 });
+	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: Math.max(1, fx.runs.filter((x) => x.status === 'running' && isStep(x)).length), queued: fx.runs.filter((x) => ['queued', 'waiting'].includes(x.status)).length, cpu: 14, memory_total_mib: 65536, memory_used_percent: 41.5 });
 	if (a === 'projects') {
 		if (m === 'POST') {
 			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a training with this name' }, 400);
@@ -344,8 +424,8 @@ http.createServer(async (req, res) => {
 			fx.projects.push(pr);
 			return json(res, { ...pr, datasets: [], runs: [] }, 201);
 		}
-		const withDetail = (pr) => ({ ...pr, datasets: system.view(me, fx.datasets).filter((d) => d.project === pr.id), runs: system.view(me, fx.runs).filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
-		const mine = system.view(me, fx.projects);
+		const withDetail = (pr) => ({ ...pr, datasets: system.mine(me, fx.datasets).filter((d) => d.project === pr.id), runs: system.mine(me, fx.runs).filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
+		const mine = system.mine(me, fx.projects);
 		if (!b) return json(res, mine.map((pr) => ({ ...pr, datasets: [], runs: [] }))); // the list carries no details
 		const pr = mine.find((x) => String(x.id) === b);
 		return pr ? json(res, withDetail(pr)) : json(res, { error: 'no such training' }, 404);
@@ -363,7 +443,7 @@ http.createServer(async (req, res) => {
 		project.name = name;
 		return json(res, { ...project, stage: project.stage ?? 'train', next: '', datasets: [], runs: [], hidden: { train: [], evaluate: [], release: [] } });
 	}
-	if (a === 'evaluations' && !b && m === 'GET') return json(res, system.view(me, fx.evaluations ?? []));
+	if (a === 'evaluations' && !b && m === 'GET') return json(res, system.mine(me, fx.evaluations ?? []));
 	if (a === 'checkpoints' && b === 'delete' && m === 'POST') {
 		const path = typeof body.path === 'string' ? body.path : '';
 		const found = (fx.checkpoints ?? []).some((c) => c.path === path)
@@ -374,22 +454,26 @@ http.createServer(async (req, res) => {
 		return json(res, { deleted: path });
 	}
 	if (a === 'checkpoints' && b === 'evaluate' && m === 'POST') {
-		const run = fx.runs.find((r) => String(r.id) === String(body.run_id));
-		if (!run) return json(res, { error: 'no such training step' }, 404);
+		const run = body.run_id === undefined ? null : fx.runs.find((r) => String(r.id) === String(body.run_id));
+		if (body.run_id !== undefined && !run) return json(res, { error: 'no such training step' }, 404);
+		if (!run && (!body.model || !body.base_model)) return json(res, { error: 'a model evaluation needs a model and a base model' }, 400);
+		if (!body.dataset_id && !String(body.prompts ?? '').trim()) return json(res, { error: 'choose a dataset or enter prompts' }, 400);
+		const data = fx.datasets.find((d) => d.id === body.dataset_id);
+		// A text dataset is scored by its loss, where lower is better; every other one by its answers.
+		const type = data?.format === 'text' ? 'text' : 'general_qa';
+		const first = type === 'text' ? { ok: true, score: 1.62, scores: { loss: 1.62 }, samples: 5 } : { ok: true, score: 0.42, scores: { 'BLEU-1': 0.42, 'Rouge-1-F': 0.5 }, samples: 5 };
+		const second = type === 'text' ? { ok: true, score: 1.94, scores: { loss: 1.94 }, samples: 5 } : { ok: true, score: 0.31, scores: { 'BLEU-1': 0.31, 'Rouge-1-F': 0.41 }, samples: 5 };
+		const name = data?.name ?? 'prompts';
 		const item = {
-			id: nextRunId(), project: run.project ?? null, type: 'evaluate', recipe: null, title: 'Evaluate checkpoint',
-			model: run.model, datasets: [], kind: 'evaluate', repository: null, status: 'succeeded',
+			id: nextRunId(), project: run?.project ?? null, type: 'evaluate', recipe: null, title: run ? 'Evaluate checkpoint' : 'Evaluate model',
+			model: run ? run.model : body.model, datasets: [], kind: 'evaluate', repository: null, status: 'succeeded',
 			progress: 1, created: new Date().toISOString(), finished: new Date().toISOString(), error: null,
-			arguments: { run_id: run.id, checkpoint: body.checkpoint, models: body.models ?? ['checkpoint', 'base'],
-				dataset_name: body.dataset_id ? 'ferry-qa.jsonl' : 'prompts', limit: body.limit ?? null },
+			arguments: { ...(run ? { run_id: run.id, checkpoint: body.checkpoint } : { model: body.model, base_model: body.base_model }),
+				models: body.models ?? ['checkpoint', 'base'], dataset_name: name, limit: body.limit ?? null },
 			result: {
-				evaluated: new Date().toISOString(),
-				dataset: { name: body.dataset_id ? 'ferry-qa.jsonl' : 'prompts', type: 'general_qa', limit: body.limit ?? null },
-				models: {
-					checkpoint: { ok: true, score: 0.42, scores: { 'BLEU-1': 0.42, 'Rouge-1-F': 0.5 }, samples: 5 },
-					base: { ok: true, score: 0.31, scores: { 'BLEU-1': 0.31, 'Rouge-1-F': 0.41 }, samples: 5 }
-				},
-				difference: 0.11, checkpoint: body.checkpoint, base_model: run.model ?? null
+				evaluated: new Date().toISOString(), dataset: { name, type, limit: body.limit ?? null },
+				models: { [run ? 'checkpoint' : 'model']: first, base: second },
+				difference: +(first.score - second.score).toFixed(4), checkpoint: body.checkpoint ?? null, base_model: run?.model ?? body.base_model
 			}
 		};
 		fx.evaluations ??= [];
@@ -447,7 +531,7 @@ http.createServer(async (req, res) => {
 			scheduleExport(item);
 			return json(res, item, 201);
 		}
-		return json(res, { models: fx.models, checkpoints: system.view(me, fx.checkpoints), ollama: fx.ollama_models ?? [], ollama_error: null });
+		return json(res, { models: fx.models, checkpoints: system.mine(me, fx.checkpoints), ollama: fx.ollama_models ?? [], ollama_error: null });
 	}
 	if (a === 'ollama' && b === 'delete' && m === 'POST') {
 		const name = normalizeName(body.name);
@@ -479,7 +563,7 @@ http.createServer(async (req, res) => {
 			fx.datasets.push(n);
 			return json(res, { id: n.id, rows: 1200, format: 'messages', errors: n.errors, sample: [{ messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi' }] }] }, 201);
 		}
-		if (!b) return json(res, system.view(me, fx.datasets));
+		if (!b) return json(res, system.mine(me, fx.datasets));
 		const d = fx.datasets.find((x) => x.id === b);
 		if (!d) return json(res, { error: 'no such dataset' }, 404);
 		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), ...(d.report ? { report: d.report } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
@@ -519,7 +603,8 @@ http.createServer(async (req, res) => {
 	if (a === 'presets') {
 		const [command, name] = [url.searchParams.get('command'), url.searchParams.get('name')];
 		const others = (c, n) => (fx.presets ?? []).filter((x) => x.command !== c || x.name !== n);
-		if (m === 'GET') return json(res, (fx.presets ?? []).filter((x) => !command || x.command === command));
+		if (m === 'GET') return json(res, [...(command ? builtins(command) : []), ...(fx.presets ?? []).filter((x) => !command || x.command === command)]);
+		if (BUILTIN.some(([n]) => n === (m === 'DELETE' ? name : body.name))) return json(res, { error: 'Built-in presets cannot be changed' }, 409);
 		if (m === 'DELETE') return (fx.presets = others(command, name)), json(res, { deleted: name });
 		const preset = { command: body.command, name: body.name, overrides: body.overrides, created: new Date().toISOString() };
 		return (fx.presets = [...others(body.command, body.name), preset]), json(res, preset, 201);
@@ -533,19 +618,71 @@ http.createServer(async (req, res) => {
 			const pl = plan(body);
 			if (pl.errors.length) return json(res, { error: pl.errors.join('; '), errors: pl.errors }, 400);
 			const rec = fx.recipes.find((x) => x.id === body.recipe);
-			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), status: 'running', progress: 0.05, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
+			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, notes: '', ...(me.id === 'a-anna' ? {} : { _owner: me.id }), status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
+			if (body.after) {
+				const before = fx.runs.find((x) => x.id === String(body.after));
+				Object.assign(r, { after: { run: before.id, status: before.status }, origin: { kind: 'after', run: before.id } });
+				if (before.status !== 'succeeded') Object.assign(r, { status: 'waiting', progress: null, waiting: `Starts when step ${before.id} succeeds.` });
+			}
 			fx.runs.push(r);
-			return json(res, r, 201);
+			begin(r, 0.05);
+			if (body.after && r.status !== 'waiting') (r.status = 'waiting'), stepEnded(fx.runs.find((x) => x.id === String(body.after)));
+			return json(res, inDetail(r), 201);
 		}
-		if (!b) return json(res, system.view(me, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs));
+		if (b === 'compare') {
+			const visible = system.view(me, fx.runs);
+			const [x, y] = ['a', 'b'].map((k) => visible.find((r) => String(r.id) === url.searchParams.get(k)));
+			if (!x || !y) return json(res, { error: 'no such run' }, 404);
+			if (!isStep(x) || !isStep(y)) return json(res, { error: 'only training steps can be compared' }, 400);
+			const side = (r) => {
+				const cp = newestCheckpoint(r);
+				return { id: r.id, title: r.title, recipe: r.recipe, status: r.status, model: r.model, datasets: r.datasets, created: r.created, finished: r.finished, notes: r.notes ?? '',
+					final: { step: cp?.step ?? null, train_loss: r.last_loss ?? cp?.train_loss ?? null, token_acc: cp?.token_acc ?? null, eval: cp?.eval ?? {}, best: r.best ?? null } };
+			};
+			const settings = (r) => ({ ...(fx.recipes.find((q) => q.id === r.recipe)?.defaults ?? {}), ...(r.overrides ?? {}) });
+			const [p1, p2] = [settings(x), settings(y)];
+			const names = [...new Set([...Object.keys(p1), ...Object.keys(p2)])].filter((n) => JSON.stringify(p1[n]) !== JSON.stringify(p2[n]));
+			const ids = (r) => (r.datasets ?? []).map((d) => d.id).join(',');
+			return json(res, { a: side(x), b: side(y), arguments: names.map((n) => ({ name: n, a: p1[n] ?? null, b: p2[n] ?? null })),
+				same: { model: x.model === y.model, datasets: ids(x) === ids(y), recipe: x.recipe === y.recipe } });
+		}
+		// A run of another account does not exist here; only its events are open to accounts with r.all (and the comparison above).
+		if (b && fx.runs.some((r) => String(r.id) === b && (r._owner ?? 'a-anna') !== me.id) && !(c === 'events' && me.permissions.includes('r.all')))
+			return json(res, { error: 'no such run' }, 404);
+		if (m === 'PATCH' && b && !c) {
+			if (!fx.runs.some((r) => String(r.id) === b)) return json(res, { error: 'no such run' }, 404);
+			if (typeof body.notes !== 'string' || body.notes.length > 4000) return json(res, { error: 'notes must be text of up to 4000 characters' }, 400);
+			if (body.notes.includes('mock-fail')) return json(res, { error: 'the notes were not saved' }, 500);
+			const stored = fx.runs.find((r) => String(r.id) === b);
+			stored.notes = body.notes;
+			return json(res, inDetail(stored));
+		}
+		// The browser walk ends a running step itself: POST api/runs/ID/mock-finish {status}.
+		if (c === 'mock-finish') {
+			const run = fx.runs.find((r) => String(r.id) === b);
+			finishStep(run, body.status);
+			return json(res, run);
+		}
+		if (c === 'resume' && m === 'POST') {
+			const run = fx.runs.find((r) => String(r.id) === b);
+			if (!run) return json(res, { error: 'no such run' }, 404);
+			if (!isStep(run) || !['failed', 'cancelled'].includes(run.status)) return json(res, { error: 'only a failed or cancelled training step can be resumed' }, 409);
+			const from = runCheckpoints(run).filter((x) => x.resumable).at(-1);
+			if (!from) return json(res, { error: 'the run has no checkpoint with optimizer state to resume from; repeat it instead' }, 409);
+			const copy = { ...run, id: nextRunId(), status: 'queued', progress: null, error: null, finished: null, checkpoints: [], notes: '', best: null, created: new Date().toISOString(), origin: { kind: 'resume', run: run.id, checkpoint: from.path, step: from.step } };
+			fx.runs.push(copy);
+			begin(copy, 0.4);
+			return json(res, inDetail(copy), 201);
+		}
+		if (!b) return json(res, system.mine(me, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs).map((r) => ({ ...r, checkpoints: [] })));
 		if (c === 'events') return events(req, res, b);
 		if (c === 'export') {
 			const r = fx.runs.find((x) => String(x.id) === b);
 			if (!r) return json(res, { error: 'no such run' }, 404);
 			if (m === 'GET' && !d) {
-				const checkpoint = newestCheckpoint(r);
+				const checkpoint = resultCheckpoint(r);
 				if (!checkpoint) return json(res, { error: 'the run has no checkpoint yet' }, 404);
-				return json(res, { checkpoint: checkpoint.path, name: defaultExportName(r) });
+				return json(res, { checkpoint: checkpoint.path, name: defaultExportName(r), rule: checkpoint.best ? 'best' : 'last' });
 			}
 			if (m === 'POST' && d === 'check') {
 				const result = exportCheckResult(body.name, me);
@@ -556,7 +693,7 @@ http.createServer(async (req, res) => {
 				const available = runCheckpoints(r);
 				const checkpoint = body.checkpoint
 					? available.find((c) => c.path === body.checkpoint)
-					: newestCheckpoint(r);
+					: resultCheckpoint(r);
 				if (!checkpoint) return json(res, { error: body.checkpoint ? 'checkpoint is not one of this run\'s checkpoints' : 'the run has no checkpoint yet' }, 404);
 				const result = exportCheckResult(body.name ?? defaultExportName(r), me);
 				if (result.error) return json(res, { error: result.error }, 400);
@@ -582,19 +719,35 @@ http.createServer(async (req, res) => {
 			const r = fx.runs.find((x) => String(x.id) === b);
 			if (!r) return json(res, { error: 'no such run' }, 404);
 			if (!['succeeded', 'failed', 'cancelled'].includes(r.status)) return json(res, { error: 'only a finished, failed or cancelled step can be repeated' }, 409);
-			const copy = { ...r, id: nextRunId(), status: 'queued', progress: 0, phase: '', finished: null, error: null, created: new Date().toISOString() };
+			const parked = isStep(r) && r.after && !r.result && r.model === '@result';
+			if (parked) {
+				const after = fx.runs.find((x) => String(x.id) === String(body.after ?? r.after.run));
+				if (!after || !(ACTIVE.includes(after.status) || after.status === 'succeeded')) return json(res, { error: `the step ${body.after ?? r.after.run} that this one waited for ${after?.status ?? 'is gone'}: repeat that step and pass the new run as after` }, 409);
+				const again = { ...r, id: nextRunId(), status: 'waiting', progress: null, finished: null, error: null, created: new Date().toISOString(),
+					after: { run: after.id, status: after.status }, origin: { kind: 'after', run: after.id }, waiting: `Starts when step ${after.id} succeeds.` };
+				fx.runs.push(again);
+				if (after.status === 'succeeded') stepEnded(after);
+				return json(res, again, 201);
+			}
+			if (body.after !== undefined) return json(res, { error: 'only a step that never started can wait for another one; repeat it without after' }, 400);
+			const copy = { ...r, id: nextRunId(), status: 'queued', progress: 0, phase: '', finished: null, error: null, created: new Date().toISOString(), ...(isStep(r) ? { checkpoints: [], best: null, notes: '', origin: { kind: 'repeat', run: r.id, job: r.id } } : {}) };
 			fx.runs.push(copy);
-			return json(res, copy, 201);
+			return json(res, inDetail(copy), 201);
 		}
 		if (c === 'cancel') {
 			const r = fx.runs.find((x) => x.id === b);
 			if (!r) return json(res, { error: 'no such run' }, 404);
-			if (!['queued', 'running', 'retrying'].includes(r.status)) return json(res, { error: `the run is ${r.status}` }, 409);
+			const needed = { download: 'm.download', export: 'r.publish' }[r.type] ?? 'r.run';
+			if (!me.permissions.includes(needed)) return json(res, { error: `This account lacks the permission "${needed}".` }, 403);
+			if (!ACTIVE.includes(r.status)) return json(res, { error: `the run is ${r.status}` }, 409);
 			r.status = 'cancelled';
-			return json(res, r);
+			r.finished = new Date().toISOString();
+			stepEnded(r);
+			return json(res, inDetail(r));
 		}
+		if (m === 'DELETE' && fx.runs.some((x) => String(x.id) === b && x.status === 'waiting')) return json(res, { error: 'cancel the waiting step first' }, 409);
 		const r = system.view(me, fx.runs).find((x) => String(x.id) === b);
-		return r ? json(res, r) : json(res, { error: 'no such run' }, 404);
+		return r ? json(res, inDetail(r)) : json(res, { error: 'no such run' }, 404);
 	}
 	json(res, { error: 'Not found.' }, 404);
 }).listen(port, '127.0.0.1', () => console.log(`Luntu mock on http://127.0.0.1:${port}`));

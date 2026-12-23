@@ -5,13 +5,14 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 from tempfile import gettempdir
 
 
 DATA_DIR = Path(__file__).resolve().parent / "data"
 CHECKOUT_DATA = Path("python-package/src/loaf/data")
-CHECKOUT_STORAGE = Path("data")
+DATA_FOLDER = Path("data")
 INSTALL_CACHE = Path("dist/install-cache")
 # Only the Debian package build writes this marker into its deployment data.
 DEBIAN_PACKAGE_MARKER = DATA_DIR / "debian-package"
@@ -64,12 +65,40 @@ def system_directories() -> tuple[Path, Path]:
     return SYSTEM_CONFIG_DIR, SYSTEM_PROJECT_DIR
 
 
-def data_path(project: Path, relative: Path, *, checkout: bool | None = None) -> Path:
-    """Locate generated data in a checkout or a portable or system deployment."""
-    if checkout is None:
-        checkout = (project / "python-package/pyproject.toml").is_file() and project != system_directories()[1]
+def is_checkout(project: Path) -> bool:
+    return (project / "python-package/pyproject.toml").is_file() and project != system_directories()[1]
 
-    return project / CHECKOUT_STORAGE / relative.relative_to("dist") if checkout else project / relative
+
+def storage_dir(project: Path) -> Path:
+    """The data folder, which takes everything that loaf generates (CFG-9): data/ of a checkout or portable project. The
+    directory of the Debian system deployment is its own data folder."""
+    return project if project == system_directories()[1] else project / DATA_FOLDER
+
+
+def prepare_storage(project: Path) -> Path:
+    """Create the data folder of an existing project for the project's owner, and for its group in a shared project."""
+    folder = storage_dir(project)
+    if not folder.is_dir():
+        folder.mkdir(exist_ok=True)
+        info = project.stat()
+        if os.name != "nt":
+            if os.geteuid() == 0:
+                os.chown(folder, info.st_uid, info.st_gid)
+            if info.st_mode & stat.S_ISGID:
+                folder.chmod(stat.S_IMODE(info.st_mode))
+    return folder
+
+
+def staging_dir(project: Path) -> Path:
+    """Where to prepare files that a rename then puts into the project: the data folder, unless it is another disk."""
+    folder = prepare_storage(project)
+    return folder if folder.stat().st_dev == project.stat().st_dev else project
+
+
+def data_path(project: Path, relative: Path) -> Path:
+    """Locate generated data. The system deployment keeps the folder dist/, which the data folder of others replaces."""
+    folder = storage_dir(project)
+    return project / relative if folder == project else folder / relative.relative_to("dist")
 
 
 def deployment_path(project: Path, configured: Path) -> Path:

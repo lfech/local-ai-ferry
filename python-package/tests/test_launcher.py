@@ -84,25 +84,25 @@ class PlanTests(unittest.TestCase):
     # A dry run neither runs Docker nor creates the lock.
     def test_dry_run_does_not_run_docker_or_create_lock(self):
         with tempfile.TemporaryDirectory() as folder:
-            lock = Path(folder)/'lock'
+            lock = Path(folder)
 
             with patch('loaf.cli.subprocess.run') as mocked, redirect_stdout(io.StringIO()) as output:
-                cli.execute_plan(cli.Compose(), cli.plan('offline'), lock_path=lock, dry_run=True)
+                cli.execute_plan(cli.Compose(), cli.plan('offline'), lock=lock, dry_run=True)
 
             mocked.assert_not_called()
-            self.assertFalse(lock.exists())
+            self.assertEqual(list(lock.iterdir()), [])
             self.assertIn('Start offline Ollama and Open WebUI', output.getvalue())
             self.assertNotIn('+ ', output.getvalue())
 
     # A busy project lock prevents every Docker step.
     def test_busy_project_lock_prevents_every_docker_step(self):
         with tempfile.TemporaryDirectory() as folder:
-            lock = Path(folder)/'lock'
+            lock = Path(folder)
             compose = cli.Compose()
 
             with cli.project_lock(lock), patch.object(compose, 'execute') as mocked:
                 with self.assertRaises(cli.AlreadyRunningError):
-                    cli.execute_plan(compose, cli.plan('offline'), lock_path=lock)
+                    cli.execute_plan(compose, cli.plan('offline'), lock=lock)
 
                 mocked.assert_not_called()
 
@@ -110,12 +110,12 @@ class PlanTests(unittest.TestCase):
     def test_interruption_stops_steps_and_releases_lock(self):
         # Reacquisition after KeyboardInterrupt checks the context manager's finally.
         with tempfile.TemporaryDirectory() as folder:
-            lock = Path(folder)/'lock'
+            lock = Path(folder)
             compose = cli.Compose()
 
             with patch.object(compose, 'execute', side_effect=KeyboardInterrupt) as mocked:
                 with self.assertRaises(KeyboardInterrupt):
-                    cli.execute_plan(compose, cli.plan('offline'), lock_path=lock)
+                    cli.execute_plan(compose, cli.plan('offline'), lock=lock)
 
                 self.assertEqual(mocked.call_count,1)
             with cli.project_lock(lock):
@@ -146,7 +146,7 @@ class CommandDisplayTests(unittest.TestCase):
     def test_follow_up_commands_use_the_active_virtualenv(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder).resolve()
-            entry = project / ".venv/bin/loaf"
+            entry = project / "data/.venv/bin/loaf"
             entry.parent.mkdir(parents=True)
             entry.touch(mode=0o700)
             short_form = shlex.join([sys.executable, "-m", "loaf", "run", "offline"])
@@ -157,7 +157,7 @@ class CommandDisplayTests(unittest.TestCase):
                 with patch.object(Path, "cwd", return_value=project):
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"), short_form)
 
-                    (project / "loaf").symlink_to(".venv/bin/loaf")
+                    (project / "loaf").symlink_to("data/.venv/bin/loaf")
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"), short_form)
 
                     # The Debian package would select the system deployment without the project.
@@ -174,23 +174,25 @@ class CommandDisplayTests(unittest.TestCase):
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"),
                                      f"loaf --project-dir {project} run offline")
                 with patch.object(Path, "cwd", return_value=project):
-                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), ".venv/bin/loaf run offline")
+                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), "data/.venv/bin/loaf run offline")
 
 
     # Without --project-dir, the current folder comes first, then the project of the activated virtualenv.
     def test_default_project_is_the_current_folder_then_the_active_virtualenvs_project(self):
         with tempfile.TemporaryDirectory() as folder:
             project, elsewhere = Path(folder).resolve() / "project", Path(folder).resolve() / "elsewhere"
-            (project / ".venv").mkdir(parents=True)
+            (project / "data/.venv").mkdir(parents=True)
             elsewhere.mkdir()
-            with (patch.object(Path, "cwd", return_value=elsewhere), patch("loaf.cli.sys.prefix", str(project / ".venv")),
+            with (patch.object(Path, "cwd", return_value=elsewhere), patch("loaf.cli.sys.prefix", str(project / "data/.venv")),
                   patch("loaf.cli.sys.platform", "linux"), patch("loaf.cli.assets.debian_package", return_value=False)):
-                with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / ".venv")}):
+                with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / "data/.venv")}):
                     # A virtualenv outside a project selects nothing.
                     self.assertEqual(cli.default_project(), elsewhere)
                     (project / "config").mkdir()
                     (project / "config/luntu.ini").touch()
                     self.assertEqual(cli.default_project(), project)
+                    with patch("loaf.cli.sys.prefix", str(project / "env")), patch.dict("os.environ", {"VIRTUAL_ENV": str(project / "env")}):
+                        self.assertEqual(cli.default_project(), project)
                     self.assertEqual(cli.next_command(project, None, None, "run"), "loaf run")
                     self.assertEqual(cli.next_command(elsewhere, None, None, "run"),
                                      f"loaf --project-dir {elsewhere} run")
@@ -204,7 +206,7 @@ class CommandDisplayTests(unittest.TestCase):
                 # A project in the current folder comes before the virtualenv's.
                 (elsewhere / "config").mkdir()
                 (elsewhere / "config/luntu.ini").touch()
-                with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / ".venv")}):
+                with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / "data/.venv")}):
                     self.assertEqual(cli.default_project(), elsewhere)
                     self.assertEqual(cli.next_command(elsewhere, None, None, "run"), "loaf run")
 
@@ -215,7 +217,7 @@ class LockTests(unittest.TestCase):
     # Overlapping launches are rejected and the lock is reusable afterwards.
     def test_overlapping_launches_are_rejected_and_release_allows_reuse(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'lock'
+            path = Path(folder)
 
             with cli.project_lock(path):
                 with self.assertRaises(cli.AlreadyRunningError):
@@ -227,7 +229,7 @@ class LockTests(unittest.TestCase):
     # An exception releases the lock.
     def test_exception_releases_lock(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'lock'
+            path = Path(folder)
 
             with self.assertRaises(RuntimeError):
                 with cli.project_lock(path):
@@ -240,7 +242,7 @@ class LockTests(unittest.TestCase):
         # Exit 9 is a test sentinel for AlreadyRunningError, not a launcher exit
         # contract. A child process proves the lock is more than in-memory state.
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'lock'
+            path = Path(folder)
             code = 'from pathlib import Path; from loaf import cli; import sys;\ntry:\n with cli.project_lock(Path(sys.argv[1])): pass\nexcept cli.AlreadyRunningError: sys.exit(9)\n'
 
             with cli.project_lock(path):

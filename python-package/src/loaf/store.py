@@ -3,12 +3,12 @@
 One SQLite file in the settings/ folder of Luntu's volume. Luntu's command guard opens the file itself; loaf on the host
 reaches the same methods through RemoteStore, a disposable container of the Luntu image without a network. As a module
 (`python3 -m loaf.store`) this file answers one such call: a JSON request on standard input, a JSON answer on standard
-output. Only the standard library is used.
+output. Only the standard library is used, except for encrypted secrets: vault.py needs PyNaCl, which the image has.
 """
 
 from __future__ import annotations
 
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
@@ -17,6 +17,9 @@ import sqlite3
 import sys
 import time
 from typing import Iterable, Mapping
+
+from . import accounts as rules, vault
+from .vault import StoreError, WrongPassword
 
 # The database inside a container that mounts Luntu's volume at /luntu; the guard and its commands get it as LOAF_STORE.
 ENVIRONMENT = "LOAF_STORE"
@@ -27,7 +30,11 @@ ACCOUNTS_FILE = "accounts.json"
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
     section TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, applied TEXT NOT NULL, PRIMARY KEY (section, key));
-CREATE TABLE IF NOT EXISTS secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL, changed TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS secrets (
+    name TEXT PRIMARY KEY, value TEXT NOT NULL, changed TEXT NOT NULL, sealed INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS vault (
+    id INTEGER PRIMARY KEY CHECK (id = 1), account TEXT NOT NULL, salt TEXT NOT NULL, n INTEGER NOT NULL, r INTEGER NOT NULL,
+    p INTEGER NOT NULL, public TEXT NOT NULL, private TEXT NOT NULL, time TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS accounts (
     id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, hash TEXT NOT NULL, permissions TEXT NOT NULL,
     blocked INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL);
@@ -38,17 +45,15 @@ CREATE TABLE IF NOT EXISTS commands (
 CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, kind TEXT NOT NULL, account TEXT,
-    detail TEXT NOT NULL DEFAULT '{}');
+    detail TEXT NOT NULL DEFAULT '{}', account_name TEXT, target_name TEXT);
 """
 ACTIVE = ("queued", "running")
 # The activity list keeps this many commands.
 COMMANDS_KEPT = 2000
 # The audit trail keeps this many events.
 AUDIT_KEPT = 5000
-
-
-class StoreError(RuntimeError):
-    """The settings database cannot be read or changed."""
+# The fact that marks service files which a committed change has written and not placed yet.
+WAITING_FILES = "waiting_files"
 
 
 def now() -> str:
@@ -69,16 +74,16 @@ class Store:
     """The open database. Every method takes and returns plain JSON values, so that RemoteStore can call it."""
 
     # The methods that RemoteStore may call.
-    REMOTE = ("exists", "stored", "snapshot", "fill", "save", "mark_applied", "set_secrets", "settings", "pending",
-              "applied", "secrets", "secret_times", "facts", "accounts", "add_account", "change_account",
-              "remove_account", "set_facts", "export_accounts", "imported_accounts", "restore_accounts",
-              "write_files")
+    REMOTE = ("exists", "stored", "snapshot", "fill", "save", "mark_applied", "settings", "pending", "applied",
+              "secret_times", "facts", "accounts", "add_account", "set_facts", "export_accounts", "imported_accounts",
+              "restore_accounts", "write_files", "vault", "seal", "show_secrets", "renew_secret", "replace_password",
+              "delete_account", "connect", "service_files", "change_account", "commands", "add_command", "audit_events")
 
     def __init__(self, path: str | os.PathLike):
         # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file and its SQLite
         # journal through group 1000. SQLite creates new files with mode 0644 and copies the database mode to its
         # journal/WAL, so the database file itself must be group-writable (0660).
-        previous = os.umask(0o002)
+        previous, self._mark = os.umask(0o002), None
         try:
             self.db = sqlite3.connect(path, isolation_level=None, timeout=20, check_same_thread=False)
             self.db.row_factory = sqlite3.Row
@@ -91,6 +96,12 @@ class Store:
                 self.db.execute("ALTER TABLE commands ADD COLUMN log TEXT NOT NULL DEFAULT ''")
             if "progress" not in columns:
                 self.db.execute("ALTER TABLE commands ADD COLUMN progress TEXT")
+            if "sealed" not in {row["name"] for row in self.db.execute("PRAGMA table_info(secrets)")}:
+                self.db.execute("ALTER TABLE secrets ADD COLUMN sealed INTEGER NOT NULL DEFAULT 0")
+            events = {row["name"] for row in self.db.execute("PRAGMA table_info(audit)")}
+            for column in ("account_name", "target_name"):
+                if column not in events:
+                    self.db.execute(f"ALTER TABLE audit ADD COLUMN {column} TEXT")
             database = Path(path)
             if str(database) != ":memory:" and database.exists():
                 try:
@@ -105,6 +116,26 @@ class Store:
 
     def close(self) -> None:
         self.db.close()
+
+    # One change of several rows: all of it or nothing. A method that is part of a larger change joins it.
+    @contextmanager
+    def _transaction(self):
+        if self.db.in_transaction:
+            yield
+            return
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+            self.db.execute("COMMIT")
+        except BaseException:
+            if self.db.in_transaction:
+                self.db.execute("ROLLBACK")
+            self._discard_files(self._mark)
+            raise
+        finally:
+            written, self._mark = self._mark, None
+        if written:
+            self._place_files()
 
     # --- Settings and secrets ---
     def exists(self) -> bool:
@@ -128,7 +159,8 @@ class Store:
                 self.db.execute("SELECT section, key, applied FROM settings")}
 
     def secrets(self) -> dict[str, str]:
-        return {row["name"]: row["value"] for row in self.db.execute("SELECT name, value FROM secrets")}
+        """The secrets that are not encrypted. An encrypted one is never returned as if its text were the value."""
+        return {row["name"]: row["value"] for row in self.db.execute("SELECT name, value FROM secrets WHERE sealed = 0")}
 
     def secret_times(self) -> dict[str, str]:
         return {row["name"]: row["changed"] for row in self.db.execute("SELECT name, changed FROM secrets")}
@@ -137,24 +169,22 @@ class Store:
         return {row["name"]: row["value"] for row in self.db.execute("SELECT name, value FROM facts")}
 
     def snapshot(self) -> dict:
-        """What loaf needs for one command, read at once."""
-        return {"settings": self.settings(), "secrets": self.secrets(), "facts": self.facts()}
+        """What loaf needs for one command, read at once: of the secrets only the names."""
+        return {"settings": self.settings(), "secrets": sorted(self.secret_times()), "facts": self.facts()}
 
     def fill(self, settings: Mapping[str, str], secrets: Mapping[str, str], accounts: Iterable[Mapping] = ()) -> dict:
         """Add what the database does not hold yet: everything on the first start, later only new settings. Stored
         values always stay. Accounts are added only while there are none."""
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self._transaction():
             first = not self.db.execute("SELECT 1 FROM settings LIMIT 1").fetchone()
             for name, value in settings.items():
                 self.db.execute("INSERT OR IGNORE INTO settings VALUES (?, ?, ?, ?)", (*split_name(name), value, value))
-            for name, value in secrets.items():
-                self.db.execute("INSERT OR IGNORE INTO secrets VALUES (?, ?, ?)", (name, value, now()))
+            present = self.secret_times()
+            self.set_secrets({name: value for name, value in secrets.items() if name not in present})
             if not self.db.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
                 for account in accounts:
                     self._insert_account(account["name"], account["hash"], account["permissions"], account.get("id"),
                                          blocked=account.get("blocked", False))
-            self.db.execute("COMMIT")
         self._exported_accounts().unlink(missing_ok=True)
         return {"first": first}
 
@@ -171,15 +201,163 @@ class Store:
         self.db.execute("UPDATE settings SET applied = value")
 
     def set_secrets(self, values: Mapping[str, str | None]) -> None:
-        for name, value in values.items():
-            if value is None:
-                self.db.execute("DELETE FROM secrets WHERE name = ?", (name,))
-            else:
-                self.db.execute("INSERT OR REPLACE INTO secrets VALUES (?, ?, ?)", (name, value, now()))
+        """Store new values, or remove those that are None. Once there is a vault, every value is encrypted for it."""
+        with self._transaction():
+            key = self._vault()
+            for name, value in values.items():
+                if value is None:
+                    self.db.execute("DELETE FROM secrets WHERE name = ?", (name,))
+                else:
+                    self.db.execute("INSERT OR REPLACE INTO secrets (name, value, changed, sealed) VALUES (?, ?, ?, ?)",
+                                    (name, vault.seal(key, name, value) if key else value, now(), int(bool(key))))
 
     def set_facts(self, values: Mapping[str, str]) -> None:
         """Facts about the host that only loaf outside the containers can see."""
         self.db.executemany("INSERT OR REPLACE INTO facts VALUES (?, ?)", list(values.items()))
+
+    # --- Encrypted secrets ---
+    def _vault(self) -> dict | None:
+        row = self.db.execute("SELECT * FROM vault").fetchone()
+        return dict(row) if row else None
+
+    def vault(self) -> dict | None:
+        """Whose password encrypts the secrets, and since when; None while they are stored in plain text."""
+        key = self._vault()
+        if key is None:
+            return None
+        account = self.account(key["account"])
+        return {"account": key["account"], "name": account["name"] if account else key["account"], "time": key["time"]}
+
+    def _wrong_password(self, identifier: str) -> WrongPassword:
+        account = self.account(identifier)
+        return WrongPassword(f"This is not the password of the Luntu account {account['name'] if account else identifier}.")
+
+    # Without the services' folders the encryption cannot end; the command guard has none (CFG-9).
+    def _host_only(self, identifier: str) -> StoreError:
+        name = (self.account(identifier) or {"name": identifier})["name"]
+        return StoreError(f"The secrets are encrypted with the password of {name}. Only the host can replace that password or "
+                          f"delete the account: loaf research ui-account {name}")
+
+    def _hash(self, identifier: str) -> str:
+        row = self.db.execute("SELECT hash FROM accounts WHERE id = ?", (identifier,)).fetchone()
+        if row is None:
+            raise StoreError("There is no such account.")
+        return row["hash"]
+
+    # The slow derivations run before a transaction; this refuses one whose account or key changed while they ran.
+    def _unchanged(self, identifier: str, hashed: str, key: Mapping | None) -> None:
+        if self._hash(identifier) != hashed or self._vault() != key:
+            raise StoreError("The account or the encryption changed meanwhile. Try again.")
+
+    def seal(self, identifier: str, password: str) -> dict:
+        """Encrypt every secret with the password of an account and forget the first password."""
+        hashed = self._hash(identifier)
+        if self._vault():
+            raise StoreError("The secrets are encrypted already.")
+        if not rules.verify_password(password, hashed):
+            raise self._wrong_password(identifier)
+        key = vault.create(password)
+        # A cheaper sign-in hash of an earlier release would be the easier target.
+        strong = rules.hash_password(password) if rules.weak(hashed) else hashed
+        with self._transaction():
+            self._unchanged(identifier, hashed, None)
+            self.db.execute("DELETE FROM secrets WHERE name = ?", (rules.FIRST_PASSWORD,))
+            for name, value in self.secrets().items():
+                self.db.execute("UPDATE secrets SET value = ?, sealed = 1 WHERE name = ?",
+                                (vault.seal(key, name, value), name))
+            self.db.execute("INSERT INTO vault (id, account, salt, n, r, p, public, private, time) "
+                            "VALUES (1, :account, :salt, :n, :r, :p, :public, :private, :time)",
+                            {**key, "account": identifier, "time": now()})
+            self.db.execute("UPDATE accounts SET hash = ? WHERE id = ?", (strong, identifier))
+        try:
+            # secure_delete has overwritten the old values; a new file also drops what page moves may have left behind.
+            self.db.execute("PRAGMA temp_store=MEMORY")
+            self.db.execute("VACUUM")
+        except sqlite3.OperationalError:
+            pass
+        return self.vault()
+
+    def show_secrets(self, password: str | None = None, names: Iterable[str] | None = None) -> dict[str, str]:
+        """The values of all or some secrets. Encrypted ones need the password of the account that encrypted them."""
+        rows = [row for row in self.db.execute("SELECT name, value, sealed FROM secrets").fetchall()
+                if names is None or row["name"] in names]
+        private = None
+        if any(row["sealed"] for row in rows):
+            key = self._vault()
+            if key is None:
+                raise StoreError("The key of the encrypted secrets is missing.")
+            try:
+                private = vault.unlock(key, password or "")
+            except WrongPassword:
+                raise self._wrong_password(key["account"]) from None
+        return {row["name"]: vault.unseal(private, row["name"], row["value"]) if row["sealed"] else row["value"]
+                for row in rows}
+
+    def renew_secret(self, name: str, value: str, files: Mapping[str, Mapping[str, str]]) -> None:
+        """Replace one secret in the database and in the folders of its services, or nowhere."""
+        with self._transaction():
+            self.set_secrets({name: value})
+            self._write_files({service: {file: secret for file, secret in names.items() if secret == name}
+                               for service, names in files.items()}, {name: value})
+
+    def change_password(self, identifier: str, current: str, new: str) -> None:
+        """Replace a password by its owner, together with the encryption of the secrets that depends on it."""
+        hashed, key = self._hash(identifier), self._vault()
+        if not rules.verify_password(current, hashed):
+            raise self._wrong_password(identifier)
+        replaced = rules.hash_password(rules.check_password(new))
+        locked = vault.relock(key, current, new) if key and key["account"] == identifier else None
+        with self._transaction():
+            self._unchanged(identifier, hashed, key)
+            if locked:
+                self.db.execute("UPDATE vault SET salt = :salt, n = :n, r = :r, p = :p, private = :private", locked)
+            self._change_account(identifier, {"hash": replaced})
+            if identifier == rules.FIRST_ACCOUNT:
+                self.set_secrets({rules.FIRST_PASSWORD: None})
+
+    def replace_password(self, identifier: str, hashed: str, files: Mapping[str, Mapping[str, str]] | None = None, *,
+                         unblock: bool = False, first: str | None = None, by: str | None = None) -> bool:
+        """Set a password without the old one. Returns whether that ended the encryption: when this account's password
+        encrypted the secrets, their values come back from the services' folders. first is kept as the first password; by
+        is the user of the host's command line, for the audit trail."""
+        with self._transaction():
+            reopened = self._reopen(identifier, files, by, "password reset")
+            self._change_account(identifier, {"hash": hashed, **({"blocked": False} if unblock else {})})
+            if identifier == rules.FIRST_ACCOUNT:
+                self.set_secrets({rules.FIRST_PASSWORD: first})
+        return reopened
+
+    def delete_account(self, identifier: str, files: Mapping[str, Mapping[str, str]] | None = None, *,
+                       by: str | None = None) -> bool:
+        """Remove an account. Returns whether that ended the encryption, as in replace_password."""
+        with self._transaction():
+            reopened = self._reopen(identifier, files, by, "account deleted")
+            self.remove_account(identifier)
+            if identifier == rules.FIRST_ACCOUNT:
+                self.set_secrets({rules.FIRST_PASSWORD: None})
+        return reopened
+
+    # Return to unencrypted secrets when the account that encrypted them loses its password or is removed.
+    # Only the host can do that, so the audit event names the user of its command line.
+    def _reopen(self, identifier: str, files: Mapping[str, Mapping[str, str]] | None, by: str | None, reason: str) -> bool:
+        key = self._vault()
+        if key is None or key["account"] != identifier:
+            return False
+        if files is None:
+            raise self._host_only(identifier)
+        self._place_files()
+        used = {secret for names in files.values() for secret in names.values()}
+        copies, values = self._copies(files), {}
+        for row in self.db.execute("SELECT name FROM secrets WHERE sealed = 1").fetchall():
+            # Without any copy the old value is lost; a secret that no service reads has none and needs none.
+            values[row["name"]] = copies.get(row["name"]) or (secrets.token_hex(32) if row["name"] in used else None)
+        self.db.execute("DELETE FROM vault")
+        for name, value in values.items():
+            self.db.execute("UPDATE secrets SET value = ?, sealed = 0 WHERE name = ?", (value or "", name))
+        self.set_secrets({name: None for name, value in values.items() if value is None})
+        self._write_files(files, self.secrets())
+        self.add_audit("secrets.open", by or "host", {"id": identifier, "reason": reason, "result": "ok"})
+        return True
 
     # --- Accounts (CTL-10) ---
     @staticmethod
@@ -220,6 +398,18 @@ class Store:
 
     def change_account(self, identifier: str, changes: Mapping) -> dict:
         """Change name, permissions, blocked or hash. A new password or a block ends the account's sessions."""
+        if changes.get("hash") and self._owns_vault(identifier):
+            raise self._host_only(identifier)
+        return self._change_account(identifier, changes)
+
+    def _owns_vault(self, identifier: str) -> bool:
+        return (self._vault() or {}).get("account") == identifier
+
+    def strengthen(self, identifier: str, hashed: str, stronger: str) -> None:
+        """Replace the hash of the same password by one with a higher cost; sessions stay."""
+        self.db.execute("UPDATE accounts SET hash = ? WHERE id = ? AND hash = ?", (stronger, identifier, hashed))
+
+    def _change_account(self, identifier: str, changes: Mapping) -> dict:
         columns = {"name": changes.get("name"), "hash": changes.get("hash"),
                    "permissions": json.dumps(sorted(changes["permissions"])) if "permissions" in changes else None,
                    "blocked": int(changes["blocked"]) if "blocked" in changes else None}
@@ -235,6 +425,8 @@ class Store:
         return self.account(identifier)
 
     def remove_account(self, identifier: str) -> None:
+        if self._owns_vault(identifier):
+            raise self._host_only(identifier)
         retired = json.loads(self.facts().get("retired_accounts", "[]"))
         self.db.execute("DELETE FROM accounts WHERE id = ?", (identifier,))
         self.set_facts({"retired_accounts": json.dumps(sorted({*retired, identifier}))})
@@ -276,18 +468,28 @@ class Store:
 
     # --- Audit trail ---
     def add_audit(self, kind: str, account: str | None = None, detail: Mapping | None = None) -> int:
-        """Record an audit event without secrets, keeping the latest AUDIT_KEPT events."""
+        """Record an audit event without secrets, keeping the latest AUDIT_KEPT events. The names of the account and of
+        the account that it changed (`detail.id`) are kept as they are now, so that deleted accounts stay readable."""
+        detail = dict(detail or {})
+        target = detail.get("id")
+        target_name = self._account_name(target) or detail.get("name") if target else None
+        name = self._account_name(account) or (target_name if account and account == target else None)
         cursor = self.db.execute(
-            "INSERT INTO audit (time, kind, account, detail) VALUES (?, ?, ?, ?)",
-            (now(), kind, account, json.dumps(dict(detail or {}), sort_keys=True)))
+            "INSERT INTO audit (time, kind, account, detail, account_name, target_name) VALUES (?, ?, ?, ?, ?, ?)",
+            (now(), kind, account, json.dumps(detail, sort_keys=True), name, target_name))
         self.db.execute("DELETE FROM audit WHERE id <= ?", (cursor.lastrowid - AUDIT_KEPT,))
         return cursor.lastrowid
 
+    def _account_name(self, identifier: str | None) -> str | None:
+        row = self.db.execute("SELECT name FROM accounts WHERE id = ?", (identifier,)).fetchone()
+        return row["name"] if row else None
+
     def audit_events(self, limit: int = 200) -> list[dict]:
-        """The newest audit events first."""
+        """The newest audit events first. A name is None when the account was unknown or the event is older than names."""
         rows = self.db.execute(
-            "SELECT id, time, kind, account, detail FROM audit ORDER BY id DESC LIMIT ?", (limit,))
+            "SELECT id, time, kind, account, detail, account_name, target_name FROM audit ORDER BY id DESC LIMIT ?", (limit,))
         return [{"id": row["id"], "time": row["time"], "kind": row["kind"], "account": row["account"],
+                 "account_name": row["account_name"], "target_name": row["target_name"],
                  "detail": json.loads(row["detail"] or "{}")} for row in rows]
 
     # --- Export and secret files ---
@@ -305,21 +507,22 @@ class Store:
         path = self._exported_accounts()
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
 
-    def restore_accounts(self, entries: Iterable[Mapping], blocked_hash: str) -> None:
+    def restore_accounts(self, entries: Iterable[Mapping], blocked_hash: str,
+                         files: Mapping[str, Mapping[str, str]] | None = None, *, by: str | None = None) -> None:
         """Replace the accounts with a restored passwordless list.
 
         Accounts that keep their ID keep their password hash and blocked state; new ones are blocked with a hash that
-        matches no password; removed ones are retired like deleted accounts.
+        matches no password; removed ones are retired like deleted accounts. files and by as in replace_password.
         """
         entries = list(entries)
-        with self.db:
-            self.db.execute("BEGIN IMMEDIATE")
+        with self._transaction():
             current = {row["id"]: row for row in self.db.execute("SELECT * FROM accounts")}
             wanted = {entry["id"] for entry in entries}
             row = self.db.execute("SELECT value FROM facts WHERE name = 'retired_accounts'").fetchone()
             retired = set(json.loads(row["value"])) if row else set()
             for identifier in current:
                 if identifier not in wanted:
+                    self._reopen(identifier, files, by, "account dropped by a restore")
                     self.db.execute("DELETE FROM accounts WHERE id = ?", (identifier,))
                     retired.add(identifier)
 
@@ -343,27 +546,85 @@ class Store:
                                     (entry["name"], permissions, entry["id"]))
             self.db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)",
                             ("retired_accounts", json.dumps(sorted(retired))))
-            self.db.execute("COMMIT")
 
     def write_files(self, files: Mapping[str, Mapping[str, str]]) -> None:
         """Write the secrets that services read as files: one folder of Luntu's volume per service, which mounts only
-        its own. Their value is named by its secret, so that no secret leaves the database for this call."""
-        stored, root = self.secrets(), Path(self.path()).parents[1] / "secrets"
-        previous = os.umask(0o002)
+        its own. Their value is named by its secret, so that no secret leaves the database for this call. An encrypted
+        secret stays as the folders have it; one that no folder has is replaced by a new value."""
+        with self._transaction():
+            self._place_files()
+            values, copies = self.secrets(), None
+            for name in sorted({secret for names in files.values() for secret in names.values()} & set(self.secret_times())):
+                if name not in values:
+                    copies = self._copies(files) if copies is None else copies
+                    values[name] = copies.get(name) or secrets.token_hex(32)
+                    if name not in copies:
+                        self.set_secrets({name: values[name]})
+            self._write_files(files, values)
+
+    def connect(self, files: Mapping[str, Mapping[str, str]]) -> dict[str, str]:
+        """What a start of services needs: their folders complete, and the facts about the host."""
+        self.write_files(files)
+        return self.facts()
+
+    def service_files(self, service: str) -> dict[str, str]:
+        """The secret files in one service's folder."""
+        return {path.name: path.read_text(encoding="utf-8") for path in (self._secret_folder() / service).glob("[!.]*")}
+
+    def _secret_folder(self) -> Path:
+        return Path(self.path()).parents[1] / "secrets"
+
+    # The value of each secret in the services' folders. The newest file wins if two of them differ.
+    def _copies(self, files: Mapping[str, Mapping[str, str]]) -> dict[str, str]:
+        found: dict[str, tuple[int, str]] = {}
+        for service, names in files.items():
+            for file, secret in names.items():
+                path = self._secret_folder() / service / file
+                if path.is_file() and (value := path.read_text(encoding="utf-8")):
+                    found[secret] = max(found.get(secret, (0, "")), (path.stat().st_mtime_ns, value))
+        return {secret: value for secret, (_, value) in found.items()}
+
+    # Write every file that differs beside its target. They take their places only after the commit, which also stores
+    # their mark: a failed commit leaves the old files, and after an interruption the next call places the new ones.
+    def _write_files(self, files: Mapping[str, Mapping[str, str]], values: Mapping[str, str]) -> None:
+        self._place_files()
+        # This transaction holds the lock, so what still waits belongs to a change that was never committed.
+        self._discard_files()
+        previous, mark, waiting = os.umask(0o002), secrets.token_hex(8), False
+        self._mark = mark
         try:
             for service, names in files.items():
-                folder = root / service
+                folder = self._secret_folder() / service
                 folder.mkdir(parents=True, exist_ok=True)
                 for name, secret in names.items():
-                    target, pending = folder / name, folder / f".{name}.new"
-                    value = stored.get(secret, "")
+                    target, value = folder / name, values.get(secret) or ""
                     if target.is_file() and target.read_text(encoding="utf-8") == value:
                         continue
-                    pending.write_text(value, encoding="utf-8")
-                    pending.chmod(0o444)
-                    pending.replace(target)
+                    new, waiting = folder / f".{name}.{mark}", True
+                    new.write_text(value, encoding="utf-8")
+                    new.chmod(0o444)
         finally:
             os.umask(previous)
+        if waiting:
+            self.set_facts({WAITING_FILES: mark})
+
+    # Put the files of the last committed change in their places, if that has not happened yet.
+    def _place_files(self) -> None:
+        if not (mark := self.facts().get(WAITING_FILES)) or not self._secret_folder().is_dir():
+            return
+        for new in self._secret_folder().glob(f"*/.*.{mark}"):
+            try:
+                new.replace(new.with_name(new.name[1:-len(mark) - 1]))
+            except FileNotFoundError:
+                # Another helper was faster.
+                pass
+        self.db.execute("DELETE FROM facts WHERE name = ? AND value = ?", (WAITING_FILES, mark))
+
+    # Remove the files of one change, or of all, that were never committed.
+    def _discard_files(self, mark: str | None = "*") -> None:
+        if mark:
+            for new in self._secret_folder().glob(f"*/.*.{mark}"):
+                new.unlink(missing_ok=True)
 
     def path(self) -> str:
         return self.db.execute("PRAGMA database_list").fetchone()["file"]
@@ -421,7 +682,7 @@ def main() -> int:
             with closing(Store(database_path())) as store:
                 answer = getattr(store, method)(*request["arguments"], **request["options"])
     except (StoreError, sqlite3.Error, OSError) as exc:
-        print(json.dumps({"error": str(exc)}))
+        print(json.dumps({"error": str(exc), **({"kind": "password"} if isinstance(exc, WrongPassword) else {})}))
         return 1
     print(json.dumps({"answer": answer}))
     return 0

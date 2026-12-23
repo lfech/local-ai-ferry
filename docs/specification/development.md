@@ -75,3 +75,6 @@ Keep the entries exactly as they were during the procedure.
 
 ### Documentation Updating
 Explain each behavior in one place and link to it from elsewhere: commands and options in [CLI reference](../cli-help.md), every other topic in the guide that the repository map names. Change that guide and its examples together with the behavior.
+
+Update stats in the README.md below the badges. Use this format:
+Stats: ~89k lines of code — 74k Python (40k source, 34k tests) · 11k web · 2k shell · 2k config — and 17k lines of docs

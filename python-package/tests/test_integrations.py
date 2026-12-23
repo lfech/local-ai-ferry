@@ -45,7 +45,7 @@ class IntegrationTests(StockDefaultsTestCase):
             ]), 0)
         run.assert_not_called()
         self.assertEqual(errors.getvalue(), "")
-        self.assertFalse((self.project / ".run.lock").exists())
+        self.assertFalse((self.project / "data/.run.lock").exists())
         return output.getvalue()
 
     # Tether instructions are printed locally, with the release download link.
@@ -123,7 +123,7 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("Type=exec\n", unit)
         self.assertNotIn("RemainAfterExit", unit)
         self.assertIn("WorkingDirectory=" + str(self.project).replace("%", "%%") + "\n", unit)
-        for key, mode in (("ExecStart", "run --attach"), ("ExecStop", "stop")):
+        for key, mode in (("ExecStart", "run last --attach"), ("ExecStop", "stop")):
             line, = [line for line in unit.splitlines() if line.startswith(key + "=")]
             self.assertIn('"--config-dir" "' + str(self.config).replace("%", "%%") + '"', line)
             self.assertIn('"--namespace" "demo"', line)
@@ -136,7 +136,32 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("TimeoutStopSec=90\n", packaged)
         # A host without NVIDIA GPU access serves on CPU.
         start, = [line for line in self.generate("systemd", "--cpu").splitlines() if line.startswith("ExecStart=")]
-        self.assertTrue(start.endswith(" run --cpu --attach"), start)
+        self.assertTrue(start.endswith(" run last --cpu --attach"), start)
+
+    # INT-1: the unit starts the chosen run at boot; luntu is a run without names, and the packaged unit repeats the last.
+    @unittest.skipUnless(sys.platform == "linux", "systemd integration requires Linux")
+    def test_systemd_starts_the_chosen_mode_at_boot(self):
+        (self.project / "config").mkdir(exist_ok=True)
+        (self.project / "config/luntu.ini").touch()
+        for mode, ending in (("last", " run last --attach"), ("luntu", '" run --attach'), ("chat", " run chat --attach"),
+                             ("all", " run all --attach"), ("offline", " run offline --attach"),
+                             ("online", " run online --attach")):
+            with self.subTest(mode=mode):
+                start, = [line for line in self.generate("systemd", "--mode", mode).splitlines()
+                          if line.startswith("ExecStart=")]
+                self.assertTrue(start.endswith(ending), start)
+        for arguments, message in ((["integration", "systemd", "--mode", "insight"], "invalid choice"),
+                                   (["integration", "systemd", "--mode", "last2"], "invalid choice"),
+                                   (["integration", "continue", "--mode", "last"], "--mode is only supported"),
+                                   (["run", "--mode", "chat"], "--mode is only supported")):
+            with self.subTest(arguments=arguments), redirect_stderr(StringIO()) as errors, \
+                    redirect_stdout(StringIO()) as output, self.assertRaises(SystemExit) as failure:
+                cli.main(["--project-dir", str(self.project), *arguments])
+            self.assertEqual(failure.exception.code, 2)
+            self.assertIn(message, errors.getvalue())
+            self.assertNotIn("ExecStart", output.getvalue())
+        packaged = (ROOT / "python-package/src/loaf/data/packaging/debian/loaf.service").read_text(encoding="utf-8")
+        self.assertIn("\nExecStart=/usr/bin/loaf --system run last --attach\n", packaged)
 
     # Continue points at the WebUI URL and only the selected model IDs.
     def test_continue_uses_the_webui_url_and_selected_ollama_ids(self):

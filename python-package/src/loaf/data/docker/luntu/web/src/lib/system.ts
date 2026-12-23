@@ -5,7 +5,9 @@ export interface PermissionItem { id: string; label: string; help: string; needs
 export interface PermissionGroup { label: string; items: PermissionItem[] }
 export interface Role { name: string; permissions: string[] | null; note: string }
 export interface Permissions { groups: PermissionGroup[]; roles: Role[] }
-export interface Me { account: string; name: string; permissions: string[]; role: string }
+export interface Me { account: string; name: string; permissions: string[]; role: string; secrets?: SecretState }
+/** The other secrets of the deployment are encrypted with the Luntu password of `account` once `sealed`; `ask` prompts for it. */
+export interface SecretState { sealed: boolean; account: string | null; ask: boolean }
 export interface Account {
 	id: string;
 	name: string;
@@ -15,6 +17,7 @@ export interface Account {
 	created?: string;
 	me?: boolean;
 	last_admin?: boolean;
+	encrypts?: boolean; // its password encrypts the secrets: only the host can replace it, and the account stays
 	password?: string; // only in the answer that creates the account or renews its password
 }
 
@@ -44,8 +47,12 @@ export interface Preview {
 	restart?: string;
 	replaces?: { label: string; size: string | null }[]; // the parts that a restore will replace
 }
+/** An entry of the audit trail: sign-ins and changes of accounts, passwords and secrets. New kinds may appear. */
+export interface AuditEvent { id: number; time: string; kind: string; account: string | null; detail: Record<string, unknown>; account_name?: string | null; target_name?: string | null }
+
 export interface CommandEntry {
 	id: string;
+	type?: string; // "loaf": a command of the host's command line
 	time: string;
 	account: string;
 	command: string;
@@ -145,7 +152,7 @@ export interface VolumeRow {
 	delete: boolean;
 	reason: string | null;
 }
-export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null }
+export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null; sealed?: boolean }
 export interface ModelRow { name: string; path?: string; source: string; size: number | null; time: string | null; default: boolean }
 export interface SystemModels {
 	chat: ModelRow[];
@@ -237,6 +244,7 @@ export const system = {
 	preview: (body: CommandBody) => post<Preview>('system/commands/preview', body),
 	command: (body: CommandBody) => post<{ id: string; title: string; status: string }>('system/commands', body),
 	commands: (before?: string) => get<CommandEntry[]>(`system/commands?limit=100${before ? `&before=${q(before)}` : ''}`),
+	audit: (limit = 200) => get<AuditEvent[]>(`system/audit?limit=${limit}`),
 	commandDetail: (id: string) => get<CommandEntry>(`system/commands/${q(id)}`),
 	overview: () => get<Overview>('system/overview'),
 	config: () => get<Config>('system/config'),
@@ -246,7 +254,10 @@ export const system = {
 	digest: (reference: string) => post<{ reference: string }>('system/images/digest', { reference }),
 	volumes: () => get<VolumeRow[]>('system/volumes'),
 	secrets: () => get<SecretRow[]>('system/secrets'),
-	showSecret: (id: string) => post<{ value: string }>(`system/secrets/${q(id)}/show`),
+	/** The password is needed once the secrets are encrypted. */
+	showSecret: (id: string, password?: string) =>
+		post<{ value: string }>(`system/secrets/${q(id)}/show`, password === undefined ? undefined : { password }),
+	sealSecrets: (password: string) => post<{ secrets: SecretState }>('system/secrets/seal', { password }),
 	models: () => get<SystemModels>('system/models'),
 	exports: () => get<SystemExports>('system/exports'),
 	backups: () => get<Backups>('system/backups'),

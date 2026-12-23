@@ -279,14 +279,14 @@ loaf/swift:v2, loaf/dataprep:v2
     # Bad command shapes fail before any Docker call or prompt.
     def test_invalid_arguments_are_rejected_before_docker(self):
         for arguments, message in (
-            ((), "docker requires a command: ps or rm."),
-            (("start",), "invalid docker command. Use ps or rm."),
+            ((), "docker requires a command: ps, rm or prune."),
+            (("start",), "invalid docker command. Use ps, rm or prune."),
             (("ps", "volumes"), "docker ps takes no arguments."),
             (("ps", "--dry-run"), "docker ps changes nothing. Omit --dry-run."),
             (("rm",), "docker rm requires one or more types"),
-            (("rm", "container"), "invalid resource type. Use all, containers, images, volumes or networks."),
+            (("rm", "container"), "docker rm knows no type container. Did you mean containers?"),
             (("rm", "images", "images"), "Specify each resource type once."),
-            (("ps", "--force"), "--force is only supported by setup, docker rm and clean --full."),
+            (("ps", "--force"), "--force is only supported by setup, docker rm, docker prune and clean --full."),
             (("rm", "all", "--yes"), "--yes is now --force."),
             (("rm", "all", "--attach"), "--attach is available for Compose and transfer commands."),
         ):
@@ -295,7 +295,7 @@ loaf/swift:v2, loaf/dataprep:v2
             self.assertEqual(self.docker.calls, [])
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             cli.main(["stop", "--force"])
-        self.assertIn("--force is only supported by setup, docker rm and clean --full.", errors.getvalue())
+        self.assertIn("--force is only supported by setup, docker rm, docker prune and clean --full.", errors.getvalue())
 
     # `all` expands to the four resource types in dependency order.
     def test_all_selects_every_type(self):

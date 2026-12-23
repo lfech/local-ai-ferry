@@ -1,7 +1,8 @@
 // Shared application state: account, settings, project list, GPU state and theme.
 import { untrack } from 'svelte';
-import { api, ApiError, type Gpus, type Id, type Project, type Restoring } from './api';
-import { system, type Summary } from './system';
+import { ACTIVE, api, ApiError, type Gpus, type Id, type Project, type Restoring, type RunStatus } from './api';
+import { system, type SecretState, type Summary } from './system';
+import { runDetail, runTitle } from './util';
 
 export type Theme = 'system' | 'light' | 'dark';
 
@@ -15,6 +16,11 @@ export const app = $state({
 	stopped: null as string | null, // Luntu was stopped from its Overview: the host command that starts it again
 	restoring: null as Restoring | null, // a backup restore pauses Luntu: only its progress is shown
 	failure: null as { title: string; text: string; command?: string } | null, // the last failed command, until it is dismissed
+	success: null as { id: string; title: string } | null, // the last finished command, shown for some seconds
+	ended: [] as { id: string; title: string; detail: string; status: RunStatus }[], // own jobs that ended while Luntu was open
+	title: '', // what the open page adds to the tab title (a training's name, a job's progress)
+	secrets: null as SecretState | null, // whether the other secrets are encrypted with a Luntu password
+	edits: {} as Record<string, string>, // unsaved configuration changes: they survive a visit to another page
 	done: 0, // counts finished commands: pages reload their data when it changes
 	online: false,
 	prepare: false,
@@ -22,6 +28,9 @@ export const app = $state({
 	projects: [] as Project[],
 	gpus: null as Gpus | null,
 	error: '',
+	creating: false, // the New project dialog is wanted
+	sealing: false, // the dialog that encrypts the secrets is open
+	signedOut: false, // the session has ended: every request answers 401
 	panel: false, // the account panel is open
 	theme: 'system' as Theme
 });
@@ -29,6 +38,7 @@ export const app = $state({
 export function fail(e: unknown) {
 	// While loaf recreates Luntu the API answers 502 or not at all: that is a short wait, not an error.
 	if (pausing(e)) return;
+	if (e instanceof ApiError && e.status === 401) return void (app.signedOut = true);
 	if (unreachable(e)) return void (app.reconnecting = true);
 	app.error = e instanceof Error ? e.message : String(e);
 }
@@ -40,7 +50,7 @@ export const can = (id: string) => app.permissions.includes(id);
 export const systemPages: { id: string; text: string; see: () => boolean }[] = [
 	{ id: 'overview', text: 'Overview', see: () => can('s.view') },
 	{ id: 'config', text: 'Configuration', see: () => can('s.view') },
-	{ id: 'models', text: 'Models', see: () => can('s.view') || can('m.edit') || (can('m.download') && !can('r.view')) },
+	{ id: 'models', text: 'Models', see: () => can('s.view') || can('m.edit') || can('m.download') },
 	{ id: 'secrets', text: 'Secrets', see: () => can('s.view') || can('x.secrets') },
 	{ id: 'images', text: 'Images', see: () => can('s.view') },
 	{ id: 'volumes', text: 'Volumes', see: () => can('s.view') },
@@ -48,6 +58,33 @@ export const systemPages: { id: string; text: string; see: () => boolean }[] = [
 	{ id: 'activity', text: 'Activity', see: () => can('s.view') }
 ];
 export const mayOpen = (id: string) => !!systemPages.find((p) => p.id === id)?.see();
+
+/** Loads the data of a page. A failure of the first load stays at its place (see Loading.svelte), a later one keeps the
+ *  shown data and goes to the banner. */
+export class Loader {
+	error = $state('');
+	status = $state(0);
+	busy = $state(false);
+	/** `has` tells whether the page already shows data. */
+	constructor(private load: () => Promise<unknown>, private has: () => boolean) {}
+	run = async () => {
+		this.busy = true;
+		try {
+			await this.load();
+			this.error = '';
+			this.status = 0;
+		} catch (e) {
+			const short = e instanceof ApiError && (!!e.restoring || e.status === 401 || unreachable(e));
+			if (this.has() || short) fail(e);
+			if (!this.has()) {
+				this.error = e instanceof Error ? e.message : String(e);
+				this.status = e instanceof ApiError ? e.status : 0;
+			}
+		} finally {
+			this.busy = false;
+		}
+	};
+}
 
 /** Calls `load` now, whenever a command has ended or Luntu has come back, and every `every` ms when that is set. */
 export function reloadOnCommand(load: () => unknown, every = 0) {
@@ -85,6 +122,51 @@ export async function refreshGpus() {
 	} catch {
 		app.gpus = null;
 	}
+	await watchRuns();
+}
+
+// The own jobs that were active at the last look. Their end is reported on every page, because a training runs for hours.
+const active = new Map<string, RunStatus>();
+let counted = '';
+async function watchRuns() {
+	if (!app.gpus || !app.loaded || !can('r.view')) return;
+	const count = `${app.gpus.running}/${app.gpus.queued}`;
+	// The counters come with every poll; the list is read only while something runs or when they change.
+	if (count === counted && !active.size) return;
+	counted = count;
+	try {
+		for (const run of await api.runs()) {
+			const id = String(run.id);
+			if (run.read_only) continue;
+			if (ACTIVE.includes(run.status)) active.set(id, run.status);
+			else if (active.delete(id) && run.status !== 'cancelled' && !location.hash.startsWith(`#/jobs/${id}`))
+				app.ended = [...app.ended, { id, title: runTitle(run), detail: runDetail(run), status: run.status }].slice(-3);
+		}
+	} catch { /* the next poll looks again */ }
+}
+
+/** The Configuration banner that asks for the Luntu password. Closing it holds for this browser until the next sign-in. */
+const BANNER = 'luntu-seal-closed';
+export const sealBanner = $state({
+	closed: false,
+	close: () => {
+		sealBanner.closed = true;
+		try { localStorage.setItem(BANNER, '1'); } catch { /* private mode: it then lasts for this page */ }
+	}
+});
+/** The gate marks the first page after a sign-in with ?signed-in: ask for the password there, then drop the mark. */
+function afterSignIn() {
+	const query = new URLSearchParams(location.search);
+	const fresh = query.has('signed-in');
+	try {
+		if (fresh) localStorage.removeItem(BANNER);
+		sealBanner.closed = localStorage.getItem(BANNER) === '1';
+	} catch { /* private mode */ }
+	if (!fresh) return;
+	if (app.secrets?.ask) app.sealing = true;
+	query.delete('signed-in');
+	const rest = query.toString().replace(/=(?=&|$)/g, '');
+	history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
 }
 
 export async function loadMe() {
@@ -93,6 +175,8 @@ export async function loadMe() {
 		app.account = m.name;
 		app.role = m.role;
 		app.permissions = m.permissions;
+		app.secrets = m.secrets ?? null;
+		if (!app.loaded) afterSignIn();
 		app.loaded = true;
 	} catch (e) {
 		if (!(e instanceof ApiError) || e.status < 502) fail(e);
@@ -108,12 +192,20 @@ function pausing(e: unknown): boolean {
 }
 const unreachable = (e: unknown) => e instanceof ApiError && (e.status === 0 || e.status >= 502);
 
+let successTimer: ReturnType<typeof setTimeout>;
+function succeeded(note: { id: string; title: string }) {
+	app.success = note;
+	clearTimeout(successTimer);
+	successTimer = setTimeout(() => (app.success = null), 6000);
+}
+
 /** A command left the summary: report a failure, and let the pages reload. */
 async function finished(id: string) {
 	try {
 		const c = await system.commandDetail(id);
 		if (['queued', 'running'].includes(c.status)) return; // not started yet: the summary will list it
 		if (['failed', 'refused', 'interrupted'].includes(c.status)) app.failure = { title: c.title, text: c.result ?? c.status, command: c.command };
+		else if (c.status === 'done') succeeded({ id, title: c.title });
 	} catch { /* Luntu is being recreated: nothing to report */ }
 	app.done++;
 	void refreshSettings();
@@ -129,6 +221,7 @@ export function startApp(): () => void {
 	const poll = async () => {
 		clearTimeout(timer);
 		const before = app.summary?.command;
+		if (app.signedOut) return;
 		if (app.stopped) return; // nothing answers until Luntu is started again on the host
 		if (app.restoring) {
 			try {
@@ -161,7 +254,8 @@ export function startApp(): () => void {
 			}
 			if (before && app.summary.command?.id !== before.id) await finished(before.id);
 		} catch (e) {
-			if (!pausing(e) && unreachable(e)) app.reconnecting = true;
+			if (e instanceof ApiError && e.status === 401) app.signedOut = true;
+			else if (!pausing(e) && unreachable(e)) app.reconnecting = true;
 		}
 		clearTimeout(timer);
 		if (!stopped) timer = setTimeout(poll, app.summary?.command ? 1500 : 5000);
@@ -193,6 +287,7 @@ export function startApp(): () => void {
 
 /** Right after a command was accepted: show it at once and poll fast. */
 export function commandStarted(c: { id: string; title: string; status: string }) {
+	app.success = null;
 	if (app.summary) app.summary.command = { id: c.id, title: c.title, status: c.status, started: new Date().toISOString() };
 	pollNow();
 }

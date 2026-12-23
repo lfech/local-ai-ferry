@@ -309,7 +309,12 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
 
     services = report("Compose configuration", lambda: json.loads(early["config"].result())["services"])
 
-    if luntu.has_store(compose.project_dir, compose.namespace):
+    if reason := luntu.unreadable(compose.project_dir, compose.namespace):
+        def unreadable():
+            raise ValueError(reason)
+
+        report("Settings database", unreadable)
+    elif luntu.has_store(compose.project_dir, compose.namespace):
         print_result("OK", "Settings database", f"in the volume {luntu.volume_name(compose.namespace)}")
     else:
         print_result("SKIP", "Settings database", "the first 'loaf run' creates it from the settings files")

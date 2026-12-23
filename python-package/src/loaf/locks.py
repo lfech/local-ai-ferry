@@ -6,6 +6,8 @@ from pathlib import Path
 import stat
 from typing import Iterator
 
+from . import assets
+
 
 PROJECT_LOCK = ".run.lock"
 RUNTIME_LOCK = ".loaf-runtime.lock"
@@ -104,8 +106,8 @@ def share_with_group(descriptor: int, info: os.stat_result, shared: bool) -> Non
 
 
 # Lock a project's run file so only one launcher edits the deployment at a time.
-def project_lock(path: Path):
-    return lock_file(path, "Another launcher is running for this project. Wait for it to finish.")
+def project_lock(project: Path):
+    return lock_file(assets.prepare_storage(project) / PROJECT_LOCK, "Another launcher is running for this project. Wait for it to finish.")
 
 
 # Take a non-blocking exclusive flock, mapping contention to AlreadyRunningError.

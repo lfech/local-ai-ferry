@@ -14,7 +14,7 @@
 			row: '{"query": "What is loaf?", "response": "A ferry for local AI."}',
 			note: 'Also accepted: prompt, input, instruction, question or problem with answer, output, solution or completion.' },
 		{ name: 'Text', keys: 'text', use: ['PT'], row: '{"text": "Plain text for continued pre-training."}' },
-		{ name: 'Preference', keys: 'messages with rejected_response or rejected_messages', use: ['DPO', 'ORPO', 'SimPO'],
+		{ name: 'Preference', keys: 'messages with rejected_response or rejected_messages', use: ['DPO', 'ORPO', 'SimPO', 'CPO'],
 			row: '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}], "rejected_response": "Go away."}' },
 		{ name: 'KTO', keys: 'messages with a boolean label (true desirable, false undesirable)', use: ['KTO'],
 			row: '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}], "label": true}' }

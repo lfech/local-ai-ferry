@@ -83,7 +83,7 @@ after removing an entry from the selection.
 ## Terminal connection
 
 Run `loaf status` with the terminal server enabled. Check its image under
-**Local images and GPU** (or **Local images** with `--cpu`), its bearer key under **Configuration**, and its
+**Local images and GPU** (or **Local images** with `--cpu`), and its
 runtime health in the container list. In Open WebUI, verify the direct connection to
 `http://terminal-server:8000` and check the user's access grant. Open WebUI
 starts with this connection only if it had none stored; a WebUI that first
@@ -183,13 +183,26 @@ silence the warning for good, export the volume, remove it and import it.
 ```bash
 loaf export chats
 loaf docker rm containers
-docker volume rm loaf-chats
+loaf docker rm loaf-chats
 loaf import chats
 ```
 
+## Interrupted import
+
+A power failure or a kill during `loaf import --replace` can leave the replaced data moved aside. While the import runs,
+loaf keeps a note `.loaf-import-NAMESPACE.json` in the [data folder](configuration.md#data-folder). The next `loaf import`,
+`run`, `restart` or `export`, and the next start of Luntu, find the note and put the earlier data back, or remove the
+leftovers when the import had finished. It prints which of the two happened. Run one of those commands again.
+
+If the recovery names a volume that a container still uses, or that Docker cannot reach, it changes nothing and says
+why: the data is safe in a hidden folder of the volume. Run `loaf stop`, remove the obstacle and run the command again.
+Without the note, an import never replaces a volume that holds such a hidden folder. It names the folder and the
+commands to open the volume, so that you decide between the old and the present data. Models, files (`source`, `config`,
+`installers`) and image tags that the import replaced do not come back. [`loaf import`](cli-help.md#import)
+
 ## Launcher busy or interrupted
 
-Wait for the other launcher in this checkout to finish. The `.run.lock` file can
+Wait for the other launcher in this checkout to finish. The lock file `data/.run.lock` can
 remain normally after exit; the operating system releases the lock itself.
 Avoid manual commands that start multiple Ollama services on the shared volume.
 After interruption, completed downloads/exports remain and you can resume the
@@ -200,12 +213,40 @@ change, check the session's [Docker access](debian.md#docker-access). The same
 applies when `restart` or `stop PROFILE` reports that Docker could not report
 which services run.
 
+## Lost Luntu administrator password
+
+On the host, run `loaf research ui-account admin`. It prints a new password once and unblocks the account. If the
+secrets were encrypted with the old password, they return from the services' own copies and none is lost. Sign in
+with the new password and encrypt them again. [Encrypt the secrets](configuration.md#encrypt-the-secrets)
+
+## Image missing or older than loaf
+
+| Message | What to do |
+| --- | --- |
+| `The image loaf/luntu:… is missing` | `loaf build luntu`, or load the images with `loaf import images`. Until then only the commands that repair or inspect work, with the shipped defaults. [Settings](cli-help.md#config) |
+| `The image loaf/luntu:… is older than this loaf` | `loaf build luntu`, then `loaf run` |
+| `The image loaf/insight-openlit:… is older than this loaf` | `loaf build openlit`, then `loaf run` |
+| `Luntu still runs in the containers of an earlier release` | `loaf run luntu` |
+
+A missing or older image of Luntu, OpenLIT or the research worker is also reported as a warning by `loaf status` and `loaf run`;
+the QLoRA recipes need the rebuilt worker image (`loaf build`).
+
+An "older than this loaf" refusal changes nothing. Offline, load images of the current release from an export
+instead of building them.
+
+## Settings under old names
+
+Settings that loaf 0.12 stored under earlier section names are not read. After the services have started, `loaf run` and
+`loaf restart` name each such setting once, with the value under the old name and the value in force. Set the one you want
+in Luntu's Configuration page. `loaf config list` shows the old names at any time. A leftover `config.ini` or
+`config.local.ini`, `config/secrets/` or `models.local.ini` has no effect. [Upgrade](upgrade.md#upgrade-from-loaf-012-or-013)
+
 ## Command or project not found
 
 Run `loaf` from the checkout or from the deployment directory that
 `loaf setup` prepared, which holds `config/models.ini`. Use
 `--project-dir PATH` to select either location.
-For a source checkout, activate `.venv` with `source .venv/bin/activate` or
-call `.venv/bin/loaf` directly.
+For a source checkout, activate `data/.venv` with `source data/.venv/bin/activate` or
+call `data/.venv/bin/loaf` directly.
 If the project moved, run the [installer](debian.md#install-the-loaf-command)
 again.

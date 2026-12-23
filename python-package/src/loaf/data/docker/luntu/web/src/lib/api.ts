@@ -4,9 +4,9 @@
 export type Id = string | number;
 export type Stage = 'data' | 'train' | 'evaluate' | 'release';
 // 'missing': the run's folder is gone (the backend never fails on it).
-export type RunStatus = 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled' | 'missing';
+export type RunStatus = 'waiting' | 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled' | 'missing';
 export const STAGES: Stage[] = ['data', 'train', 'evaluate', 'release'];
-export const ACTIVE: RunStatus[] = ['queued', 'running', 'retrying'];
+export const ACTIVE: RunStatus[] = ['waiting', 'queued', 'running', 'retrying'];
 
 export interface Autobatch {
 	nproc: number;
@@ -16,6 +16,8 @@ export interface Autobatch {
 	global_batch?: number;
 	reason?: string;
 	estimate_mib?: number;
+	fits?: boolean;
+	min_global?: number;
 }
 export interface Metric {
 	step: number;
@@ -45,7 +47,12 @@ export interface Checkpoint extends Foreign {
 	eval_samples_per_second?: number | null;
 	eval_steps_per_second?: number | null;
 	evaluation_source?: string | null; // holdout share or validation dataset used
+	best?: boolean; // the best evaluation of its run
+	resumable?: boolean; // holds the optimizer state
 }
+/** A step that starts after an earlier one, or that continues a stopped one. */
+export interface Origin { kind: 'after' | 'resume' | 'repeat'; run: Id; checkpoint?: string; step?: number }
+export interface Best { checkpoint?: string; step?: number | null; metric?: string; metric_label?: string; value?: number | null }
 export interface Run extends Foreign {
 	id: Id;
 	project?: Id;
@@ -70,6 +77,13 @@ export interface Run extends Foreign {
 	error?: string | null;
 	created?: string;
 	finished?: string | null;
+	notes?: string | null;
+	origin?: Origin | null;
+	arguments?: Record<string, unknown>; // one run in detail only: the resolved settings of a training, or the request of an evaluation
+	after?: { run: Id; status?: RunStatus } | null;
+	waiting?: string | null; // why a waiting step has not started
+	result?: { run: Id; checkpoint: string; step?: number | null; rule: 'best' | 'last'; metric?: string | null; metric_label?: string | null; value?: number | null } | null; // what a queued step took from the step before it
+	best?: Best | null;
 	repository?: string; // download runs: the Hugging Face repository; prepare runs: the dataset source
 	kind?: string;
 }
@@ -175,7 +189,7 @@ export interface EvaluationResult {
 	ollama_digest?: string;
 	gguf_sha256?: string;
 }
-export interface EvaluationRun extends Run {
+export interface EvaluationRun extends Omit<Run, 'result'> {
 	result?: {
 		evaluated?: string;
 		dataset?: { name?: string; sha256?: string; type?: string; limit?: number | null };
@@ -197,6 +211,8 @@ export interface Preset {
 	command: 'pt' | 'sft' | 'rlhf';
 	overrides: Record<string, unknown>;
 	created?: string;
+	builtin?: boolean; // shipped with Luntu: neither changed nor deleted
+	description?: string;
 }
 export interface Recipe {
 	id: string;
@@ -209,6 +225,9 @@ export interface Recipe {
 	version: number;
 	formats: string[];
 	artifact: string;
+	available?: boolean;
+	reason?: string | null; // why the worker image cannot run it
+	method?: 'lora' | 'qlora' | 'full';
 }
 export interface SchemaField {
 	name: string;
@@ -225,7 +244,8 @@ export interface Schema {
 export interface PlanBody {
 	project: Id;
 	recipe: string;
-	model: string;
+	model: string; // '@result' is what the `after` run produces
+	after?: Id;
 	datasets: Id[]; // the training datasets; every one must fit the recipe's command
 	val_dataset?: Id; // evaluation: a dataset id (not a raw /data file); the backend sets split_dataset_ratio to 0
 	overrides: Record<string, unknown>;
@@ -235,6 +255,27 @@ export interface Plan {
 	yaml: string;
 	autobatch?: Autobatch | null;
 	errors: string[];
+	reference?: { kind: 'adapter' | 'base' | 'copy'; path?: string; text: string } | null;
+	length?: {
+		rows: number; max_length: number; longest: number; over: number; strategy?: string;
+		action: 'dropped' | 'truncated' | 'split'; keep_all: number; limit?: number | null; advice?: string | null; estimated?: boolean; text: string;
+	} | null;
+	cost?: { steps?: number; tokens?: number; estimate_mib?: number; seconds?: number | null; text: string } | null;
+	after?: { run: Id; status?: RunStatus; title?: string; result?: string } | null;
+	early_stop?: { patience: number; text: string } | null;
+	template?: { value: string | null; choices: string[]; needed: boolean; reason: string } | null;
+}
+/** One side of the comparison of two training runs. */
+export interface ComparedRun {
+	id: Id; title?: string; recipe?: string; status: RunStatus; model?: string;
+	datasets?: { id: Id; name: string }[]; created?: string; finished?: string | null;
+	final?: { step?: number | null; train_loss?: number | null; token_acc?: number | null; eval?: Record<string, number> | null; best?: Best | null } | null;
+	notes?: string | null;
+}
+export interface Comparison {
+	a: ComparedRun; b: ComparedRun;
+	arguments: { name: string; a: unknown; b: unknown }[];
+	same: { model: boolean; datasets: boolean; recipe: boolean };
 }
 export interface Gpus {
 	mode: 'gpu' | 'cpu';
@@ -249,6 +290,7 @@ export interface Gpus {
 export interface ExportInfo {
 	checkpoint: string; // /runs/luntu/.../checkpoint-N
 	name: string; // suggested free model name
+	rule?: 'best' | 'last'; // how the offered checkpoint was chosen
 }
 export type ExportCheckReason = 'new' | 'replace' | 'kept' | 'other' | 'account';
 export interface ExportCheck {
@@ -370,7 +412,11 @@ export const api = {
 	run: (id: Id) => get<Run>(`runs/${q(id)}`),
 	cancel: (id: Id) => post<Run>(`runs/${q(id)}/cancel`),
 	deleteRun: (id: Id) => call<{ deleted: Id }>('DELETE', `runs/${q(id)}`),
-	repeat: (id: Id) => post<Run>(`runs/${q(id)}/repeat`, {}),
+	resume: (id: Id) => post<Run>(`runs/${q(id)}/resume`, {}),
+	saveNotes: (id: Id, notes: string) => call<Run>('PATCH', `runs/${q(id)}`, { notes }),
+	compare: (a: Id, b: Id) => get<Comparison>(`runs/compare?a=${q(a)}&b=${q(b)}`),
+	/** `after`: the earlier step that a step which never started waits for now. */
+	repeat: (id: Id, after?: Id) => post<Run>(`runs/${q(id)}/repeat`, after ? { after } : {}),
 	exportOptions: () => get<ExportOptions>('export/options'),
 	exportInfo: (id: Id) => get<ExportInfo>(`runs/${q(id)}/export`),
 	exportCheck: (id: Id, name: string) => post<ExportCheck>(`runs/${q(id)}/export/check`, { name }),

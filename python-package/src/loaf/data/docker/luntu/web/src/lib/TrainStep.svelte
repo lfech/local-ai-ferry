@@ -1,35 +1,35 @@
 <script lang="ts">
-	import { api, type Dataset, type Id, type Models, type Plan, type Recipe, type Run } from './api';
+	import { api, type Dataset, type Models, type Plan, type PlanBody, type Recipe } from './api';
 	import { app } from './app.svelte';
+	import { formatText, usable as fitsStep, fits as fitsFormat, type Draft } from './drafts';
 	import { label } from './util';
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
 	import Icon from './Icon.svelte';
 	import Offer from './Offer.svelte';
 	import { loadPresets, presetState } from './presets.svelte';
 
-	// A not-yet-started training step: at most five settings (model, datasets, evaluation, one essential and the batch).
+	// A not-yet-started training step: five settings (model, datasets, evaluation, epochs and the batch) and, in a second,
+	// quieter row, the other essentials of its recipe. The page keeps the draft; every edit goes through onupdate.
 	let {
-		index,
-		projectId,
-		recipe,
-		models,
-		datasets,
-		model: initialModel = '',
-		selected: initialSelected = [],
-		onstarted,
-		onremove,
-		onretype,
-		ongrab,
-		onnudge
+		index, draft, recipe, models, datasets, base, chosen, steps, body, pending = '', startError = '', busy = false,
+		onupdate, onready, onstart, onwantdata, onremove, onretype, ongrab, onnudge
 	}: {
 		index: number;
-		projectId: Id;
+		draft: Draft;
 		recipe: Recipe;
 		models: Models;
 		datasets: { mine: Dataset[]; other: Dataset[] };
-		model?: string;
-		selected?: string[];
-		onstarted: (r: Run) => void;
+		base: string; // the chosen base: a model path, or the result of another step
+		chosen: string[]; // ids of the training datasets, in the order added
+		steps: { value: string; label: string }[]; // earlier steps whose result can be the base
+		body: PlanBody | null; // what the plan is asked for; null until a model and a dataset are chosen
+		pending?: string; // the planned step that has to be started first
+		startError?: string;
+		busy?: boolean;
+		onupdate: (change: Partial<Draft>) => void;
+		onready: (ready: boolean) => void;
+		onstart: () => void;
+		onwantdata: () => void;
 		onremove: () => void;
 		onretype: () => void;
 		ongrab?: (event: PointerEvent) => void;
@@ -41,49 +41,46 @@
 	const ACCUM = 'gradient_accumulation_steps';
 	const NPROC = 'NPROC_PER_NODE';
 
-	// The props only seed the form; later edits belong to the user.
-	// svelte-ignore state_referenced_locally
-	let model = $state(initialModel);
-	// svelte-ignore state_referenced_locally
-	let chosen = $state<string[]>(initialSelected.map(String)); // ids of the training datasets, in the order added
-	let overrides = $state<Record<string, unknown>>({});
-	let valDataset = $state(''); // id of the validation dataset; the backend resolves it
+	const overrides = $derived(draft.overrides);
+	const setOverrides = (next: Record<string, unknown>) => onupdate({ overrides: next });
+	const valDataset = $derived(draft.val);
+	const selectedPreset = $derived(draft.preset);
 	let plan = $state<Plan | null>(null);
 	let planError = $state('');
-	let busy = $state(false);
-	let startError = $state('');
 	let batchOpen = $state(false);
 	let drawer = $state(false);
-	let selectedPreset = $state('');
 	const currentPresets = $derived(presetState.byCommand[recipe.command] ?? []);
 
 	const essentials = $derived(
 		recipe.essentials
 			.map((e) => (typeof e === 'string' ? { name: e, label: label(e) } : { name: e.name, label: e.label ?? label(e.name) }))
 			.filter((e) => ![PER_DEVICE, ACCUM, NPROC].includes(e.name))
-			.slice(0, 1)
+			.slice(0, 5)
 	);
 	const value = (name: string) => (name in overrides ? overrides[name] : plan?.arguments?.[name] ?? recipe.defaults[name]);
 	$effect(() => {
 		void loadPresets(recipe.command).catch(() => {});
 	});
-	$effect(() => {
-		if (selectedPreset && !currentPresets.some((p) => p.name === selectedPreset)) selectedPreset = '';
-	});
+	const presetGroups = $derived([
+		{ label: 'Built in', presets: currentPresets.filter((p) => p.builtin) },
+		{ label: 'My presets', presets: currentPresets.filter((p) => !p.builtin) }
+	].filter((g) => g.presets.length));
+	const presetHelp = $derived(currentPresets.find((p) => p.name === selectedPreset)?.description ?? '');
 	function choosePreset(name: string) {
-		selectedPreset = name;
-		if (!name) {
-			overrides = {};
-			return;
-		}
 		const preset = currentPresets.find((p) => p.name === name);
-		if (preset) overrides = structuredClone(preset.overrides);
+		const old = currentPresets.find((p) => p.name === selectedPreset);
+		// A built-in preset adds one technique to the step; a preset of your own replaces every setting.
+		if (preset ? preset.builtin : old?.builtin) {
+			const kept = Object.entries(overrides).filter(([k]) => !old?.builtin || !(k in old.overrides));
+			return onupdate({ preset: preset ? name : '', overrides: { ...Object.fromEntries(kept), ...($state.snapshot(preset?.overrides ?? {}) as Record<string, unknown>) } });
+		}
+		onupdate({ preset: preset ? name : '', overrides: preset ? $state.snapshot(preset.overrides) as Record<string, unknown> : {} });
 	}
 	function setEssential(name: string, raw: string) {
-		if (raw === '') {
-			const { [name]: _, ...rest } = overrides;
-			overrides = rest;
-		} else overrides = { ...overrides, [name]: typeof recipe.defaults[name] === 'number' ? Number(raw) : raw };
+		const { [name]: _, ...rest } = overrides;
+		if (raw.trim() === '') return setOverrides(rest);
+		const number = typeof recipe.defaults[name] === 'number' || (recipe.defaults[name] === undefined && !isNaN(Number(raw)));
+		setOverrides({ ...rest, [name]: number ? Number(raw) : raw });
 	}
 
 	// Evaluation (RUI-7): a share of the dataset split off, no evaluation, or a validation dataset of its own.
@@ -92,34 +89,15 @@
 	const ratios = $derived([...new Set([Number(recipe.defaults[SPLIT] ?? 0.05), 0.05, 0.1, 0.2])].filter((r) => r > 0).sort((a, b) => a - b));
 	const all = $derived([...datasets.mine, ...datasets.other]);
 	const nameOf = (id: string) => all.find((d) => String(d.id) === id)?.name ?? id;
-	// MS-SWIFT reads every chosen dataset with the recipe's command, so only matching formats can be added.
-	const FORMATS: Record<string, string[]> = { sft: ['messages', 'query-response'], pt: ['text', 'messages'], rlhf: ['preference'] };
-	const allowedFormats = $derived(recipe.formats ?? FORMATS[recipe.command] ?? []);
-	const fits = (d: Dataset) => !d.format || allowedFormats.includes(d.format);
-	const usable = (d: Dataset) => d.status !== 'invalid' && d.status !== 'missing' && fits(d);
-	// Changing the training type keeps the form but drops overrides and datasets that no longer fit the command.
-	let lastRecipe: string | undefined;
-	$effect(() => {
-		const id = recipe.id;
-		if (lastRecipe === id) return;
-		const first = lastRecipe === undefined;
-		lastRecipe = id;
-		if (first) return;
-		overrides = {};
-		selectedPreset = '';
-		valDataset = '';
-		chosen = chosen.filter((item) => {
-			const d = all.find((x) => String(x.id) === item);
-			return !!d && (!d.format || allowedFormats.includes(d.format));
-		});
-	});
+	const fits = (d: Dataset) => fitsFormat(recipe, d);
+	const usable = (d: Dataset) => fitsStep(recipe, d);
+	const noData = $derived(!chosen.length && !all.some(usable));
 	const validation = $derived(all.filter((d) => !d.importable && !chosen.includes(String(d.id)) && d.status !== 'invalid' && d.status !== 'missing'));
 	function addDataset(ev: Event & { currentTarget: HTMLSelectElement }) {
 		const id = ev.currentTarget.value;
 		ev.currentTarget.value = '';
 		if (!id || chosen.includes(id)) return;
-		chosen = [...chosen, id];
-		if (valDataset === id) setEvaluation(`split:${Number(recipe.defaults[SPLIT] ?? 0.05)}`);
+		onupdate({ datasets: [...chosen, id], ...(valDataset === id ? { val: '' } : {}) });
 	}
 	const evalChoice = $derived.by(() => {
 		if (valDataset) return 'val:' + valDataset;
@@ -128,26 +106,30 @@
 	});
 	function setEvaluation(choice: string) {
 		const { [SPLIT]: _, ...rest } = overrides;
-		valDataset = choice.startsWith('val:') ? choice.slice(4) : '';
-		if (choice === 'none') overrides = { ...rest, [SPLIT]: 0 };
-		else if (choice.startsWith('split:')) {
-			const r = Number(choice.slice(6));
-			overrides = r === Number(recipe.defaults[SPLIT]) ? rest : { ...rest, [SPLIT]: r };
-		} else overrides = rest;
+		const val = choice.startsWith('val:') ? choice.slice(4) : '';
+		if (choice === 'none') {
+			const { [STOP]: _stop, ...others } = rest; // nothing to watch without an evaluation
+			return onupdate({ val, overrides: { ...others, [SPLIT]: 0 } });
+		}
+		const r = choice.startsWith('split:') ? Number(choice.slice(6)) : Number(recipe.defaults[SPLIT]);
+		onupdate({ val, overrides: r === Number(recipe.defaults[SPLIT]) ? rest : { ...rest, [SPLIT]: r } });
 	}
+	const STOP = 'early_stop_interval';
 
 	// Ask the backend for the resolved arguments and the automatic batch whenever an input changes.
 	let seq = 0;
+	const wanted = $derived(body ? JSON.stringify(body) : ''); // equal requests are asked once
 	$effect(() => {
-		const body = { project: projectId, recipe: recipe.id, model, datasets: [...chosen], overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) };
-		if (!model || !chosen.length) {
+		const asked = wanted;
+		const mine = ++seq;
+		if (!asked) {
 			plan = null;
+			planError = '';
 			return;
 		}
-		const mine = ++seq;
 		const t = setTimeout(async () => {
 			try {
-				const p = await api.plan(body);
+				const p = await api.plan(JSON.parse(asked));
 				if (mine === seq) (plan = p), (planError = '');
 			} catch (e) {
 				if (mine === seq) (plan = null), (planError = e instanceof Error ? e.message : String(e));
@@ -160,28 +142,27 @@
 	const manual = $derived([PER_DEVICE, ACCUM, NPROC].some((k) => k in overrides));
 	const unit = $derived(app.gpus?.mode === 'cpu' ? 'CPU' : ab && ab.nproc === 1 ? '1 GPU' : `${ab?.nproc} GPUs`);
 	const batchText = $derived(ab ? `${manual ? 'manual' : 'auto'}: ${ab.per_device_batch} × ${ab.grad_accum} on ${unit}` : 'auto');
-	const problems = $derived([...(plan?.errors ?? []), ...(planError ? [planError] : [])]);
-	const ready = $derived(!!model && chosen.length > 0 && !!plan && !(plan.errors?.length) && !busy);
+	// The chat template is asked for only when nothing decides it, and stays changeable once it was chosen here.
+	const TEMPLATE = 'template';
+	const template = $derived(plan?.template && (plan.template.needed || TEMPLATE in overrides) ? plan.template : null);
+	const problems = $derived([...(plan?.errors ?? []).filter((e) => !template?.needed || e !== template.reason), ...(planError ? [planError] : [])]);
+	const ready = $derived(!!body && !!plan && !plan.errors?.length && !plan.template?.needed && recipe.available !== false);
+	$effect(() => onready(ready));
+	const long = $derived(plan?.length && plan.length.over > 0 && plan.length.action !== 'split' ? plan.length : null);
 
 	function setBatch(key: string, raw: string) {
 		const { [key]: _, ...rest } = overrides;
-		overrides = raw === '' ? rest : { ...rest, [key]: Number(raw) };
-	}
-
-	async function start() {
-		busy = true;
-		startError = '';
-		try {
-			onstarted(await api.start({ project: projectId, recipe: recipe.id, model, datasets: [...chosen], overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) }));
-		} catch (e) {
-			startError = e instanceof Error ? e.message : String(e);
-		} finally {
-			busy = false;
-		}
+		setOverrides(raw === '' ? rest : { ...rest, [key]: Number(raw) });
 	}
 
 	const runnable = (m: { readable: boolean }) => m.readable;
 </script>
+
+{#snippet essential(name: string)}
+	<input value={value(name) ?? ''} type={typeof recipe.defaults[name] === 'number' ? 'number' : 'text'} step="any" data-setting={name}
+		placeholder={recipe.defaults[name] === undefined ? 'auto' : String(recipe.defaults[name])}
+		onchange={(ev) => setEssential(name, ev.currentTarget.value)} />
+{/snippet}
 
 <div class="card step" role="group" aria-label="Training step {index}" data-testid="train-step">
 	<div class="row title">
@@ -199,8 +180,13 @@
 
 	<div class="fields">
 		<label class="field"><span>Base model</span>
-			<select data-testid="step-model" bind:value={model}>
+			<select data-testid="step-model" value={base} onchange={(e) => onupdate({ base: e.currentTarget.value })}>
 				<option value="" disabled>Choose a model</option>
+				{#if steps.length}
+					<optgroup label="Result of another step">
+						{#each steps as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
+					</optgroup>
+				{/if}
 				{#if models.models.some(runnable)}
 					<optgroup label="Research models">
 						{#each models.models.filter(runnable) as m}<option value={m.path}>{m.name}</option>{/each}
@@ -208,7 +194,7 @@
 				{/if}
 				{#if models.checkpoints.length}
 					<optgroup label="Checkpoints (continue training)">
-						{#each models.checkpoints as c}<option value={c.path}>{c.path.split('/').slice(-2).join('/')}{c.step ? ` step ${c.step}` : ''}</option>{/each}
+						{#each models.checkpoints as c}<option value={c.path}>{c.path.split('/').slice(-2).join('/')}{c.best ? ' (best)' : ''}</option>{/each}
 					</optgroup>
 				{/if}
 			</select>
@@ -217,7 +203,7 @@
 			{#if chosen.length}
 				<div class="tags">
 					{#each chosen as id (id)}
-						<span class="tag" data-testid="dataset-chip">{nameOf(id)}<button type="button" aria-label="Remove dataset {nameOf(id)}" onclick={() => (chosen = chosen.filter((x) => x !== id))}><Icon name="close" size={12} /></button></span>
+						<span class="tag" data-testid="dataset-chip">{nameOf(id)}<button type="button" aria-label="Remove dataset {nameOf(id)}" onclick={() => onupdate({ datasets: chosen.filter((x) => x !== id) })}><Icon name="close" size={12} /></button></span>
 					{/each}
 				</div>
 			{/if}
@@ -226,6 +212,7 @@
 				{#if datasets.mine.length}<optgroup label="This training">{#each datasets.mine.filter((d) => !chosen.includes(String(d.id))) as d}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
 				{#if datasets.other.length}<optgroup label="Other datasets">{#each datasets.other.filter((d) => !chosen.includes(String(d.id))) as d}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
 			</select>
+			{#if noData}<div class="need" data-testid="step-needs-data">This step needs {formatText(recipe)}. No such dataset is here yet. <button class="link" type="button" onclick={onwantdata}>Add one under Data</button></div>{/if}
 		</div>
 		<label class="field"><span>Evaluation</span>
 			<select data-testid="step-eval" value={evalChoice} onchange={(ev) => setEvaluation(ev.currentTarget.value)}>
@@ -235,17 +222,23 @@
 				{#if !valDataset && !ratios.some((r) => `split:${r}` === evalChoice) && evalChoice !== 'none'}<option value={evalChoice}>Custom ({evalChoice.slice(6)})</option>{/if}
 			</select>
 		</label>
-		{#each essentials as e (e.name)}
-			<label class="field"><span>{e.label}</span>
-				<input value={value(e.name) ?? ''} type={typeof recipe.defaults[e.name] === 'number' ? 'number' : 'text'} step="any"
-					onchange={(ev) => setEssential(e.name, ev.currentTarget.value)} />
-			</label>
+		{#each essentials.slice(0, 1) as e (e.name)}
+			<label class="field"><span>{e.label}</span>{@render essential(e.name)}</label>
 		{/each}
 		<div class="field"><span>Batch</span>
 			<button class="chip" aria-expanded={batchOpen} title={ab?.reason ?? 'Chosen from the free GPU memory once model and dataset are set'} onclick={() => (batchOpen = !batchOpen)} disabled={!ab}>
 				{batchText}
 			</button>
 		</div>
+	</div>
+
+	<div class="quiet" data-testid="step-more">
+		{#each essentials.slice(1) as e (e.name)}
+			<label class:changed={e.name in overrides}><span>{e.label}</span>{@render essential(e.name)}</label>
+		{/each}
+		<label class:changed={STOP in overrides} title={evalChoice === 'none' ? 'Early stopping needs an evaluation' : 'Stops when this many evaluations in a row bring no better eval loss'}><span>Stop early after</span>
+			<input type="number" min="1" step="1" placeholder="off" data-testid="step-early-stop" disabled={evalChoice === 'none'} value={overrides[STOP] ?? ''}
+				onchange={(ev) => setBatch(STOP, ev.currentTarget.value)} /></label>
 	</div>
 
 	{#if batchOpen && ab}
@@ -258,30 +251,62 @@
 				<label class="field"><span>GPUs</span><input type="number" min="1" placeholder={String(ab.nproc)} value={overrides[NPROC] ?? ''} onchange={(e) => setBatch(NPROC, e.currentTarget.value)} /></label>
 				<label class="field"><span>Batch per GPU</span><input type="number" min="1" placeholder={String(ab.per_device_batch)} value={overrides[PER_DEVICE] ?? ''} onchange={(e) => setBatch(PER_DEVICE, e.currentTarget.value)} /></label>
 				<label class="field"><span>Accumulation</span><input type="number" min="1" placeholder={String(ab.grad_accum)} value={overrides[ACCUM] ?? ''} onchange={(e) => setBatch(ACCUM, e.currentTarget.value)} /></label>
-				<button class="btn" disabled={!manual} onclick={() => (overrides = Object.fromEntries(Object.entries(overrides).filter(([k]) => ![PER_DEVICE, ACCUM, NPROC].includes(k))))}>Back to auto</button>
+				<button class="btn" disabled={!manual} onclick={() => setOverrides(Object.fromEntries(Object.entries(overrides).filter(([k]) => ![PER_DEVICE, ACCUM, NPROC].includes(k))))}>Back to auto</button>
 			</div>
 		</div>
 	{/if}
 
+	{#if template}
+		<div class="template" class:needed={template.needed} data-testid="step-template-box">
+			{#if template.choices.length}
+				<label class="field"><span>Chat template</span>
+					<select data-testid="step-template" aria-invalid={template.needed} value={String(overrides[TEMPLATE] ?? '')} onchange={(e) => setEssential(TEMPLATE, e.currentTarget.value)}>
+						<option value="">{template.needed ? 'Choose a template' : 'Automatic'}</option>
+						{#each template.choices as c (c)}<option value={c}>{c}</option>{/each}
+					</select>
+				</label>
+			{/if}
+			<span class="small" role="status" data-testid="step-template-reason">{template.reason}{template.needed && !template.choices.length ? ' Set it under Advanced.' : ''}</span>
+		</div>
+	{/if}
+
+	{#if plan}
+		<div class="facts small" data-testid="step-plan">
+			{#if plan.cost?.text}<div data-testid="step-cost">{plan.cost.text}</div>{/if}
+			{#if ab?.fits === false}<div class="warn" role="status">{ab.reason ?? 'This does not fit into the GPU memory.'}</div>{/if}
+			{#if long}
+				<div class="warn long" role="status" data-testid="step-long-rows"><span>{long.text}</span>
+					{#if long.keep_all > long.max_length}<button class="btn" type="button" data-testid="step-long-fix" onclick={() => setOverrides({ ...overrides, max_length: long.keep_all })}>Set max length to {long.keep_all}</button>{/if}</div>
+			{:else if plan.length?.over}<div>{plan.length.text}</div>{/if}
+			{#if plan.template?.reason && !template}<div data-testid="step-template-note">{plan.template.reason}</div>{/if}
+			{#if plan.reference?.text && !pending}<div data-testid="step-reference">{plan.reference.text}</div>{/if}
+			{#if plan.early_stop?.text}<div>{plan.early_stop.text}</div>{/if}
+			{#if plan.after}<div>Takes the {plan.after.result ?? 'result'} of {plan.after.title ?? plan.after.run}.</div>{/if}
+			{#if pending}<div data-testid="step-pending">Estimated with the model that {pending} starts from. Luntu checks it again when it is queued.</div>{/if}
+		</div>
+	{/if}
+	{#if recipe.available === false}<div class="error small" role="alert">Not available: {recipe.reason ?? 'the worker image cannot run this recipe.'}</div>{/if}
 	{#if problems.length}<ul class="error small" role="alert">{#each problems as p}<li>{p}</li>{/each}</ul><Offer text={problems.join('\n')} />{/if}
-	{#if startError}<div class="error small" role="alert">{startError}</div><Offer text={startError} onchanged={() => (startError = '')} />{/if}
+	{#if startError}<div class="error small" role="alert">{startError}</div><Offer text={startError}/>{/if}
 
 	<div class="row actions">
 		<button class="btn" data-testid="step-advanced" onclick={() => (drawer = true)}><Icon name="gear" /> Advanced{Object.keys(overrides).length ? ` (${Object.keys(overrides).length})` : ''}</button>
 		<span class="muted small">or</span>
 		<select class="preset-select" aria-label="Preset" data-testid="step-preset" value={selectedPreset}
-			disabled={!currentPresets.length && !selectedPreset} title={currentPresets.length ? 'Apply a saved advanced preset' : 'Save an advanced preset first'}
+			disabled={!currentPresets.length && !selectedPreset} title={presetHelp || (currentPresets.length ? 'Apply a preset of advanced settings' : 'Save an advanced preset first')}
 			onchange={(e) => choosePreset(e.currentTarget.value)}>
 			<option value="">Preset</option>
-			{#each currentPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+			{#each presetGroups as g (g.label)}<optgroup label={g.label}>{#each g.presets as p (p.name)}<option value={p.name} title={p.description ?? ''}>{p.name}</option>{/each}</optgroup>{/each}
 		</select>
+		{#if presetHelp}<span class="muted small help" data-testid="step-preset-help">{presetHelp}</span>{/if}
 		<span class="spacer"></span>
-		<button class="btn primary" data-testid="step-start" disabled={!ready} onclick={start}>Start</button>
+		{#if pending}<span class="muted small">Start {pending} first, or all steps together</span>{/if}
+		<button class="btn primary" data-testid="step-start" disabled={!ready || !!pending || busy} onclick={onstart}>{busy ? 'Starting...' : base.startsWith('@run:') ? 'Queue' : 'Start'}</button>
 	</div>
 </div>
 
 {#if drawer}
-	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} bind:overrides {selectedPreset} onpreset={(name) => (selectedPreset = name ?? '')} onclose={() => (drawer = false)} />
+	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} bind:overrides={() => overrides, setOverrides} {selectedPreset} onpreset={(name) => onupdate({ preset: name ?? '' })} onclose={() => (drawer = false)} />
 {/if}
 
 <style>
@@ -296,6 +321,22 @@
 	.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; align-items: start; }
 	.fields > .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
 	.fields > .field > .chip { color: var(--text); font-size: 14px; }
+	.quiet { display: flex; flex-wrap: wrap; gap: 6px 11px; font-size: 12px; color: var(--muted); }
+	.quiet label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+	.quiet input { width: 62px; appearance: textfield; padding: 3px 6px; font-size: 12px; color: var(--text); background: transparent; }
+	.quiet input::-webkit-inner-spin-button { appearance: none; margin: 0; } /* it would cover the last digit */
+	.quiet input[data-setting='learning_rate'] { width: 70px; }
+	.quiet input[data-testid='step-early-stop'] { width: 52px; }
+	.quiet .changed span { color: var(--accent); }
+	.facts { display: grid; gap: 4px; color: var(--muted); }
+	.facts .warn { color: var(--warn); }
+	.long { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+	.long .btn { padding: 3px 9px; color: var(--text); }
+	.template { display: grid; grid-template-columns: minmax(0, 230px) minmax(0, 1fr); gap: 6px 14px; align-items: end; color: var(--muted); }
+	.template.needed span { color: var(--warn); }
+	@media (max-width: 560px) { .template { grid-template-columns: 1fr; } }
+	.need { color: var(--warn); }
+	.help { flex: 0 1 auto; max-width: 420px; }
 	.chip { text-align: left; padding: 6px 9px; border-radius: 8px; border: 1px dashed var(--accent); background: var(--bg-sunk); color: var(--text); cursor: pointer; font-size: 14px; }
 	.chip:disabled { border-color: var(--line); color: var(--muted); cursor: default; }
 	.ds { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
