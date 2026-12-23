@@ -71,7 +71,8 @@ PYTHONPATH=python-package/src python3 -m loaf setup
 Setup runs every part that a checkout uses. On Debian 12 or 13 it installs
 Docker Engine, Compose and Buildx and the NVIDIA Container Toolkit when they
 are missing, installs `loaf` into `.venv`, caches the Python wheels and test
-packages, and creates the settings and the terminal server key. It caches the
+packages, and creates the model list. The first `loaf run` creates the
+settings and every secret. Setup caches the
 installers under the Git-ignored `data/install-cache/` directory, which an
 export carries to the offline host. Leave out a part with `-PART`, for
 example `setup -toolkit`. Then activate the virtualenv with
@@ -238,7 +239,7 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 | [Debian](docs/debian.md) | Host preparation: NVIDIA driver, Docker, Docker access and WSL2 |
 | [Serving and model selection](docs/launcher.md) | Model selection, serving modes, containers, namespaces and failure handling |
 | [Models](docs/models.md) | 16 GB VRAM/8 GB VRAM specifiers, sizes and resource guidance |
-| [Configuration](docs/configuration.md) | Settings layers, Ollama images, deployment networking and storage |
+| [Configuration](docs/configuration.md) | Settings layers, secrets and their encryption, Ollama images, deployment networking and storage |
 | [Open WebUI](docs/open-webui.md) | Sign-in, model settings, functions, browser access and desktop and editor integrations |
 | [Local network access](docs/local-network.md) | Publish Open WebUI on Debian or WSL2 and return to loopback access |
 | [Export and import](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
@@ -272,6 +273,7 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 
 | Proposal | Status | What you will find |
 | --- | --- | --- |
+| [Encrypted secrets](docs/proposals/secret-encryption.md) | Implemented; specification wording pending approval | Design and limits of the encryption of secrets with the administrator's password |
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Done | Implemented keyless SearXNG backend for Open WebUI |
 | [Live model research and insight](docs/proposals/done/llm-insight.md) | Done | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | Partly implemented | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
