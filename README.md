@@ -2,7 +2,7 @@
   <img src="docs/luntu-logo.svg" alt="Luntu logo" width="112" height="112">
 </p>
 
-<h1 align="center">Local AI Ferry <sub><sub><sup><sub><sup><a href="https://www.youtube.com/watch?v=H-TDFJtJO5g">Video Demo</a></sup></sub><sub></sup></sub></h1>
+<h1 align="center">Local AI Ferry <sub><sub><sup><sub><sup><a href="https://www.youtube.com/watch?v=oXs1POBAcJI">Video Demo</a></sup></sub></sub></sup></h1>
 
 <p align="center">
   This is software not production-ready - use for testing only · <a href="#development-disclosure">AI and Development Disclosure</a> - Read before use
