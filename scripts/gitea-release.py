@@ -24,11 +24,10 @@ def publish(tag: str, directory: Path) -> None:
     # Resolve the expected artifacts; unpacking enforces exactly one match.
     wheel, = directory.glob("*.whl")
     package, = directory.glob("*.deb")
-    source, = directory.glob("*.tar.gz")
 
     # Fixed files plus the discovered distributions form the asset set.
     assets = {path.name: path for path in (
-        directory / "loaf", directory / "LICENSE.txt", wheel, package, source,
+        directory / "loaf", directory / "LICENSE.txt", wheel, package,
         directory / "loaf-signing-key.pem", directory / "SHA256SUMS",
     )}
 

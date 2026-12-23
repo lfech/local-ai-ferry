@@ -630,7 +630,7 @@ Linux with Docker Compose 2.26.1 and an NVIDIA GPU. Each opt-in suite first ran 
 
 ## 2026-12-18 21:45 CET — Author test rehearsal on the GPU host
 
-- Scope: the 20 steps of the [author test](../proposals/llm-research/author-test.md) on the RTX 4070 Ti SUPER (WSL2)
+- Scope: the 20 steps of the [author test](../proposals/done/llm-research/author-test.md) on the RTX 4070 Ti SUPER (WSL2)
   in namespaces `m1` and `m1b`, from a copy of the uncommitted working tree (not `HEAD`); Luntu and Open WebUI steps
   driven by a Playwright script in `mcr.microsoft.com/playwright/python:v1.66.0-noble` with host networking, the
   rest through the CLI and Open WebUI's API. Step 15 (online download) was skipped. The default deployment kept

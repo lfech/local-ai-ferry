@@ -272,17 +272,12 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 
 | Proposal | Status | What you will find |
 | --- | --- | --- |
-| [Encrypted secrets](docs/proposals/secret-encryption.md) | Implemented; specification wording pending approval | Design and limits of the encryption of secrets with the administrator's password |
+| [Encrypted secrets](docs/proposals/done/secret-encryption.md) | Implemented; specification wording pending approval | Design and limits of the encryption of secrets with the administrator's password |
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Done | Implemented keyless SearXNG backend for Open WebUI |
 | [Live model research and insight](docs/proposals/done/llm-insight.md) | Done | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | Partly implemented | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [LLM research hub](docs/proposals/llm-research/README.md) | Hub | Entry point for the LLM research proposals and evaluations: reading order, status, evidence marks, glossary and open author decisions |
-| [Research and adaptation platform](docs/proposals/llm-research/platform.md) | In force | MS-SWIFT research with export to Ollama: goal, services, roles, volumes, requirement areas and roadmap; M0 and M1 implemented, M1 author test pending |
-| [Luntu research UI](docs/proposals/llm-research/luntu.md) | In progress | Evaluation of Luntu, the research UI that replaces the MS-SWIFT web UI, and its first version (M0): scope, user interface, frontend stack, author decisions and implementation contract |
-| [LLM research implementation to-do](docs/proposals/llm-research/todo.md) | In progress | Milestones M0 and M1 and phases P0 to P4 with their checks; later milestones awaiting approval |
-| [Luntu development state](docs/proposals/llm-research/devstate.md) | In progress | Where the stopped Luntu M0 work stands, the failing tests and the next steps |
-| [LLM research author test](docs/proposals/llm-research/author-test.md) | Pending | Step-by-step M1 author test on the GPU host with expected results and a results table |
-| [Knowledge-base training evaluation](docs/proposals/llm-research/knowledge.md) | Pending decision | Evaluation of continued pre-training, SFT data generation and Open WebUI knowledge bases for an offline engineering knowledge base, with gaps and decisions for the author |
-| [Knowledge-base training pilot to-do](docs/proposals/llm-research/pilot.md) | Pending decision | Step-by-step pilot for the knowledge-base evaluation: the toolset in use, each step's tools, effort, compute and disk |
+| [LLM research platform summary](docs/proposals/done/llm-research/README.md) | Done | What was implemented of the research platform and Luntu: decisions, components, locations and requirement ids |
+| [LLM research author test](docs/proposals/done/llm-research/author-test.md) | Pending | Step-by-step M1 author test on the GPU host with expected results and a results table |
+| [Advanced training](docs/proposals/advanced-training.md) | Proposed | Open training techniques and workflow parts: retrieval baseline, evaluation set, data stages, further methods, scale-up, collaboration |
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed | Proposed agent-capable Open WebUI defaults for local models |
 | [Login service proposal](docs/proposals/rejected/login-service.md) | Rejected | Historical design of the retired shared sign-in service |

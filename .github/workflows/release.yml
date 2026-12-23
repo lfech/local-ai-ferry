@@ -58,7 +58,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/loaf-release"
           cp -- "$LOAF_PROVENANCE" loaf-provenance.jsonl
-          assets=("$PWD/loaf" "$PWD/LICENSE.txt" "$PWD/"*.whl "$PWD/"*.deb "$PWD/"*.tar.gz
+          assets=("$PWD/loaf" "$PWD/LICENSE.txt" "$PWD/"*.whl "$PWD/"*.deb
                   "$PWD/loaf-signing-key.pem" "$PWD/SHA256SUMS" "$PWD/loaf-provenance.jsonl")
           if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             if [ "$draft" = true ]; then

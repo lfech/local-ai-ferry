@@ -593,4 +593,4 @@ Set `[tests] run_docker_tests` and `run_cpu_tests` to `true` to include the gate
 
 ## Limits
 
-- Check each exported model against held-out prompts before use. [Research proposal](proposals/llm-research/platform.md)
+- Check each exported model against held-out prompts before use. [Research platform summary](proposals/done/llm-research/README.md)

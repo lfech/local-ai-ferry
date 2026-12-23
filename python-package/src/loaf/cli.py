@@ -1038,7 +1038,7 @@ RESEARCH_HELP["api"] = CommandHelp(
     "The JSON operand is the request body. --file FIELD=PATH uploads a file as a multipart form field and --field\n"
     "NAME=VALUE adds multipart text fields. --account selects a Luntu account by id or name; without it the first\n"
     "administrator account is used. The command runs with that account's permissions and prints the JSON answer.\n"
-    "Luntu's API routes are listed in docs/proposals/llm-research/luntu.md section 8.4; 401/403 answers name the\n"
+    "Luntu's API routes are listed in docs/research.md (Luntu, the research web UI); 401/403 answers name the\n"
     "missing sign-in or permission.",
 )
 RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "[NAME]", "keep": "NAME VERSION",

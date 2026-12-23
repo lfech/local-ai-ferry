@@ -31,7 +31,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 ## 2026-12-23 09:20 CET — v0.14.0 cycle: encrypted secrets, training plans, permissions and data folder
 
 - Implementation: encrypted secrets (vault, seal dialog and banner, password asked per reveal, host-only reset of the
-  encrypting account, lost copies recovered with `loaf secrets encrypt`; see `docs/proposals/secret-encryption.md`);
+  encrypting account, lost copies recovered with `loaf secrets encrypt`; see `docs/proposals/done/secret-encryption.md`);
   training with QLoRA, CPO and DPO-QLoRA, multi-step plans whose waiting and queued steps survive stops, resume,
   template choice, estimates, early stop, presets, notes, best checkpoint and compare; Luntu UI review fixes;
   permissions (`r.all` lists, new `r.all.write` acting on behalf, Activity); sign-in name redaction (Issue 34);

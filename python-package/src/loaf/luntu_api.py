@@ -87,7 +87,7 @@ print(json.dumps({"status": response.status, "body": body}))
 
 
 def signing_headers(key: bytes, account: str, timestamp: int | None = None) -> dict[str, str]:
-    """The gate's signed account headers for one request (docs/proposals/llm-research/luntu.md section 8.3)."""
+    """The gate's signed account headers for one request (docs/proposals/done/llm-research/README.md)."""
     timestamp = int(time.time()) if timestamp is None else timestamp
     signature = hmac.new(key, f"{account}\n{timestamp}".encode(), hashlib.sha256).hexdigest()
     return {ACCOUNT_HEADER: account, TIME_HEADER: str(timestamp), SIGNATURE_HEADER: signature}

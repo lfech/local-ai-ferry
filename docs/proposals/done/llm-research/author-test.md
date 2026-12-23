@@ -1,7 +1,6 @@
 # LLM research — author test
 
-[Hub](README.md) · [Research proposal](platform.md) · [To-do](todo.md) ·
-[Luntu](luntu.md) · [Research guide](../../research.md) · [Verification record](../../records/verification.md)
+[Summary](README.md) · [Research guide](../../../research.md) · [Verification record](../../../records/verification.md)
 
 ## Author test on the GPU host
 
@@ -307,4 +306,4 @@ Fill in one line per step and send the table back, together with the output of a
 No run by the author on the GPU host is recorded yet. On 2026-12-18 an agent rehearsed steps 1 to 20 on the
 RTX 4070 Ti SUPER (WSL2) in the namespaces `m1` and `m1b`, from a copy of the uncommitted working tree instead of
 `HEAD`, with the browser steps scripted in Playwright; step 15 was skipped. Every step passed after the text and
-code changes recorded in the [verification record](../../records/verification.md) of that date.
+code changes recorded in the [verification record](../../../records/verification.md) of that date.

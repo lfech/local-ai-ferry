@@ -1,7 +1,7 @@
 # tests/test_luntu_backend.py - Luntu's web backend: signed accounts, datasets, recipes, plans, runs and events.
 """The pure parts (signing, dataset validation, recipes, models, the ledger, dropping root) run everywhere. The API tests
 need aiohttp, which the loaf/luntu image has, and run the app in-process against a scripted runner: they cover the
-contract of docs/proposals/llm-research/luntu.md section 8.4, the privacy of accounts (RUI-8) and refused operations
+contract of docs/research.md, the privacy of accounts (RUI-8) and refused operations
 that must leave the ledger and the folders unchanged."""
 
 import asyncio

@@ -123,7 +123,8 @@ if (( working_files )); then
     cp -- scripts/release-launcher.sh scripts/release-runtime.sh scripts/package-license-guide.txt "$source/scripts/"
     cp -R -- scripts/licenses "$source/scripts/"
 else
-    source_archive="$dist/loaf-$tag-source.tar.gz"
+    # The build unpacks the tag from this archive; GitHub and Gitea offer their own source archives of the tag.
+    source_archive="$stage/loaf-$tag-source.tar.gz"
     git archive --format=tar.gz --prefix="loaf-$tag/" HEAD -- . ':!data' ':!dist' ':!install-cache' > "$source_archive"
     tar -xzf "$source_archive" -C "$stage"
     source="$stage/loaf-$tag"
@@ -666,10 +667,10 @@ fi
 (
     cd "$dist"
 
-    sha256sum -- loaf LICENSE.txt *.whl *.deb *.tar.gz loaf-signing-key.pem > SHA256SUMS
+    sha256sum -- loaf LICENSE.txt *.whl *.deb loaf-signing-key.pem > SHA256SUMS
 )
 
 # Copy the complete asset set to the output directory.
-cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$source_archive" "$dist/loaf-signing-key.pem" \
+cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$dist/loaf-signing-key.pem" \
     "$dist/SHA256SUMS" "$output/"
 printf 'Release assets ready at %s\n' "$output"

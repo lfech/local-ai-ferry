@@ -2,7 +2,7 @@
 
 ## Core functionality
 
-+ [LLM research proposal](../proposals/llm-research/platform.md), currently [Luntu M0](../proposals/llm-research/luntu.md)
++ [LLM research proposal](../proposals/done/llm-research/README.md), currently [Luntu M0](../proposals/done/llm-research/README.md)
 
 ## Future functionality
 

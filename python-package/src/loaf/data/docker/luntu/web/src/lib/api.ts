@@ -1,4 +1,4 @@
-// Typed client for Luntu's JSON API (docs/proposals/llm-research/luntu.md, "Implementation contract for M0", 8.4).
+// Typed client for Luntu's JSON API (docs/research.md).
 // Only same-origin relative requests: "api/..." resolves against the page, which the hash router keeps at its root.
 
 export type Id = string | number;

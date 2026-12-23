@@ -1,4 +1,4 @@
-"""Luntu, loaf's research UI: the JSON API of docs/proposals/llm-research/luntu.md section 8.4 and the static frontend.
+"""Luntu, loaf's research UI: the JSON API of docs/research.md and the static frontend.
 
 Luntu has no route out and no Docker socket (RUI-5). It reads the research models and datasets, writes run folders and
 uploads below /runs (`ui/` of the training volume) and its ledger below /state, and hands typed jobs to the runner.

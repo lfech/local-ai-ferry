@@ -1,9 +1,13 @@
 # Encrypted secrets
 
-[Project overview](../../README.md) · [Requirements](../specification/requirements.md) · [Issues](../issues/issues.md)
+[Project overview](../../../README.md) · [Requirements](../../specification/requirements.md) · [Issues](../../issues/issues.md)
+
+Status: implemented in v0.14.0 (`loaf secrets encrypt`, Luntu's Seal dialog, banner and form, `vault.py`). The specification
+wording below was not adopted: the proposed CFG-10 and the changes to CFG-5, CFG-7, CTL-9 and RUI-3 are not in
+[requirements.md](../../specification/requirements.md) and await the author's approval.
 
 Requested by the author on 2026-12-22. This document holds the design, its limits and the wording that it proposes for
-the specification. The specification itself is unchanged until the author approves that wording.
+the specification.
 
 ## Request
 
@@ -51,7 +55,7 @@ The cryptography is libsodium through PyNaCl (`SealedBox`, `SecretBox`), pinned 
 | A copy of the whole `luntu` volume | Every secret | Every secret, from the services' copies |
 | Control of the Luntu web app | Its own three service keys, and every password change and shown value passing through it | Its own three service keys |
 | Read access to files in the command guard | Every secret | Settings and the guard's own three keys |
-| The guard's Docker socket, or root on the host | Every secret | Every secret, from the services' copies ([issue 32](../issues/issues.md)) |
+| The guard's Docker socket, or root on the host | Every secret | Every secret, from the services' copies ([issue 32](../../issues/issues.md)) |
 
 A web app under foreign control can still show a false password form, because it serves the pages, and it can act with the
 permissions of whoever uses it. The rows with the services' copies cannot change while services start without a person.

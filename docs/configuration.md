@@ -355,7 +355,7 @@ A new password that somebody else sets, deleting the account that confirmed, or 
 ends the encryption: the secrets return from the services' copies, none is lost, and Luntu asks again. Encrypt them
 again after you sign in.
 
-[Accounts](research.md#accounts) · [Design and limits](proposals/secret-encryption.md)
+[Accounts](research.md#accounts) · [Design and limits](proposals/done/secret-encryption.md)
 
 ## Settings and shipped defaults
 

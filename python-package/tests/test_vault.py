@@ -1,4 +1,4 @@
-# tests/test_vault.py - Secrets encrypted with the Luntu administrator's password (docs/proposals/secret-encryption.md).
+# tests/test_vault.py - Secrets encrypted with the Luntu administrator's password (docs/proposals/done/secret-encryption.md).
 """The store over a temporary Luntu volume, its remote calls, the command guard's routes and loaf secrets. scrypt runs
 with a low cost here, except where its cost is the subject."""
 

@@ -1,4 +1,4 @@
-"""The encryption of the deployment's secrets with an administrator's password (docs/proposals/secret-encryption.md).
+"""The encryption of the deployment's secrets with an administrator's password (docs/proposals/done/secret-encryption.md).
 
 Every secret is sealed for a public key, which needs no password. The private key is encrypted with a key that scrypt
 derives from the password and a salt of its own, so that the sign-in hash says nothing about it. PyNaCl is part of the

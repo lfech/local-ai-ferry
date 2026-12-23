@@ -3,10 +3,10 @@
 [Project overview](../README.md)
 
 GitHub and Gitea create a draft release when you push a version tag.
-Each draft gets the `loaf` executable for Linux amd64, a separate
-`loaf-v<version>-source.tar.gz` of the tagged repository, an optional Python
+Each draft gets the `loaf` executable for Linux amd64, an optional Python
 wheel, the `loaf_<version>_all.deb` Debian package, the standalone
-`LICENSE.txt`, the release's `loaf-signing-key.pem`, and `SHA256SUMS`. The
+`LICENSE.txt`, the release's `loaf-signing-key.pem`, and `SHA256SUMS`. The source code
+of the tag is the archive that GitHub and Gitea offer with every release. The
 wheel and the Debian package carry the same standalone executable, which
 exports from them include.
 
@@ -357,11 +357,11 @@ python3 -m venv .venv
 .venv/bin/loaf setup
 ```
 
-For source-based development, extract the separate archive:
+For source-based development, download the release's source code archive, or
+check out the tag:
 
 ```bash
-tar -xzf loaf-v0.14.0-source.tar.gz
-cd loaf-v0.14.0
+git clone --branch v0.14.0 https://github.com/lfech/local-ai-ferry.git
 ```
 
 [Debian package](installation.md#debian-package) · [Source setup](launcher.md) ·
