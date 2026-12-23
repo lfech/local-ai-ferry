@@ -1,0 +1,8 @@
+# local build/working files (not part of the generation project)
+.work/
+build/
+__pycache__/
+*.pyc
+
+# host fonts are copied by prepare_assets.py; do not commit proprietary fonts
+stage/fonts/*.ttf

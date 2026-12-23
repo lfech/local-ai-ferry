@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=1920, initial-scale=1" />
+  <title>Loaf × Luntu — workflow demo</title>
+  <link rel="stylesheet" href="stage.css" />
+</head>
+<body data-scene="intro" class="cinematic">
+  <div id="stage">
+    <div id="bg" aria-hidden="true">
+      <div class="orb o1"></div>
+      <div class="orb o2"></div>
+      <div class="orb o3"></div>
+      <div class="grid"></div>
+      <div class="vignette"></div>
+    </div>
+
+    <header id="topbar">
+      <div class="brand">
+        <svg class="loaf-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="loafg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#ffcf7a" /><stop offset="0.55" stop-color="#f59e4a" /><stop offset="1" stop-color="#d95f2b" />
+            </linearGradient>
+          </defs>
+          <rect width="32" height="32" rx="8" fill="url(#loafg)" />
+          <path d="M6 19.5h20l-3 5.2H9.2z" fill="#fff" opacity="0.96" />
+          <path d="M11.5 19.5v-6.3h6.2l2.8 3.7v2.6z" fill="#fff" opacity="0.9" />
+          <path d="M14.2 15.6h3.4" stroke="#e88b3c" stroke-width="1.5" stroke-linecap="round" />
+          <path d="M4.8 27.3c2.2-1.7 3.8-1.7 6 0s3.8 1.7 6 0 3.8-1.7 6 0 3.8 1.7 6 0" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="0.75" />
+        </svg>
+        <span class="brand-name">Local AI Ferry</span>
+        <span class="times">×</span>
+        <svg class="luntu-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <defs>
+            <linearGradient id="luntu-sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16224f" /><stop offset="1" stop-color="#2a4a9c" /></linearGradient>
+            <radialGradient id="luntu-sun" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff7d6" /><stop offset="1" stop-color="#ffd77c" /></radialGradient>
+            <clipPath id="luntu-clip"><rect width="32" height="32" rx="8" /></clipPath>
+          </defs>
+          <g clip-path="url(#luntu-clip)">
+            <rect width="32" height="32" fill="url(#luntu-sky)" />
+            <circle cx="21" cy="11" r="6.8" fill="url(#luntu-sun)" />
+            <circle cx="21" cy="11" r="3.1" fill="#fffdf0" opacity="0.55" />
+            <path d="M0 19Q4 16 8 19T16 19T24 19T32 19V32H0Z" fill="#4f7ae0" />
+            <path d="M0 25Q4 22 8 25T16 25T24 25T32 25V32H0Z" fill="#2c5fe6" />
+            <path d="M0 29Q4 27 8 29T16 29T24 29T32 29V32H0Z" fill="#1f45b8" opacity="0.6" />
+          </g>
+          <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="none" stroke="#fff" stroke-opacity="0.16" />
+        </svg>
+        <span class="brand-name">Luntu</span>
+      </div>
+      <div id="top-url"><span class="url-dot"></span><span id="top-url-text">localhost:3002/luntu/</span></div>
+      <div id="stepcount">01 / 09</div>
+    </header>
+
+    <!-- INTRO -->
+    <section id="scene-intro" class="scene full intro">
+      <div class="intro-glow"></div>
+      <div class="intro-ring r1"></div>
+      <div class="intro-ring r2"></div>
+      <div class="intro-inner">
+        <div class="intro-logos">
+          <div class="logo-tile t1">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <defs>
+                <linearGradient id="loafg2" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffcf7a" /><stop offset="0.55" stop-color="#f59e4a" /><stop offset="1" stop-color="#d95f2b" /></linearGradient>
+              </defs>
+              <rect width="32" height="32" rx="8" fill="url(#loafg2)" />
+              <path d="M6 19.5h20l-3 5.2H9.2z" fill="#fff" opacity="0.96" />
+              <path d="M11.5 19.5v-6.3h6.2l2.8 3.7v2.6z" fill="#fff" opacity="0.9" />
+              <path d="M14.2 15.6h3.4" stroke="#e88b3c" stroke-width="1.5" stroke-linecap="round" />
+              <path d="M4.8 27.3c2.2-1.7 3.8-1.7 6 0s3.8 1.7 6 0 3.8-1.7 6 0 3.8 1.7 6 0" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="0.75" />
+            </svg>
+          </div>
+          <div class="logo-cross">×</div>
+          <div class="logo-tile t2">
+            <svg viewBox="0 0 32 32" aria-hidden="true">
+              <defs>
+                <linearGradient id="luntu-sky2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16224f" /><stop offset="1" stop-color="#2a4a9c" /></linearGradient>
+                <radialGradient id="luntu-sun2" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff7d6" /><stop offset="1" stop-color="#ffd77c" /></radialGradient>
+                <clipPath id="luntu-clip2"><rect width="32" height="32" rx="8" /></clipPath>
+              </defs>
+              <g clip-path="url(#luntu-clip2)">
+                <rect width="32" height="32" fill="url(#luntu-sky2)" />
+                <circle cx="21" cy="11" r="6.8" fill="url(#luntu-sun2)" />
+                <circle cx="21" cy="11" r="3.1" fill="#fffdf0" opacity="0.55" />
+                <path d="M0 19Q4 16 8 19T16 19T24 19T32 19V32H0Z" fill="#4f7ae0" />
+                <path d="M0 25Q4 22 8 25T16 25T24 25T32 25V32H0Z" fill="#2c5fe6" />
+                <path d="M0 29Q4 27 8 29T16 29T24 29T32 29V32H0Z" fill="#1f45b8" opacity="0.6" />
+              </g>
+              <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" fill="none" stroke="#fff" stroke-opacity="0.16" />
+            </svg>
+          </div>
+        </div>
+        <div class="intro-eyebrow">LOCAL AI FERRY × LUNTU · WORKFLOW DEMO</div>
+        <h1 class="intro-title">From raw data to a<br /><span class="grad">chat-ready model.</span></h1>
+        <p class="intro-sub">A complete, offline workflow with Loaf and Luntu — prepared, fine-tuned, evaluated and served on your own hardware.</p>
+        <div class="intro-chips">
+          <span class="chip"><i class="cdot blue"></i>Offline-first</span>
+          <span class="chip"><i class="cdot amber"></i>MS-SWIFT LoRA training</span>
+          <span class="chip"><i class="cdot green"></i>Ollama + Open WebUI</span>
+        </div>
+      </div>
+      <div class="intro-foot">Local AI Ferry · Luntu — Loaf Unified Training UI</div>
+    </section>
+
+    <!-- TERMINAL -->
+    <section id="scene-terminal" class="scene terminal-scene">
+      <div class="term-wrap">
+        <div class="term-window">
+          <div class="term-bar">
+            <div class="term-dots"><span class="r"></span><span class="y"></span><span class="g"></span></div>
+            <div class="term-title">loaf — local-ai-ferry</div>
+            <div class="term-badge" id="term-badge"><span class="term-badge-dot"></span><span id="term-badge-text">starting stack…</span></div>
+          </div>
+          <div class="term-body" id="term-body"></div>
+          <div class="term-foot">
+            <span class="term-foot-item"><i class="cdot blue"></i>Luntu · :3002</span>
+            <span class="term-foot-item"><i class="cdot amber"></i>Open WebUI · :3000</span>
+            <span class="term-foot-item"><i class="cdot green"></i>Ollama + MS-SWIFT worker</span>
+            <span class="spacer"></span>
+            <span class="term-foot-item muted">offline mode · no cloud calls</span>
+          </div>
+        </div>
+        <aside class="side-panel">
+          <div class="side-card">
+            <div class="side-head"><span>Deployment</span><span class="mini-pill ok">offline</span></div>
+            <div class="side-rows" id="svc-rows">
+              <div class="svc" data-svc="1"><span class="svc-dot"></span><div><strong>Luntu</strong><small>research UI + gate</small></div><span class="svc-state">starting</span></div>
+              <div class="svc" data-svc="2"><span class="svc-dot"></span><div><strong>Ollama</strong><small>chat models · GGUF</small></div><span class="svc-state">starting</span></div>
+              <div class="svc" data-svc="3"><span class="svc-dot"></span><div><strong>Open WebUI</strong><small>chat interface</small></div><span class="svc-state">starting</span></div>
+              <div class="svc" data-svc="4"><span class="svc-dot"></span><div><strong>MS-SWIFT worker</strong><small>LoRA training + export</small></div><span class="svc-state">starting</span></div>
+            </div>
+          </div>
+          <div class="side-card small-card">
+            <div class="side-kv"><span>Hardware</span><strong>1× RTX 4070 Ti SUPER · 16 GB</strong></div>
+            <div class="side-kv"><span>Base model</span><strong>Qwen3-4B</strong></div>
+            <div class="side-kv"><span>Datasets</span><strong>2 JSONL files</strong></div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- APP (iframe) -->
+    <section id="scene-app" class="scene app-scene">
+      <div id="app-window"><iframe id="app-frame" src="about:blank" title="Luntu"></iframe></div>
+    </section>
+
+    <!-- CHAT -->
+    <section id="scene-chat" class="scene chat-scene">
+      <div class="chat-window">
+        <aside class="chat-side">
+          <div class="chat-brand">
+            <div class="chat-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16.5c2-1.4 3.4-1.4 5.4 0s3.4 1.4 5.4 0 3.4-1.4 5.4 0" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M6.5 13.5 12 5l5.5 8.5z" fill="#fff" opacity=".9"/></svg></div>
+            <div><strong>Open WebUI</strong><small>chat · local models</small></div>
+          </div>
+          <button class="new-chat-btn">+ &nbsp;New Chat</button>
+          <div class="chat-search"><span>Search chats</span><kbd>⌘K</kbd></div>
+          <div class="chat-label">Today</div>
+          <div class="chat-item active"><span class="ci-dot"></span><span class="ci-text">PCB clearance rules</span></div>
+          <div class="chat-item"><span class="ci-dot"></span><span class="ci-text">4-layer stackup advice</span></div>
+          <div class="chat-item"><span class="ci-dot"></span><span class="ci-text">Decoupling capacitors</span></div>
+          <div class="chat-item"><span class="ci-dot"></span><span class="ci-text">Return-path checklist</span></div>
+          <div class="chat-side-foot">
+            <div class="avatar">A</div>
+            <div><strong>anna</strong><small>local account</small></div>
+            <span class="spacer"></span>
+            <span class="mini-pill ok">offline</span>
+          </div>
+        </aside>
+        <main class="chat-main">
+          <div class="chat-top">
+            <div class="chat-top-left">
+              <div class="model-picker" id="model-picker">
+                <span class="model-icon">M</span>
+                <span class="model-name" id="model-current">granite-4.0-h-350m:latest</span>
+                <svg class="chev" viewBox="0 0 12 12"><path d="M2.5 4.5 6 8l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </div>
+              <div class="model-menu" id="model-menu">
+                <div class="mm-head">Select a model</div>
+                <div class="mm-option" data-model="granite-4.0-h-350m:latest"><span class="model-icon gray">G</span><div><strong>granite-4.0-h-350m:latest</strong><small>base chat model · 350M</small></div></div>
+                <div class="mm-option" data-model="pcb-assistant:latest"><span class="model-icon blue">P</span><div><strong>pcb-assistant:latest</strong><small>exported from Luntu · Q4_K_M</small></div><span class="mini-pill accent">new</span></div>
+              </div>
+            </div>
+            <div class="chat-top-right"><span class="live-pill"><i class="cdot green"></i>Ollama · local</span></div>
+          </div>
+          <div class="chat-body" id="chat-body">
+            <div class="chat-empty" id="chat-empty">
+              <div class="empty-logo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16.5c2-1.4 3.4-1.4 5.4 0s3.4 1.4 5.4 0 3.4-1.4 5.4 0" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round"/><path d="M6.5 13.5 12 5l5.5 8.5z" fill="#fff" opacity=".9"/></svg></div>
+              <h2>How can I help you today?</h2>
+              <p>Your fine-tuned model is selected. Ask a question about the training data.</p>
+            </div>
+            <div class="messages" id="messages"></div>
+          </div>
+          <div class="chat-composer-wrap">
+            <div class="chat-composer" id="chat-composer">
+              <span id="composer-text" class="composer-text"></span><span id="composer-caret" class="caret"></span>
+              <span class="composer-placeholder" id="composer-placeholder">Send a message…</span>
+              <button class="send-btn" id="send-btn" aria-label="Send"><svg viewBox="0 0 24 24"><path d="M4 12 20 4l-5.5 16L11 14z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="m11 14 3.5-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
+            </div>
+            <div class="chat-under"><span id="chat-status">Model ready · served locally by Ollama</span><span>Enter to send · Shift+Enter for a new line</span></div>
+          </div>
+        </main>
+      </div>
+    </section>
+
+
+    <!-- STINGER -->
+    <section id="scene-stinger" class="scene full stinger">
+      <div class="st-bg-glow"></div>
+      <div class="st-ring r1"></div>
+      <div class="st-ring r2"></div>
+      <div class="st-inner">
+        <div class="st-logo-wrap">
+          <div class="st-halo"></div>
+          <svg class="st-logo" viewBox="0 0 64 64" role="img" aria-label="Local AI Ferry logo">
+            <defs>
+              <linearGradient id="st-sky" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#16224f"/><stop offset="1" stop-color="#2a4a9c"/>
+              </linearGradient>
+              <radialGradient id="st-sun" cx="0.4" cy="0.35" r="0.75">
+                <stop offset="0" stop-color="#fff7d6"/><stop offset="1" stop-color="#ffd77c"/>
+              </radialGradient>
+              <linearGradient id="st-hull" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#233566"/><stop offset="1" stop-color="#0a0e22"/>
+              </linearGradient>
+              <linearGradient id="st-shine" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stop-color="#fff" stop-opacity="0"/><stop offset="0.5" stop-color="#fff" stop-opacity="0.75"/><stop offset="1" stop-color="#fff" stop-opacity="0"/>
+              </linearGradient>
+              <clipPath id="st-clip"><rect width="64" height="64" rx="16"/></clipPath>
+            </defs>
+            <g clip-path="url(#st-clip)">
+              <rect class="st-sky" width="64" height="64" fill="url(#st-sky)"/>
+              <circle class="st-glow g1" cx="42" cy="22" r="20" fill="#ffe9a8" opacity="0.08"/>
+              <circle class="st-glow g2" cx="42" cy="22" r="15" fill="#ffe9a8" opacity="0.10"/>
+              <circle class="st-sun" cx="42" cy="22" r="13.6" fill="url(#st-sun)"/>
+              <circle class="st-sun-core" cx="42" cy="22" r="6.2" fill="#fffdf0" opacity="0.55"/>
+              <path class="st-wave st-wave-far" d="M0 37Q8 34 16 37T32 37T48 37T64 37V64H0Z" fill="#4f7ae0"/>
+              <g class="st-ferry">
+                <rect class="st-deck" x="11.76" y="34.88" width="15.12" height="4.32" rx="0.9" fill="url(#st-hull)"/>
+                <rect class="st-chimney" x="21.48" y="31.28" width="2.88" height="3.96" rx="0.45" fill="url(#st-hull)"/>
+                <rect class="st-chimney-band" x="21.48" y="32.15" width="2.88" height="0.7" fill="#ffd77c" opacity="0.85"/>
+                <rect class="st-window w1" x="13.56" y="36.32" width="2.16" height="1.44" rx="0.32" fill="#ffe9a8"/>
+                <rect class="st-window w2" x="17.16" y="36.32" width="2.16" height="1.44" rx="0.32" fill="#ffe9a8"/>
+                <rect class="st-window w3" x="20.76" y="36.32" width="2.16" height="1.44" rx="0.32" fill="#ffe9a8"/>
+                <path class="st-hull-main" d="M6 39.2H31.92L29.2 44.2Q28.85 44.6 28.3 44.6H9.7Q9.15 44.6 8.8 44.2Z" fill="url(#st-hull)"/>
+                <path class="st-hull-edge" d="M6 39.2H31.92" fill="none" stroke="#7d9be0" stroke-opacity="0.5" stroke-width="0.6"/>
+              </g>
+              <path class="st-wave st-wave-mid" d="M0 43Q8 40 16 43T32 43T48 43T64 43V64H0Z" fill="#2c5fe6"/>
+              <rect class="st-sparkle s1" x="39" y="46.2" width="6.5" height="0.9" rx="0.45" fill="#ffe9a8" opacity="0.35"/>
+              <rect class="st-sparkle s2" x="40.8" y="49.2" width="3.2" height="0.9" rx="0.45" fill="#ffe9a8" opacity="0.25"/>
+              <path class="st-wave st-wave-front" d="M0 54Q8 51 16 54T32 54T48 54T64 54V64H0Z" fill="#1f45b8" opacity="0.6"/>
+              <path class="st-shine" d="M-8 0 L10 0 L-10 64 L-28 64 Z" fill="url(#st-shine)"/>
+            </g>
+            <rect class="st-border" x="0.5" y="0.5" width="63" height="63" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+          </svg>
+        </div>
+        <div class="st-wordmark">
+          <div class="st-name">Local AI Ferry</div>
+          <div class="st-sub">LOAF · LUNTU · ONE OFFLINE WORKFLOW</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- OUTRO -->
+    <section id="scene-outro" class="scene full outro">
+      <div class="intro-glow outro-glow"></div>
+      <div class="outro-inner">
+        <div class="outro-eyebrow">THE LOCAL AI FERRY WORKFLOW</div>
+        <h1 class="outro-title">From data to chat.<br /><span class="grad">One local loop.</span></h1>
+        <div class="flow" id="outro-flow">
+          <div class="flow-node" data-i="0"><div class="fn-icon"><svg viewBox="0 0 24 24"><path d="M5 6h14v12H5z" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M8 10h8M8 14h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div><div><strong>Data</strong><small>JSONL upload</small></div></div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node" data-i="1"><div class="fn-icon"><svg viewBox="0 0 24 24"><path d="M5 18V9m5 9V5m5 13v-7m4 7V8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></div><div><strong>Train</strong><small>PT → SFT LoRA</small></div></div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node" data-i="2"><div class="fn-icon"><svg viewBox="0 0 24 24"><path d="m5 13 4 4 10-10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><strong>Evaluate</strong><small>best checkpoint</small></div></div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node" data-i="3"><div class="fn-icon"><svg viewBox="0 0 24 24"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><strong>Release</strong><small>GGUF Q4_K_M</small></div></div>
+          <div class="flow-link"><i></i></div>
+          <div class="flow-node" data-i="4"><div class="fn-icon"><svg viewBox="0 0 24 24"><path d="M5 6h14v9H9l-4 3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8.5 10.5h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></div><div><strong>Chat</strong><small>Open WebUI</small></div></div>
+        </div>
+        <div class="outro-lockup">
+          <div class="logo-tile mini"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="loafg3" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffcf7a" /><stop offset="0.55" stop-color="#f59e4a" /><stop offset="1" stop-color="#d95f2b" /></linearGradient></defs><rect width="32" height="32" rx="8" fill="url(#loafg3)" /><path d="M6 19.5h20l-3 5.2H9.2z" fill="#fff" opacity="0.96" /><path d="M11.5 19.5v-6.3h6.2l2.8 3.7v2.6z" fill="#fff" opacity="0.9" /><path d="M4.8 27.3c2.2-1.7 3.8-1.7 6 0s3.8 1.7 6 0 3.8-1.7 6 0 3.8 1.7 6 0" fill="none" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity="0.75" /></svg></div>
+          <span>Local AI Ferry</span><span class="times">×</span>
+          <div class="logo-tile mini"><svg viewBox="0 0 32 32" aria-hidden="true"><defs><linearGradient id="luntu-sky3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#16224f" /><stop offset="1" stop-color="#2a4a9c" /></linearGradient><radialGradient id="luntu-sun3" cx="0.4" cy="0.35" r="0.75"><stop offset="0" stop-color="#fff7d6" /><stop offset="1" stop-color="#ffd77c" /></radialGradient><clipPath id="luntu-clip3"><rect width="32" height="32" rx="8" /></clipPath></defs><g clip-path="url(#luntu-clip3)"><rect width="32" height="32" fill="url(#luntu-sky3)" /><circle cx="21" cy="11" r="6.8" fill="url(#luntu-sun3)" /><circle cx="21" cy="11" r="3.1" fill="#fffdf0" opacity="0.55" /><path d="M0 19Q4 16 8 19T16 19T24 19T32 19V32H0Z" fill="#4f7ae0" /><path d="M0 25Q4 22 8 25T16 25T24 25T32 25V32H0Z" fill="#2c5fe6" /><path d="M0 29Q4 27 8 29T16 29T24 29T32 29V32H0Z" fill="#1f45b8" opacity="0.6" /></g></svg></div>
+          <span>Luntu</span>
+        </div>
+        <p class="outro-sub">Prepare, train, evaluate and release with Loaf. Then chat in Open WebUI — fully offline.</p>
+        <div class="outro-foot">
+          <span class="cmd-pill"><span class="dollar">$</span> loaf build</span>
+          <span class="cmd-pill"><span class="dollar">$</span> loaf run all</span>
+          <span class="outro-url">github.com/lfech/local-ai-ferry</span>
+        </div>
+      </div>
+    </section>
+
+    <footer id="caption">
+      <div class="cap-step" id="cap-step">01</div>
+      <div class="cap-text"><div class="cap-title" id="cap-title">Start the offline stack</div><div class="cap-sub" id="cap-sub">Build, download and launch Luntu with Ollama and Open WebUI.</div></div>
+      <div class="cap-right"><div class="cap-label" id="cap-label">STEP 1 OF 9</div><div class="cap-dots" id="cap-dots"></div></div>
+    </footer>
+
+    <div id="cursor" aria-hidden="true">
+      <svg viewBox="0 0 30 30"><path d="M4.5 2.8 24.2 13l-8.7 1.7-4.2 7.7z" fill="#fff" stroke="#0b1220" stroke-width="2.2" stroke-linejoin="round"/></svg>
+    </div>
+  </div>
+  <script src="stage.js"></script>
+</body>
+</html>
