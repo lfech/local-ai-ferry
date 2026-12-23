@@ -3,6 +3,7 @@
 	import { api, type Plan, type Schema, type SchemaField } from './api';
 	import { parseYaml, same, toYaml } from './util';
 	import { confirmAction, errorText } from './command.svelte';
+	import { helping } from './help.svelte';
 	import Icon from './Icon.svelte';
 	import { deletePreset, loadPresets, presetState, savePreset } from './presets.svelte';
 	import baked from './baked-schema.json';
@@ -174,7 +175,7 @@
 	const copy = () => navigator.clipboard?.writeText(yamlText);
 </script>
 
-<dialog bind:this={dlg} onclose={onclose} onclick={(e) => e.target === dlg && dlg.close()}>
+<dialog bind:this={dlg} data-help="step.advanced" onclose={onclose} onclick={(e) => e.target === dlg && dlg.close()}>
 	<div class="drawer">
 		<header class="row">
 			<div>
@@ -184,6 +185,7 @@
 				</div>
 			</div>
 			<span class="spacer"></span>
+			<button class="btn ghost icon-btn" type="button" title="Press it, then click a setting to read what it does (key F1)" aria-label="Help: explain what I click next" data-help="help.tool" data-testid="drawer-help" onclick={() => (helping.armed = true)}><strong>?</strong></button>
 			<button class="btn ghost" aria-label="Close" onclick={() => dlg.close()}><Icon name="close" /></button>
 		</header>
 
@@ -208,7 +210,7 @@
 						{#each g.fields as f (f.name)}
 							{@const k = kind(f)}
 							{@const v = current(f)}
-							<div class="f" class:changed={f.name in overrides}>
+							<div class="f" class:changed={f.name in overrides} data-note={f.help}>
 								<label for="f-{f.name}"><span class="mono">{f.name}</span>{#if f.help}<span class="muted small help">{f.help}</span>{/if}</label>
 								<div class="ctl">
 									{#if k === 'bool'}

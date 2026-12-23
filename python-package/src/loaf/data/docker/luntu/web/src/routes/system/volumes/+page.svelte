@@ -5,6 +5,7 @@
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import Loading from '../../../lib/Loading.svelte';
+	import Modal from '../../../lib/Modal.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { dateText, sizeText, system, type VolumeRow } from '../../../lib/system';
 
@@ -40,7 +41,7 @@
 							<td class="muted small nowrap">{dateText(v.time)}</td>
 							<td class="nowrap" title={v.reason ?? ''}>{usage(v)}</td>
 							<td><div class="btns">
-								<button class="btn" data-testid="volume-inspect" onclick={() => (looking = looking === v.id ? null : v.id)}>Inspect</button>
+								<button class="btn" data-testid="volume-inspect" onclick={() => (looking = v.id)}>Inspect</button>
 								<button class="btn ghost icon-btn danger" data-testid="volume-delete" aria-label="Delete {v.name}" title={v.reason || 'Delete volume'} disabled={!v.delete || !can('x.volumes')}
 									onclick={() => runCommand({ type: 'volume.delete', volume: v.id })}><Icon name="trash" /></button>
 							</div></td>
@@ -50,7 +51,8 @@
 			</table>
 		</div>
 		{#if volume}
-			<div class="card detail" data-testid="volume-detail">
+			<Modal label="Volume {volume.volume}" size={640} onclose={() => (looking = null)}>
+			<div class="detail" data-testid="volume-detail">
 				<div class="row"><h2 class="grow">{volume.volume}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close details" onclick={() => (looking = null)}><Icon name="close" /></button></div>
 				<pre class="mono">Size        {sizeText(volume.size) || 'unknown'}
 Holds       {volume.name}
@@ -58,13 +60,14 @@ Driver      {volume.driver}
 Mountpoint  {volume.mountpoint}
 Used by     {volume.used_by.join(', ') || 'nothing'}</pre>
 			</div>
+			</Modal>
 		{/if}
 	{:else}<Loading {loader} />{/if}
 </SystemPage>
 
 <style>
 	table { min-width: 760px; }
-	.detail { display: grid; gap: 8px; }
+	.detail { display: grid; gap: 8px; padding: 18px 20px 20px; }
 	.grow { flex: 1; }
 	pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>

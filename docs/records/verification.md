@@ -9,6 +9,38 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-23 15:56 CET — v0.15.0 release checks
+
+- Scope: the working tree of v0.15.0: Luntu for large deployments, Help tool and guide, approved requirements RUI-20,
+  RUI-25 and RUI-26, README proposals, version bump.
+- Environment: WSL2 host with an RTX 4070 Ti SUPER, Python 3.13.5, `loaf/luntu:latest` built from the tree.
+- Expected: the fast suite passes, and a person can still train, export, update and remove a model in the new pages.
+- Observed: `loaf test --badges -v` → 1524 tests, OK (89 skipped); CLI baseline 1434/1434. The browser workflow
+  (`RUN_BROWSER_TESTS=1`, `tests.test_browser_workflow`) in a disposable namespace → 6 of 6 passed in 521 s: two trainings
+  in Luntu, their exports, and answers of the trained models in Open WebUI, a kept version and a removed one included.
+- Skips: the other opt-in groups; their badges keep the run of 2026-12-23 09:45. The browser badge was not refreshed.
+- Timestamp: 2026-12-23 15:56 CET
+
+## 2026-12-23 15:45 CET — Luntu for large deployments, Help tool and guide
+
+- Scope: all changed pages of Luntu's frontend, the `project` field of checkpoints, `tests/luntu_browser.py`.
+- Environment: WSL checkout, Python 3.13, `RUN_DOCKER_TESTS=0`; production build of the frontend on the fixture server,
+  Playwright 1.66 image with Chromium, Firefox and WebKit; light and dark theme; windows of 1280, 800 and 420 px. No
+  deployment of the default namespace was used.
+- Expected: all earlier checks of the browser walk still pass; with 47 trainings and 507 checkpoints every page stays below
+  3200 px (Configuration and Guide 5000 px) without horizontal overflow; the Help tool never triggers the clicked element.
+- Observed: `npm run build` and `svelte-check` without errors or warnings. The whole browser walk in 22 parts → 0 failures;
+  the Help tool also in Firefox and WebKit, the large deployment also in Firefox. Page heights at 1280 px before → after:
+  Checkpoints 50,284 → 1,287, Evaluation 30,309 → 1,280, Jobs 15,859 → 1,891, Publish to Chat 12,252 → 1,814, Exports
+  5,683 → 1,100, Data stage 5,132 → 1,426, Activity 3,000 → 1,237, System Models 2,463 → 1,556. The import and the training
+  step of `workflow_browser.py` were walked on the fixture server up to its chat template question.
+- Fast suite, one process per module: 1523 tests, 89 skipped, 1 failure: `test_root_readme_links_every_guide`, because the
+  README does not link the untracked `docs/proposals/improvement-initiatives.md`, which is not part of this change.
+- Found and fixed: hidden table headers widened the page at 420 px; the training title wrapped; the test of the YAML editor
+  took the plan request of the change before it on a busy host.
+- Skips: evaluation on a GPU, the opt-in Docker groups, screen readers. Training and export on a GPU: see the entry above.
+- Timestamp: 2026-12-23 15:45 CET
+
 ## 2026-12-23 10:50 CET — Hugging Face picker and GGUF companion filter
 
 - Scope: `models.gguf_file` auxiliary GGUF filtering; `luntu/workers/hub.py`; runner `/hub/models` and `/hub/files`;
@@ -895,104 +927,3 @@ Linux with Docker Compose 2.26.1 and an NVIDIA GPU. Each opt-in suite first ran 
 - Suite: 616 tests, 72 opt-in skips, all others pass (`loaf test --badges`).
 - Not run: GPU and the CUDA worker; the Docker, Debian and release suites after their command fix; gate expiry,
   logout and the 429 limit in a browser.
-
-## 2026-12-16 10:30 CET — Checkpoints in research list; author-test workflow
-
-- Scope: working tree on `llm-research` after commit 9613e31: `loaf research list` with the web UI's checkpoints,
-  next-command hints of `research list`, `export` and `measure`, the proposal's §7 author test. The author's default
-  deployment was not touched.
-- Implementation: a read-only, network-less container of the offline Ollama image walks `ui/` and reads each
-  `checkpoint-N/trainer_state.json` and `args.json`; loaf prints path, what `research export` makes of it (the export
-  worker's own rule: `tuner_type`/`train_type` and `adapter_config.json`; a path that `checked_checkpoint` refuses),
-  base model, step, last loss, last `test_*` scores with their step, and exports made from it. The SHA-256 of the
-  trainer state is compared with the export manifest's.
-- Expected: a real MS-SWIFT checkpoint is listed with its step, loss and both EvalScope scores; malformed files,
-  ten or more runs and operator-made folder names neither break nor garble the list; hints keep `--namespace`.
-- Observed: unit suite 615 tests, 72 opt-in skips, all others pass (`loaf test --badges`, 21 s). The CPU worker gate
-  `test_evaluation_in_training_and_the_measurement_of_the_export_run_offline` (images `loaf/swift:rx`,
-  `loaf/ollama-offline:rx`, MS-SWIFT 4.6.2) passed in 79 s with the new checks: step 2, tuner `lora`, base
-  `/models/tiny`, `test_general_qa` and `test_general_mcq` read from the real checkpoint, and its trainer-state
-  SHA-256 equals the export manifest's. `loaf research list` in a scratch project copy (namespace `rx`) printed the
-  empty hints, then a synthetic volume's checkpoint with "exported as" through Docker; the volume was removed.
-- §7 setup block: with an uncommitted checkout it writes nothing (the checkout's `config.ini` stayed unchanged); with
-  a clean copy `loaf status` showed namespace `loaf-rx`, packaged defaults plus the copy's `config.ini`, optional
-  services skipped. MS-SWIFT 4.6.2 checked in the image: the web UI appends "Other params" after its own arguments,
-  so `--eval_steps 30 --save_steps 30` win; default batch size 1 and `split_dataset_ratio` 0.
-- Audit (auditor subagent, fresh context; AI review, not a qualified review): forgeable scores next to the release
-  decision, LoRA/full label differing from the export's rule, hints without `--namespace`, run order v10 before v2,
-  a malformed file breaking the list, `eval`/`runs`/`logs` pruned outside run folders and a depth limit of 4, scores
-  of an earlier step unmarked, and the §7 copy differing from the working tree. All fixed and covered by tests.
-  The author approved the EXP-6 amendment for the checkpoint listing.
-- Not run: GPU, the CUDA worker, the browser steps of the author test, the full M1 walk with the new list.
-
-## 2026-12-15 10:45 CET — M1 gate live on CPU; fast default test run
-
-- Scope: working tree on `llm-research` after commit 2c74577, project copy from `git archive` in namespace `rx`
-  (`swift_mode = cpu`, research training on, web UI `manual` on 7871, Open WebUI on 3101, optional services off,
-  `--cpu`). No GPU adapter was visible in WSL (`nvidia-container-cli`: "no adapters were found"). The author's default
-  deployment was not touched.
-- Unit suite: 610 tests, 72 opt-in skips, all others pass, 22 s. The slowest default test took 5.4 s
-  (`test_every_workflow_can_use_the_current_directory`), mostly measuring the host's default deployment; in its own
-  namespace it takes 1.4 s and runs with `RUN_DOCKER_TESTS=1` (`test_package` 32 tests, OK). The slowest default tests
-  now take about 0.8 s. The standard groups report no opt-in skip.
-- At a terminal (`script`): `loaf test` and a direct unittest discovery pass (610 and 609 cases, 72 skips); before
-  the fix, `test_export_and_import_need_a_terminal_or_yes` failed there or waited for an answer.
-- Workflow: `build`, `download models`, `research ui-account`, `run offline --cpu`, `run research` (gate and UI
-  healthy). Gate: unauthenticated `/` and a wrong password 401, the right password sets `loaf_research_ui_loaf-rx` and
-  serves the UI.
-- Training in the UI container with the guide's evaluation arguments on the shipped `ferry-facts.jsonl` and
-  `ferry-qa.jsonl`: 4 steps scored `test_general_qa` 0.2259 at checkpoint (16 tokens) and 0.0546 measured through Ollama
-  (512 tokens); with matching generation settings 0.2165 against 0.0546, the difference being one short answer ("T5."
-  against "T5.0") of 3 samples. 40 steps (learning rate 5e-4, batch 4, 17 min) reached train loss 0.35 and scored 1.0
-  at the checkpoint and 1.0 measured on the Q8_0 export (10 samples).
-- `research export` stopped and restarted chat serving on CPU in 111 s; the UI container's start time stayed the same,
-  and a running training survived `loaf stop offline` and `run offline`. `research list` showed checkpoint, chat model,
-  GGUF SHA-256, "served by Ollama" and the latest score.
-- Release through the Open WebUI API on a fresh `chats` volume: first sign-up is admin, a second self-registration 403;
-  the new user sees no model and gets "Model not found"; after the administrator's grant through
-  `/api/v1/models/model/access/update` the user sees and chats with `ferry-tuned` only; an empty grant list hides it
-  again while the administrator still sees it.
-- Audit (same model, fresh context, desk review; not a formal independent review): author test steps 9 (export with
-  the UI running, missing helper image for the import namespace) and 3 (evaluation count) would have failed or
-  misled; wrong MOD IDs; untracked `ferry-qa.jsonl`; stale research wording in README, research and configuration
-  guides. All fixed, except `docs/architecture.md` and RUI-6, which need the author.
-- Not run: CUDA worker and GPU training, the browser steps of the author test, export/import of the research stores
-  (last checked 2026-12-14), the Docker-gated suites.
-
-## 2026-12-14 18:00 CET — Answers Q5–Q9, I12–I14 live on CPU
-
-- Unit suite 610 tests, 71 opt-in skips, all others pass.
-- I12: with chat serving on CPU and the research UI running, `research export ... --as qwen-facts2` stopped chat,
-  imported offline, started the offline profile again on CPU (`CUDA_VISIBLE_DEVICES=-1`) and left the UI container
-  untouched (same start time); Ollama listed the model.
-- I13/I14: `model import` of a folder with SmolVLM-256M Q8_0 and its projector (two `FROM` lines) registered both
-  files and restarted serving; `model export` wrote `Modelfile`, `model.gguf` and the projector owner-only (0700/0600)
-  with the original SHA-256 of both GGUF files; `model import` of that folder registered `smolvlm2`. A minimal LoRA
-  adapter GGUF was refused by Ollama 0.40 itself.
-- Not run: GPU, a vision chat request, the Docker-gated suites.
-
-## 2026-12-14 16:30 CET — Export/import, model commands and renamed volumes (decisions 10–12), live on CPU
-
-- Scope: working tree after the morning entry, project copy in namespace `rx` (fresh volumes under the new names) and
-  `rz` for the import; no GPU. Unit suite 596 tests, 71 opt-in skips, all others pass.
-- Workflow on the renamed volumes: `download models`, `run offline --cpu`, `run research` (gate healthy), 2-step LoRA
-  SFT in the UI container, `research export` (same GGUF SHA-256 f18255b0… as in the morning), `research measure`
-  0.0567, `research list` naming `loaf-rx-models-training`.
-- `model export` wrote `model.gguf` and `Modelfile` for the chat model and the research model's folder; a non-empty
-  `--to` was refused. `model import` of the GGUF added `[models.chat.qwen-copy]` and registered it; the same name again
-  was refused. Finding I12: the import stopped chat serving.
-- `export --dry-run` left out `models-training` and the `swift` image; without a terminal the export refused ("Confirm
-  in a terminal, or add --yes"). The first real export failed in `installers` (wheel cache of the scratch project not
-  prepared; check now runs before the build) and a retry ran out of space on the 3.9 GB tmpfs; the failed export left
-  no folder. `export -installers --yes` to the large disk succeeded; the next preview compared each part with it, all
-  "(unchanged)".
-- `import models models-research --namespace rz`: review table, refusal without terminal, a missing helper image
-  refused (after the fix: before the question), then 16 and 9 files arrived as in the source.
-- Independent audit (same model, fresh context; not a formal independent review): H1 telemetry credentials missing
-  from every export, M1 format-3 archives with old type names failing as "unexpected item", M2 measurement datasets
-  stricter than EvalScope, M3 refusals after the question and no announcement of service stops, L1–L5 and S1/S3
-  (model export hint, traceback, models.ini injection through a newline in a path, stale hints, dry-run help,
-  `model import` replacing an existing model, permissions). All fixed with unit tests (604 tests, 71 skips, OK).
-  Rechecked live: chat-format measurement refused naming the missing target; `export models-training` with the
-  research UI running refused before the question. S2/S4 and the BAK-5 `+PART` wording are open (I13, I14, Q9).
-- Not run: GPU paths, chats/terminals/tools import into a running deployment, the Docker-gated suites (71 skips).

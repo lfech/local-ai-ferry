@@ -359,7 +359,7 @@ class Luntu:
                 # A worker writes this folder: follow no link out of it.
                 if not (match and path.is_dir() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve())):
                     continue
-                entry = {"path": f"/runs/{path.relative_to(self.settings.runs).as_posix()}", "run_id": item["id"],
+                entry = {"path": f"/runs/{path.relative_to(self.settings.runs).as_posix()}", "run_id": item["id"], "project": item["project"],
                          "step": int(match.group(1)), "train_loss": None, "eval": {}, "evaluation_source": source,
                          "resumable": all((path / name).is_file() for name in RESUME_FILES)}
                 try:

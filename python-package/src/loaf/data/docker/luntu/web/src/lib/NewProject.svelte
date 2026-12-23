@@ -34,7 +34,7 @@
 	}
 </script>
 
-<dialog bind:this={dlg} aria-label="New project" onclick={(e) => e.target === dlg && dlg.close()}>
+<dialog bind:this={dlg} aria-label="New project" data-help="page.training" onclick={(e) => e.target === dlg && dlg.close()}>
 	<form onsubmit={create}>
 		<div class="row"><h2 class="grow">New project</h2><button type="button" class="btn ghost icon-btn" title="Close" aria-label="Close" onclick={() => dlg.close()}><Icon name="close" /></button></div>
 		<label class="field"><span>Name</span><input data-testid="project-name" bind:this={nameField} bind:value={name} required maxlength="64" placeholder="pcb-assistant" /></label>

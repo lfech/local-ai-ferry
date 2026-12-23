@@ -45,6 +45,9 @@ input[type='checkbox'], input[type='radio'] { width: auto; accent-color: var(--a
 textarea { resize: vertical; }
 label.field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
 label.field > :not(span) { color: var(--text); font-size: 14px; }
+/* A field whose title carries an i (lib/Info.svelte). */
+.fld { position: relative; min-width: 0; }
+.fld > label.field > span:first-child { padding-right: 20px; }
 
 .btn {
 	background: var(--bg-card); border: 1px solid var(--line); border-radius: 8px;
@@ -86,7 +89,7 @@ tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
 /* Buttons of a wide table stay in reach while its columns scroll. */
 td.keep, th.keep { position: sticky; right: 0; background: var(--bg-card); }
 /* System pages: tables in a flush card, centered cells, tones of states. */
-.flush { padding: 0; overflow-x: auto; }
+.flush { padding: 0; overflow-x: auto; position: relative; }
 .mid th, .mid td { vertical-align: middle; }
 tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
 .btns { display: flex; gap: 6px; justify-content: flex-end; align-items: center; }
@@ -101,6 +104,9 @@ tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
 .link:hover { text-decoration: underline; }
 /* While a card is dragged (lib/reorder.svelte.ts). */
 .reordering, .reordering * { cursor: grabbing !important; user-select: none; }
+[hidden] { display: none !important; }
+/* The Help tool waits for a click (lib/HelpLayer.svelte): these parts have an explanation of their own. */
+:root[data-explaining] [data-help] { outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 3px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
 /* System pages hold wide tables. */

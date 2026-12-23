@@ -3,6 +3,7 @@
 	import Icon from './Icon.svelte';
 	import Meter from './Meter.svelte';
 	import Modal from './Modal.svelte';
+	import Working from './Working.svelte';
 	import { app, refreshGpus } from './app.svelte';
 
 	// The figures behind the sidebar's GPU field; the app refreshes them every five seconds.
@@ -57,6 +58,7 @@
 					<span class="spacer"></span>
 					<a href="#/jobs" onclick={onclose}>Open jobs</a>
 				</div>
+				<Working onopen={onclose} />
 			</section>
 		{/if}
 	</div>

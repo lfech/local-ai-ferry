@@ -1940,8 +1940,8 @@ class ModelApiTests(ApiTestCase):
         checkpoints = answer["checkpoints"]
         self.assertEqual([c["step"] for c in checkpoints], [2, 4])
         self.assertEqual(checkpoints[0]["path"], f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2")
-        self.assertEqual((checkpoints[0]["run_id"], checkpoints[0]["train_loss"], checkpoints[0]["eval"]),
-                         (run["id"], 3.0, {"loss": 2.0, "token_acc": 0.5}))
+        self.assertEqual((checkpoints[0]["run_id"], checkpoints[0]["project"], checkpoints[0]["train_loss"], checkpoints[0]["eval"]),
+                         (run["id"], project["id"], 3.0, {"loss": 2.0, "token_acc": 0.5}))
         self.assertEqual((checkpoints[0]["epoch"], checkpoints[0]["lr"], checkpoints[0]["grad_norm"],
                           checkpoints[0]["token_acc"], checkpoints[0]["eval_step"], checkpoints[0]["eval_runtime"],
                           checkpoints[0]["eval_samples_per_second"], checkpoints[0]["evaluation_source"]),

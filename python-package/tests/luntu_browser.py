@@ -12,6 +12,8 @@ The control center is walked too, as several accounts (?as=NAME on the fixture s
 entries, the confirmation dialog, sorting, configuration edits, secrets, the account panel, a Viewer without changing buttons,
 a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, a chain of
 training steps with resume, notes and the comparison, the audit events, and load errors, row errors and notes. --only NAME runs one.
+A deployment as after a year of work (POST api/mock/scale) checks that every page stays short, with its lists below its work,
+searched and in pages. The Help tool is checked with disabled buttons, selections, dialogs and the keyboard, and the guide with it.
 """
 
 import argparse
@@ -469,15 +471,16 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
               f"clicking the {column} header sorts runs by {column}", failures)
     page.screenshot(path=str(out / f"{theme}-runs.png"))
 
-    # The datasets page shows all datasets and host-folder sources in one table, with a Source column.
+    # The datasets page lists the files that wait for an import above the imported datasets, each with its Source.
     page.goto(url + "#/datasets")
     page.wait_for_selector("[data-testid=datasets-table]")
     check(page, page.get_by_role("row").filter(has_text="boards-qa").get_by_role("button", name="Import").count() >= 1,
-          "the datasets table can import host-folder sources", failures)
-    check(page, page.get_by_role("row").filter(has_text="Host folder").count() >= 1
-          and page.get_by_role("row").filter(has_text="Docker volume").count() >= 1,
-          "the datasets table has a Source column for host-folder and Docker-volume locations", failures)
-    bar = page.get_by_test_id("datasets-table").get_by_role("row").filter(has_text="datasheets").get_by_test_id("prepare-progress")
+          "the datasets page can import host-folder sources", failures)
+    files = page.get_by_test_id("files-table")
+    check(page, files.get_by_role("row").filter(has_text="Host folder").count() >= 1
+          and page.get_by_test_id("datasets-table").get_by_role("row").filter(has_text="Docker volume").count() >= 1,
+          "files and datasets say where they are: in a host folder or in the Docker volume", failures)
+    bar = files.get_by_role("row").filter(has_text="datasheets").get_by_test_id("prepare-progress")
     check(page, bar.count() == 1 and bar.get_by_role("progressbar").get_attribute("aria-valuenow") == "48"
           and "Converting documents" in bar.inner_text() and "2 failed (10.5 % now, 5 % total)" in bar.inner_text(),
           "a source being prepared shows its progress bar, phase and failed-file percentage", failures)
@@ -513,7 +516,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     check(page, page.get_by_test_id("checkpoint-group-table").count() == 0
           and page.get_by_test_id("checkpoint-group-toggle").count() >= 1,
           "checkpoints are grouped under a collapsed training row", failures)
-    page.get_by_test_id("checkpoint-group-toggle").first.click()
+    page.get_by_role("button", name="the checkpoints of pcb-assistant").click()
     page.wait_for_selector("[data-testid=checkpoint-group-table]")
     check(page, "checkpoint-300" in page.get_by_test_id("checkpoint-group-table").inner_text(),
           "expanding the training row shows its checkpoints", failures)
@@ -527,6 +530,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     check(page, "checkpoint-200" not in page.get_by_test_id("checkpoint-group-table").inner_text()
           and "checkpoint-300" in page.get_by_test_id("checkpoint-group-table").inner_text(),
           "a checkpoint can be deleted from the Models page", failures)
+    unfold(page, "publish-promote")
     page.wait_for_selector("[data-testid=promote-name]")
     page.get_by_test_id("promote-name").fill("promoted-tiny")
     page.get_by_test_id("promote-start").click()
@@ -537,7 +541,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
                            timeout=6000)
     check(page, "promoted-tiny" in page.get_by_test_id("research-models").inner_text(),
           "the promoted research model appears in the Luntu model list", failures)
-    page.get_by_test_id("checkpoint-group-toggle").first.click()
+    page.get_by_role("button", name="the checkpoints of pcb-assistant").click()
     page.wait_for_selector("[data-testid=model-export-check][data-reason=new]")
     check(page, page.get_by_test_id("model-export-training").locator("option").count() >= 1
           and page.get_by_test_id("model-export-checkpoint").locator("option").count() >= 1,
@@ -685,10 +689,18 @@ def confirm(page, verb: str | None = None) -> None:
     settle(page, 300)
 
 
+def unfold(page, testid: str) -> None:
+    """Opens a folded section of a page; an open one stays open."""
+    button = page.get_by_test_id(f"{testid}-fold")
+    button.wait_for()
+    if button.get_attribute("aria-expanded") != "true":
+        button.click()
+
+
 def changing_buttons(page) -> list[str]:
-    """Enabled buttons of the page that change something: not the sorting, sections, inspection and kind choices."""
+    """Enabled buttons of the page that change something: not the help, sorting, sections, inspection and kind choices."""
     return page.evaluate("""() => [...document.querySelectorAll('main button:not(:disabled)')]
-        .filter((b) => !b.classList.contains('sort') && !b.classList.contains('link') && !/^(section-|view-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
+        .filter((b) => !b.dataset.info && !b.classList.contains('sort') && !b.classList.contains('link') && !/-fold$|^(section-|view-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
         .map((b) => b.textContent.trim() || b.getAttribute('aria-label') || b.dataset.testid)""")
 
 
@@ -1097,6 +1109,7 @@ def yaml_editor(page, url: str, theme: str, out: pathlib.Path, failures: list[st
     page.screenshot(path=str(out / f"{theme}-yaml-clash.png"))
     page.get_by_test_id("drawer-revert").click()
     check(page, "max_length: 2500" in text.input_value().splitlines(), "Revert reads the current settings", failures)
+    settle(page, 900)  # the plan of the form change is asked for first
     with page.expect_request(plans) as sent:
         text.fill(text.input_value().replace("save_steps: 10\n", ""))
         page.get_by_test_id("drawer-apply").click()
@@ -1285,6 +1298,10 @@ def training_chain(page, url: str, theme: str, out: pathlib.Path, failures: list
     check(page, page.get_by_test_id("run-resume").count() == 0, "a step without a usable checkpoint offers only Train again", failures)
     page.goto(url + "#/trainings/p2")
     page.get_by_test_id("run-card").first.wait_for()
+    shown = page.get_by_test_id("run-card").count()
+    page.get_by_test_id("earlier-steps").click()
+    check(page, page.get_by_test_id("run-card").count() > shown and page.get_by_test_id("earlier-steps").count() == 0,
+          "a long training shows its last steps and those at work, and the earlier ones on request", failures)
     check(page, page.get_by_test_id("run-resume").count() == 0 and page.get_by_test_id("run-repeat").count() > 0, "a run card offers no Resume, its details do", failures)
 
 
@@ -1775,6 +1792,7 @@ def other_research(browser, url: str, theme: str, out: pathlib.Path, failures: l
     check(page, api.post(url + "api/runs/r10/repeat", data={}).status == 404 and api.delete(url + "api/projects/p3").status == 404, "and the server refuses it", failures)
     page.goto(url + "#/models")
     page.get_by_test_id("model-export-form").wait_for()
+    unfold(page, "publish-promote")
     settle(page)
     check(page, "writing-helper" not in page.get_by_test_id("model-export-training").inner_text() and "writing-helper" not in page.get_by_test_id("promote-training").inner_text(),
           "nor offers Publish to Chat that training", failures)
@@ -1832,6 +1850,7 @@ def other_research(browser, url: str, theme: str, out: pathlib.Path, failures: l
     check(page, "For mira" in page.get_by_test_id("evaluation-form").inner_text() and "pcb-qa" not in page.get_by_test_id("evaluation-dataset").inner_text()
           and "mira-qa" in page.get_by_test_id("evaluation-dataset").inner_text(), "an evaluation is for the owner and offers the owner's data", failures)
     page.goto(url + "#/models")
+    unfold(page, "publish-promote")
     page.get_by_test_id("promote-training").select_option(label="writing-helper (mira)")
     page.get_by_test_id("promote-model-form").get_by_test_id("acting-for").wait_for()
     page.get_by_test_id("model-export-training").select_option(label="writing-helper (mira)")
@@ -1937,6 +1956,7 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
     page.get_by_test_id("no-access").wait_for()
     check(page, "may not open" in page.get_by_test_id("no-access").inner_text(), "a System page of a Researcher says that it may not be opened", failures)
     page.goto(url + "#/models")
+    unfold(page, "publish-promote")
     page.get_by_test_id("promote-model-form").wait_for()
     check(page, page.get_by_test_id("research-rename").count() == 0 and page.get_by_test_id("model-export-form").count() == 1
           and page.get_by_test_id("research-delete").count() == 0, "a Researcher publishes but cannot rename or delete models", failures)
@@ -2172,6 +2192,7 @@ def parity_controls(page, url: str, theme: str, out: pathlib.Path, failures: lis
           "Images shows the build flags and an Upgrade button for every image", failures)
 
     open_page(page, url, "models")
+    unfold(page, "local-model")
     page.get_by_test_id("local-model-card").wait_for()
     import_button = page.get_by_test_id("local-import-start")
     check(page, import_button.is_disabled()
@@ -2286,6 +2307,313 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     if theme == "light":
         limited(browser, url, out, failures)
     narrow(browser, url, theme, out, failures)
+    large_deployment(browser, url, theme, out, failures)
+    help_tool(browser, url, theme, out, failures)
+    browser.new_context().new_page().request.post(url + "api/mock/reset")
+
+
+# The pages of a training deployment and the topic that the Help tool shows for each of them.
+PAGES = {
+    "trainings": "page.trainings", "trainings/ps1": "page.training", "datasets": "page.datasets", "checkpoints": "page.checkpoints",
+    "jobs": "page.jobs", "jobs/rs1x1": "page.job", "compare": "page.compare", "evaluation": "page.evaluation", "models": "page.publish",
+    "system/overview": "page.overview", "system/config": "page.config", "system/models": "page.models", "system/secrets": "page.secrets",
+    "system/images": "page.images", "system/volumes": "page.volumes", "system/backups": "page.backups", "system/activity": "page.activity",
+    "about/guide": "page.about",
+}
+
+
+def large_page(browser, url: str, theme: str, width: int = 1280):
+    """A page of a deployment with many trainings, checkpoints, models, evaluations and exports."""
+    ctx = browser.new_context(viewport={"width": width, "height": 900}, color_scheme="light")
+    ctx.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
+    page = ctx.new_page()
+    page.request.post(url + "api/mock/reset")
+    page.request.post(url + "api/mock/scale")
+    page.goto(url + "?as=anna")
+    page.wait_for_selector("main h1")
+    settle(page, 700)
+    return ctx, page
+
+
+def visit(page, url: str, name: str) -> None:
+    page.goto(f"{url}#/{name}")
+    page.wait_for_function("(name) => location.hash.startsWith('#/' + name) && !!document.querySelector('main h1, main .title-input')", arg=name)
+    page.wait_for_function("() => ![...document.querySelectorAll('main .muted')].some((x) => x.textContent.trim().startsWith('Loading'))")
+    settle(page, 300)
+
+
+def large_deployment(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """After a year of work every page is still short: its work first, its lists below, searched and in pages."""
+    ctx, page = large_page(browser, url, theme)
+    seen: list[str] = []
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    for name in PAGES:
+        visit(page, url, name)
+        height = page.evaluate("document.querySelector('main').scrollHeight")
+        limit = 5000 if name in ("system/config", "about/guide") else 3200
+        check(page, height <= limit and no_overflow(page), f"{theme}: {name} stays short with many rows ({height} px of {limit})", failures)
+        page.screenshot(path=str(out / f"{theme}-large-{name.replace('/', '-')}.png"))
+
+    # What is done on a page stands above what it lists.
+    top = lambda testid: page.get_by_test_id(testid).first.bounding_box()["y"]
+    for name, order in {
+        "datasets": ("add-upload", "files-table", "datasets-table"),
+        "evaluation": ("evaluation-models", "evaluation-runs"),
+        "models": ("research-models", "publish-checkpoints", "publish-promote", "model-export-form", "ollama-models"),
+        "system/images": ("image-no-cache", "images-table"),
+    }.items():
+        visit(page, url, name)
+        places = [top(t) for t in order]
+        check(page, places == sorted(places), f"{name} goes from its work down to its lists: {' > '.join(order)}", failures)
+
+    # The sidebar lists few trainings and finds every one.
+    visit(page, url, "jobs")
+    links = page.get_by_test_id("project-link")
+    check(page, 1 <= links.count() <= 8 and "(47)" in page.get_by_test_id("all-trainings").inner_text(), f"the sidebar lists few of 47 trainings (got {links.count()})", failures)
+    page.get_by_test_id("training-find").fill("recipes assistant")
+    settle(page, 200)
+    check(page, links.count() >= 2 and all("recipes-assistant" in t for t in names(page, "[data-testid=project-link]")), "and finds any of them by name", failures)
+    page.get_by_test_id("training-find").fill("")
+
+    # All trainings: a search, the stage and pages.
+    page.get_by_test_id("all-trainings").click()
+    rows = page.get_by_test_id("training-row")
+    rows.first.wait_for()
+    first = rows.first.inner_text()
+    pager = page.get_by_test_id("trainings-pages")
+    check(page, "of 47 trainings" in pager.inner_text(), "the list of trainings says how many there are", failures)
+    pager.get_by_role("button", name="Next page").click()
+    check(page, rows.first.inner_text() != first and pager.get_by_role("button", name="Previous page").is_enabled(), "its next page shows others", failures)
+    page.get_by_test_id("trainings-search").get_by_role("searchbox").fill("legal assistant 05")
+    settle(page, 150)
+    check(page, rows.count() == 1 and "legal-assistant-05" in rows.first.inner_text(), "a search finds one training from any page", failures)
+    rows.first.get_by_role("link").first.click()
+    page.get_by_test_id("stage-now").wait_for()
+    check(page, page.url.endswith("#/trainings/ps4"), "and its name opens it", failures)
+
+    # A long history of one training folds, and its links lead to its jobs.
+    page.get_by_test_id("training-jobs").click()
+    page.wait_for_function("() => location.hash.startsWith('#/jobs?training=')")
+    settle(page)
+    check(page, "training=ps4" in page.url and page.locator("main tbody tr").count() >= 5
+          and all("legal-assistant-05" in t for t in names(page, "main tbody tr")), "a training links to exactly its jobs", failures)
+
+    # Checkpoints: one row for a step, its table on request, in pages with a search.
+    visit(page, url, "checkpoints")
+    blocks = page.get_by_test_id("run-block")
+    folded = blocks.count()
+    page.locator("main").get_by_role("searchbox").first.fill("firmware assistant 07")
+    settle(page, 200)
+    check(page, 0 < blocks.count() < folded and all("firmware-assistant-07" in t for t in names(page, "[data-testid=run-block]")), "the checkpoints of a training are found by its name", failures)
+    toggle = blocks.last.get_by_test_id("run-block-toggle")
+    if toggle.get_attribute("aria-expanded") != "true":
+        toggle.click()
+    check(page, blocks.last.locator("tbody tr").count() == 4, "a step unfolds its checkpoints", failures)
+
+    # Publish: a checkpoint of the list goes into the form below with one click.
+    visit(page, url, "models")
+    page.get_by_test_id("checkpoint-group-search").get_by_role("searchbox").fill("support-assistant-12")
+    page.get_by_role("button", name="Show the checkpoints of support-assistant-12").click()
+    row = page.get_by_test_id("checkpoint-group-table").locator("tbody tr").nth(1)
+    chosen = row.locator("td").first.get_attribute("title")
+    row.get_by_test_id("checkpoint-publish").click()
+    settle(page, 700)
+    box = page.get_by_test_id("model-export-form").bounding_box()
+    check(page, page.get_by_test_id("model-export-training").input_value() == "ps11" and page.get_by_test_id("model-export-checkpoint").input_value() == chosen
+          and 0 <= box["y"] < 900, "Publish beside a checkpoint fills in the export form and shows it", failures)
+    # A folded part stays folded in this browser.
+    page.get_by_test_id("publish-checkpoints-fold").click()
+    page.reload()
+    page.get_by_test_id("publish-checkpoints-fold").wait_for()
+    check(page, page.get_by_test_id("publish-checkpoints-fold").get_attribute("aria-expanded") == "false"
+          and not page.get_by_test_id("checkpoint-group-toggle").first.is_visible(), "a folded part of a page stays folded", failures)
+
+    # Every other long list has pages, and a search that says how much it found.
+    for name, words in {"datasets": "firmware-assistant-07-qa", "jobs": "meeting-assistant-08", "evaluation": "vhdl-assistant-10",
+                        "system/models": "legal-assistant-05", "system/backups": "202611", "system/activity": "backup"}.items():
+        visit(page, url, name)
+        pagers = page.locator("main nav.pager")
+        before = page.evaluate("document.querySelector('main').innerText.length")
+        fields = page.locator("main input[type=search]:visible")
+        for i in range(fields.count()):
+            fields.nth(i).fill(words)
+        settle(page, 250)
+        found = page.evaluate("document.querySelector('main').innerText")
+        check(page, fields.count() >= 1 and words in found and len(found) < before, f"{name} finds {words}", failures)
+        for i in range(fields.count()):
+            fields.nth(i).fill("nothing-has-this-name")
+        settle(page, 250)
+        said = page.locator("main").inner_text()
+        check(page, any(t in said for t in ("0 of ", "Nothing matches", "No jobs match")), f"{name} says when nothing matches", failures)
+        for i in range(fields.count()):
+            fields.nth(i).fill("")
+        settle(page, 200)
+        check(page, pagers.count() >= 1, f"{name} has pages", failures)
+    check(page, not seen, f"{theme}: no script error with many rows {seen[:2]}", failures)
+    ctx.close()
+
+    for width in (800, 420):
+        ctx, page = large_page(browser, url, theme, width)
+        wide = []
+        for name in PAGES:
+            visit(page, url, name)
+            if not no_overflow(page):
+                wide.append(name)
+            page.screenshot(path=str(out / f"{theme}-large-{width}-{name.replace('/', '-')}.png"))
+        check(page, not wide, f"{theme}: every page with many rows fits {width} px {wide}", failures)
+        ctx.close()
+    browser.new_context().new_page().request.post(url + "api/mock/reset")
+
+
+def help_tool(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The Help tool explains the next clicked element without using it, the small i explains its part, and the guide has it all."""
+    ctx, page = large_page(browser, url, theme)
+    seen: list[str] = []
+    page.on("pageerror", lambda e: seen.append(str(e)))
+    tool, layer, box = page.get_by_test_id("help-tool"), page.get_by_test_id("help-layer"), page.get_by_test_id("help-box")
+
+    def click_on(target) -> None:
+        """A real click at the place of the element: the layer above it catches it."""
+        target.scroll_into_view_if_needed()
+        place = target.bounding_box()
+        page.mouse.move(place["x"] + min(place["width"] / 2, 60), place["y"] + place["height"] / 2)
+        page.mouse.click(place["x"] + min(place["width"] / 2, 60), place["y"] + place["height"] / 2)
+
+    def explain(target) -> str:
+        """Arms the tool, clicks the element and returns the explanation, which it closes."""
+        if not layer.count():
+            page.keyboard.press("F1")
+        layer.wait_for()
+        click_on(target)
+        box.wait_for()
+        text = f"[{box.get_attribute('data-topic')}] {box.inner_text()}"
+        page.keyboard.press("Escape")
+        box.wait_for(state="detached")
+        return text
+
+    # The guide lists every topic; an element that names an unknown one would only get the text of its page.
+    visit(page, url, "about/guide")
+    topics = set(page.locator("[data-testid=guide-topic]").evaluate_all("(all) => all.map((x) => x.dataset.topic)"))
+    unknown, silent = {}, []
+    for name, topic in PAGES.items():
+        visit(page, url, name)
+        used = page.locator("[data-help]").evaluate_all("(all) => all.map((x) => x.dataset.help)") + page.locator("[data-info]").evaluate_all("(all) => all.map((x) => x.dataset.info)")
+        if set(used) - topics - {""}:
+            unknown[name] = sorted(set(used) - topics)
+        text = explain(page.locator("main h1, main .title-input").first)
+        if f"[{topic}]" not in text or len(text) < 60:
+            silent.append(f"{name}: {text[:60]}")
+    check(page, not unknown, f"every topic of a page is in the guide {unknown}", failures)
+    check(page, not silent, f"the title of every page explains the page {silent}", failures)
+
+    # One click explains and does nothing else; the next click works again.
+    visit(page, url, "trainings")
+    tool.click()
+    layer.wait_for()
+    check(page, tool.get_attribute("aria-pressed") == "true", "the Help tool shows that it waits for a click", failures)
+    new = page.get_by_test_id("trainings-new").bounding_box()
+    page.mouse.move(new["x"] + 10, new["y"] + 10)
+    check(page, "New project" in layer.inner_text(), "it names what is under the pointer", failures)
+    page.screenshot(path=str(out / f"{theme}-help-armed.png"))
+    page.mouse.click(new["x"] + 10, new["y"] + 10)
+    box.wait_for()
+    page.screenshot(path=str(out / f"{theme}-help-box.png"))
+    check(page, page.get_by_test_id("project-name").is_visible() is False and layer.count() == 0 and "New project" in box.inner_text(),
+          "a click with the Help tool explains a button and does not press it", failures)
+    page.get_by_test_id("help-again").click()
+    check(page, layer.count() == 1 and box.count() == 0, "the explanation leads to the next one", failures)
+    page.keyboard.press("Escape")
+    check(page, layer.count() == 0 and box.count() == 0, "Escape ends the Help tool", failures)
+    tool.click()
+    tool_place = tool.bounding_box()
+    page.mouse.click(tool_place["x"] + 10, tool_place["y"] + 10)
+    check(page, layer.count() == 0 and box.count() == 0, "so does a second click on it", failures)
+    page.get_by_test_id("trainings-new").click()
+    page.get_by_test_id("project-name").wait_for()
+
+    # In a dialog the field has the focus: ? is a letter there, F1 is the key.
+    page.keyboard.press("?")
+    check(page, page.get_by_test_id("project-name").input_value() == "?" and layer.count() == 0, "a question mark in a field is a letter", failures)
+    text = explain(page.get_by_test_id("project-create"))
+    check(page, "Create" in text and page.get_by_test_id("project-name").is_visible(), "F1 explains a button of an open dialog, which stays open", failures)
+    page.keyboard.press("Escape")
+
+    # Disabled buttons, selections, links and the keyboard.
+    visit(page, url, "system/models")
+    unfold(page, "local-model")
+    text = explain(page.get_by_test_id("local-import-start"))
+    check(page, "It is off at the moment" in text and "[models.local]" in text, f"a disabled button is explained too ({text[:90]!r})", failures)
+    visit(page, url, "models")
+    chosen = page.get_by_test_id("model-export-training").input_value()
+    text = explain(page.get_by_test_id("model-export-training"))
+    check(page, "Training" in text and page.get_by_test_id("model-export-training").input_value() == chosen, "a selection is explained and does not open", failures)
+    text = explain(page.get_by_test_id("side-overview"))
+    check(page, "#/models" in page.url and "[page.overview]" in text, "a link of the sidebar is explained and not followed", failures)
+    page.locator("main h1").first.click()
+    page.keyboard.press("?")
+    layer.wait_for()
+    page.get_by_test_id("side-system").focus()
+    state = page.get_by_test_id("side-system").get_attribute("aria-expanded")
+    page.keyboard.press("Enter")
+    box.wait_for()
+    check(page, page.get_by_test_id("side-system").get_attribute("aria-expanded") == state and "System" in box.inner_text(), "the keyboard explains the element with the focus", failures)
+    page.keyboard.press("Escape")
+
+    # A setting in the Advanced drawer is explained with its whole text.
+    visit(page, url, "trainings/ps1")
+    page.get_by_test_id("stage-train").click()
+    if page.get_by_test_id("recipe-picker").count() == 0:
+        page.get_by_test_id("add-step").click()
+    page.get_by_test_id("recipe-sft-lora").click()
+    page.get_by_test_id("step-advanced").click()
+    field = page.locator("dialog[open] .f[data-note]:visible").first
+    page.locator("dialog[open]").get_by_role("searchbox").fill("learning_rate")
+    field.wait_for()
+    page.get_by_test_id("drawer-help").click()
+    layer.wait_for()
+    text = explain(field.locator("input, select").first)
+    check(page, "[step.advanced]" in text and field.get_attribute("data-note")[:30] in text, "a setting in the drawer is explained with its own text", failures)
+    page.keyboard.press("Escape")
+
+    # The small i explains its part; it stands at every main part of the pages.
+    visit(page, url, "models")
+    marks = page.locator("main [data-info]:visible")
+    wanted = marks.nth(1).get_attribute("data-info")
+    marks.nth(1).click()
+    box.wait_for()
+    check(page, marks.count() >= 4 and box.get_attribute("data-topic") == wanted, "the small i explains the part that it stands at", failures)
+    inside = box.bounding_box()
+    check(page, inside["x"] >= 0 and inside["x"] + inside["width"] <= 1280 and inside["y"] >= 0 and inside["y"] + inside["height"] <= 900, "the explanation fits the window", failures)
+
+    # The guide opens at that topic and is searched.
+    box.get_by_role("link", name="Open the guide").click()
+    page.get_by_test_id("guide").wait_for()
+    entry = page.locator(f"[data-testid=guide-topic][data-topic='{wanted}']")
+    entry.locator(".text").wait_for()
+    check(page, box.count() == 0 and entry.bounding_box()["y"] < 900, "the guide opens at the topic of the explanation", failures)
+    page.screenshot(path=str(out / f"{theme}-guide.png"))
+    page.get_by_test_id("guide-search").fill("quantization")
+    settle(page, 150)
+    found = page.get_by_test_id("guide-topic")
+    check(page, 1 <= found.count() < len(topics) and all("quanti" in t.lower() for t in found.all_inner_texts()), "the guide is searched", failures)
+    check(page, not seen, f"{theme}: no script error with the Help tool {seen[:2]}", failures)
+    ctx.close()
+
+    # A phone: a tap explains, and the explanation stays in the window.
+    ctx = browser.new_context(viewport={"width": 420, "height": 780}, color_scheme="light")
+    ctx.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
+    page = ctx.new_page()
+    page.goto(url + "#/models")
+    page.get_by_test_id("model-export-form").wait_for()
+    settle(page)
+    page.get_by_test_id("help-tool").click()
+    heading = page.locator("main h2").first.bounding_box()
+    page.mouse.click(heading["x"] + 20, heading["y"] + 8)
+    page.get_by_test_id("help-box").wait_for()
+    inside = page.get_by_test_id("help-box").bounding_box()
+    check(page, inside["x"] >= 0 and inside["x"] + inside["width"] <= 420 and inside["y"] + inside["height"] <= 780, "the explanation fits a narrow window", failures)
+    page.screenshot(path=str(out / f"{theme}-help-narrow.png"))
+    ctx.close()
     browser.new_context().new_page().request.post(url + "api/mock/reset")
 
 

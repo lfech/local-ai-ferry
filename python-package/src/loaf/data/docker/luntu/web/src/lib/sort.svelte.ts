@@ -21,6 +21,7 @@ export class Sort<K extends string> {
 	mark = (key: K) => (this.key === key ? (this.dir === 1 ? '▲' : '▼') : '');
 	/** Rows sorted by `value(row, key)`; a missing value (null) goes last either way. Ties sort by `tie(row)`. */
 	rows<T>(rows: T[], value: (row: T, key: K) => string | number | null | undefined, tie: (row: T) => string): T[] {
+		if (!this.key) return rows; // no column chosen yet: the order they came in
 		return [...rows].sort((a, b) => {
 			const x = value(a, this.key) ?? null;
 			const y = value(b, this.key) ?? null;

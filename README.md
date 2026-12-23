@@ -10,7 +10,7 @@
 
 <div align="center">
 
-[![CLI baseline · 2026-12-23 09:45 — 1421/1421 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
+[![CLI baseline · 2026-12-23 15:46 — 1434/1434 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-23-154615-0100--test-badge-run)
 [![GPU/CPU inference · 2026-12-23 09:45 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
 [![Core services · 2026-12-23 09:45 — 41/41 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)<br>
 [![Optional services · 2026-12-23 09:45 — 13/13 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
@@ -20,7 +20,7 @@
 </div>
 
 <p align="center">
-  <sub><b>Stats:</b> ~89k lines of code — 74k Python (40k source, 34k tests) · 11k web · 2k shell · 2k config — and 17k lines of docs</sub>
+  <sub><b>Stats:</b> ~91k lines of code — 74k Python (40k source, 34k tests) · 13k web · 2k shell · 2k config — and 17k lines of docs</sub>
 </p>
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
@@ -270,14 +270,26 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 
 ## Proposals
 
-| Proposal | Status | What you will find |
-| --- | --- | --- |
-| [Encrypted secrets](docs/proposals/done/secret-encryption.md) | Implemented; specification wording pending approval | Design and limits of the encryption of secrets with the administrator's password |
-| [Web search proposal](docs/proposals/done/web-search-engine.md) | Done | Implemented keyless SearXNG backend for Open WebUI |
-| [Live model research and insight](docs/proposals/done/llm-insight.md) | Done | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
-| [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | Partly implemented | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [LLM research platform summary](docs/proposals/done/llm-research/README.md) | Done | What was implemented of the research platform and Luntu: decisions, components, locations and requirement ids |
-| [LLM research author test](docs/proposals/done/llm-research/author-test.md) | Pending | Step-by-step M1 author test on the GPU host with expected results and a results table |
-| [Advanced training](docs/proposals/advanced-training.md) | Proposed | Open training techniques and workflow parts: retrieval baseline, evaluation set, data stages, further methods, scale-up, collaboration |
-| [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed | Proposed agent-capable Open WebUI defaults for local models |
-| [Login service proposal](docs/proposals/rejected/login-service.md) | Rejected | Historical design of the retired shared sign-in service |
+Where Local AI Ferry may go next, and what became of earlier ideas. If you would like to help with an open one,
+[get in touch first](CONTRIBUTING.md).
+
+**Open**
+
+| Proposal | What it is about |
+| --- | --- |
+| [Community improvement initiatives](docs/proposals/improvement-initiatives.md) | Five work packages for outside reviewers: OpenSSF baseline, threat model, failure tests for export and import, code review and Debian packaging |
+| [Advanced training](docs/proposals/advanced-training.md) | Teach a model your own knowledge base and show that it beats plain retrieval |
+| [Agent settings](docs/proposals/done/open-webui-agent-settings.md) | Agent-capable Open WebUI defaults for local models |
+| [Research author test](docs/proposals/done/llm-research/author-test.md) | The research path walked step by step on a GPU host, with a results table |
+
+**Implemented**
+
+| Proposal | What it brought |
+| --- | --- |
+| [Luntu and the research platform](docs/proposals/done/llm-research/README.md) | Training, evaluation and export of models in the web UI |
+| [Encrypted secrets](docs/proposals/done/secret-encryption.md) | Secrets encrypted with the administrator's password; its specification wording awaits approval |
+| [Insight](docs/proposals/done/llm-insight.md) | Dashboards for chat traces, and the decisions behind them |
+| [Web search](docs/proposals/done/web-search-engine.md) | Keyless SearXNG search for Open WebUI |
+| [AMD GPUs](docs/proposals/done/amd-gpu-support.md) | ROCm on native Debian and WSL2, ⚠️ not yet tested on AMD hardware |
+
+**Rejected:** the [login service](docs/proposals/rejected/login-service.md), a shared sign-in that has been retired.

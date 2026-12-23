@@ -4,25 +4,41 @@
 	import { deleteCheckpoint } from './actions';
 	import { checkpointName, copyText, evalLabel, num } from './util';
 	import Icon from './Icon.svelte';
+	import { List } from './list.svelte';
+	import ListSearch from './ListSearch.svelte';
+	import Pager from './Pager.svelte';
+	import { Sort } from './sort.svelte';
+	import SortHead from './SortHead.svelte';
 
 	// The checkpoints of a training or of one step with their measured values. Columns without a value are left out.
-	let { checkpoints, job = true, ondeleted }: { checkpoints: Checkpoint[]; job?: boolean; ondeleted: () => unknown } = $props();
+	// `from` names the training step of a checkpoint where the table holds those of several.
+	let { checkpoints, job = true, from, ondeleted }: { checkpoints: Checkpoint[]; job?: boolean; from?: (c: Checkpoint) => string; ondeleted: () => unknown } = $props();
 	let copied = $state('');
 
 	const keys = $derived([...new Set(checkpoints.flatMap((c) => Object.keys(c.eval ?? {})))]);
-	const columns = $derived([
-		{ label: 'Step', value: (c: Checkpoint) => String(c.step ?? '') },
-		{ label: 'Epoch', value: (c: Checkpoint) => num(c.epoch) },
-		{ label: 'Train loss', value: (c: Checkpoint) => num(c.train_loss) },
-		{ label: 'Train token acc', value: (c: Checkpoint) => num(c.token_acc) },
-		...keys.map((k) => ({ label: evalLabel(k), value: (c: Checkpoint) => num(c.eval?.[k]) })),
-		{ label: 'Learning rate', value: (c: Checkpoint) => num(c.lr) },
-		{ label: 'Grad norm', value: (c: Checkpoint) => num(c.grad_norm) },
-		{ label: 'Eval step', value: (c: Checkpoint) => String(c.eval_step ?? '') },
-		{ label: 'Eval time', value: (c: Checkpoint) => (c.eval_runtime != null ? `${num(c.eval_runtime)} s` : '') },
-		{ label: 'Eval samples/s', value: (c: Checkpoint) => num(c.eval_samples_per_second) },
-		{ label: 'Evaluation data', value: (c: Checkpoint) => c.evaluation_source ?? '' }
-	].filter((column) => checkpoints.some((c) => column.value(c) !== '')));
+	type Column = { label: string; raw: (c: Checkpoint) => string | number | null | undefined; unit?: string };
+	const columns = $derived(([
+		...(from ? [{ label: 'From', raw: from }] : []),
+		{ label: 'Step', raw: (c) => c.step },
+		{ label: 'Epoch', raw: (c) => c.epoch },
+		{ label: 'Train loss', raw: (c) => c.train_loss },
+		{ label: 'Train token acc', raw: (c) => c.token_acc },
+		...keys.map((k) => ({ label: evalLabel(k), raw: (c: Checkpoint) => c.eval?.[k] })),
+		{ label: 'Learning rate', raw: (c) => c.lr },
+		{ label: 'Grad norm', raw: (c) => c.grad_norm },
+		{ label: 'Eval step', raw: (c) => c.eval_step },
+		{ label: 'Eval time', raw: (c) => c.eval_runtime, unit: ' s' },
+		{ label: 'Eval samples/s', raw: (c) => c.eval_samples_per_second },
+		{ label: 'Evaluation data', raw: (c) => c.evaluation_source }
+	] as Column[]).filter((column) => checkpoints.some((c) => (column.raw(c) ?? '') !== '')));
+	const shown = (column: Column, c: Checkpoint) => {
+		const value = column.raw(c);
+		return value == null ? '' : typeof value === 'number' && !/step$/i.test(column.label) ? num(value) + (column.unit ?? '') : String(value);
+	};
+	// Unsorted, the checkpoints keep the order of the training.
+	const sort = new Sort<string>('');
+	const list = new List(() => sort.rows(checkpoints, (c, key) => columns.find((x) => x.label === key)?.raw(c), (c) => c.path),
+		(c) => `${checkpointName(c.path)} ${from?.(c) ?? ''} ${c.best ? 'best' : ''} ${c.run_id ?? ''}`, 12);
 
 	async function copy(path: string) {
 		if (!(await copyText(path))) return;
@@ -34,18 +50,19 @@
 	}
 </script>
 
-<div class="card flush">
+<ListSearch {list} noun="checkpoints" />
+<div class="card flush" data-help="checkpoints.table">
 	<table class="mid" data-testid="checkpoint-table">
-		<thead><tr><th>Checkpoint</th>{#each columns as column (column.label)}<th>{column.label}</th>{/each}<th class="keep"><span class="sr">Actions</span></th></tr></thead>
+		<thead><tr><th>Checkpoint</th>{#each columns as column (column.label)}<SortHead {sort} key={column.label} label={column.label} />{/each}<th class="keep"><span class="sr">Actions</span></th></tr></thead>
 		<tbody>
-			{#each checkpoints as c (c.path)}
+			{#each list.shown as c (c.path)}
 				<tr data-testid="checkpoint-row">
 					<td class="nowrap">
 						<span class="mono" title={c.path}>{checkpointName(c.path)}</span>
 						{#if c.best}<span class="pill succeeded" title="The best evaluation of its step" data-testid="checkpoint-best">best</span>{/if}
 						<button class="btn ghost icon-btn" title="Copy the path {c.path}" aria-label="Copy the path of {checkpointName(c.path)}" onclick={() => copy(c.path)}><Icon name={copied === c.path ? 'check' : 'copy'} size={14} /></button>
 					</td>
-					{#each columns as column (column.label)}<td>{column.value(c)}</td>{/each}
+					{#each columns as column (column.label)}<td>{shown(column, c)}</td>{/each}
 					<td class="keep"><div class="btns">
 						{#if job && c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}
 						{#if can('r.run') && !c.read_only}
@@ -59,3 +76,4 @@
 		</tbody>
 	</table>
 </div>
+<Pager {list} noun="checkpoints" />

@@ -153,7 +153,7 @@
 {/snippet}
 
 <Modal label="Account" size={900} onclose={close}>
-	<div class="panel" data-testid="account-panel">
+	<div class="panel" data-testid="account-panel" data-help="sidebar.account">
 		<div class="tabs">
 			<h2>Account</h2>
 			<button class="item" class:on={tab === 'mine'} data-testid="tab-mine" onclick={() => show('mine')}>My account</button>

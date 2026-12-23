@@ -2,6 +2,7 @@
 	import { app, can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
 	import Loading from '../../../lib/Loading.svelte';
+	import Working from '../../../lib/Working.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { system, type Overview, type ServiceRow } from '../../../lib/system';
 
@@ -33,7 +34,7 @@
 				{#each data.cards as c}<div class="card"><div class="small muted">{c.label}</div><strong>{c.value}</strong></div>{/each}
 			</div>
 		{/if}
-		<div class="card mode">
+		<div class="card mode" data-help="overview.mode">
 			<div class="seg" role="group" aria-label="Network mode">
 				<button aria-pressed={online} class:on={online} disabled={!can('s.mode')} onclick={() => !online && runCommand({ type: 'mode.set', online: true })}>Online</button>
 				<button aria-pressed={!online} class:on={!online} disabled={!can('s.mode')} onclick={() => online && runCommand({ type: 'mode.set', online: false })}>Offline</button>
@@ -45,7 +46,7 @@
 					: 'Every service is offline. Web search stays on the local network only; downloads, image builds and upgrades are off. Only the local routes you set stay open, and loaf does not check what your network reaches.'}</div>
 			</div>
 		</div>
-		<div class="card mode" data-testid="serving-device">
+		<div class="card mode" data-testid="serving-device" data-help="overview.device">
 			<div class="seg" role="group" aria-label="Serving device">
 				<button aria-pressed={!servingCpu} class:on={!servingCpu} disabled={!mayMode || cpuOnly}
 					onclick={() => servingCpu && runCommand({ type: 'serving.cpu', cpu: false })}>GPU</button>
@@ -63,8 +64,9 @@
 				{/if}
 			</div>
 		</div>
+		<Working />
 		{#each data.groups as g (g.title)}
-			<section class="group">
+			<section class="group" data-help="overview.services">
 				<h2>{g.title}</h2>
 				<div class="card flush">
 					<table class="mid" data-testid="services-{g.id}">

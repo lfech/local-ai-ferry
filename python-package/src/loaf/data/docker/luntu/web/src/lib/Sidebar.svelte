@@ -4,11 +4,14 @@
 	import { goto } from '$app/navigation';
 	import { deleteTraining } from './actions';
 	import { api } from './api';
-	import { app, can, fail, mayOpen, refreshProjects, systemPages } from './app.svelte';
+	import type { Project } from './api';
+	import { app, can, fail, mayOpen, openedTraining, refreshProjects, systemPages } from './app.svelte';
+	import type { TopicId } from './help';
 	import type { Entry } from './system';
 	import Icon from './Icon.svelte';
 	import Owner from './Owner.svelte';
 	import ResourcePopup from './ResourcePopup.svelte';
+	import { matches, runTitle } from './util';
 
 	let { onnew, onnavigate, width: sideWidth = $bindable(248) }:
 		{ onnew: () => void; onnavigate: () => void; width?: number } = $props();
@@ -86,12 +89,32 @@
 		if (page.params.id === id) await goto('#/');
 	}
 
-	const resources = [
-		{ href: '#/datasets', path: '/datasets', icon: 'data', text: 'Datasets' },
-		{ href: '#/system/models', path: '/system/models', icon: 'model', text: 'Models' },
-		{ href: '#/checkpoints', path: '/checkpoints', icon: 'check', text: 'Checkpoints' },
-		{ href: '#/jobs', path: '/jobs', icon: 'run', text: 'Jobs' }
+	const resources: { href: string; path: string; icon: string; text: string; help: TopicId }[] = [
+		{ href: '#/datasets', path: '/datasets', icon: 'data', text: 'Datasets', help: 'page.datasets' },
+		{ href: '#/system/models', path: '/system/models', icon: 'model', text: 'Models', help: 'page.models' },
+		{ href: '#/checkpoints', path: '/checkpoints', icon: 'check', text: 'Checkpoints', help: 'page.checkpoints' },
+		{ href: '#/jobs', path: '/jobs', icon: 'run', text: 'Jobs', help: 'page.jobs' }
 	];
+
+	// Up to FEW trainings are listed all. Of more, the sidebar keeps those that matter now, always in the same order: the open
+	// one, those with a job at work, those opened lately, and the newest. The others are a search or one click away.
+	const FEW = 8;
+	let find = $state('');
+	const many = $derived(app.projects.length > FEW);
+	const jobOf = $derived(new Map(app.working.filter((r) => r.project != null).map((r) => [String(r.project), r])));
+	const listed = $derived.by((): Project[] => {
+		if (!many) return app.projects;
+		if (find.trim()) return app.projects.filter((p) => matches(find, `${p.name} ${p.owner?.name ?? ''}`));
+		const newest = app.projects.filter((p) => !p.owner).sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')).map((p) => String(p.id));
+		const keep = new Set([...jobOf.keys(), ...app.recent, ...newest].filter((id) => app.projects.some((p) => String(p.id) === id)).slice(0, FEW - 1));
+		if (page.params.id && here('/trainings')) keep.add(page.params.id);
+		return app.projects.filter((p) => keep.has(String(p.id)));
+	});
+	const LIMIT = 15; // matches of a search shown at once
+	$effect(() => {
+		const id = page.route.id === '/trainings/[id]' ? page.params.id : undefined;
+		if (id && app.projects.some((p) => String(p.id) === id)) openedTraining(id);
+	});
 
 	function closeMenu(event: MouseEvent | KeyboardEvent) {
 		if (event instanceof KeyboardEvent) {
@@ -152,7 +175,7 @@
 	);
 </script>
 
-<nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main" bind:this={nav}>
+<nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main" data-help="sidebar" bind:this={nav}>
 	<div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" onpointerdown={startResize}></div>
 
 	<div class="scroll">
@@ -169,7 +192,7 @@
 		{/snippet}
 
 		{#if mayOpen('overview')}
-			<a class="item top" class:on={here('/system/overview')} data-testid="side-overview" href="#/system/overview" onclick={onnavigate}>
+			<a class="item top" class:on={here('/system/overview')} data-testid="side-overview" data-help="page.overview" href="#/system/overview" onclick={onnavigate}>
 				<span class="grow">Overview</span>
 				{#if app.summary}<span class="pill mode" class:ok={app.summary.online}>{app.summary.online ? 'Online' : 'Offline'}</span>{/if}
 			</a>
@@ -183,8 +206,14 @@
 					<span class="grow">Research</span><span class="chev" class:open={fold.research}><Icon name="chevron" /></span>
 				</button>
 				<div class="fold" class:open={fold.research} inert={!fold.research} id="fold-research"><div class="tree">
+			<div class="group" data-help="sidebar.trainings">
 			<div class="head">Training</div>
-			{#each app.projects as p (p.id)}
+			{#if many}
+				<input class="find" type="search" bind:value={find} placeholder="Find a training" aria-label="Find a training" autocomplete="off" data-testid="training-find"
+					onkeydown={(e) => { if (e.key === 'Escape' && find) { e.preventDefault(); find = ''; } }} />
+			{/if}
+			{#each listed.slice(0, many ? LIMIT : undefined) as p (p.id)}
+				{@const job = jobOf.get(String(p.id))}
 				{#if editing === String(p.id)}
 					<div class="train-edit">
 						<input bind:value={editName} aria-label="Training name" data-testid="training-rename-input" disabled={busy}
@@ -196,6 +225,7 @@
 					<div class="train-row">
 						<a class="item" data-testid="project-link" class:on={here('/trainings') && page.params.id === String(p.id)} href="#/trainings/{p.id}" onclick={onnavigate}>
 							<Icon name="folder" /> <span class="ellipsis">{p.name}</span><Owner item={p} />
+							{#if job}<span class="live" data-testid="training-working" title="{runTitle(job)}: {job.status}{job.status === 'running' && job.progress != null ? `, ${Math.round(job.progress * 100)} %` : ''}"></span>{/if}
 						</a>
 						{#if !p.read_only && can('r.view')}
 						<button class="item more" aria-label="Training actions" aria-haspopup="menu" aria-expanded={trainingMenu === String(p.id)}
@@ -211,20 +241,25 @@
 					</div>
 				{/if}
 			{:else}
-				<div class="muted small pad">No trainings yet.</div>
+				<div class="muted small pad">{find ? 'No training has this name.' : 'No trainings yet.'}</div>
 			{/each}
 			{#if can('r.view')}
 				<button class="item new" data-testid="new-project" onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" size={12} /> New project</button>
 			{/if}
+			{#if app.projects.length > 1}
+				<a class="item new" class:on={page.route.id === '/trainings'} data-testid="all-trainings" data-help="page.trainings" href="#/trainings" onclick={onnavigate}><Icon name="menu" size={12} /> All trainings ({app.projects.length})</a>
+			{/if}
+			</div>
 
 			<div class="head">Resources</div>
 			{#each resources as n}
-				<a class="item" class:on={here(n.path)} href={n.href} onclick={onnavigate}><Icon name={n.icon} /> {n.text}</a>
+				<a class="item" class:on={here(n.path)} href={n.href} data-help={n.help} onclick={onnavigate}><Icon name={n.icon} /> <span class="grow">{n.text}</span>
+					{#if n.path === '/jobs' && app.working.length}<span class="pill at-work" data-testid="jobs-working" title="{app.working.length} running or waiting">{app.working.length}</span>{/if}</a>
 			{/each}
 
 			<div class="head">Publish</div>
-			<a class="item" class:on={here('/evaluation')} href="#/evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
-			<a class="item" class:on={here('/models')} href="#/models" onclick={onnavigate}><Icon name="model" /> Publish to Chat</a>
+			<a class="item" class:on={here('/evaluation')} href="#/evaluation" data-help="page.evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
+			<a class="item" class:on={here('/models')} href="#/models" data-help="page.publish" onclick={onnavigate}><Icon name="model" /> Publish to Chat</a>
 
 				</div></div>
 			{:else}
@@ -240,22 +275,23 @@
 			</button>
 			<div class="fold" class:open={fold.system} inert={!fold.system} id="fold-system"><div class="tree">
 				{#each sub as p (p.id)}
-					<a class="item" class:on={here('/system/' + p.id)} href="#/system/{p.id}" onclick={onnavigate}>{p.text}</a>
+					<a class="item" class:on={here('/system/' + p.id)} href="#/system/{p.id}" data-help="page.{p.id}" onclick={onnavigate}>{p.text}</a>
 				{/each}
 			</div></div>
 		{/if}
 
-		<button class="item top" data-testid="side-about" aria-expanded={fold.about || here('/about')} aria-controls="fold-about" onclick={() => toggle('about')}>
+		<button class="item top" data-testid="side-about" data-help="page.about" aria-expanded={fold.about || here('/about')} aria-controls="fold-about" onclick={() => toggle('about')}>
 			<span class="grow">About</span><span class="chev" class:open={fold.about || here('/about')}><Icon name="chevron" /></span>
 		</button>
 		<div class="fold" class:open={fold.about || here('/about')} inert={!(fold.about || here('/about'))} id="fold-about"><div class="tree">
+			<a class="item" class:on={here('/about/guide')} data-testid="side-guide" href="#/about/guide" onclick={onnavigate}><Icon name="search" /> Guide</a>
 			<a class="item" class:on={here('/about/dataset-file-support')} data-testid="side-dataset-support" href="#/about/dataset-file-support" onclick={onnavigate}><Icon name="data" /> Dataset file support</a>
 			<a class="item" class:on={here('/about/licenses')} data-testid="side-licenses" href="#/about/licenses" onclick={onnavigate}><Icon name="check" /> Licenses</a>
 		</div></div>
 	</div>
 
 	<div class="foot">
-		<button class="gpu" title={gpuTitle} aria-haspopup="dialog" data-testid="gpu-open" onclick={() => (gpuOpen = true)}>
+		<button class="gpu" title={gpuTitle} aria-haspopup="dialog" data-testid="gpu-open" data-help="sidebar.status" onclick={() => (gpuOpen = true)}>
 			<Icon name="chip" />
 			<div>
 				<div>{gpuText}</div>
@@ -263,7 +299,7 @@
 			</div>
 		</button>
 		{#if gpuOpen}<ResourcePopup onclose={() => (gpuOpen = false)} />{/if}
-		<button class="item who" aria-haspopup="dialog" data-testid="account-open" onclick={() => (app.panel = true)}>
+		<button class="item who" aria-haspopup="dialog" data-testid="account-open" data-help="sidebar.account" onclick={() => (app.panel = true)}>
 			<Icon name="user" />
 			<span class="grow"><span class="ellipsis name">{app.account || 'account'}</span><span class="muted small block ellipsis">{app.role}</span></span>
 			<span class="muted small">Account</span>
@@ -285,9 +321,15 @@
 	.item.top.on { font-weight: 600; }
 	.item.new { gap: 8px; padding: 2px 8px 2px 10px; font-size: 11px; line-height: 1.3; color: var(--muted); }
 	.item.new:hover { color: var(--text); }
-	@media (prefers-reduced-motion: reduce) { .fold, .chev { transition: none; } }
+	@media (prefers-reduced-motion: reduce) { .fold, .chev { transition: none; } .live { animation: none; } }
 	.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 	.pad { padding: 4px 8px; }
+	.group { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; }
+	.find { padding: 4px 8px; margin-bottom: 3px; font-size: 12px; }
+	/* A job of the training is at work. */
+	.live { flex: none; width: 8px; height: 8px; margin-left: auto; border-radius: 50%; background: var(--accent); animation: live 1.6s ease-in-out infinite; }
+	@keyframes live { 50% { opacity: 0.35; } }
+	.at-work { font-weight: 400; color: var(--accent); }
 	.foot { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 4px; }
 	.gpu { display: flex; gap: 8px; align-items: center; padding: 4px 8px; line-height: 1.25; width: 100%; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
 	.gpu:hover { background: var(--bg-hover); }

@@ -35,6 +35,7 @@ export interface Metric {
 export interface Checkpoint extends Foreign {
 	path: string;
 	run_id?: Id;
+	project?: Id | null; // the training that made it
 	step?: number;
 	train_loss?: number | null;
 	epoch?: number | null;
@@ -157,6 +158,7 @@ export interface Project extends Foreign {
 	id: Id;
 	name: string;
 	description?: string;
+	created?: string;
 	stage: Stage;
 	next?: string;
 	datasets: Dataset[];

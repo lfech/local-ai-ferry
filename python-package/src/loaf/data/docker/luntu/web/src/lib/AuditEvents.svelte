@@ -1,7 +1,10 @@
 <script lang="ts">
 	// The audit trail of Luntu: sign-ins and changes of accounts, passwords and secrets, newest first.
 	import { Loader } from './app.svelte';
+	import { List } from './list.svelte';
+	import ListSearch from './ListSearch.svelte';
 	import Loading from './Loading.svelte';
+	import Pager from './Pager.svelte';
 	import { dateText, system, type AuditEvent } from './system';
 
 	const STEP = 200, MOST = 500; // the server returns at most 500 events
@@ -65,16 +68,18 @@
 		.filter(([k, v]) => k !== 'id' && !(Array.isArray(v) && !v.length) && !(k === 'name' && (e.kind === 'sign-in' || (e.kind.startsWith('account.') && v === target(e)))) && !(k === 'result' && (v === 'ok' || e.kind === 'sign-in')))
 		.map(([k, v]) => k === 'action' ? done(v) : `${k.replace(/_/g, ' ')}: ${show(v)}`).join('; ');
 	const who = (e: AuditEvent) => e.redacted ? 'unknown name (hidden)' : e.account_name ?? (e.kind === 'sign-in' && typeof e.detail.name === 'string' ? e.detail.name : e.account ? nameOf(e.account) : 'unknown account');
+	const list = new List(() => rows ?? [], (e) => `${who(e)} ${what(e)} ${details(e)}`, 15);
 </script>
 
 {#if rows}
 	{#if loader.error}<Loading {loader} />{/if}
 	{#if rows.length}
+		<ListSearch {list} noun="events" />
 		<div class="card flush">
 			<table data-testid="audit-table">
 				<thead><tr><th>Time</th><th>Account</th><th>What</th><th>Details</th></tr></thead>
 				<tbody>
-					{#each rows as e (e.id)}
+					{#each list.shown as e (e.id)}
 						<tr data-testid="audit-row" data-kind={e.kind}>
 							<td class="nowrap small">{dateText(e.time)}</td><td>{who(e)}</td>
 							<td class:tone-bad={failed(e)}>{what(e)}</td>
@@ -84,7 +89,8 @@
 				</tbody>
 			</table>
 		</div>
-		{#if rows.length >= limit && limit < MOST}<div><button class="btn" onclick={() => (limit = MOST)}>Older</button></div>
+		<Pager {list} noun="events" />
+		{#if rows.length >= limit && limit < MOST}<div><button class="btn" onclick={() => (limit = MOST)}>Load older events</button></div>
 		{:else if rows.length >= MOST}<p class="small muted">The newest {MOST} events are shown.</p>{/if}
 	{:else}<p class="muted">No sign-in or account change yet.</p>{/if}
 {:else}<Loading {loader} />{/if}

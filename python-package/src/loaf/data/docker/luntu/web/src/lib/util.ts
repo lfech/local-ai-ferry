@@ -67,6 +67,12 @@ export function waitingText(run: Run, step?: number): string {
 /** A checkpoint by its folder name; the full path belongs into the tooltip. */
 export const checkpointName = (path: string) => path.split('/').filter(Boolean).pop() ?? path;
 
+/** Whether every word of the query occurs in the text. */
+export const matches = (query: string, text: string) => {
+	const low = text.toLowerCase();
+	return query.trim().toLowerCase().split(/\s+/).every((word) => low.includes(word));
+};
+
 /** The query of a page behind the hash router: #/evaluation?run=ID. */
 export const hashQuery = () => new URLSearchParams(location.hash.split('?')[1] ?? '');
 

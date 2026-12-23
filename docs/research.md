@@ -229,61 +229,108 @@ loaf research api POST /api/datasets --field name=qa --field project=PROJECT --f
 loaf research api POST /api/runs/ID/cancel '{}'
 ```
 
-The sidebar has a Training section with the quick workflows of the account and New project below the last one, which
-adds a training (configuration keys keep `project`), a Resources section with Datasets, Models
-(pointing to the same page as System → Models), Checkpoints and Jobs, and an Export section with Evaluation and Export
-(the research models/checkpoints export page). The button beside the Luntu logo hides the
-sidebar and the menu button brings it back; the About section starts folded at every start, unless one of its pages
-is open; a window of 800 px or less hides it by itself and opens it over the page.
-Training names can be renamed in the title or from each sidebar training's menu, which can also
-delete it (the icon-only training menu closes on an outside click); the sidebar resizes with the mouse. A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; every stage
-can be done individually and every finished, failed or cancelled step can be repeated. Drag a planned training step by
-its grip to reorder the steps: the others make room while you drag, Escape cancels, and the arrow keys do the same on
-the focused grip. The previous output stays
-visible until the next try runs, and rerunning a stage clears the output shown by the following stages while keeping the
-generated resources. Deleting a training removes only its record; its datasets, run folders, checkpoints, exports and
-models stay; a deleted training or run is remembered so the volume re-index does not restore it. Jobs shows each job's type (Training, Prepare, Download, Research model or Export) and can filter and sort by type, name,
-training and status; training jobs show an ETA beside the progress bar. Models shows, in order: Download from
-Hugging Face; Research models (Luntu) with pencil rename and red trash-can delete actions (the delete runs loaf's typed command,
-as System → Models does, and needs the permission to rename and delete models) and a form to create a new research model from a
-training checkpoint; Checkpoints grouped under a collapsed row per training (linking to the training, with an expand
-arrow for its checkpoints); Export to OpenWebUI (select a training and then its checkpoint, or a research model); and
-Chat models (OpenWebUI) with their family, parameters, quantization and digest. Publish to Chat shows each chat
-model's matched export facts and latest measurement, a Keep version action for kept/fixed versions, and a Measure
-action for served exports with its dataset, type and limit; exports whose chat model is not served are listed below
-the table. The Models page can rename research models and rename or delete Ollama models; both export flows use the
-same export job path as a training export. A training export follows the account of its checkpoint and is visible
-and manageable only by that account (or an administrator); `r.all` sees every export read-only. Recent direct
-research-model exports carry no project or run data and are shared by accounts with `r.publish` or `r.run`.
-Keep version and Measure require ownership (or administrator) and a served export.
+### Find your way in Luntu
+
+Every page reads from top to bottom: its title, what runs at the moment, what you can do there, and below that the list of
+what exists. Long lists show one page at a time with a search above them; the search takes parts of several words
+(`recipes 06`), and *Rows* below the list shows more at once. A section with an arrow beside its title folds, and stays
+folded in this browser.
+
+The sidebar has a Training section, a Resources section with Datasets, Models (the same page as System → Models), Checkpoints
+and Jobs, and a Publish section with Evaluation and Publish to Chat. With up to eight trainings the Training section lists
+all of them. With more it lists those at work, the ones that you opened last and the newest ones; the field *Find a training*
+finds the others by name. New project adds a training (configuration keys keep `project`), and *All trainings* opens a table
+of all trainings with their stage and next task. A blue dot marks a training with running or waiting jobs, and Jobs shows
+how many there are. *At work now* on Overview, Trainings and Jobs lists them with their progress.
+
+The button beside the Luntu logo hides the sidebar and the menu button brings it back; the About section starts folded at
+every start, unless one of its pages is open; a window of 800 px or less hides the sidebar by itself and opens it over the
+page. The sidebar resizes with the mouse. A training is renamed in its title or in its menu in the sidebar, which can also
+delete it (the menu closes on an outside click).
+
+There are three ways to the built-in documentation:
+
+- **The Help tool**: press **?** at the top right, then click anything on the page. Luntu explains that button, field or
+  section, also when it is switched off, and that click starts, changes and deletes nothing. The keys `?` and `F1` do the
+  same (`F1` also inside a field and in a dialog), Enter explains the element that has the focus, and Escape ends the tool.
+  In the Advanced drawer it shows the whole description of a setting.
+- **The small i** beside a title or a field explains that part directly.
+- **About → Guide** holds all explanations with a search, the way from data to a chat model, and a table of common goals
+  with the page for each.
+
+### Trainings and their stages
+
+A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; the line below the stepper says how the
+open stage stands. Every stage can be done individually and every finished, failed or cancelled step can be repeated. Drag a
+planned training step by its grip to reorder the steps: the others make room while you drag, Escape cancels, and the arrow
+keys do the same on the focused grip. With more than five steps the Train stage shows the last three and those at work;
+*Show earlier steps* shows the others. The previous output stays visible until the next try runs, and rerunning a stage
+clears the output shown by the following stages while keeping the generated resources. Deleting a training removes only its
+record; its datasets, run folders, checkpoints, exports and models stay; a deleted training or run is remembered so the
+volume re-index does not restore it.
+
+Datasets starts with *Add data*: upload a file or archive, download from Hugging Face, or generate examples with a model.
+Below it are the files that wait for an import or a preparation, and then the datasets. The Data stage of a training has the
+same order and lists the datasets of that training before the others.
+
+Jobs shows each job's type (Training, Prepare, Download, Research model or Export) and can filter and sort by type, name,
+training and status; training jobs show an ETA beside the progress bar. *Jobs* in the title of a training opens the page
+with only the jobs of that training.
+
+Publish to Chat has three numbered parts:
+
+1. **Choose a source**: the research models of Luntu with pencil rename and red trash-can delete actions (the delete runs
+   loaf's typed command, as System → Models does, and needs the permission to rename and delete models); the checkpoints,
+   grouped under a row per training that links to the training and unfolds its checkpoints; and a folded form that creates a
+   research model from a training checkpoint. *Publish* beside a model or checkpoint fills in the export form.
+2. **Export it**: select a training and then its checkpoint, or a research model. The jobs of the form are below it.
+3. **Chat models** (Open WebUI) with their family, parameters, quantization and digest. Each shows its matched export facts
+   and latest measurement, a Keep version action for kept/fixed versions, and a Measure action for served exports with its
+   dataset, type and limit; exports whose chat model is not served are listed below the table.
+
+The page can rename research models and rename or delete Ollama models; both export flows use the same export job path as a
+training export. A training export follows the account of its checkpoint and is visible and manageable only by that account
+(or an administrator); `r.all` sees every export read-only. Recent direct research-model exports carry no project or run
+data and are shared by accounts with `r.publish` or `r.run`. Keep version and Measure require ownership (or administrator)
+and a served export.
+
+Models are downloaded from Hugging Face on System → Models.
+
+### System pages
 
 System pages cover the remaining host controls without the terminal: **Overview → Serving device** switches Ollama
 between GPU and CPU (or shows when Configuration forces CPU) and **Clean up** removes stopped Compose service
 containers and unused Compose networks while keeping terminal chats, their files, active/worker jobs and reserved
 research networks;
 **Images** has per-row Upgrade plus No cache and Use configured APT sources (Open Terminal) build flags; **Models** has
-a local import/export card whose paths stay inside the project folder and whose export destination must be a new or
-empty folder; **Exports** Info refreshes through the inspect path and offers Verify between Close and Restore.
-Checkpoints can be deleted from every list that shows them: the Models page and Checkpoints page, the training's
+a folded *Local model file or folder* section whose paths stay inside the project folder and whose export destination must be
+a new or empty folder; **Exports** Info refreshes through the inspect path and offers Verify between Close and Restore.
+
+### Checkpoints and evaluation
+
+Checkpoints can be deleted from every list that shows them: Publish to Chat and the Checkpoints page, the training's
 Evaluate stage and a run's checkpoint table. Creating a research model runs a typed `promote` job that merges a LoRA
 checkpoint into its base model or copies a full-parameter checkpoint into a hidden staging folder and publishes it as
 `/models/NAME` with a verified `loaf-model.json`; existing models are never overwritten, and the promoted model can be
-used as a training base or exported. Checkpoints groups each training run with its date, model, datasets, every checkpoint's training and evaluation
-statistics and the evaluation data source. Evaluation is its own page: it groups checkpoints by training
-run, offers the per-run evaluation form and result cards, and has a top-level form for evaluating a research/generated
-model against a selectable base research model. Each evaluation can use a PT (`text`) or SFT (`messages` or
+used as a training base or exported.
+
+Checkpoints has a row per training run with its date, model and datasets and a summary; it unfolds a table of every
+checkpoint's training and evaluation statistics and the evaluation data source. Evaluation is its own page: a form for
+evaluating a research/generated model against a selectable base research model comes first, and below it a row per training
+run offers the evaluation form of its checkpoints and unfolds the results. Each evaluation can use a PT (`text`) or SFT (`messages` or
 `query-response`) JSONL dataset or pasted `question | reference answer` prompts; SFT rows are normalized to
 question/answer and scored with EvalScope (BLEU/Rouge), while PT rows are scored by mean token loss and perplexity in
 the worker. The evaluation worker converts and registers temporary Ollama models on `research-llm` for EvalScope,
 records each score and the difference, and removes the temporary models. The training's own Evaluate stage keeps the
-simple training-time view with its checkpoint table. The Repeat button re-runs the source training step. Unknown pages and gate failures show
-a funny HTML error page in the Luntu style. The Models page shows skeleton placeholders while Ollama models load, and
-the footer shows GPU utilization and host CPU usage. A click on it opens System resources with the CPU, the host memory,
-the utilization and memory of each GPU, and the running and queued jobs. A pencil renames and a red trash can deletes on
+simple training-time view with its checkpoint table. The Repeat button re-runs the source training step.
+
+Unknown pages and gate failures show a funny HTML error page in the Luntu style. Publish to Chat shows skeleton placeholders
+while Ollama models load, and the footer of the sidebar shows GPU utilization and host CPU usage. A click on it opens System
+resources with the CPU, the host memory, the utilization and memory of each GPU, and the running and queued jobs. A pencil renames and a red trash can deletes on
 every page. The account menu closes on an outside click. The theme is System, Light or Dark.
 
-The About section of the sidebar has two pages. Dataset file support lists the JSONL row formats with an example each and
-every file type that Prepare reads. Licenses shows the full license of loaf and an overview of the third-party components
+The About section of the sidebar has three pages. Guide is described above. Dataset file support lists the JSONL row formats
+with an example each and every file type that Prepare reads. Licenses shows the full license of loaf and an overview of the third-party components
 with a link to each license; [`THIRD_PARTY_NOTICES.txt`](../THIRD_PARTY_NOTICES.txt) is the full inventory.
 
 ### Datasets
@@ -373,7 +420,7 @@ SimPO) adds `rejected_response` (or `rejected_messages`), while KTO uses unpaire
 
 The Data stage previews the valid rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8
 file, or a file without rows; invalid lines are not shown as preview text. Bring your own JSONL dataset; the Datasets
-page shows each dataset's location in the Source column (`Host folder` or `Docker volume`). A host path upload is read
+page shows each dataset's location and origin in the Source column (such as `Host folder`, or `Docker volume` and upload). A host path upload is read
 through the guard only when it lies inside the configured `sources_dir` folder.
 
 ### Training steps and recipes

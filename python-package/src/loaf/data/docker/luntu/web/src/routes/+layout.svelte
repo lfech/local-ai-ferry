@@ -11,6 +11,7 @@
 	import Icon from '../lib/Icon.svelte';
 	import CommandBar from '../lib/CommandBar.svelte';
 	import Confirm from '../lib/Confirm.svelte';
+	import HelpLayer from '../lib/HelpLayer.svelte';
 	import AccountPanel from '../lib/AccountPanel.svelte';
 	import Offer from '../lib/Offer.svelte';
 	import SealDialog from '../lib/SealDialog.svelte';
@@ -54,7 +55,8 @@
 	// The tab title names the page, and what the page adds: the training, or a running job with its progress.
 	const TITLES: Record<string, string> = {
 		'/datasets': 'Datasets', '/checkpoints': 'Checkpoints', '/jobs': 'Jobs', '/jobs/[id]': 'Job', '/evaluation': 'Evaluation',
-		'/models': 'Publish to Chat', '/trainings/[id]': 'Training', '/compare': 'Compare', '/about/licenses': 'Licenses', '/about/dataset-file-support': 'Dataset file support'
+		'/models': 'Publish to Chat', '/trainings': 'Trainings', '/trainings/[id]': 'Training', '/compare': 'Compare',
+		'/about/guide': 'Guide', '/about/licenses': 'Licenses', '/about/dataset-file-support': 'Dataset file support'
 	};
 	const title = $derived.by(() => {
 		const id = page.route.id ?? '';
@@ -125,6 +127,7 @@
 			{@render children()}
 		{/if}
 	</main>
+	<HelpLayer />
 </div>
 <NewProject bind:this={np} />
 {#if app.panel}<AccountPanel />{/if}

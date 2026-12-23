@@ -5,6 +5,7 @@
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import Modal from '../../../lib/Modal.svelte';
+	import Info from '../../../lib/Info.svelte';
 	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import Offer from '../../../lib/Offer.svelte';
@@ -87,12 +88,19 @@
 
 	{#if data}
 		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
-		<div class="row wrap image-options">
+		<div class="row wrap image-options" data-help="images.options">
 			<label class="check small"><input type="checkbox" data-testid="image-no-cache" bind:checked={noCache} disabled={!may} /> No cache</label>
 			<label class="check small" title="Applies only to the Open Terminal image and needs the terminal server switched on.">
 				<input type="checkbox" data-testid="image-apt-repos" bind:checked={aptRepos} disabled={!may || !terminalPresent} /> Use configured APT sources (Open Terminal)
 			</label>
 			<span class="small muted" data-testid="image-apt-hint">Only for the Open Terminal image; requires the terminal server in Configuration.</span>
+		</div>
+		<div class="card row wrap left" data-help="images.leftovers">
+			<div class="grow"><span class="row"><strong>Leftovers</strong><Info topic="images.leftovers" /></span>
+				<div class="muted small">{data.untagged.count} untagged images free {sizeText(data.untagged.size) || '0 B'} on disk, and {sizeText(data.cache.reclaimable) || '0 B'} of the {sizeText(data.cache.size) || '0 B'} build cache can go. Layers that other images share stay.</div></div>
+			<button class="btn" data-testid="leftovers-info" onclick={showLeftovers}>More info</button>
+			<button class="btn danger" data-testid="clean-images" disabled={!may || !data.untagged.count} onclick={() => cleaning('images.clean')}>Remove untagged</button>
+			<button class="btn danger" data-testid="clean-cache" disabled={!may || !data.cache.reclaimable} onclick={() => cleaning('cache.clean')}>Clean build cache</button>
 		</div>
 		<div class="card flush">
 			<table class="mid" data-testid="images-table">
@@ -126,7 +134,8 @@
 			</table>
 		</div>
 		{#if pin}
-			<div class="card pin" data-testid="pin-box">
+			<Modal label="Version of {pin.name}" size={680} onclose={() => (pin = null)}>
+			<div class="pin" data-testid="pin-box">
 				<div class="row"><h2 class="grow">Pin another version of {pin.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="pin-close" onclick={() => (pin = null)}><Icon name="close" /></button></div>
 				{#if pin.versioned}
 					<label class="field"><span>Release (loaf ships {pin.shipped})</span><input class="mono" data-testid="pin-version" bind:value={reference} placeholder="0.0.21" autocomplete="off" spellcheck="false" /></label>
@@ -157,14 +166,8 @@
 					<button class="btn" disabled={!pin.changed} onclick={unpin}>Use the version loaf ships</button>
 				</div>
 			</div>
+			</Modal>
 		{/if}
-		<div class="card row wrap left">
-			<div class="grow"><strong>Leftovers</strong>
-				<div class="muted small">{data.untagged.count} untagged images free {sizeText(data.untagged.size) || '0 B'} on disk, and {sizeText(data.cache.reclaimable) || '0 B'} of the {sizeText(data.cache.size) || '0 B'} build cache can go. Layers that other images share stay.</div></div>
-			<button class="btn" data-testid="leftovers-info" onclick={showLeftovers}>More info</button>
-			<button class="btn danger" data-testid="clean-images" disabled={!may || !data.untagged.count} onclick={() => cleaning('images.clean')}>Remove untagged</button>
-			<button class="btn danger" data-testid="clean-cache" disabled={!may || !data.cache.reclaimable} onclick={() => cleaning('cache.clean')}>Clean build cache</button>
-		</div>
 	{:else}<Loading {loader} />{/if}
 	{#if leftovers}
 		<Modal label="Leftovers" size={820} onclose={() => (leftovers = null)}>
@@ -211,7 +214,7 @@
 	.leftovers .scroll { max-height: 34vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
 	.leftovers .cut { display: inline-block; max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 	.leftovers tr.keep { opacity: 0.6; }
-	.pin { display: grid; gap: 10px; border-color: var(--accent); }
+	.pin { display: grid; gap: 10px; padding: 18px 20px 20px; }
 	.pin p { margin: 0; }
 	.releases { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 10px; }
 	.grow { flex: 1 1 320px; min-width: 0; }

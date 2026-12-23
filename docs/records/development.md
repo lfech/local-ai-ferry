@@ -9,6 +9,31 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-23 15:45 CET — Luntu for large deployments: top-down pages, short lists, Help tool and guide
+
+- Request: keep all features, make Luntu intuitive to navigate with many trainings, checkpoints, models, datasets,
+  evaluations and exports, put lists below the other elements of a page except where the workflow needs them first
+  (research models before the export form), and add documentation inside the UI.
+- Implementation: every list has a search and pages (`lib/list.svelte.ts`, `ListSearch`, `Pager`), long selections a filter
+  (`FilterField`), and sections fold and stay folded per browser (`Section`). New page **Trainings** with stage filter; the
+  sidebar lists at most eight trainings (at work, opened last, newest) with a find field; *At work now* (`Working`) shows
+  running and waiting jobs on Overview, Trainings and Jobs. Publish to Chat is a numbered workflow (source, export, chat
+  models) whose Publish buttons fill in the form; Checkpoints and Evaluation show one foldable row per training step;
+  Datasets puts *Add data* first, then the files that wait for an import, then the datasets. A long training shows its
+  last three steps. Volumes and Images open their details in a dialog instead of below the table.
+- Help: `lib/help.ts` holds every explanation once. The **?** button, `?` or `F1` arms the Help tool, whose layer takes the
+  next click and explains the element below it (disabled buttons, selections and dialogs included) without using it; the
+  small i beside a title explains its part; About → Guide lists all topics with a search. The pattern follows the "What's
+  This?" mode of desktop programs and the toggletips of Carbon, Grafana and Spectrum.
+- Backend: checkpoints of `/api/models` and `/api/checkpoints` name their training (`project`), so that lists group them
+  without the runs.
+- Tests: `luntu_browser.py` has two new parts, `large_deployment` and `help_tool`; `POST api/mock/scale` fills the fixture
+  server as after a year of work (47 trainings, 507 checkpoints, 50 datasets, 48 exports).
+- Expected: page height does not grow with the number of rows, no feature is lost, and every page explains itself.
+- Specification: the author approved the wording of RUI-20 (Publish section, large deployments) and the new RUI-25 and
+  RUI-26. The package version is 0.15.0, and the README lists the proposals as open, implemented and rejected.
+- Observed: see the [verification record](verification.md).
+
 ## 2026-12-23 10:50 CET — Hugging Face model picker and GGUF companion filter
 
 - Implementation: `models.gguf_file` now ignores companion GGUF files (vision projectors `mmproj-*` and

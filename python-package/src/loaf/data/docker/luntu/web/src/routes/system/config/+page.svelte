@@ -4,6 +4,7 @@
 	import SealBanner from '../../../lib/SealBanner.svelte';
 	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
+	import { matches } from '../../../lib/util';
 	import { system, type Config, type ConfigCheck, type Section, type Setting } from '../../../lib/system';
 
 	let data = $state<Config | null>(null);
@@ -45,6 +46,9 @@
 		return sw && value(sw) === 'false' ? 'Switch it on under General' : 'Chat (Open WebUI) is off';
 	};
 	const section = $derived(data?.sections.find((s) => s.id === picked && !off(s)) ?? data?.sections[0]);
+	// A search looks through every section; a section that is off shows its hits with the reason.
+	let query = $state('');
+	const hits = $derived(query.trim() ? (data?.sections ?? []).map((s) => ({ ...s, section: s, settings: s.settings.filter((x) => matches(query, `${x.label} ${x.help} ${x.key} ${s.title}`)) })).filter((s) => s.settings.length) : []);
 	const blocks = (s: Section) => {
 		const out: { group: string; settings: Setting[] }[] = [];
 		for (const row of s.settings) {
@@ -96,7 +100,7 @@
 	{@const v = value(s)}
 	{@const st = status(s)}
 	{@const grey = greyed(s)}
-	<div class="row-set" class:greyed={grey} data-key={s.key}>
+	<div class="row-set" class:greyed={grey} data-key={s.key} data-note={s.help}>
 		<div class="what">
 			<div class="label">{s.label}</div>
 			<div class="muted small">{s.help}</div>
@@ -128,6 +132,17 @@
 	note={may ? "Every setting lives here. loaf's shipped defaults filled this database on the first start." : 'You can look at every setting. Changing one needs the permission Change configuration.'}>
 	<SealBanner />
 	{#if data && section}
+		<input class="find" type="search" bind:value={query} placeholder="Search {all.length} settings" aria-label="Search settings" autocomplete="off" spellcheck="false" data-testid="config-search" data-help="list.search" />
+		{#if query.trim()}
+			<div class="blocks" data-testid="config-hits">
+				{#each hits as h (h.id)}
+					<section class="group">
+						<h3 class="group-title">{#if off(h.section)}{h.title}: {offReason(h.section)}{:else}<button class="link" type="button" onclick={() => { picked = h.id; query = ''; }}>{h.title}</button>{/if}</h3>
+						<div class="card flush rows" inert={off(h.section)}>{#each h.settings as s (s.key)}{@render settingRow(s)}{/each}</div>
+					</section>
+				{:else}<p class="muted">No setting matches the search.</p>{/each}
+			</div>
+		{:else}
 		<div class="layout">
 			<div class="nav" role="group" aria-label="Sections">
 				{#each data.sections as s (s.id)}
@@ -157,6 +172,7 @@
 				{/if}
 			</div>
 		</div>
+		{/if}
 		{#if keys.length}
 			<div class="bar card" data-testid="edit-bar">
 				<div class="what">
@@ -177,6 +193,7 @@
 </SystemPage>
 
 <style>
+	.find { max-width: 340px; }
 	.layout { display: flex; flex-wrap: wrap; gap: 24px; align-items: flex-start; }
 	.nav { flex: 1 0 170px; max-width: 200px; display: grid; gap: 1px; }
 	.item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; background: none; border: 0; text-align: left; cursor: pointer; }

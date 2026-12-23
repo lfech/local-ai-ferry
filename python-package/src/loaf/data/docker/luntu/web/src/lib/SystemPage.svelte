@@ -1,10 +1,13 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { app, mayOpen } from './app.svelte';
+	import { isTopic } from './help';
+	import Info from './Info.svelte';
 
 	// The frame of every System page: title, short text, buttons, the permission check and the guard note.
 	let { id, title, note = '', actions, children }:
 		{ id: string; title: string; note?: string; actions?: Snippet; children: Snippet } = $props();
+	const topic = $derived(`page.${id}`); // explains the page (lib/help.ts)
 </script>
 
 <div class="page wide">
@@ -15,7 +18,7 @@
 		<p class="muted" data-testid="no-access">This account may not open this page.</p>
 	{:else}
 		<div class="row wrap head">
-			<div class="grow"><h1>{title}</h1>{#if note}<p class="muted">{note}</p>{/if}</div>
+			<div class="grow"><div class="row"><h1>{title}</h1>{#if isTopic(topic)}<Info {topic} />{/if}</div>{#if note}<p class="muted">{note}</p>{/if}</div>
 			{@render actions?.()}
 		</div>
 		{#if app.summary && !app.summary.guard}

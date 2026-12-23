@@ -4,11 +4,14 @@
 	import Icon from '../lib/Icon.svelte';
 
 	const mayTrain = $derived(can('r.run') && (app.summary?.research.available ?? true));
-	// The Overview for accounts that see the system; otherwise the first training. The empty state explains the first step.
+	// The Overview for accounts that see the system; otherwise the training opened last. The empty state explains the first step.
 	$effect(() => {
 		if (!app.loaded) return;
 		if (mayOpen('overview')) void goto('#/system/overview', { replaceState: true });
-		else if (app.projects.length) void goto(`#/trainings/${app.projects[0].id}`, { replaceState: true });
+		else if (app.projects.length) {
+			const last = app.projects.find((p) => String(p.id) === app.recent[0]) ?? app.projects[0];
+			void goto(`#/trainings/${last.id}`, { replaceState: true });
+		}
 	});
 </script>
 
@@ -25,5 +28,6 @@
 			{#if mayOpen('models')}<a class="btn" href="#/system/models">Get a model</a>{/if}
 		</div>
 	{/if}
+	<p class="small muted">New here? Read the <a href="#/about/guide">guide</a>, or press <strong>?</strong> at the top right and click anything to read what it is for.</p>
 	{/if}
 </div>

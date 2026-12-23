@@ -6,7 +6,12 @@
 	import Icon from '../../../lib/Icon.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
+	import Info from '../../../lib/Info.svelte';
+	import { List } from '../../../lib/list.svelte';
+	import ListSearch from '../../../lib/ListSearch.svelte';
 	import Loading from '../../../lib/Loading.svelte';
+	import Pager from '../../../lib/Pager.svelte';
+	import Section from '../../../lib/Section.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import Offer from '../../../lib/Offer.svelte';
 	import { dateText, sizeText, system, type ModelRow, type SystemModels } from '../../../lib/system';
@@ -44,6 +49,8 @@
 
 	const online = $derived(data?.online ?? false);
 	const rows = (k: Kind) => sorts[k].rows(data?.[k] ?? [], (m, key) => (key === 'name' ? m.name : key === 'size' ? m.size : m.time), (m) => m.name);
+	const listOf = (k: Kind) => new List(() => rows(k), (m) => `${m.name} ${m.source ?? ''}`);
+	const lists = { chat: listOf('chat'), research: listOf('research') };
 	const groups: { kind: Kind; title: string; empty: string }[] = [
 		{ kind: 'chat', title: 'Chat models', empty: 'No chat model is left. Open WebUI has nothing to chat with until you download one.' },
 		{ kind: 'research', title: 'Research models', empty: 'No research model is left. Training needs one as its base.' }
@@ -239,8 +246,8 @@
 
 	{#if data === null && loader.error}<Loading {loader} />{/if}
 	{#if data?.error}<div class="card error small" role="alert">{data.error}<Offer text={data.error} onchanged={loader.run} /></div>{/if}
-	<div class="card dl">
-		<h2>Download from Hugging Face</h2>
+	<div class="card dl" data-help="models.download">
+		<div class="row"><h2>Download from Hugging Face</h2><Info topic="models.download" /></div>
 		<div class="row wrap end">
 			<div class="seg" role="group" aria-label="Use the model for">
 				{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => setKind(k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
@@ -300,8 +307,8 @@
 		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
 		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
 	</div>
+	<Section title="Local model file or folder" topic="models.local" fold="models-local" folded testid="local-model">
 	<div class="card dl" data-testid="local-model-card">
-		<h2>Local model file or folder</h2>
 		<div class="row wrap end" data-testid="local-import-form">
 			<label class="field grow"><span>Source path</span>
 				<input data-testid="local-import-path" bind:value={importPath} placeholder="models/local-model" autocomplete="off" spellcheck="false" />
@@ -330,10 +337,10 @@
 			<p class="muted small" data-testid="local-model-note">Paths are inside the project folder <span class="mono">{data.local_root}</span>; relative paths start there.</p>
 		{/if}
 	</div>
+	</Section>
 	{#each groups as g (g.kind)}
-		{@const list = rows(g.kind)}
-		<section class="group">
-			<h2>{g.title}</h2>
+		{@const list = lists[g.kind]}
+		<Section title={g.title} count={data ? list.total : ''} topic="models.list" testid="models-group-{g.kind}">
 			{#if data === null && loader.error}<!-- shown above -->
 			{:else if data === null}
 				<div class="card flush" data-testid="models-loading" style="padding:0;overflow-x:auto">
@@ -351,7 +358,8 @@
 						</tbody>
 					</table>
 				</div>
-			{:else if list.length}
+			{:else if list.total}
+				<ListSearch {list} noun="models" testid="models-{g.kind}-search" />
 				<div class="card flush">
 					<table class="mid" data-testid="models-{g.kind}">
 						<thead><tr>
@@ -360,7 +368,7 @@
 							<SortHead sort={sorts[g.kind]} key="time" label="Downloaded" testid="models-{g.kind}-sort-time" /><th></th>
 						</tr></thead>
 						<tbody>
-							{#each list as m (m.name)}
+							{#each list.shown as m (m.name)}
 								{@const editing = renaming?.kind === g.kind && renaming.name === m.name}
 								<tr data-testid="model-row" data-model={m.name}>
 									<th scope="row">
@@ -384,8 +392,9 @@
 						</tbody>
 					</table>
 				</div>
+				<Pager {list} noun="models" testid="models-{g.kind}-pages" />
 			{:else}<p class="muted">{g.empty}</p>{/if}
-		</section>
+		</Section>
 	{/each}
 </SystemPage>
 
@@ -408,8 +417,6 @@
 	}
 	.suggestion:hover, .suggestion.on { background: var(--bg-hover); }
 	.aux { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-	.group { display: grid; gap: 8px; }
-	.group p { margin: 0; }
 	td, th { width: auto; }
 	.skeleton { display: inline-block; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 	@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }

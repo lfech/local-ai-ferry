@@ -4,7 +4,12 @@
 	import BackupSelector from '../../../lib/BackupSelector.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import Modal from '../../../lib/Modal.svelte';
+	import { List } from '../../../lib/list.svelte';
+	import ListSearch from '../../../lib/ListSearch.svelte';
 	import Loading from '../../../lib/Loading.svelte';
+	import Pager from '../../../lib/Pager.svelte';
+	import { Sort } from '../../../lib/sort.svelte';
+	import SortHead from '../../../lib/SortHead.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { dateText, sizeText, system, type Backup, type BackupInspection, type BackupNode, type Backups } from '../../../lib/system';
 	import { progressPercent, when } from '../../../lib/util';
@@ -34,6 +39,8 @@
 			.filter(Boolean).join(', ');
 	const origin = (d: NonNullable<Backup['details']>) =>
 		d.client === 'luntu' ? 'Luntu' : d.client === 'cli' ? 'CLI' : 'Unknown';
+	const sort = new Sort<'name' | 'created' | 'size'>('created', { created: -1, size: -1 });
+	const list = new List(() => sort.rows(data?.backups ?? [], (b, key) => b[key], (b) => b.name), (b) => `${b.name} ${b.namespace ?? ''} ${contents(b)} ${partLabels(b)}`);
 	const busy = $derived(!!data?.running);
 	const mayChange = $derived(can('x.backups') && !busy);
 	const restoreOf = $derived(data?.backups.find((b) => b.name === restoring) ?? null);
@@ -150,11 +157,12 @@
 		{/if}
 
 		{#if data.backups.length}
+			<ListSearch {list} noun="exports" testid="backups-search" />
 			<div class="card flush">
 				<table class="mid" data-testid="backups-table">
-					<thead><tr><th>Export</th><th>Created</th><th>Size</th><th>Contents</th><th></th></tr></thead>
+					<thead><tr><SortHead {sort} key="name" label="Export" /><SortHead {sort} key="created" label="Created" /><SortHead {sort} key="size" label="Size" /><th>Contents</th><th></th></tr></thead>
 					<tbody>
-						{#each data.backups as b (b.name)}
+						{#each list.shown as b (b.name)}
 							<tr data-testid="backup-row" data-backup={b.name}>
 								<th scope="row"><span class="mono">{b.name}</span><div class="small muted">
 									{#if b.details}{origin(b.details)}{' · '}loaf {b.details.loaf ?? 'unknown'}{#if b.details.version != null}{' · '}format {b.details.version}{/if}{:else if b.namespace}{b.namespace}{/if}
@@ -163,7 +171,7 @@
 								<td class="nowrap">{sizeText(b.size)}{#if b.details}<div class="small muted">{sizeText(b.details.bytes)} data · {b.details.files} files</div>{/if}</td>
 								<td class="small">
 									{#if b.error}<span class="error" title={b.error}>Unreadable: {b.error}</span>
-									{:else}{contents(b)}{#if b.parts.length}<div class="small muted">{partLabels(b)}</div>{/if}{#if !b.launcher} <span class="pill muted" title="Import it with an installed loaf">no launcher</span>{/if}{/if}
+									{:else}{contents(b)}{#if b.parts.length}<div class="small muted clamp" title={partLabels(b)}>{partLabels(b)}</div>{/if}{#if !b.launcher} <span class="pill muted" title="Import it with an installed loaf">no launcher</span>{/if}{/if}
 								</td>
 								<td><div class="btns">
 									<button class="btn" data-testid="backup-info-open" onclick={() => openInfo(b)}>Info</button>
@@ -175,6 +183,7 @@
 					</tbody>
 				</table>
 			</div>
+			<Pager {list} noun="exports" testid="backups-pages" />
 		{:else}
 			<p class="muted" data-testid="backups-empty">No export yet.</p>
 		{/if}
@@ -238,6 +247,8 @@
 	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.25s ease; }
 	.bar i.wait { width: 35%; animation: wait 1.2s ease-in-out infinite alternate; }
 	@keyframes wait { from { margin-left: 0; } to { margin-left: 65%; } }
+	th[scope='row'] .mono { white-space: nowrap; }
+	.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 	.info { display: grid; gap: 12px; padding: 18px 20px 20px; }
 	.info h2, .info h3, .info p { margin: 0; }
 	.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 20px; margin: 0; }

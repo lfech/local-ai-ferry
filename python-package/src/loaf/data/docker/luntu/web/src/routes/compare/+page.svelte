@@ -3,8 +3,10 @@
 	import { page } from '$app/state';
 	import { ACTIVE, api, type ComparedRun, type Comparison, type Metric, type Run } from '../../lib/api';
 	import { app, Loader, projectName } from '../../lib/app.svelte';
-	import { addMetric, hashQuery, isTraining, label, num, payload, runDetail, runTitle, when } from '../../lib/util';
+	import { addMetric, hashQuery, isTraining, label, matches, num, payload, runDetail, runTitle, when } from '../../lib/util';
 	import Chart from '../../lib/Chart.svelte';
+	import FilterField from '../../lib/FilterField.svelte';
+	import Info from '../../lib/Info.svelte';
 	import Loading from '../../lib/Loading.svelte';
 
 	// Two training steps side by side: their curves in one chart each, the final values and the settings that differ.
@@ -12,6 +14,7 @@
 	const a = $derived(query.get('a') ?? '');
 	const b = $derived(query.get('b') ?? '');
 	let runs = $state<Run[]>([]);
+	let find = $state<Record<'a' | 'b', string>>({ a: '', b: '' });
 	let data = $state<Comparison | null>(null);
 	let curves = $state<Record<'a' | 'b', Metric[]>>({ a: [], b: [] });
 
@@ -102,16 +105,18 @@
 </script>
 
 <div class="page">
-	<h1>Compare trainings</h1>
+	<div class="row"><h1>Compare trainings</h1><Info topic="page.compare" /></div>
 	<div class="card row wrap" data-testid="compare-pick">
 		{#each ['a', 'b'] as const as side}
 			{@const value = side === 'a' ? a : b}
-			<label class="field"><span>Training {side.toUpperCase()}</span>
+			{@const offered = choices.filter((r) => matches(find[side], optionText(r)) || String(r.id) === value)}
+			<div class="pick"><label class="field"><span>Training {side.toUpperCase()}</span>
 				<select {value} data-testid="compare-{side}" onchange={(e) => choose(side, e.currentTarget.value)}>
 					{#if !choices.some((r) => String(r.id) === value)}<option {value}>{value || 'Choose a training step'}</option>{/if}
-					{#each choices as r (r.id)}<option value={String(r.id)}>{optionText(r)}</option>{/each}
-				</select>
-			</label>
+					{#each offered as r (r.id)}<option value={String(r.id)}>{optionText(r)}</option>{/each}
+				</select></label>
+				<FilterField bind:value={find[side]} noun="steps" total={choices.length} found={choices.filter((r) => matches(find[side], optionText(r))).length} />
+			</div>
 		{/each}
 	</div>
 	{#if !ready}
@@ -168,7 +173,7 @@
 </div>
 
 <style>
-	.field { flex: 1 1 260px; }
+	.pick { flex: 1 1 260px; min-width: 0; }
 	.sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; }
 	.side { display: grid; gap: 4px; align-content: start; }
 	.side .a { color: var(--accent); } .side .b { color: var(--warn); }

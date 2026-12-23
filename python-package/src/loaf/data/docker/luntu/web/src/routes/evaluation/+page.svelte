@@ -2,12 +2,17 @@
 	import { onMount, tick, untrack } from 'svelte';
 	import { api, ACTIVE, type Checkpoint, type Dataset, type EvaluationRun, type Models, type Run } from '../../lib/api';
 	import { app, can, Loader } from '../../lib/app.svelte';
-	import { deleteRun } from '../../lib/actions';
-	import { checkpointName, hashQuery, runTitle, when, usableFor } from '../../lib/util';
-	import EvaluationScores from '../../lib/EvaluationScores.svelte';
+	import { checkpointName, hashQuery, num, runDetail, runTitle, usableFor } from '../../lib/util';
+	import { projectName } from '../../lib/app.svelte';
+	import { List } from '../../lib/list.svelte';
+	import EvaluationList from '../../lib/EvaluationList.svelte';
+	import Info from '../../lib/Info.svelte';
+	import ListSearch from '../../lib/ListSearch.svelte';
+	import Pager from '../../lib/Pager.svelte';
+	import RunBlock from '../../lib/RunBlock.svelte';
+	import Section from '../../lib/Section.svelte';
 	import Loading from '../../lib/Loading.svelte';
 	import Owner from '../../lib/Owner.svelte';
-	import Icon from '../../lib/Icon.svelte';
 	import Offer from '../../lib/Offer.svelte';
 
 	let m = $state<Models | null>(null);
@@ -31,9 +36,6 @@
 	let modelBusy = $state(false);
 	let evalError = $state('');
 	let evalBusy = $state(false);
-	const removeEvaluation = async (ev: EvaluationRun) => {
-		if (await deleteRun(ev as unknown as Run)) await load();
-	};
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	const evaluableDatasets = $derived(datasets.filter((d) => !d.importable && d.status === 'ok' && !d.missing &&
@@ -55,8 +57,19 @@
 				checkpoints: checkpoints.slice().sort((a, b) => (a.step ?? 0) - (b.step ?? 0)),
 				evals: evals.filter((e) => String((e.arguments as { run_id?: string } | undefined)?.run_id ?? '') === runId),
 			} : null;
-		}).filter(Boolean).sort((a, b) => String(b!.run.created ?? '').localeCompare(String(a!.run.created ?? '')));
+		}).filter((g) => g !== null).sort((a, b) => String(b.run.created ?? '').localeCompare(String(a.run.created ?? '')));
 	});
+	const list = new List(() => groups, (g) => `${runTitle(g.run)} ${g.run.title ?? ''} ${runDetail(g.run)} ${g.run.id} ${g.run.project != null ? projectName(g.run.project) : ''} ${g.run.owner?.name ?? ''}`, 8);
+	// Results are unfolded while there are few steps, and where an evaluation was just started.
+	let turned = $state<string[]>([]);
+	const unfolded = (id: string) => (groups.length <= 4) !== turned.includes(id);
+	const turn = (id: string) => (turned = turned.includes(id) ? turned.filter((x) => x !== id) : [...turned, id]);
+	function summary(g: { checkpoints: Checkpoint[]; evals: EvaluationRun[] }) {
+		const text = `${g.checkpoints.length} checkpoint${g.checkpoints.length === 1 ? '' : 's'}`;
+		if (!g.evals.length) return `${text}, not evaluated yet`;
+		const last = [...g.evals].sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')).find((e) => e.result?.difference != null)?.result?.difference;
+		return `${text}, ${g.evals.length} evaluation${g.evals.length === 1 ? '' : 's'}${last != null ? `, last difference ${last > 0 ? '+' : ''}${num(last)}` : ''}`;
+	}
 
 	const loader = new Loader(async () => {
 		const [models, allRuns, allEvals, allDatasets] = await Promise.all([
@@ -68,11 +81,6 @@
 		m = models;
 	}, () => m !== null);
 	const load = loader.run;
-	function runMeta(run: Run) {
-		const model = run.model?.split('/').pop() || '—';
-		const data = (run.datasets ?? []).map((d) => d.name).filter(Boolean).join(', ') || '—';
-		return { date: when(run.created), model, data };
-	}
 	$effect(() => {
 		if (readableModels.length && !readableModels.some((x) => x.path === modelTarget)) modelTarget = readableModels[0].path;
 	});
@@ -114,6 +122,7 @@
 				...(evalLimit ? { limit: Math.max(1, Number(evalLimit)) } : {}),
 			});
 			await load();
+			if (!unfolded(String(run.id))) turn(String(run.id));
 		} catch (e) {
 			evalError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -151,8 +160,9 @@
 	// A checkpoint's Evaluate link opens the form of its step with that checkpoint: #/evaluation?run=ID&checkpoint=PATH.
 	async function openWanted() {
 		const query = hashQuery();
-		const group = groups.find((g) => String(g!.run.id) === query.get('run'));
+		const group = groups.find((g) => String(g.run.id) === query.get('run'));
 		if (!group || group.run.read_only || !can('r.run')) return;
+		list.reveal((g) => g === group);
 		openForm(group.run, group.checkpoints);
 		const path = query.get('checkpoint');
 		if (path && group.checkpoints.some((c) => c.path === path)) evalCheckpoint = path;
@@ -178,14 +188,17 @@
 </script>
 
 <div class="page">
-	<h1>Evaluation</h1>
-	<p class="muted">Evaluate a checkpoint or a research/generated model against an optional selectable base model on a PT or SFT JSONL dataset or your own prompts. Scores that a training step measures itself are in its Evaluate stage.</p>
+	<div>
+		<div class="row"><h1>Evaluation</h1><Info topic="page.evaluation" /></div>
+		<p class="muted">Score finished models on a dataset or on your own prompts, without training. Scores that a training step measures itself are in its Evaluate stage.</p>
+	</div>
 	{#if m === null}
 		<Loading {loader} />
 	{:else}
+		{#if can('r.run') || modelEvals.length}
+		<Section title="Compare two research models" topic="evaluation.models" fold="evaluation-models" testid="evaluation-models">
 		{#if can('r.run')}
 		<form class="card eval-form" onsubmit={(e) => { e.preventDefault(); void startModelEvaluation(); }} data-testid="model-evaluation">
-			<strong>Evaluate a research / generated model</strong>
 			<div class="row wrap">
 				<label class="field"><span>Model</span>
 					<select bind:value={modelTarget} data-testid="model-evaluation-target">{#each readableModels as x (x.path)}<option value={x.path}>{x.path}</option>{/each}</select>
@@ -199,7 +212,7 @@
 						{#each evaluableDatasets.filter((d) => usableFor(d)) as d (d.id)}<option value={String(d.id)}>{d.name}{#if d.format}{' '}({d.format}){/if}</option>{/each}
 					</select>
 				</label>
-				<label class="field"><span>Limit</span><input type="number" min="1" max="10000" bind:value={modelLimit} data-testid="model-evaluation-limit" /></label>
+				<label class="field limit"><span>Limit</span><input type="number" min="1" max="10000" bind:value={modelLimit} data-testid="model-evaluation-limit" /></label>
 			</div>
 			{#if !modelDataset}
 				<label class="field"><span>Prompts (question | reference answer per line, or JSONL)</span>
@@ -213,24 +226,28 @@
 			</div>
 		</form>
 		{/if}
+		{#if modelEvals.length}
+			<div class="stack" data-testid="model-evaluations">
+				<h3>Results</h3>
+				<EvaluationList evals={modelEvals} models ondeleted={load} />
+			</div>
+		{/if}
+		</Section>
+		{/if}
+		<Section title="Score the checkpoints of a training step" count={groups.length || ''} topic="evaluation.runs" testid="evaluation-runs">
 		{#if !groups.length}
 			<p class="muted">No checkpoint yet. Checkpoints of your training steps appear here, ready to be scored.</p>
 		{:else}
-		{#each groups as group (group!.run.id)}
-			{@const g = group!}
-			{@const meta = runMeta(g.run)}
-			<section class="card run-block">
-				<div class="row wrap headrow">
-					<div>
-						<strong>{runTitle(g.run)}{#if g.run.title && g.run.title !== runTitle(g.run)}{' '}<span class="muted">· {g.run.title}</span>{/if}</strong>
-						<div class="small muted">{#if g.run.owner}<Owner item={g.run} />{' '}{/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
-					</div>
-					<span class="spacer"></span>
-					<a class="btn ghost" href="#/jobs/{g.run.id}">Job</a>
-					{#if can('r.run') && !g.run.read_only}<button class="btn" data-testid="evaluation-open" onclick={() => openForm(g.run, g.checkpoints)}>{openEval === String(g.run.id) ? 'Close evaluation' : 'Evaluate checkpoint'}</button>{/if}
-				</div>
-
-				{#if openEval === String(g.run.id)}
+		<ListSearch {list} noun="steps" testid="evaluation-search" />
+		{#each list.shown as g (g.run.id)}
+			{@const id = String(g.run.id)}
+			{#snippet results()}<EvaluationList evals={g.evals} ondeleted={load} />{/snippet}
+			<RunBlock run={g.run} summary={summary(g)} open={unfolded(id)} ontoggle={() => turn(id)} children={g.evals.length ? results : undefined}>
+				{#snippet actions()}
+					{#if can('r.run') && !g.run.read_only}<button class="btn" data-testid="evaluation-open" onclick={() => openForm(g.run, g.checkpoints)}>{openEval === id ? 'Close evaluation' : 'Evaluate checkpoint'}</button>{/if}
+				{/snippet}
+				{#snippet always()}
+				{#if openEval === id}
 					<form class="card eval-form" data-testid="evaluation-form" onsubmit={(e) => { e.preventDefault(); void startEvaluation(g.run); }}>
 						<Owner item={g.run} acting="the evaluation belongs to that account." />
 						<div class="row wrap">
@@ -249,7 +266,7 @@
 									{#each readableModels as x (x.path)}<option value={x.path}>{x.path}</option>{/each}
 								</select>
 							</label>
-							<label class="field"><span>Limit</span><input type="number" min="1" max="10000" bind:value={evalLimit} data-testid="evaluation-limit" /></label>
+							<label class="field limit"><span>Limit</span><input type="number" min="1" max="10000" bind:value={evalLimit} data-testid="evaluation-limit" /></label>
 						</div>
 						<div class="row wrap">
 							<label class="check"><input type="checkbox" bind:checked={evalCheckpointModel} data-testid="evaluation-model-checkpoint" /> Checkpoint model</label>
@@ -266,62 +283,21 @@
 						</div>
 					</form>
 				{/if}
-
-				{#if g.evals.length}
-					<div class="stack">
-						<h3>Evaluation runs</h3>
-						{#each g.evals as ev (ev.id)}
-							<div class="card eval-result" data-testid="evaluation-result">
-								<div class="row wrap">
-									<strong>Evaluation</strong>
-									<span class="pill {ev.status}">{ev.status}</span>
-									{#if ev.error}<span class="error">{ev.error}</span>{/if}
-									<span class="spacer"></span>
-									<span class="small muted">{ev.arguments?.['dataset_name'] as string ?? ''}{#if ev.result?.dataset?.type}{' '}· {ev.result.dataset.type}{/if}{#if ev.result?.dataset?.limit}{' '}· limit {ev.result.dataset.limit}{/if}</span>
-									{#if ['succeeded', 'failed', 'cancelled'].includes(ev.status) && !ev.read_only && can('r.run')}
-										<button class="btn ghost icon-btn danger" title="Delete evaluation" aria-label="Delete evaluation {ev.id}" data-testid="evaluation-delete" onclick={() => removeEvaluation(ev)}><Icon name="trash" /></button>
-									{/if}
-								</div>
-								<EvaluationScores {ev} />
-							</div>
-						{/each}
-					</div>
-				{/if}
-			</section>
+				{/snippet}
+			</RunBlock>
 		{/each}
+		<Pager {list} noun="steps" testid="evaluation-pages" />
 		{/if}
-		{#if modelEvals.length}
-			<section class="stack" data-testid="model-evaluations">
-				<h2>Model evaluations</h2>
-				{#each modelEvals as ev (ev.id)}
-					<div class="card eval-result" data-testid="evaluation-result">
-						<div class="row wrap">
-							<strong>{(ev.arguments?.['model'] as string) ?? 'Model'}</strong>{#if ev.owner}{' '}<Owner item={ev} />{/if}
-							<span class="muted">vs</span>
-							<span class="mono">{(ev.arguments?.['base_model'] as string) ?? '—'}</span>
-							<span class="pill {ev.status}">{ev.status}</span>
-							{#if ev.error}<span class="error">{ev.error}</span>{/if}
-							<span class="spacer"></span>
-							<span class="small muted">{ev.arguments?.['dataset_name'] as string ?? ''}{#if ev.result?.dataset?.type}{' '}· {ev.result.dataset.type}{/if}{#if ev.result?.dataset?.limit}{' '}· limit {ev.result.dataset.limit}{/if}</span>
-							{#if ['succeeded', 'failed', 'cancelled'].includes(ev.status) && !ev.read_only && can('r.run')}
-								<button class="btn ghost icon-btn danger" title="Delete evaluation" aria-label="Delete evaluation {ev.id}" onclick={() => removeEvaluation(ev)}><Icon name="trash" /></button>
-							{/if}
-						</div>
-						<EvaluationScores {ev} />
-					</div>
-				{/each}
-			</section>
-		{/if}
+		</Section>
 	{/if}
 </div>
 
 <style>
-	.run-block { display: grid; gap: 12px; }
-	.headrow { align-items: center; }
+	p { margin: 0; }
 	.eval-form { display: grid; gap: 10px; padding: 12px; }
 	.field { flex: 1 1 180px; }
+	.limit { flex: 0 1 100px; }
 	.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
-	.stack { display: grid; gap: 8px; }
+	.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 	.stack h3 { font-size: 13px; color: var(--muted); margin: 0; }
-	.eval-result { display: grid; gap: 8px; }
 </style>

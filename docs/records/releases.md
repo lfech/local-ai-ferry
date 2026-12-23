@@ -1,5 +1,12 @@
 # Releases of Local AI Ferry
 
+## 2026-12-23 — Local AI Ferry v0.15.0
+
+Luntu stays usable with many trainings, checkpoints, models and exports: pages start with what is running and what can be
+done, and their lists below have a search and pages. New are the page of all trainings, the three-step Publish to Chat, the
+Help tool (`?` or `F1`) that explains the next clicked element, info symbols and a searchable guide. Releases no longer
+attach a source archive of their own; GitHub and Gitea offer the one of the tag. [Research guide](../research.md#find-your-way-in-luntu)
+
 ## Unreleased — `llm-research` branch
 
 Adds request-scoped LoRA experiments on Ollama's serving runner and the local

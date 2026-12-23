@@ -30,7 +30,7 @@
 	}
 </script>
 
-<ol class="stepper" aria-label="Training stages">
+<ol class="stepper" aria-label="Training stages" data-help="training.stages">
 	{#each STAGES as s, i}
 		<li class:done={i < at} class:now={i === at} class:view={s === view} class:ok={info[s].tone === 'ok'}
 			class:warn={info[s].tone === 'warn'} class:bad={info[s].tone === 'bad'} class:idle={info[s].tone === 'idle'}
@@ -39,7 +39,7 @@
 				aria-expanded={expanded === s} onclick={() => oninfo(s)}>
 				<span class="info-mark" aria-hidden="true">i</span>
 			</button>
-			<button class="stage" data-testid="stage-{s}" onclick={() => onselect(s)} aria-current={i === at ? 'step' : undefined}>
+			<button class="stage" data-testid="stage-{s}" data-help="training.{s}" onclick={() => onselect(s)} aria-current={i === at ? 'step' : undefined}>
 				<span class="name">{names[s]}</span>
 				<span class="dot" aria-hidden="true">{mark(info[s])}</span>
 			</button>
@@ -76,5 +76,5 @@
 	li.running .track i { background: repeating-linear-gradient(135deg, var(--muted) 0 7px, color-mix(in srgb, var(--muted) 45%, transparent) 7px 14px); background-size: 20px 20px; animation: copy-progress 0.8s linear infinite; }
 	@keyframes copy-progress { from { background-position: 0 0; } to { background-position: 20px 0; } }
 	@media (prefers-reduced-motion: reduce) { li.running .track i { animation: none; background: var(--muted); } }
-	@media (max-width: 560px) { .name { display: none; } .view .name { display: inline; } }
+	@media (max-width: 560px) { .name { display: none; } .view .name { display: inline; } .stepper { gap: 0; } li { flex: 1 0 auto; } .track { min-width: 8px; margin: 0 2px; } }
 </style>

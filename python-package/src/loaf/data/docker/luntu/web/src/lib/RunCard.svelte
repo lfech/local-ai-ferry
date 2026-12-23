@@ -40,7 +40,7 @@
 	const then = async (asked: Promise<unknown>) => { if (await asked) changed(); };
 </script>
 
-<div class="card runcard" class:selected data-testid="run-card" data-status={run.status}>
+<div class="card runcard" class:selected data-testid="run-card" data-help="run.card" data-status={run.status}>
 	<a class="link" href="#/jobs/{run.id}" onclick={(e) => { if (onselect) { e.preventDefault(); onselect(run); } }}>
 		{#if index}<span class="num">{index}</span>{/if}
 		<div class="main">

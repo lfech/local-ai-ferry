@@ -1,6 +1,6 @@
 // Shared application state: account, settings, project list, GPU state and theme.
 import { untrack } from 'svelte';
-import { ACTIVE, api, ApiError, type Gpus, type Id, type Project, type Restoring, type RunStatus } from './api';
+import { ACTIVE, api, ApiError, type Gpus, type Id, type Project, type Restoring, type Run, type RunStatus } from './api';
 import { system, type SecretState, type Summary } from './system';
 import { runDetail, runTitle } from './util';
 
@@ -26,6 +26,8 @@ export const app = $state({
 	prepare: false,
 	sources: false,
 	projects: [] as Project[],
+	recent: [] as string[], // trainings opened lately, newest first: this browser keeps them
+	working: [] as Run[], // the jobs that run or wait now, with their progress
 	gpus: null as Gpus | null,
 	error: '',
 	creating: false, // the New project dialog is wanted
@@ -134,10 +136,12 @@ async function watchRuns() {
 	if (!app.gpus || !app.loaded || !can('r.view')) return;
 	const count = `${app.gpus.running}/${app.gpus.queued}`;
 	// The counters come with every poll; the list is read only while something runs or when they change.
-	if (count === counted && !active.size) return;
+	if (count === counted && !app.working.length) return;
 	counted = count;
 	try {
-		for (const run of await api.runs()) {
+		const runs = await api.runs();
+		app.working = runs.filter((run) => ACTIVE.includes(run.status));
+		for (const run of runs) {
 			const id = String(run.id);
 			if (run.owner) continue;
 			if (ACTIVE.includes(run.status)) active.set(id, run.status);
@@ -145,6 +149,20 @@ async function watchRuns() {
 				app.ended = [...app.ended, { id, title: runTitle(run), detail: runDetail(run), status: run.status }].slice(-3);
 		}
 	} catch { /* the next poll looks again */ }
+}
+
+/** Notes the training that is open, so that the sidebar of a long list keeps it. */
+const RECENT = 'luntu-recent-trainings';
+export function openedTraining(id: string) {
+	if (app.recent[0] === id) return;
+	app.recent = [id, ...app.recent.filter((x) => x !== id)].slice(0, 5);
+	try { localStorage.setItem(RECENT, JSON.stringify(app.recent)); } catch { /* private mode */ }
+}
+function readRecent() {
+	try {
+		const saved: unknown = JSON.parse(localStorage.getItem(RECENT) ?? '[]');
+		if (Array.isArray(saved)) app.recent = saved.map(String).slice(0, 5);
+	} catch { /* private mode, or a value of something else */ }
 }
 
 /** The Configuration banner that asks for the Luntu password. Closing it holds for this browser until the next sign-in. */
@@ -267,6 +285,7 @@ export function startApp(): () => void {
 		sessionStorage.removeItem('luntu-restore-failed');
 		app.failure = { title: 'The restore failed', text: failed };
 	}
+	readRecent();
 	void loadMe();
 	void refreshSettings();
 	refreshProjects();

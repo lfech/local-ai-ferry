@@ -6,7 +6,10 @@
 	import AuditEvents from '../../../lib/AuditEvents.svelte';
 	import Modal from '../../../lib/Modal.svelte';
 	import ResultText from '../../../lib/ResultText.svelte';
+	import { List } from '../../../lib/list.svelte';
+	import ListSearch from '../../../lib/ListSearch.svelte';
 	import Loading from '../../../lib/Loading.svelte';
+	import Pager from '../../../lib/Pager.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { dateText, system, type CommandEntry } from '../../../lib/system';
 
@@ -50,6 +53,7 @@
 		return () => clearInterval(t);
 	});
 	const closeDetail = () => { if (location.hash.includes('?c=')) location.hash = '#/system/activity'; };
+	const list = new List(() => rows ?? [], (r) => `${r.title} ${r.account} ${r.command} ${r.docker.join(' ')} ${resultText(r)}`, 15);
 	const tone = (s: string) => (s === 'done' ? 'ok' : s === 'failed' || s === 'refused' || s === 'interrupted' ? 'bad' : s === 'running' ? 'accent' : 'muted');
 	const resultText = (r: CommandEntry) => r.status === 'done' ? (r.result ?? 'done') : `${r.status}${r.result ? `: ${r.result}` : ''}`;
 </script>
@@ -80,11 +84,12 @@
 	{#if view === 'accounts'}<AuditEvents />
 	{:else if rows}
 		{#if rows.length}
+			<ListSearch {list} noun="commands" testid="activity-search" />
 			<div class="card flush">
 				<table data-testid="activity-table">
 					<thead><tr><th>Time</th><th>Account</th><th>What</th><th>Docker command</th><th class="result">Result</th></tr></thead>
 					<tbody>
-						{#each rows as r (r.id)}
+						{#each list.shown as r (r.id)}
 							<tr data-testid="activity-row" data-command={r.id}>
 								<td class="nowrap small">{dateText(r.time)}</td><td>{r.account}{#if fromHost(r)}<div><span class="pill" data-testid="activity-host">command line</span></div>{/if}</td>
 								<td><a href="#/system/activity?c={r.id}" data-testid="activity-title">{r.title}</a>{#if !fromHost(r)}<div class="small muted mono cut" title={r.command}>{r.command}</div>{/if}</td>
@@ -97,7 +102,8 @@
 					</tbody>
 				</table>
 			</div>
-			{#if more}<div><button class="btn" onclick={older}>Older</button></div>{/if}
+			<Pager {list} noun="commands" testid="activity-pages" />
+			{#if more}<div><button class="btn" onclick={older}>Load older commands</button></div>{/if}
 		{:else}<p class="muted">No command yet.</p>{/if}
 	{:else}<Loading {loader} />{/if}
 </SystemPage>

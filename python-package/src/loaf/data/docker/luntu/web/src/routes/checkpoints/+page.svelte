@@ -4,10 +4,16 @@
 	import { api, type Checkpoint, type Models, type Run } from '../../lib/api';
 	import { can, fail, Loader } from '../../lib/app.svelte';
 	import { repeatRun } from '../../lib/actions';
-	import { runTitle, when } from '../../lib/util';
+	import { num, runDetail, runTitle } from '../../lib/util';
+	import { projectName } from '../../lib/app.svelte';
+	import { bestCheckpoint } from '../../lib/drafts';
+	import { List } from '../../lib/list.svelte';
+	import Info from '../../lib/Info.svelte';
+	import ListSearch from '../../lib/ListSearch.svelte';
+	import Pager from '../../lib/Pager.svelte';
+	import RunBlock from '../../lib/RunBlock.svelte';
 	import CheckpointTable from '../../lib/CheckpointTable.svelte';
 	import Loading from '../../lib/Loading.svelte';
-	import Owner from '../../lib/Owner.svelte';
 
 	let m = $state<Models | null>(null);
 	let runs = $state<Run[]>([]);
@@ -31,10 +37,15 @@
 		runs = allRuns;
 		m = models;
 	}, () => m !== null);
-	function runMeta(run: Run) {
-		const model = run.model?.split('/').pop() || '—';
-		const data = (run.datasets ?? []).map((d) => d.name).filter(Boolean).join(', ') || '—';
-		return { date: when(run.created), model, data };
+	// A few steps are all unfolded. Of many only the newest one is, and the others say what matters in their row.
+	const list = new List(() => groups, (g) => `${runTitle(g.run)} ${g.run.title ?? ''} ${runDetail(g.run)} ${g.run.id} ${g.run.project != null ? projectName(g.run.project) : ''} ${g.run.owner?.name ?? ''}`, 8);
+	let turned = $state<string[]>([]);
+	const isOpen = (id: string) => (groups.length <= 4 || String(groups[0].run.id) === id) !== turned.includes(id);
+	const turn = (id: string) => (turned = turned.includes(id) ? turned.filter((x) => x !== id) : [...turned, id]);
+	function summary(checkpoints: Checkpoint[]) {
+		const best = bestCheckpoint(checkpoints);
+		const loss = best?.eval?.loss;
+		return `${checkpoints.length} checkpoint${checkpoints.length === 1 ? '' : 's'}${best ? `, ${best.best ? 'best' : 'last'} at step ${best.step ?? '?'}${loss != null ? ` with eval loss ${num(loss)}` : ''}` : ''}`;
 	}
 	async function repeat(run: Run) {
 		const next = await repeatRun(run).catch(fail);
@@ -45,30 +56,28 @@
 </script>
 
 <div class="page">
-	<h1>Checkpoints</h1>
-	<p class="muted">Every training step with its checkpoints and their measured values. Evaluate scores a checkpoint without training again.</p>
+	<div>
+		<div class="row"><h1>Checkpoints</h1><Info topic="page.checkpoints" /></div>
+		<p class="muted">Every training step with its checkpoints and their measured values. Evaluate scores a checkpoint without training again.</p>
+	</div>
 	{#if m === null}
 		<Loading {loader} />
 	{:else if !groups.length}
 		<p class="muted">No checkpoint yet. A training step saves them while it runs.{#if !can('r.run')} This account cannot start one.{/if}</p>
 	{:else}
-		{#each groups as g (g.run.id)}
-			{@const meta = runMeta(g.run)}
-			<section class="card run-block">
-				<div class="row wrap">
-					<div class="grow">
-						<strong>{runTitle(g.run)}{#if g.run.title && g.run.title !== runTitle(g.run)}{' '}<span class="muted">· {g.run.title}</span>{/if}</strong>
-						<div class="small muted">{#if g.run.owner}<Owner item={g.run} />{' '}{/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
-					</div>
-					<a class="btn ghost" href="#/jobs/{g.run.id}">Job</a>
+		<ListSearch {list} noun="steps" testid="checkpoints-search" />
+		{#each list.shown as g (g.run.id)}
+			<RunBlock run={g.run} summary={summary(g.checkpoints)} open={isOpen(String(g.run.id))} ontoggle={() => turn(String(g.run.id))}>
+				{#snippet actions()}
 					{#if can('r.run') && !g.run.read_only}<button class="btn" data-testid="evaluation-repeat" onclick={() => repeat(g.run)}>Train again</button>{/if}
-				</div>
+				{/snippet}
 				<CheckpointTable checkpoints={g.checkpoints} job={false} ondeleted={loader.run} />
-			</section>
+			</RunBlock>
 		{/each}
+		<Pager {list} noun="steps" testid="checkpoints-pages" />
 	{/if}
 </div>
 
 <style>
-	.run-block { display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr); }
+	p { margin: 0; }
 </style>

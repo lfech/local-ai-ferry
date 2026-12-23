@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, tick } from 'svelte';
 	import { api, ACTIVE, type ExportCheck, type ExportOptions, type Models, type OllamaModel, type Project, type Run, type Checkpoint } from '../../lib/api';
 	import { can, fail, Loader, mayOpen, reloadOnCommand } from '../../lib/app.svelte';
 	import { deleteCheckpoint } from '../../lib/actions';
@@ -8,8 +8,16 @@
 	import { bytes, checkpointName, num, withOwner } from '../../lib/util';
 	import Loading from '../../lib/Loading.svelte';
 	import Owner from '../../lib/Owner.svelte';
-	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
+	import Info from '../../lib/Info.svelte';
+	import { List } from '../../lib/list.svelte';
+	import ListSearch from '../../lib/ListSearch.svelte';
+	import Pager from '../../lib/Pager.svelte';
+	import Rail from '../../lib/Rail.svelte';
+	import RunList from '../../lib/RunList.svelte';
+	import Section from '../../lib/Section.svelte';
+	import { Sort } from '../../lib/sort.svelte';
+	import SortHead from '../../lib/SortHead.svelte';
 	import Modal from '../../lib/Modal.svelte';
 	import Offer from '../../lib/Offer.svelte';
 
@@ -60,20 +68,44 @@
 	let measureBusy = $state(false);
 	let measureError = $state('');
 	const checkpointGroups = $derived.by(() => {
-		const groups = new Map<string, { id: string; name: string; projectId: string | null; checkpoints: any[] }>();
+		const groups = new Map<string, { id: string; name: string; projectId: string | null; created: string; checkpoints: any[] }>();
 		for (const cp of m?.checkpoints ?? []) {
 			const run = allRuns.find((r) => String(r.id) === String(cp.run_id));
 			const projectId = run?.project == null ? null : String(run.project);
 			const key = projectId ?? `none ${cp.owner?.id ?? ''}`;
 			const project = projects.find((p) => String(p.id) === projectId);
-			if (!groups.has(key)) groups.set(key, { id: key, name: project?.name ?? 'No training', projectId, checkpoints: [] });
-			groups.get(key)!.checkpoints.push(cp);
+			if (!groups.has(key)) groups.set(key, { id: key, name: project?.name ?? 'No training', projectId, created: '', checkpoints: [] });
+			const group = groups.get(key)!;
+			group.checkpoints.push(cp);
+			if ((run?.created ?? '') > group.created) group.created = run!.created!;
 		}
 		return [...groups.values()].map((g) => ({ ...g, checkpoints: g.checkpoints.slice().sort((a: any, b: any) => (a.step ?? 0) - (b.step ?? 0)) }))
-			.sort((a, b) => a.name.localeCompare(b.name));
+			.sort((a, b) => Number(!a.projectId) - Number(!b.projectId) || b.created.localeCompare(a.created) || a.name.localeCompare(b.name));
 	});
+	const groupList = new List(() => checkpointGroups, (g) => `${g.name} ${g.checkpoints[0]?.owner?.name ?? ''}`, 5);
+	const modelList = new List(() => m?.models ?? [], (x) => `${x.name} ${x.model_type ?? ''}`, 5);
+	const chatSort = new Sort<'name' | 'size' | 'new'>('new', { size: -1, new: -1 });
+	const chatList = new List(() => chatSort.rows(ollama ?? [], (x, key) => (key === 'new' ? x.modified_at : x[key]), (x) => x.name),
+		(x) => `${x.name} ${x.family ?? ''} ${x.quantization_level ?? ''} ${exportFor(x.name)?.name ?? ''}`);
+	const unservedList = new List(() => unservedExports, (e) => `${e.name} ${e.chat ?? ''}`);
 	// Steps of one training repeat their numbers, so the job is named too.
 	const checkpointLabel = (c: { path: string; run_id?: string | number; best?: boolean }) => `${checkpointName(c.path)}${c.run_id !== undefined ? ` of ${c.run_id}` : ''}${c.best ? ' (best)' : ''}`;
+	/** Puts a source from the list above into the export form, and brings the form into view. */
+	async function publish(source: { model: string } | { project: string; checkpoint: string }) {
+		if ('model' in source) {
+			sourceKind = 'model';
+			exportModel = source.model;
+		} else {
+			sourceKind = 'training';
+			selectedProject = source.project;
+			selectedCheckpoint = source.checkpoint;
+		}
+		await tick();
+		await changeSource();
+		document.getElementById('publish-export')?.scrollIntoView({ block: 'start' });
+		nameField?.focus({ preventScroll: true });
+	}
+	let nameField = $state<HTMLInputElement>();
 	function toggleProject(id: string) {
 		expandedProjects = expandedProjects.includes(id) ? expandedProjects.filter((x) => x !== id) : [...expandedProjects, id];
 	}
@@ -488,13 +520,145 @@
 </script>
 
 <div class="page">
-	<h1>Publish to Chat</h1>
-	<p class="muted">Export a training checkpoint or a research model to Ollama, so that it can be chosen in Open WebUI. {#if mayOpen('models')}Every model of the deployment is under <a href="#/system/models">Models</a>.{/if}</p>
+	<div>
+		<div class="row"><h1>Publish to Chat</h1><Info topic="page.publish" /></div>
+		<p class="muted">Export a training checkpoint or a research model to Ollama, so that it can be chosen in Open WebUI. {#if mayOpen('models')}Every model of the deployment is under <a href="#/system/models">Models</a>.{/if}</p>
+	</div>
 	{#if m === null}
 		<Loading {loader} />
 	{:else}
+		<Rail label="Steps" parts={[
+			{ id: 'publish-sources', text: 'Choose a source', count: m.models.length + m.checkpoints.length },
+			...(can('r.publish') ? [{ id: 'publish-export', text: 'Export it' }] : []),
+			{ id: 'publish-chat', text: 'Chat models', count: ollama?.length }
+		]} />
+
+		<Section title="Choose a source" step={1} id="publish-sources" topic="publish.sources" testid="publish-sources"
+			note={can('r.publish') ? 'Publish puts a model or a checkpoint into the export form below.' : ''}>
+		<Section title="Research models" count={m.models.length} topic="publish.research" fold="publish-research" testid="publish-research">
+		{#if m.models.length}
+			<ListSearch list={modelList} noun="research models" testid="research-search" />
+			<div class="card flush" data-testid="research-models">
+				<table class="mid">
+					<thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Path</th><th></th></tr></thead>
+					<tbody>
+						{#each modelList.shown as x (x.path)}
+							<tr>
+								<td>
+									{#if renamingModel === x.path}
+										<input bind:value={renameModelValue} aria-label="New research model name" data-testid="research-rename-input" disabled={busy}
+											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveModelRename(x); } if (e.key === 'Escape') renamingModel = null; }} />
+									{:else}
+										{x.name}{#if !x.readable} <span class="pill failed" title={x.error ?? ''}>unreadable</span>{/if}
+									{/if}
+								</td>
+								<td>{x.model_type ?? ''}</td><td class="nowrap">{bytes(x.size_bytes)}</td><td class="mono">{x.path}</td>
+								<td><div class="btns">
+									{#if renamingModel === x.path}
+										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
+										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
+									{:else}
+										{#if x.readable !== false && x.export_name && can('r.publish')}<button class="btn" data-testid="research-publish" onclick={() => publish({ model: x.path })}>Publish</button>{/if}
+										{#if can('m.edit')}
+										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
+										<button class="btn ghost icon-btn danger" title="Delete research model" aria-label="Delete {x.name}" data-testid="research-delete" disabled={busy} onclick={() => removeResearchModel(x)}><Icon name="trash" /></button>
+										{/if}
+									{/if}
+								</div></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+			<Pager list={modelList} noun="research models" testid="research-pages" />
+		{:else}
+			<p class="muted">No research model yet. {#if mayOpen('models')}Download one under <a href="#/system/models">Models</a>, or import{:else}Import{/if} one with <span class="mono">loaf model</span> on the host.</p>
+		{/if}
+		</Section>
+
+		<Section title="Checkpoints by training" count={m.checkpoints.length} topic="publish.checkpoints" fold="publish-checkpoints" testid="publish-checkpoints">
+		{#if checkpointGroups.length}
+			<ListSearch list={groupList} noun="trainings" testid="checkpoint-group-search" />
+			<div class="stack" data-testid="model-checkpoints">
+				{#each groupList.shown as group (group.id)}
+					{@const open = expandedProjects.includes(group.id)}
+					<div class="card checkpoint-group" class:open>
+						<div class="row">
+							<button class="btn ghost icon-btn" aria-label="{open ? 'Fold' : 'Show'} the checkpoints of {group.name}" aria-expanded={open}
+								data-testid="checkpoint-group-toggle" onclick={() => toggleProject(group.id)}><span class="arrow" class:open><Icon name="chevron" /></span></button>
+							{#if group.projectId}
+								<a href="#/trainings/{group.projectId}" data-testid="checkpoint-group-link">{group.name}</a>
+							{:else}
+								<strong>{group.name}</strong>
+							{/if}
+							<Owner item={group.checkpoints[0]} />
+							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
+						</div>
+						{#if open}
+							<div style="padding:0;overflow-x:auto">
+								<table data-testid="checkpoint-group-table">
+									<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Run</th><th></th></tr></thead>
+									<tbody>
+										{#each group.checkpoints as c (c.path)}
+											<tr><td class="mono checkpoint-path" title={c.path}>{checkpointName(c.path)}{#if c.best} <span class="pill succeeded">best</span>{/if}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
+												<td><div class="btns">{#if group.projectId && !c.read_only && can('r.publish')}<button class="btn" data-testid="checkpoint-publish" onclick={() => publish({ project: group.projectId!, checkpoint: c.path })}>Publish</button>{/if}
+												{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</div></td></tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
+			<Pager list={groupList} noun="trainings" testid="checkpoint-group-pages" />
+		{:else}
+			<p class="muted">Checkpoints appear when a training run saves them.</p>
+		{/if}
+		</Section>
+
+		{#if can('r.run') || promoteJobs.length}
+		<Section title="Create a research model from a checkpoint" topic="publish.promote" fold="publish-promote" folded testid="publish-promote">
+		{#if can('r.run')}
+		<div class="card" data-testid="promote-model-form">
+			<div class="row wrap">
+				<label class="field">
+					<span>Training</span>
+					<select bind:value={promoteProject} data-testid="promote-training">
+						{#if !usableProjects.length}<option value="">No training</option>{/if}
+						{#each usableProjects as p (p.id)}<option value={String(p.id)}>{withOwner(p)}</option>{/each}
+					</select>
+				</label>
+				<label class="field">
+					<span>Checkpoint</span>
+					<select bind:value={promoteCheckpoint} data-testid="promote-checkpoint">
+						{#if !promoteTrainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
+						{#each promoteTrainingCheckpoints as c (c.path)}
+							<option value={c.path} title={c.path}>{checkpointLabel(c)}</option>
+						{/each}
+					</select>
+				</label>
+				<label class="field">
+					<span>Research model name</span>
+					<input bind:value={promoteName} placeholder="new-model" autocomplete="off" spellcheck="false" data-testid="promote-name"
+						onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void createResearchModel(); } }} />
+				</label>
+				<button class="btn" data-testid="promote-start" disabled={promoting || !promoteRunId || !promoteCheckpoint || !promoteName.trim()}
+					onclick={createResearchModel}>{promoting ? 'Creating...' : 'Create model'}</button>
+			</div>
+			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
+			<Owner item={training(promoteProject)} acting="the job belongs to that account." />
+			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
+		</div>
+		{/if}
+		<RunList runs={promoteJobs} testid="promote-jobs" onchanged={() => { loadRuns().catch(fail); loadModels().catch(() => {}); }} />
+		</Section>
+		{/if}
+		</Section>
+
+		{#if can('r.publish') || exportJobs.length}
+		<Section title="Export to Open WebUI" step={2} id="publish-export" topic="publish.export" testid="publish-export">
 		{#if can('r.publish')}
-		<h2>Export to Open WebUI</h2>
 		<div class="card" data-testid="model-export-form">
 			<div class="row wrap">
 				<label class="field">
@@ -531,21 +695,21 @@
 						</select>
 					</label>
 				{/if}
-				<label class="field">
+				<div class="fld" data-help="export.name"><label class="field">
 					<span>Ollama model name</span>
-					<input bind:value={exportName} oninput={scheduleCheck} placeholder="model:latest" data-testid="model-export-name" />
-				</label>
-				<label class="field quant">
+					<input bind:this={nameField} bind:value={exportName} oninput={scheduleCheck} placeholder="model:latest" data-testid="model-export-name" />
+				</label><Info corner topic="export.name" /></div>
+				<div class="fld quant" data-help="export.quantization"><label class="field">
 					<span>Quantization</span>
 					<select bind:value={exportQuantization} data-testid="model-export-quantization">
 						{#each quantizations as quantization}<option value={quantization}>{quantization}</option>{/each}
 					</select>
-				</label>
+				</label><Info corner topic="export.quantization" /></div>
 				{#if sourceKind === 'training'}
-					<label class="field template">
+					<div class="fld template" data-help="export.template"><label class="field">
 						<span>Template (optional)</span>
 						<input bind:value={exportTemplate} data-testid="model-export-template" placeholder="MS-SWIFT template (default from checkpoint)" autocomplete="off" spellcheck="false" />
-					</label>
+					</label><Info corner topic="export.template" /></div>
 				{/if}
 				<button class="btn primary" data-testid="model-export-start"
 					disabled={checking || exporting || missingSource || !exportName.trim() || blocked}
@@ -559,14 +723,11 @@
 			{/if}
 		</div>
 		{/if}
-
-		{#if exportJobs.length}
-			<div class="stack" data-testid="model-export-jobs">
-				{#each exportJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadOllama(); }} />{/each}
-			</div>
+		<RunList runs={exportJobs} noun="exports" testid="model-export-jobs" onchanged={() => { loadRuns().catch(fail); loadOllama(); }} />
+		</Section>
 		{/if}
 
-		<h2>Chat models (Open WebUI)</h2>
+		<Section title="Chat models (Open WebUI)" step={can('r.publish') || exportJobs.length ? 3 : 2} id="publish-chat" count={ollama?.length} topic="publish.chat" testid="publish-chat">
 		{#if exportsData === null && !exportsError}
 			<div class="small muted" data-testid="exports-loading">Loading exports...</div>
 		{:else if exportsError}
@@ -578,15 +739,13 @@
 		{#if ollama === null}
 			<div class="card" data-testid="ollama-skeleton" style="padding:0;overflow-x:auto">
 				<table aria-busy="true" aria-label="Loading Ollama models">
-					<thead><tr><th>Name</th><th>Size</th><th>Family</th><th>Parameters</th><th>Quantization</th><th>Digest</th><th></th></tr></thead>
+					<thead><tr><th>Name</th><th>Size</th><th>Changed</th><th>Details</th><th></th></tr></thead>
 					<tbody>
 						{#each Array(4) as _, i (i)}
 							<tr class="placeholder-row">
 								<td><span class="skeleton" style="width:{120 + i * 18}px"></span></td>
 								<td><span class="skeleton" style="width:56px"></span></td>
 								<td><span class="skeleton" style="width:48px"></span></td>
-								<td><span class="skeleton" style="width:42px"></span></td>
-								<td><span class="skeleton" style="width:50px"></span></td>
 								<td><span class="skeleton" style="width:76px"></span></td>
 								<td></td>
 							</tr>
@@ -599,11 +758,12 @@
 			<Offer text={ollamaLoadError} onchanged={() => { ollamaError = ''; loadModels().catch(fail); loadOllama(); }} />
 		{:else if ollama.length}
 			{#if ollamaError}<div class="error small" role="alert">{ollamaError}</div><Offer text={ollamaError} onchanged={() => { ollamaError = ''; loadModels().catch(fail); loadOllama(); }} />{/if}
-			<div class="card" data-testid="ollama-models" style="padding:0;overflow-x:auto">
-				<table class="ollama-table">
-					<thead><tr><th>Name</th><th>Size</th><th>Family</th><th>Parameters</th><th>Quantization</th><th>Digest</th><th></th></tr></thead>
+			<ListSearch list={chatList} noun="chat models" testid="ollama-search" />
+			<div class="card flush" data-testid="ollama-models">
+				<table class="ollama-table mid">
+					<thead><tr><SortHead sort={chatSort} key="name" label="Name" /><SortHead sort={chatSort} key="size" label="Size" /><SortHead sort={chatSort} key="new" label="Changed" /><th>Details</th><th></th></tr></thead>
 					<tbody>
-						{#each ollama as x (x.name)}
+						{#each chatList.shown as x (x.name)}
 							{@const ex = exportFor(x.name)}
 							<tr>
 								<td>
@@ -629,11 +789,10 @@
 										{/if}
 									{/if}
 								</td>
-								<td>{x.size != null ? bytes(x.size) : ''}</td>
-								<td>{x.family ?? ''}</td>
-								<td>{x.parameter_size ?? ''}</td>
-								<td>{x.quantization_level ?? ''}</td>
-								<td class="mono" title={x.digest ?? ''}>{x.digest ? x.digest.slice(0, 12) : ''}</td>
+								<td class="nowrap">{x.size != null ? bytes(x.size) : ''}</td>
+								<td class="nowrap">{x.modified_at ? new Date(x.modified_at).toLocaleDateString() : ''}</td>
+								<td class="small" title={x.digest ? `Digest ${x.digest}` : ''}>{[x.family, x.parameter_size, x.quantization_level].filter(Boolean).join(' · ')}
+									<div class="mono muted">{x.digest ? x.digest.slice(0, 12) : ''}</div></td>
 								<td><div class="btns">
 									{#if keeping === x.name}
 										<button class="btn icon-btn" aria-label="Save version" disabled={busy || !keepValid} data-testid="ollama-keep-save" onclick={() => saveKeep(x.name)}><Icon name="check" /></button>
@@ -659,16 +818,17 @@
 					</tbody>
 				</table>
 			</div>
+			<Pager list={chatList} noun="chat models" testid="ollama-pages" />
 		{:else}
 			<p class="muted">No chat models are available in Ollama.</p>
 		{/if}
 
 		{#if unservedExports.length}
-			<div class="card unserved" data-testid="unserved-exports">
-				<h2>Exports not served</h2>
-				<p class="small muted">These exports are not served in Ollama, so they cannot be measured or kept as a version yet.</p>
+			<Section title="Exports not served" count={unservedExports.length} topic="publish.unserved" fold="publish-unserved" folded={unservedExports.length > 5} testid="unserved-exports"
+				note="These exports are not served in Ollama, so they cannot be measured or kept as a version yet.">
+				<ListSearch list={unservedList} noun="exports" />
 				<ul class="unserved-list">
-					{#each unservedExports as e (e.name)}
+					{#each unservedList.shown as e (e.name)}
 						<li data-testid="unserved-export">
 							<span class="mono">{e.name}</span>
 							<span class="small muted">
@@ -677,119 +837,10 @@
 						</li>
 					{/each}
 				</ul>
-			</div>
+				<Pager list={unservedList} noun="exports" />
+			</Section>
 		{/if}
-
-		<h2>Research models from checkpoints</h2>
-		{#if can('r.run')}
-		<div class="card" data-testid="promote-model-form">
-			<h3>Create research model from checkpoint</h3>
-			<div class="row wrap">
-				<label class="field">
-					<span>Training</span>
-					<select bind:value={promoteProject} data-testid="promote-training">
-						{#if !usableProjects.length}<option value="">No training</option>{/if}
-						{#each usableProjects as p (p.id)}<option value={String(p.id)}>{withOwner(p)}</option>{/each}
-					</select>
-				</label>
-				<label class="field">
-					<span>Checkpoint</span>
-					<select bind:value={promoteCheckpoint} data-testid="promote-checkpoint">
-						{#if !promoteTrainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
-						{#each promoteTrainingCheckpoints as c (c.path)}
-							<option value={c.path} title={c.path}>{checkpointLabel(c)}</option>
-						{/each}
-					</select>
-				</label>
-				<label class="field">
-					<span>Research model name</span>
-					<input bind:value={promoteName} placeholder="new-model" autocomplete="off" spellcheck="false" data-testid="promote-name"
-						onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void createResearchModel(); } }} />
-				</label>
-				<button class="btn" data-testid="promote-start" disabled={promoting || !promoteRunId || !promoteCheckpoint || !promoteName.trim()}
-					onclick={createResearchModel}>{promoting ? 'Creating...' : 'Create model'}</button>
-			</div>
-			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
-			<Owner item={training(promoteProject)} acting="the job belongs to that account." />
-			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
-		</div>
-		{/if}
-		{#if promoteJobs.length}
-			<div class="stack" data-testid="promote-jobs">
-				{#each promoteJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadModels().catch(() => {}); }} />{/each}
-			</div>
-		{/if}
-
-		{#if checkpointGroups.length}
-			<div class="stack" data-testid="model-checkpoints">
-				{#each checkpointGroups as group (group.id)}
-					{@const open = expandedProjects.includes(group.id)}
-					<div class="card checkpoint-group">
-						<div class="row">
-							<button class="btn ghost icon-btn" aria-label={open ? 'Collapse checkpoints' : 'Expand checkpoints'} aria-expanded={open}
-								data-testid="checkpoint-group-toggle" onclick={() => toggleProject(group.id)}><span class="arrow" class:open>{open ? '▾' : '▸'}</span></button>
-							{#if group.projectId}
-								<a href="#/trainings/{group.projectId}" data-testid="checkpoint-group-link">{group.name}</a>
-							{:else}
-								<strong>{group.name}</strong>
-							{/if}
-							<Owner item={group.checkpoints[0]} />
-							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
-						</div>
-						{#if open}
-							<div style="padding:0;overflow-x:auto">
-								<table data-testid="checkpoint-group-table">
-									<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Run</th><th></th></tr></thead>
-									<tbody>
-										{#each group.checkpoints as c (c.path)}
-											<tr><td class="mono checkpoint-path" title={c.path}>{checkpointName(c.path)}{#if c.best} <span class="pill succeeded">best</span>{/if}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
-												<td>{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td></tr>
-										{/each}
-									</tbody>
-								</table>
-							</div>
-						{/if}
-					</div>
-				{/each}
-			</div>
-		{:else}
-			<p class="muted">Checkpoints appear when a training run saves them.</p>
-		{/if}
-
-		<h2>Research models</h2>
-		{#if m.models.length}
-			<div class="card" style="padding:0;overflow-x:auto" data-testid="research-models">
-				<table>
-					<thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Path</th><th></th></tr></thead>
-					<tbody>
-						{#each m.models as x (x.path)}
-							<tr>
-								<td>
-									{#if renamingModel === x.path}
-										<input bind:value={renameModelValue} aria-label="New research model name" data-testid="research-rename-input" disabled={busy}
-											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveModelRename(x); } if (e.key === 'Escape') renamingModel = null; }} />
-									{:else}
-										{x.name}{#if !x.readable} <span class="pill failed" title={x.error ?? ''}>unreadable</span>{/if}
-									{/if}
-								</td>
-								<td>{x.model_type ?? ''}</td><td>{bytes(x.size_bytes)}</td><td class="mono">{x.path}</td>
-								<td><div class="btns">
-									{#if renamingModel === x.path}
-										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
-										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
-									{:else if can('m.edit')}
-										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
-										<button class="btn ghost icon-btn danger" title="Delete research model" aria-label="Delete {x.name}" data-testid="research-delete" disabled={busy} onclick={() => removeResearchModel(x)}><Icon name="trash" /></button>
-									{/if}
-								</div></td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
-		{:else}
-			<p class="muted">No research model yet. Import one with <span class="mono">loaf model</span> on the host.</p>
-		{/if}
+		</Section>
 
 		{#if measureTarget}
 			<Modal label="Measure {measureTarget.name}" onclose={closeMeasure}>
@@ -828,21 +879,22 @@
 </div>
 
 <style>
-	.field { flex: 1 1 200px; }
-	.quant { flex: 0 1 120px; min-width: 100px; }
+	p { margin: 0; }
+	.field, .fld { flex: 1 1 200px; }
+	.quant { flex: 0 1 130px; min-width: 120px; }
 	.template { flex: 0 1 190px; min-width: 150px; }
 	.export-facts { overflow-wrap: anywhere; }
 	.ollama-table td:last-child { padding: 6px 6px 6px 4px; }
-	.ollama-table .btns { flex-wrap: wrap; gap: 4px; }
+	.ollama-table .btns { gap: 4px; }
 	.ollama-table .btns .btn { padding: 5px 8px; }
-	.unserved { display: grid; gap: 8px; }
-	.unserved h2, .unserved p { margin: 0; }
 	.unserved-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 	.unserved-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
 	.measure { display: grid; gap: 12px; padding: 18px 20px 20px; }
 	.measure h2, .measure p { margin: 0; }
-	.arrow { display: inline-block; width: 12px; transition: transform .15s; }
-	.checkpoint-group { display: grid; gap: 8px; }
+	.arrow { display: flex; transition: transform .15s; }
+	.arrow.open { transform: rotate(90deg); }
+	.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+	.checkpoint-group { display: grid; gap: 8px; padding: 6px 12px; }
 	.checkpoint-path { white-space: nowrap; }
 	.skeleton { display: inline-block; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%); background-size: 200% 100%; animation: shimmer 1.20s linear infinite; }
 	@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }

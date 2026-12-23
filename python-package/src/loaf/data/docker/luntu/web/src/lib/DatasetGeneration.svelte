@@ -128,7 +128,7 @@
 </script>
 
 <div class="card generate" data-testid="dataset-generate">
-	<strong>Generate messages JSONL</strong>
+	<strong>Generate questions and answers from a text dataset</strong>
 	<p class="muted small">Creates a fine-tuning dataset (rows with messages) from a text dataset with a teacher model.</p>
 	<div class="generate-row">
 		{#if !sources.length}

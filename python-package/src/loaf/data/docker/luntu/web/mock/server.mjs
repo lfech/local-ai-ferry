@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { scale } from './scale.mjs';
 import { createSystem } from './system.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -440,6 +441,7 @@ http.createServer(async (req, res) => {
 	// The browser walk starts each pass from the fixtures again.
 	if (a === 'mock' && b === 'restored') return (system.restored(), json(res, {}));
 	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
+	if (a === 'mock' && b === 'scale') return (scale(fx, fx.system), json(res, {}));
 	if (a === 'restore-status') return json(res, system.restoreStatus());
 	const paused = system.paused();
 	if (paused) return json(res, { error: 'Luntu is paused while an export is restored.', restoring: paused }, 503);
@@ -574,7 +576,8 @@ http.createServer(async (req, res) => {
 			scheduleExport(item);
 			return json(res, item, 201);
 		}
-		return json(res, { models: fx.models, checkpoints: system.view(me, fx.checkpoints), ollama: fx.ollama_models ?? [], ollama_error: null });
+		const checkpoints = system.view(me, fx.checkpoints).map((c) => ({ ...c, project: fx.runs.find((r) => String(r.id) === String(c.run_id))?.project ?? null }));
+		return json(res, { models: fx.models, checkpoints, ollama: fx.ollama_models ?? [], ollama_error: null });
 	}
 	if (a === 'ollama' && b === 'delete' && m === 'POST') {
 		const name = normalizeName(body.name);

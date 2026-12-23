@@ -1,10 +1,12 @@
 <script lang="ts">
 	import { api, type Dataset, type Models, type Plan, type PlanBody, type Recipe } from './api';
-	import { app } from './app.svelte';
+	import { app, projectName } from './app.svelte';
 	import { formatText, usable as fitsStep, fits as fitsFormat, type Draft } from './drafts';
-	import { label } from './util';
+	import { label, matches } from './util';
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
+	import FilterField from './FilterField.svelte';
 	import Icon from './Icon.svelte';
+	import Info from './Info.svelte';
 	import Offer from './Offer.svelte';
 	import { loadPresets, presetState } from './presets.svelte';
 
@@ -156,6 +158,25 @@
 	}
 
 	const runnable = (m: { readable: boolean }) => m.readable;
+
+	// What the step can start from. Checkpoints stand under their training, those of this training first; a filter narrows
+	// a long selection and always keeps the chosen one.
+	let findBase = $state('');
+	const checkpointText = (c: { path: string; best?: boolean }) => `${c.path.split('/').slice(-2).join('/')}${c.best ? ' (best)' : ''}`;
+	const bases = $derived(models.models.filter((m) => runnable(m) && (m.path === base || matches(findBase, m.name))));
+	const trainings = $derived.by(() => {
+		const groups = new Map<string, { name: string; own: boolean; items: typeof models.checkpoints }>();
+		for (const c of models.checkpoints) {
+			const name = c.project != null ? projectName(c.project) || String(c.project) : 'No training';
+			if (c.path !== base && !matches(findBase, `${name} ${checkpointText(c)}`)) continue;
+			const key = String(c.project ?? '');
+			if (!groups.has(key)) groups.set(key, { name, own: !!body && key === String(body.project), items: [] });
+			groups.get(key)!.items.push(c);
+		}
+		return [...groups].map(([id, g]) => ({ id, ...g })).sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name));
+	});
+	let findData = $state('');
+	const offered = (list: Dataset[]) => list.filter((d) => !chosen.includes(String(d.id)) && matches(findData, `${d.name} ${d.format ?? ''}`));
 </script>
 
 {#snippet essential(name: string)}
@@ -164,14 +185,14 @@
 		onchange={(ev) => setEssential(name, ev.currentTarget.value)} />
 {/snippet}
 
-<div class="card step" role="group" aria-label="Training step {index}" data-testid="train-step">
+<div class="card step" role="group" aria-label="Training step {index}" data-testid="train-step" data-help="step.card">
 	<div class="row title">
 		<button class="drag" type="button" aria-label="Move step" title="Drag to reorder, or use the arrow keys"
 			data-testid="step-drag" onpointerdown={ongrab} onkeydown={onnudge}><Icon name="grip" /></button>
 		<span class="num">{index}</span>
 		<div>
 			<button class="title-btn" type="button" title="Change training type" aria-label="Change training type {recipe.title}"
-				data-testid="step-retype" onclick={onretype}><strong>{recipe.title}</strong></button>
+				data-testid="step-retype" data-help="step.kind" onclick={onretype}><strong>{recipe.title}</strong></button>
 			{#if recipe.description}<div class="muted small">{recipe.description}</div>{/if}
 		</div>
 		<span class="spacer"></span>
@@ -179,7 +200,7 @@
 	</div>
 
 	<div class="fields">
-		<label class="field"><span>Base model</span>
+		<div class="fld" data-help="step.model"><label class="field"><span>Base model</span>
 			<select data-testid="step-model" value={base} onchange={(e) => onupdate({ base: e.currentTarget.value })}>
 				<option value="" disabled>Choose a model</option>
 				{#if steps.length}
@@ -187,19 +208,21 @@
 						{#each steps as s (s.value)}<option value={s.value}>{s.label}</option>{/each}
 					</optgroup>
 				{/if}
-				{#if models.models.some(runnable)}
+				{#if bases.length}
 					<optgroup label="Research models">
-						{#each models.models.filter(runnable) as m}<option value={m.path}>{m.name}</option>{/each}
+						{#each bases as m (m.path)}<option value={m.path}>{m.name}</option>{/each}
 					</optgroup>
 				{/if}
-				{#if models.checkpoints.length}
-					<optgroup label="Checkpoints (continue training)">
-						{#each models.checkpoints as c}<option value={c.path}>{c.path.split('/').slice(-2).join('/')}{c.best ? ' (best)' : ''}</option>{/each}
+				{#each trainings as t (t.id)}
+					<optgroup label="Checkpoints of {t.own ? 'this training' : t.name}">
+						{#each t.items as c (c.path)}<option value={c.path}>{checkpointText(c)}</option>{/each}
 					</optgroup>
-				{/if}
+				{/each}
 			</select>
-		</label>
-		<div class="ds" data-testid="step-datasets" role="group" aria-label="Datasets"><span>Datasets</span>
+		</label><Info corner topic="step.model" />
+		<FilterField bind:value={findBase} noun="models" total={models.models.filter(runnable).length + models.checkpoints.length}
+			found={bases.length + trainings.reduce((n, t) => n + t.items.length, 0)} /></div>
+		<div class="ds fld" data-testid="step-datasets" role="group" aria-label="Datasets" data-help="step.datasets"><span>Datasets</span><Info corner topic="step.datasets" />
 			{#if chosen.length}
 				<div class="tags">
 					{#each chosen as id (id)}
@@ -209,36 +232,38 @@
 			{/if}
 			<select data-testid="step-dataset" aria-label={chosen.length ? 'Add a dataset' : 'Choose a dataset'} value="" onchange={addDataset}>
 				<option value="" disabled>{chosen.length ? '+ Add dataset' : 'Choose a dataset'}</option>
-				{#if datasets.mine.length}<optgroup label="This training">{#each datasets.mine.filter((d) => !chosen.includes(String(d.id))) as d}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
-				{#if datasets.other.length}<optgroup label="Other datasets">{#each datasets.other.filter((d) => !chosen.includes(String(d.id))) as d}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
+				{#if datasets.mine.length}<optgroup label="This training">{#each offered(datasets.mine) as d (d.id)}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
+				{#if datasets.other.length}<optgroup label="Other datasets">{#each offered(datasets.other) as d (d.id)}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
 			</select>
+			<FilterField bind:value={findData} noun="datasets" total={all.length} found={offered(all).length} />
 			{#if noData}<div class="need" data-testid="step-needs-data">This step needs {formatText(recipe)}. No such dataset is here yet. <button class="link" type="button" onclick={onwantdata}>Add one under Data</button></div>{/if}
 		</div>
-		<label class="field"><span>Evaluation</span>
+		<div class="fld" data-help="step.evaluation"><label class="field"><span>Evaluation</span>
 			<select data-testid="step-eval" value={evalChoice} onchange={(ev) => setEvaluation(ev.currentTarget.value)}>
 				{#each ratios as r}<option value="split:{r}">Hold out {Math.round(r * 100)} % of the data</option>{/each}
 				<option value="none">No evaluation</option>
 				{#if validation.length}<optgroup label="Validation dataset">{#each validation as d}<option value="val:{d.id}">{d.name}</option>{/each}</optgroup>{/if}
 				{#if !valDataset && !ratios.some((r) => `split:${r}` === evalChoice) && evalChoice !== 'none'}<option value={evalChoice}>Custom ({evalChoice.slice(6)})</option>{/if}
 			</select>
-		</label>
+		</label><Info corner topic="step.evaluation" /></div>
 		{#each essentials.slice(0, 1) as e (e.name)}
-			<label class="field"><span>{e.label}</span>{@render essential(e.name)}</label>
+			<div class="fld" data-help={e.name === 'num_train_epochs' ? 'step.epochs' : 'step.more'}><label class="field"><span>{e.label}</span>{@render essential(e.name)}</label>{#if e.name === 'num_train_epochs'}<Info corner topic="step.epochs" />{/if}</div>
 		{/each}
-		<div class="field"><span>Batch</span>
+		<div class="field fld" data-help="step.batch"><span>Batch</span><Info corner topic="step.batch" />
 			<button class="chip" aria-expanded={batchOpen} title={ab?.reason ?? 'Chosen from the free GPU memory once model and dataset are set'} onclick={() => (batchOpen = !batchOpen)} disabled={!ab}>
 				{batchText}
 			</button>
 		</div>
 	</div>
 
-	<div class="quiet" data-testid="step-more">
+	<div class="quiet" data-testid="step-more" data-help="step.more">
 		{#each essentials.slice(1) as e (e.name)}
 			<label class:changed={e.name in overrides}><span>{e.label}</span>{@render essential(e.name)}</label>
 		{/each}
 		<label class:changed={STOP in overrides} title={evalChoice === 'none' ? 'Early stopping needs an evaluation' : 'Stops when this many evaluations in a row bring no better eval loss'}><span>Stop early after</span>
 			<input type="number" min="1" step="1" placeholder="off" data-testid="step-early-stop" disabled={evalChoice === 'none'} value={overrides[STOP] ?? ''}
 				onchange={(ev) => setBatch(STOP, ev.currentTarget.value)} /></label>
+		<Info topic="step.more" />
 	</div>
 
 	{#if batchOpen && ab}
@@ -289,7 +314,7 @@
 	{#if problems.length}<ul class="error small" role="alert">{#each problems as p}<li>{p}</li>{/each}</ul><Offer text={problems.join('\n')} />{/if}
 	{#if startError}<div class="error small" role="alert">{startError}</div><Offer text={startError}/>{/if}
 
-	<div class="row actions">
+	<div class="row actions" data-help="step.advanced">
 		<button class="btn" data-testid="step-advanced" onclick={() => (drawer = true)}><Icon name="gear" /> Advanced{Object.keys(overrides).length ? ` (${Object.keys(overrides).length})` : ''}</button>
 		<span class="muted small">or</span>
 		<select class="preset-select" aria-label="Preset" data-testid="step-preset" value={selectedPreset}
@@ -301,7 +326,7 @@
 		{#if presetHelp}<span class="muted small help" data-testid="step-preset-help">{presetHelp}</span>{/if}
 		<span class="spacer"></span>
 		{#if pending}<span class="muted small">Start {pending} first, or all steps together</span>{/if}
-		<button class="btn primary" data-testid="step-start" disabled={!ready || !!pending || busy} onclick={onstart}>{busy ? 'Starting...' : base.startsWith('@run:') ? 'Queue' : 'Start'}</button>
+		<button class="btn primary" data-testid="step-start" data-help="step.start" disabled={!ready || !!pending || busy} onclick={onstart}>{busy ? 'Starting...' : base.startsWith('@run:') ? 'Queue' : 'Start'}</button>
 	</div>
 </div>
 
@@ -319,8 +344,8 @@
 	.title-btn:hover strong, .title-btn:focus-visible strong { text-decoration: underline; }
 	.num { width: 24px; height: 24px; border-radius: 50%; background: var(--bg-sunk); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
 	.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; align-items: start; }
-	.fields > .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
-	.fields > .field > .chip { color: var(--text); font-size: 14px; }
+	.fields .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
+	.fields .field > .chip { color: var(--text); font-size: 14px; }
 	.quiet { display: flex; flex-wrap: wrap; gap: 6px 11px; font-size: 12px; color: var(--muted); }
 	.quiet label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 	.quiet input { width: 62px; appearance: textfield; padding: 3px 6px; font-size: 12px; color: var(--text); background: transparent; }

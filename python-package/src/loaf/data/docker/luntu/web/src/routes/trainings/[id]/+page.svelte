@@ -16,6 +16,7 @@
 	import Owner from '../../../lib/Owner.svelte';
 	import RunDetail from '../../../lib/RunDetail.svelte';
 	import Icon from '../../../lib/Icon.svelte';
+	import Info from '../../../lib/Info.svelte';
 	import DatasetsPanel from '../../../lib/DatasetsPanel.svelte';
 	import Offer from '../../../lib/Offer.svelte';
 
@@ -150,6 +151,13 @@
 		return { train: set(h?.train), evaluate: set(h?.evaluate), release: set(h?.release) };
 	});
 	const trainRuns = $derived((project?.runs ?? []).filter((r) => isTraining(r) && !hidden.train.has(String(r.id))));
+	// Of many steps the page shows the last ones and those at work; the earlier ones are one click away, in their place.
+	const LAST = 3;
+	let allSteps = $state(false);
+	const earlier = $derived(allSteps || trainRuns.length <= LAST + 2 ? new Set<string>() : new Set(
+		trainRuns.slice(0, -LAST).filter((r) => !ACTIVE.includes(r.status) && selectedRun !== String(r.id)).map((r) => String(r.id))));
+	const earlierFailed = $derived(trainRuns.filter((r) => earlier.has(String(r.id)) && r.status === 'failed').length);
+	let allExports = $state(false);
 	function closePicker() {
 		picking = false;
 		editingKey = null;
@@ -286,6 +294,7 @@
 		(r) => r.status === 'succeeded' && !hidden.release.has(String(r.id)) && checkpointsOf(r).length));
 	const exportRuns = $derived((project?.runs ?? []).filter(
 		(r) => r.type === 'export' && !hidden.release.has(String(r.id))));
+	const newestExports = $derived([...exportRuns].sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')));
 	let releaseId = $state('');
 	let releaseCheckpoint = $state('');
 	const releaseCheckpoints = $derived.by(() => {
@@ -408,7 +417,7 @@
 		if (!project || !(await deleteTraining(id, project.name, project))) return;
 		writeDrafts(id, []);
 		await refreshProjects();
-		goto('#/', { replaceState: true });
+		goto(app.projects.length ? '#/trainings' : '#/', { replaceState: true });
 	}
 	// Trainings of other accounts can be read only; starting jobs and publishing need their own permissions.
 	const ro = $derived(!!project?.read_only);
@@ -676,6 +685,7 @@
 	{:else}
 		<div class="row">
 			<div class="title-block">
+				<a class="small" href="#/trainings" data-testid="training-up" data-help="page.trainings">All trainings</a>
 				<div class="title-row">
 					<input class="title-input" aria-label="Training name" data-testid="training-title-input"
 						bind:this={titleInput} bind:value={titleValue} disabled={savingTitle || !mayEdit}
@@ -687,11 +697,13 @@
 						}} />
 					{#if mayEdit}<button class="btn ghost icon-btn" title="Rename training" aria-label="Rename training"
 						data-testid="training-title-edit" onclick={() => { titleInput?.focus(); titleInput?.select(); }}><Icon name="pencil" /></button>{/if}
+					<Info topic="page.training" />
 				</div>
 				{#if project.owner}<div class="muted small" data-testid="training-owner">Training of <strong>{project.owner.name}</strong>{ro ? ', read only' : `. What you start or change here belongs to ${project.owner.name}, and Activity records that you did it.`}</div>{/if}
 				{#if project.description}<div class="muted">{project.description}</div>{/if}
 			</div>
 			<span class="spacer"></span>
+			{#if project.runs.length}<a class="btn ghost" href="#/jobs?training={encodeURIComponent(String(project.id))}" data-help="page.jobs" title="Every job of this training" data-testid="training-jobs">Jobs</a>{/if}
 			{#if mayEdit}<button class="btn ghost icon-btn danger" title="Delete training" aria-label="Delete training" data-testid="training-page-delete" onclick={remove}><Icon name="trash" /></button>{/if}
 		</div>
 
@@ -711,16 +723,23 @@
 			</div>
 		{/if}
 
+		{#if !infoStage}<p class="now small tone-{stageInfo[view].tone === 'idle' ? 'muted' : stageInfo[view].tone === 'running' ? 'accent' : stageInfo[view].tone}" data-testid="stage-now">{stageInfo[view].minimal}</p>{/if}
+
 		{#if view === 'data'}
-			<section class="stack" data-testid="training-data">
-				<h2>Data</h2>
+			<section class="stack" data-testid="training-data" data-help="training.data">
+				<div class="row"><h2>Data</h2><Info topic="training.data" /></div>
 				<DatasetsPanel projectId={project.id} training={project} runs={project.runs} onchanged={refreshDatasets} />
 			</section>
 		{:else if view === 'train'}
-			<section class="stack">
-				<h2>Train</h2>
+			<section class="stack" data-help="training.train">
+				<div class="row"><h2>Train</h2><Info topic="training.train" /><span class="spacer"></span>
+					{#if allSteps && trainRuns.length > LAST + 2}<button class="link small" type="button" onclick={() => (allSteps = false)}>Fold earlier steps</button>{/if}</div>
+				{#if earlier.size}
+					<button class="btn fold" type="button" data-testid="earlier-steps" onclick={() => (allSteps = true)}><Icon name="chevron" /> Show {earlier.size} earlier step{earlier.size === 1 ? '' : 's'}{#if earlierFailed}{' '}({earlierFailed} failed){/if}</button>
+				{/if}
 				{#each trainRuns as r, i (r.id)}
-					<div class="run-entry">
+					{#if !earlier.has(String(r.id))}
+					<div class="run-entry" data-help="run.card">
 						{#if selectedRun === String(r.id)}
 							<div class="card selected-run" data-testid="selected-run">
 								<RunDetail runId={String(r.id)} waitsFor={numberOfRun(r.after?.run)} embedded onchanged={load} onclose={() => (selectedRun = null)} />
@@ -729,6 +748,7 @@
 							<RunCard run={r} index={i + 1} waitsFor={numberOfRun(r.after?.run)} onselect={toggleRun} onchanged={load} />
 						{/if}
 					</div>
+					{/if}
 				{/each}
 				{#if drafts.length}
 					<div class="stack" class:sorting={order.key !== null} data-reorder>
@@ -749,8 +769,8 @@
 					</div>
 				{/if}
 				{#if picking}
-					<div class="card pick" data-testid="recipe-picker">
-						<div class="row"><span class="muted small">{editingKey === null ? 'Choose the kind of step' : 'Change the kind of step'}</span><span class="spacer"></span>
+					<div class="card pick" data-testid="recipe-picker" data-help="step.kind">
+						<div class="row"><span class="muted small">{editingKey === null ? 'Choose the kind of step' : 'Change the kind of step'}</span><Info topic="step.kind" /><span class="spacer"></span>
 							<button class="btn ghost" data-testid="picker-close" aria-label="Close" onclick={closePicker}><Icon name="close" /></button></div>
 						{#each recipes as r (r.id)}
 							<button class="opt" data-testid="recipe-{r.id}" disabled={r.available === false} onclick={() => chooseRecipe(r.id)}>
@@ -772,17 +792,17 @@
 				{/if}
 			</section>
 		{:else if view === 'evaluate'}
-			<section class="stack">
-				<h2>Evaluate</h2>
+			<section class="stack" data-help="training.evaluate">
+				<div class="row"><h2>Evaluate</h2><Info topic="training.evaluate" /></div>
 				{#if checkpoints.length}
-					<CheckpointTable {checkpoints} ondeleted={checkpointGone} />
+					<CheckpointTable {checkpoints} from={trainRuns.length > 1 ? (c) => `step ${numberOfRun(c.run_id)}` : undefined} ondeleted={checkpointGone} />
 				{:else}
 					<p class="muted">No checkpoint yet. Finish a training step first; evaluation scores that MS-SWIFT logs appear here.</p>
 				{/if}
 			</section>
 		{:else}
-			<section class="stack">
-				<h2>Release</h2>
+			<section class="stack" data-help="training.release">
+				<div class="row"><h2>Release</h2><Info topic="training.release" /></div>
 				{#if !canPublish}
 					<p class="muted">{ro ? 'This training belongs to another account, and this account may only read it.' : 'This account may not publish models to chat.'}</p>
 				{:else if !releasable.length}
@@ -802,17 +822,17 @@
 					</div>
 					<form class="card export" onsubmit={(e) => { e.preventDefault(); void startExport(); }}>
 						<div class="row wrap">
-							<label class="field grow"><span>Model name</span>
+							<div class="fld grow" data-help="export.name"><label class="field"><span>Model name</span>
 								<input bind:value={exportName} data-testid="export-name" placeholder="model-name" autocomplete="off" spellcheck="false" aria-describedby="export-check" />
-							</label>
-							<label class="field quant"><span>Quantization</span>
+							</label><Info corner topic="export.name" /></div>
+							<div class="fld quant" data-help="export.quantization"><label class="field"><span>Quantization</span>
 								<select bind:value={exportQuantization} data-testid="export-quantization">
 									{#each quantizations as quantization}<option value={quantization}>{quantization}</option>{/each}
 								</select>
-							</label>
-							<label class="field template"><span>Template (optional)</span>
+							</label><Info corner topic="export.quantization" /></div>
+							<div class="fld template" data-help="export.template"><label class="field"><span>Template (optional)</span>
 								<input bind:value={exportTemplate} data-testid="export-template" placeholder="MS-SWIFT template (default from checkpoint)" autocomplete="off" spellcheck="false" />
-							</label>
+							</label><Info corner topic="export.template" /></div>
 							<button class="btn primary" type="submit" data-testid="export-start" disabled={!exportCanSubmit}>{exportButtonText}</button>
 						</div>
 						{#if !exportInfo && !exportInfoError}
@@ -845,7 +865,7 @@
 				{#if exportRuns.length}
 					<div class="stack" data-testid="export-jobs">
 						<h3>Export jobs</h3>
-						{#each exportRuns as r, i (r.id)}
+						{#each allExports ? newestExports : newestExports.slice(0, LAST) as r (r.id)}
 							<div class="job">
 								{#if selectedRun === String(r.id)}
 									<div class="card selected-run" data-testid="selected-run">
@@ -857,6 +877,7 @@
 								{/if}
 							</div>
 						{/each}
+						{#if newestExports.length > LAST}<div><button class="link small" type="button" aria-expanded={allExports} onclick={() => (allExports = !allExports)}>{allExports ? 'Show the latest only' : `Show all ${newestExports.length} exports`}</button></div>{/if}
 					</div>
 				{/if}
 			</section>
@@ -871,7 +892,7 @@
 <svelte:window onkeydown={(e) => { if (e.key === 'Escape' && !document.querySelector('dialog[open]')) { if (picking) closePicker(); if (infoStage) infoStage = null; if (selectedRun) selectedRun = null; } }} />
 
 <style>
-	.stack { display: grid; gap: 12px; }
+	.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 	/* Reordering the steps: the lifted card follows the pointer without a delay, the others glide to their new place. */
 	.sorting .slot { transition: transform 0.2s ease; }
 	.sorting .slot.lifted { position: relative; z-index: 5; transition: none; }
@@ -884,10 +905,12 @@
 	.stage-details { margin: 2px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 12px; color: var(--text); }
 	.stage-nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 	.title-block { min-width: 0; }
-	.title-row { gap: 4px; align-items: center; flex-wrap: wrap; }
-	.title-input { width: auto; flex: 0 1 auto; }
+	.title-row { display: flex; gap: 4px; align-items: center; }
+	.title-input { width: auto; min-width: 0; flex: 0 1 auto; }
 	.grow { flex: 1; min-width: 160px; }
-	.quant { flex: 0 1 120px; min-width: 100px; }
+	.quant { flex: 0 1 130px; min-width: 120px; }
+	.now { margin: -8px 0 0; }
+	.fold { justify-self: start; color: var(--muted); }
 	.template { flex: 0 1 190px; min-width: 150px; }
 	.add { justify-self: start; border-style: dashed; }
 	.pick { display: grid; gap: 6px; }

@@ -1,9 +1,13 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { api, ACTIVE, type Run } from '../../lib/api';
 	import { app, can, Loader, projectName } from '../../lib/app.svelte';
 	import { cancelRun, deleteRun, mayCancel } from '../../lib/actions';
-	import { isTraining, runDetail, runTitle, when } from '../../lib/util';
+	import { hashQuery, isTraining, runDetail, runTitle, when } from '../../lib/util';
+	import { List } from '../../lib/list.svelte';
+	import Info from '../../lib/Info.svelte';
+	import Pager from '../../lib/Pager.svelte';
+	import Working from '../../lib/Working.svelte';
 	import Loading from '../../lib/Loading.svelte';
 	import Owner from '../../lib/Owner.svelte';
 	import Icon from '../../lib/Icon.svelte';
@@ -29,6 +33,7 @@
 	const comparable = (r: Run) => isTraining(r) && !['waiting', 'queued'].includes(r.status);
 	const pick = (id: string) => (picked = picked.includes(id) ? picked.filter((x) => x !== id) : [...picked, id].slice(-2));
 	onMount(() => {
+		fromLink();
 		load();
 		const t = setInterval(() => runs?.some((r) => ACTIVE.includes(r.status)) && load(), 5000);
 		return () => clearInterval(t);
@@ -94,6 +99,19 @@
 		});
 		return sort.rows(filtered, (r, key) => sortingText(r, key).toLowerCase(), (r) => String(r.id));
 	});
+	const list = new List(() => visible, (r) => String(r.id), 20);
+	// Another filter starts at the first page again.
+	$effect(() => {
+		typeFilter; nameFilter; projectFilter; statusFilter; ownerFilter;
+		untrack(() => (list.wanted = 0));
+	});
+	// Other pages link to a part of the jobs: #/jobs?training=ID, type=KIND and status=STATUS.
+	function fromLink() {
+		const query = hashQuery();
+		projectFilter = query.get('training') ?? 'all';
+		typeFilter = query.get('type') ?? 'all';
+		statusFilter = query.get('status') ?? 'all';
+	}
 	const filtersActive = $derived.by(() => typeFilter !== 'all' || nameFilter.trim() !== ''
 		|| projectFilter !== 'all' || statusFilter !== 'all' || ownerFilter !== 'all');
 	function clearFilters() {
@@ -105,14 +123,20 @@
 	}
 </script>
 
+<svelte:window onhashchange={() => location.hash.startsWith('#/jobs?') && fromLink()} />
+
 <div class="page">
-	<h1>Jobs</h1>
+	<div>
+		<div class="row"><h1>Jobs</h1><Info topic="page.jobs" /></div>
+		<p class="muted">Trainings, downloads, imports, evaluations and exports, newest first.</p>
+	</div>
 	{#if runs === null}
 		<Loading {loader} />
 	{:else if !runs.length}
 		<p class="muted">No jobs yet. Trainings, downloads, imports and exports appear here with their progress.</p>
 	{:else}
-		<div class="card row wrap" data-testid="runs-filters">
+		<Working />
+		<div class="card row wrap" data-testid="runs-filters" data-help="jobs.filters">
 			<label class="field">
 				<span>Type</span>
 				<select bind:value={typeFilter} data-testid="runs-filter-type">
@@ -174,7 +198,7 @@
 						</tr>
 					</thead>
 					<tbody>
-						{#each visible as r (r.id)}
+						{#each list.shown as r (r.id)}
 							<tr data-testid="run-row" data-run-id={r.id} data-run-type={runType(r).key}>
 								<td class="pick">{#if comparable(r)}<input type="checkbox" title="Compare this training" aria-label="Compare {runName(r)} {r.id}" data-testid="run-compare" checked={chosen.includes(String(r.id))} onchange={() => pick(String(r.id))} />{/if}</td>
 								<td><a href="#/jobs/{r.id}">{runName(r)}</a>{#if runSubtitle(r)}<div class="muted small">{runSubtitle(r)}</div>{/if}{#if r.owner}<div><Owner item={r} /></div>{/if}</td>
@@ -202,11 +226,13 @@
 					</tbody>
 				</table>
 			</div>
+			<Pager {list} noun="jobs" testid="runs-pages" />
 		{/if}
 	{/if}
 </div>
 
 <style>
+	p { margin: 0; }
 	.card.row { align-items: flex-end; padding: 12px 14px; }
 	.field { flex: 1 1 140px; }
 	.field.search { flex: 2 1 220px; }

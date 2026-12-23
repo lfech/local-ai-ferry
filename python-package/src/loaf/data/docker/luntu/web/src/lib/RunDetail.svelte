@@ -11,6 +11,7 @@
 	import Owner from './Owner.svelte';
 	import Chart from './Chart.svelte';
 	import Icon from './Icon.svelte';
+	import Info from './Info.svelte';
 	import Offer from './Offer.svelte';
 
 	let { runId, waitsFor, embedded = false, onchanged, onclose }: {
@@ -261,7 +262,7 @@
 				<div class="small muted">
 					{#if run.project !== undefined}<a href="#/trainings/{run.project}">{projectName(run.project) || 'Training'}</a> /{/if} Run {run.id}{#if run.owner}{' '}<Owner item={run} />{/if}
 				</div>
-				<h1>{runTitle(run)}</h1>
+				<div class="row title"><h1>{runTitle(run)}</h1><Info topic="page.job" /></div>
 			</div>
 			<span class="pill {status}" data-testid="run-status">{status}{#if status === 'running' && pct !== null}{' '}{pct} %{/if}</span>
 			{#if live}<span class="small muted">live</span>{/if}
