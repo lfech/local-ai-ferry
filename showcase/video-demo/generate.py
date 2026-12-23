@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the whole showcase video pipeline: fonts -> record -> soundtrack -> final video."""
+"""Run the whole showcase video pipeline: fonts -> record -> soundtrack -> final video -> thumbnail."""
 import os, subprocess, sys
 from pathlib import Path
 
@@ -21,6 +21,7 @@ def main():
     run('record_demo.py', env)
     run('make_audio.py', env)
     run('build_video.py', env)
+    run('make_thumbnail.py', env)
 
 
 if __name__ == '__main__':

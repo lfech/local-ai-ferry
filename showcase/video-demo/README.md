@@ -11,6 +11,8 @@ and chat with it in Open WebUI.
 | --- | --- |
 | `../../data/showcase/loaf-luntu-workflow-demo.mp4` | Final video, 1920×1080, 25 fps, H.264/AAC, 98.56 s |
 | `../../data/showcase/loaf-luntu-workflow-demo-poster.png` | Intro poster frame |
+| `../../data/showcase/loaf-luntu-workflow-demo-thumbnail.png` | 1280×720 YouTube thumbnail (PNG) |
+| `../../data/showcase/loaf-luntu-workflow-demo-thumbnail.jpg` | Same thumbnail as JPEG for upload |
 
 The final MP4 and poster are always written into the repository-level
 `data/showcase/` folder (`REPO_ROOT / 'data' / 'showcase'`), which is git-ignored;
@@ -90,6 +92,7 @@ python prepare_assets.py
 python record_demo.py
 python make_audio.py
 FFMPEG=/path/to/ffmpeg FFPROBE=/path/to/ffprobe python build_video.py
+python make_thumbnail.py
 ```
 
 Or run everything in one go:
@@ -122,4 +125,5 @@ Useful environment variables:
 | `record_demo.py` | Records the scene clips and writes `build/recordings/manifest.json` |
 | `make_audio.py` | Writes `build/soundtrack.wav` |
 | `build_video.py` | Crossfades, muxes audio and writes the final MP4 + poster into repository `data/showcase/` |
+| `stage/thumbnail.html`, `make_thumbnail.py` | 1280×720 thumbnail layout and renderer -> `data/showcase/loaf-luntu-workflow-demo-thumbnail.{png,jpg}` |
 | `prepare_assets.py`, `generate.py`, `requirements.txt` | Setup and orchestration helpers |
