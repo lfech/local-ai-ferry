@@ -306,7 +306,7 @@
 </div>
 
 {#if drawer}
-	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} bind:overrides={() => overrides, setOverrides} {selectedPreset} onpreset={(name) => onupdate({ preset: name ?? '' })} onclose={() => (drawer = false)} />
+	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} loading={!!body && !plan && !planError} bind:overrides={() => overrides, setOverrides} {selectedPreset} onpreset={(name) => onupdate({ preset: name ?? '' })} onclose={() => (drawer = false)} />
 {/if}
 
 <style>

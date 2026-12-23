@@ -19,7 +19,7 @@ import tarfile
 import time
 import zlib
 from pathlib import PurePosixPath
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
@@ -1282,7 +1282,8 @@ def make_app(luntu: Luntu) -> web.Application:
                         return api_error({"error": f'This account lacks the permission "{missing}".'}, 403)
                     request["me"] = me
                 response = await handler(request)
-                if request.get("actor") and request.method not in ("GET", "HEAD") and response.status < 400:
+                if (request.get("actor") and not control.reads_only(request.method, request.path)
+                        and response.status < 400):
                     await record_on_behalf(request, response)
             except ApiError as exc:
                 return web.json_response({"error": str(exc), **exc.extra}, status=exc.status)
@@ -1416,6 +1417,15 @@ def make_app(luntu: Luntu) -> web.Application:
         return {"owner": {"id": owner, "name": name if isinstance(name, str) else owner},
                 "read_only": control.WRITE_ALL not in held(request)}
 
+    async def marked_project(request, project: dict) -> dict:
+        """A training with its datasets and runs; another account's carry its owner and read_only, as in the lists."""
+        item = luntu.project_item(project["account"], project)
+        if marked := await mark(request, project["account"]):
+            item.update(marked)
+            for nested in (*item["datasets"], *item["runs"]):
+                nested.update(marked)
+        return item
+
     def reads_all(request) -> bool:
         return control.READ_ALL in held(request)
 
@@ -1517,7 +1527,7 @@ def make_app(luntu: Luntu) -> web.Application:
     @routes.get("/api/projects/{id}")
     async def get_project(request):
         project = own_project(request)
-        return web.json_response(luntu.project_item(project["account"], project) | await mark(request, project["account"]))
+        return web.json_response(await marked_project(request, project))
 
     @routes.post("/api/projects/{id}/rename")
     async def rename_project(request):
@@ -1535,7 +1545,7 @@ def make_app(luntu: Luntu) -> web.Application:
         if description is not None and not isinstance(description, str):
             fail("the description must be text")
         updated = store.rename_project(account, project["id"], name, description)
-        return web.json_response(luntu.project_item(account, updated))
+        return web.json_response(await marked_project(request, updated))
 
     @routes.delete("/api/projects/{id}")
     async def delete_project(request):
@@ -1560,6 +1570,35 @@ def make_app(luntu: Luntu) -> web.Application:
     async def ollama_models(request):
         ollama, error = await luntu.ollama_models()
         return web.json_response({"models": ollama, "error": error})
+
+    async def hub_call(path: str, parameters: dict):
+        status, answer = await luntu.runner.call("GET", f"{path}?{urlencode(parameters)}", timeout=60)
+        if status != 200:
+            error = answer.get("error") if isinstance(answer, dict) else None
+            fail(error or f"the runner answered {status}", 400 if status == 400 else 502)
+        return answer
+
+    @routes.get("/api/hub/models")
+    async def hub_models(request):
+        if not luntu.settings.online:
+            fail("downloads are not enabled ([online] enabled = false)", 403)
+        kind, query = request.query.get("kind", "chat"), request.query.get("q", "").strip()
+        if kind not in ("chat", "research"):
+            fail("kind must be chat or research")
+        if not 1 <= len(query) <= 100 or any(ord(char) < 32 for char in query):
+            fail("q must be text of 1 to 100 characters")
+        return web.json_response(await hub_call("/hub/models", {"kind": kind, "q": query}))
+
+    @routes.get("/api/hub/files")
+    async def hub_files(request):
+        if not luntu.settings.online:
+            fail("downloads are not enabled ([online] enabled = false)", 403)
+        kind, repository = request.query.get("kind", "chat"), request.query.get("repository", "")
+        if kind not in ("chat", "research"):
+            fail("kind must be chat or research")
+        if not jobs.REPOSITORY.fullmatch(repository):
+            fail("repository must be owner/name")
+        return web.json_response(await hub_call("/hub/files", {"kind": kind, "repository": repository}))
 
     @routes.post("/api/models/rename")
     async def rename_research_model(request):
@@ -2981,6 +3020,20 @@ COMPARE_SKIP = (*jobs.MANAGED, "adapters", "ref_adapters", "resume_from_checkpoi
                 "gradient_accumulation_steps", "eval_use_evalscope", "eval_dataset", "eval_dataset_args", "eval_limit")
 
 
+def model_label(model) -> str | None:
+    """The model of a run as the comparison shows it: a model's name, or which run's checkpoint, never a worker path."""
+    if not isinstance(model, str) or not model:
+        return None
+    if model == "@result":
+        return "the result of the earlier step"
+    parts = PurePosixPath(model).parts
+    if parts[:2] == ("/", "models") and len(parts) > 2:
+        return parts[-1]
+    if parts[:3] == ("/", "runs", "luntu") and len(parts) > 6 and parts[-1].startswith("checkpoint-"):
+        return f"{parts[-1]} of run {parts[5]}"
+    return PurePosixPath(model).name or model
+
+
 def compare(luntu: Luntu, a: dict, b: dict) -> dict:
     def side(run: dict) -> dict:
         item = luntu.run_item(run)
@@ -2991,8 +3044,8 @@ def compare(luntu: Luntu, a: dict, b: dict) -> dict:
                  "eval": last.get("eval") or {}} if last else None
         if final is not None and best:
             final["best"] = {"step": best["step"], "value": best.get("best_metric"), "metric_label": best["metric_label"]}
-        return {key: item.get(key) for key in ("id", "title", "recipe", "status", "model", "datasets", "created",
-                                                "finished", "notes")} | {"final": final}
+        return {key: item.get(key) for key in ("id", "title", "recipe", "status", "datasets", "created",
+                                                "finished", "notes")} | {"model": model_label(run["model"]), "final": final}
 
     def settings(run: dict) -> dict:
         found = {k: v for k, v in (run.get("arguments") or {}).items() if k not in COMPARE_SKIP}

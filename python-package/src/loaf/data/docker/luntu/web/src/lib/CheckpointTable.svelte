@@ -30,7 +30,7 @@
 		setTimeout(() => copied === path && (copied = ''), 2000);
 	}
 	async function remove(c: Checkpoint) {
-		if (await deleteCheckpoint(c.path)) await ondeleted();
+		if (await deleteCheckpoint(c.path, c)) await ondeleted();
 	}
 </script>
 

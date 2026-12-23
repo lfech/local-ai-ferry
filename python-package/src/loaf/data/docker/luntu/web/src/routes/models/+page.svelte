@@ -1,12 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, ACTIVE, type ExportCheck, type ExportOptions, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
+	import { api, ACTIVE, type ExportCheck, type ExportOptions, type Models, type OllamaModel, type Project, type Run, type Checkpoint } from '../../lib/api';
 	import { can, fail, Loader, mayOpen, reloadOnCommand } from '../../lib/app.svelte';
 	import { deleteCheckpoint } from '../../lib/actions';
 	import { confirmAction, errorText, runCommand } from '../../lib/command.svelte';
 	import { system, type SystemExport, type SystemExports } from '../../lib/system';
-	import { bytes, checkpointName, num } from '../../lib/util';
+	import { bytes, checkpointName, num, withOwner } from '../../lib/util';
 	import Loading from '../../lib/Loading.svelte';
+	import Owner from '../../lib/Owner.svelte';
 	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
 	import Modal from '../../lib/Modal.svelte';
@@ -63,8 +64,8 @@
 		for (const cp of m?.checkpoints ?? []) {
 			const run = allRuns.find((r) => String(r.id) === String(cp.run_id));
 			const projectId = run?.project == null ? null : String(run.project);
-			const key = projectId ?? 'none';
-			const project = projects.find((p) => String(p.id) === key);
+			const key = projectId ?? `none ${cp.owner?.id ?? ''}`;
+			const project = projects.find((p) => String(p.id) === projectId);
 			if (!groups.has(key)) groups.set(key, { id: key, name: project?.name ?? 'No training', projectId, checkpoints: [] });
 			groups.get(key)!.checkpoints.push(cp);
 		}
@@ -77,6 +78,9 @@
 		expandedProjects = expandedProjects.includes(id) ? expandedProjects.filter((x) => x !== id) : [...expandedProjects, id];
 	}
 
+	// Only the trainings that this account may change: its own ones first.
+	const usableProjects = $derived(projects.filter((p) => !p.read_only));
+	const training = (id: string) => projects.find((p) => String(p.id) === id);
 	const readableModels = $derived((m?.models ?? []).filter((x) => x.readable !== false && x.export_name));
 	const exportJobs = $derived(allRuns.filter((r) => r.type === 'export'));
 	const promoteJobs = $derived(allRuns.filter((r) => r.type === 'promote'));
@@ -201,15 +205,15 @@
 		}
 	}
 	$effect(() => {
-		if (!resourcesLoaded || !projects.length) return;
-		if (!selectedProject || !projects.some((p) => String(p.id) === selectedProject)) {
-			selectedProject = String((projects.find((p) => allRuns.some((r) => String(r.project) === String(p.id))) ?? projects[0]).id);
+		if (!resourcesLoaded || !usableProjects.length) return;
+		if (!selectedProject || !usableProjects.some((p) => String(p.id) === selectedProject)) {
+			selectedProject = String((usableProjects.find((p) => allRuns.some((r) => String(r.project) === String(p.id))) ?? usableProjects[0]).id);
 		}
 	});
 	$effect(() => {
-		if (!resourcesLoaded || !projects.length) return;
-		if (!promoteProject || !projects.some((p) => String(p.id) === promoteProject)) {
-			promoteProject = String((projects.find((p) => allRuns.some((r) => String(r.project) === String(p.id))) ?? projects[0]).id);
+		if (!resourcesLoaded || !usableProjects.length) return;
+		if (!promoteProject || !usableProjects.some((p) => String(p.id) === promoteProject)) {
+			promoteProject = String((usableProjects.find((p) => allRuns.some((r) => String(r.project) === String(p.id))) ?? usableProjects[0]).id);
 		}
 	});
 	$effect(() => {
@@ -434,8 +438,9 @@
 		}
 	}
 
-	async function removeCheckpoint(path: string) {
-		if (!(await deleteCheckpoint(path))) return;
+	async function removeCheckpoint(c: Checkpoint) {
+		const path = c.path;
+		if (!(await deleteCheckpoint(path, c))) return;
 		if (selectedCheckpoint === path) selectedCheckpoint = '';
 		if (promoteCheckpoint === path) promoteCheckpoint = '';
 		await Promise.all([loader.run(), loadRuns().catch(fail)]);
@@ -467,7 +472,7 @@
 		(async () => {
 			try {
 				const [p, r] = await Promise.all([api.projects(), api.runs()]);
-				projects = p;
+				projects = [...p.filter((x) => !x.owner), ...p.filter((x) => x.owner)];
 				allRuns = r;
 				resourcesLoaded = true;
 			} catch { /* the export form still works from a research model */ }
@@ -503,8 +508,8 @@
 					<label class="field">
 						<span>Training</span>
 						<select bind:value={selectedProject} onchange={() => { selectedCheckpoint = ''; exportCheck = null; }} data-testid="model-export-training">
-							{#if !projects.length}<option value="">No training</option>{/if}
-							{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+							{#if !usableProjects.length}<option value="">No training</option>{/if}
+							{#each usableProjects as p (p.id)}<option value={String(p.id)}>{withOwner(p)}</option>{/each}
 						</select>
 					</label>
 					<label class="field">
@@ -546,6 +551,7 @@
 					disabled={checking || exporting || missingSource || !exportName.trim() || blocked}
 					onclick={startExport}>{exporting ? 'Exporting...' : exportCheck?.reason === 'replace' ? 'Replace and export' : 'Export'}</button>
 			</div>
+			{#if sourceKind === 'training'}<Owner item={training(selectedProject)} acting="the export belongs to that account." />{/if}
 			{#if checkLine()}
 				<div class="small {blocked || exportError ? 'error' : 'muted'}" data-testid="model-export-check"
 					data-reason={exportError ? 'error' : exportCheck?.reason ?? ''}>{checkLine()}</div>
@@ -682,8 +688,8 @@
 				<label class="field">
 					<span>Training</span>
 					<select bind:value={promoteProject} data-testid="promote-training">
-						{#if !projects.length}<option value="">No training</option>{/if}
-						{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+						{#if !usableProjects.length}<option value="">No training</option>{/if}
+						{#each usableProjects as p (p.id)}<option value={String(p.id)}>{withOwner(p)}</option>{/each}
 					</select>
 				</label>
 				<label class="field">
@@ -704,6 +710,7 @@
 					onclick={createResearchModel}>{promoting ? 'Creating...' : 'Create model'}</button>
 			</div>
 			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
+			<Owner item={training(promoteProject)} acting="the job belongs to that account." />
 			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
 		</div>
 		{/if}
@@ -726,7 +733,7 @@
 							{:else}
 								<strong>{group.name}</strong>
 							{/if}
-							{#if group.checkpoints[0]?.owner}<span class="muted small">{group.checkpoints[0].owner.name}</span>{/if}
+							<Owner item={group.checkpoints[0]} />
 							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
 						</div>
 						{#if open}
@@ -736,7 +743,7 @@
 									<tbody>
 										{#each group.checkpoints as c (c.path)}
 											<tr><td class="mono checkpoint-path" title={c.path}>{checkpointName(c.path)}{#if c.best} <span class="pill succeeded">best</span>{/if}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
-												<td>{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" onclick={() => removeCheckpoint(c.path)}><Icon name="trash" /></button>{/if}</td></tr>
+												<td>{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td></tr>
 										{/each}
 									</tbody>
 								</table>

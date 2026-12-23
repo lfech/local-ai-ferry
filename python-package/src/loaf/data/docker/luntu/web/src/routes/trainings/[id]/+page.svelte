@@ -6,13 +6,14 @@
 	import { app, can, fail, Loader, refreshProjects } from '../../../lib/app.svelte';
 	import { deleteTraining } from '../../../lib/actions';
 	import { bestCheckpoint, newDraft, readDrafts, usable, writeDrafts, type Draft } from '../../../lib/drafts';
-	import { checkpointName, isTraining } from '../../../lib/util';
+	import { checkpointName, isTraining, usableFor } from '../../../lib/util';
 	import CheckpointTable from '../../../lib/CheckpointTable.svelte';
 	import Loading from '../../../lib/Loading.svelte';
 	import { Reorder } from '../../../lib/reorder.svelte';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
 	import RunCard from '../../../lib/RunCard.svelte';
+	import Owner from '../../../lib/Owner.svelte';
 	import RunDetail from '../../../lib/RunDetail.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import DatasetsPanel from '../../../lib/DatasetsPanel.svelte';
@@ -22,8 +23,11 @@
 
 	let project = $state<Project | null>(null);
 	let recipes = $state<Recipe[]>([]);
-	let models = $state<Models>({ models: [], checkpoints: [], ollama: [] });
-	let allDatasets = $state<Dataset[]>([]);
+	let allModels = $state<Models>({ models: [], checkpoints: [], ollama: [] });
+	let everyDataset = $state<Dataset[]>([]);
+	// A training uses the datasets and checkpoints of the account it belongs to, and the shared ones.
+	const allDatasets = $derived(everyDataset.filter((d) => usableFor(d, project)));
+	const models = $derived({ ...allModels, checkpoints: allModels.checkpoints.filter((c) => usableFor(c, project)) });
 	let view = $state<Stage>('data');
 	let infoStage = $state<Stage | null>(null);
 	let selectedRun = $state<string | null>(null);
@@ -94,8 +98,8 @@
 				if (wanted !== page.params.id) return;
 				project = p;
 				recipes = r;
-				models = m;
-				allDatasets = d;
+				allModels = m;
+				everyDataset = d;
 				if (o) {
 					exportOptions = o;
 					if (!o.quantizations.includes(exportQuantization)) exportQuantization = o.default;
@@ -112,7 +116,7 @@
 				// A step that has just ended left checkpoints behind.
 				const ended = project?.runs.some((x) => ACTIVE.includes(x.status) && !p.runs.some((y) => y.id === x.id && y.status === x.status));
 				project = p;
-				if (ended || !p.runs.some((x) => ACTIVE.includes(x.status))) api.models().then((m) => (models = m)).catch(() => {});
+				if (ended || !p.runs.some((x) => ACTIVE.includes(x.status))) api.models().then((m) => (allModels = m)).catch(() => {});
 			}
 	}, () => ready);
 	const load = loader.run;
@@ -171,7 +175,7 @@
 		(project?.datasets ?? []).some((d) => d.status === 'ok')
 		|| allDatasets.some((d) => !d.importable && d.status === 'ok')
 	);
-	const refreshDatasets = () => Promise.all([load(), api.datasets().then((d) => (allDatasets = d))]).catch(fail);
+	const refreshDatasets = () => Promise.all([load(), api.datasets().then((d) => (everyDataset = d))]).catch(fail);
 	const stageIndex = $derived(STAGES.indexOf(view));
 	function moveStage(delta: number) {
 		const next = STAGES[stageIndex + delta];
@@ -396,18 +400,19 @@
 	}
 
 	async function checkpointGone() {
-		models = await api.models().catch(() => models);
+		allModels = await api.models().catch(() => allModels);
 		await load();
 	}
 
 	async function remove() {
-		if (!project || !(await deleteTraining(id, project.name))) return;
+		if (!project || !(await deleteTraining(id, project.name, project))) return;
 		writeDrafts(id, []);
 		await refreshProjects();
 		goto('#/', { replaceState: true });
 	}
-	// Trainings of other accounts are read only; starting jobs and publishing need their own permissions.
+	// Trainings of other accounts can be read only; starting jobs and publishing need their own permissions.
 	const ro = $derived(!!project?.read_only);
+	const mayEdit = $derived(!ro && can('r.view'));
 	const canRun = $derived(!ro && can('r.run'));
 	const canPublish = $derived(!ro && can('r.publish'));
 
@@ -639,7 +644,7 @@
 							running: false,
 							minimal: canPublish
 								? 'Checkpoints are ready to export to chat.'
-								: (ro ? 'This training belongs to another account.' : 'This account may not publish models to chat.'),
+								: (ro ? 'This training belongs to another account, and this account may only read it.' : 'This account may not publish models to chat.'),
 							details: canPublish
 								? [
 									`${releasable.length} finished training step(s) have checkpoints that can be released.`,
@@ -647,7 +652,7 @@
 									'Exported models appear in Chat (Open WebUI).',
 								]
 								: [
-									ro ? 'This training belongs to another account.' : 'This account may not publish models to chat.',
+									ro ? 'This training belongs to another account, and this account may only read it.' : 'This account may not publish models to chat.',
 									'Ask an administrator for publish permission to export a checkpoint.',
 								],
 						}
@@ -673,21 +678,21 @@
 			<div class="title-block">
 				<div class="title-row">
 					<input class="title-input" aria-label="Training name" data-testid="training-title-input"
-						bind:this={titleInput} bind:value={titleValue} disabled={savingTitle || ro}
+						bind:this={titleInput} bind:value={titleValue} disabled={savingTitle || !mayEdit}
 						size={Math.max(12, titleValue.length + 1)}
 						onblur={saveTitle}
 						onkeydown={(e) => {
 							if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
 							if (e.key === 'Escape') { titleValue = project?.name ?? ''; e.currentTarget.blur(); }
 						}} />
-					{#if !ro}<button class="btn ghost icon-btn" title="Rename training" aria-label="Rename training"
+					{#if mayEdit}<button class="btn ghost icon-btn" title="Rename training" aria-label="Rename training"
 						data-testid="training-title-edit" onclick={() => { titleInput?.focus(); titleInput?.select(); }}><Icon name="pencil" /></button>{/if}
 				</div>
-				{#if project.owner}<div class="muted small">Training of {project.owner.name}, read only</div>{/if}
+				{#if project.owner}<div class="muted small" data-testid="training-owner">Training of <strong>{project.owner.name}</strong>{ro ? ', read only' : `. What you start or change here belongs to ${project.owner.name}, and Activity records that you did it.`}</div>{/if}
 				{#if project.description}<div class="muted">{project.description}</div>{/if}
 			</div>
 			<span class="spacer"></span>
-			{#if !ro}<button class="btn ghost icon-btn danger" title="Delete training" aria-label="Delete training" data-testid="training-page-delete" onclick={remove}><Icon name="trash" /></button>{/if}
+			{#if mayEdit}<button class="btn ghost icon-btn danger" title="Delete training" aria-label="Delete training" data-testid="training-page-delete" onclick={remove}><Icon name="trash" /></button>{/if}
 		</div>
 
 		<Stepper current={project.stage} {view} onselect={selectStage} info={stageInfo}
@@ -709,7 +714,7 @@
 		{#if view === 'data'}
 			<section class="stack" data-testid="training-data">
 				<h2>Data</h2>
-				<DatasetsPanel projectId={project.id} runs={project.runs} onchanged={refreshDatasets} />
+				<DatasetsPanel projectId={project.id} training={project} runs={project.runs} onchanged={refreshDatasets} />
 			</section>
 		{:else if view === 'train'}
 			<section class="stack">
@@ -779,7 +784,7 @@
 			<section class="stack">
 				<h2>Release</h2>
 				{#if !canPublish}
-					<p class="muted">{ro ? 'This training belongs to another account.' : 'This account may not publish models to chat.'}</p>
+					<p class="muted">{ro ? 'This training belongs to another account, and this account may only read it.' : 'This account may not publish models to chat.'}</p>
 				{:else if !releasable.length}
 					<p class="muted">Nothing to release yet: a training step must finish with a checkpoint first.</p>
 				{:else}

@@ -11,6 +11,7 @@
 		command,
 		title,
 		plan,
+		loading = false,
 		overrides = $bindable(),
 		selectedPreset = '',
 		onpreset,
@@ -19,6 +20,7 @@
 		command: string;
 		title: string;
 		plan: Plan | null;
+		loading?: boolean; // the first plan of the step is on its way
 		overrides: Record<string, unknown>;
 		selectedPreset?: string;
 		onpreset?: (name: string | null) => void;
@@ -131,20 +133,32 @@
 	let yamlText = $state('');
 	let dirty = $state(false);
 	let yamlErrors = $state<string[]>([]);
+	// The plan can be older than the last edit, and it does not name the settings that only Luntu knows (the global batch).
+	const shownYaml = $derived(toYaml({ ...Object.fromEntries(Object.entries(plan?.arguments ?? {}).filter(([, v]) => v != null)), ...overrides }));
 	$effect(() => {
-		if (!dirty) yamlText = plan?.yaml ?? toYaml(plan?.arguments ?? {});
+		if (!dirty) yamlText = shownYaml;
 	});
+	// What the text said, and which settings were chosen, when its editing began.
+	let before: { text: Record<string, unknown>; overrides: Record<string, unknown> } = { text: {}, overrides: {} };
+	function edited() {
+		if (!dirty) before = { text: parseYaml(shownYaml).value, overrides: $state.snapshot(overrides) as Record<string, unknown> };
+		dirty = true;
+	}
 
+	/** Takes over the lines that were changed, added or removed; every other setting stays as it is now. */
 	function applyYaml() {
 		const { value, errors } = parseYaml(yamlText);
-		const bad = Object.keys(value).filter((k) => refused.has(k)).map((k) => `"${k}" is refused and cannot be set.`);
-		yamlErrors = [...errors, ...bad];
+		const changed = [...new Set([...Object.keys(value), ...Object.keys(before.text)])]
+			.filter((k) => !(k in value && k in before.text && same(value[k], before.text[k])));
+		const bad = changed.filter((k) => k in value && refused.has(k)).map((k) => `"${k}" is refused and cannot be set.`);
+		const clash = changed.filter((k) => k in overrides !== k in before.overrides || !same(overrides[k], before.overrides[k]))
+			.map((k) => `"${k}" was also changed outside this text. Revert to read the current settings, then edit it again.`);
+		yamlErrors = [...errors, ...bad, ...clash];
 		if (yamlErrors.length) return;
-		const base = plan?.arguments ?? {};
-		const next: Record<string, unknown> = {};
-		for (const [k, v] of Object.entries(value)) {
-			// Keep what was overridden before and what differs from the computed arguments; the rest stays automatic.
-			if ((k in overrides && same(overrides[k], v)) || !same(base[k], v)) next[k] = v;
+		const next = { ...overrides };
+		for (const k of changed) {
+			if (k in value) next[k] = value[k];
+			else delete next[k];
 		}
 		overrides = next;
 		dirty = false;
@@ -217,18 +231,21 @@
 					<p class="muted small">Never accepted, for safety: <span class="mono">{schema.refused.join(', ')}</span></p>
 				{/if}
 			</div>
+		{:else if loading && !dirty}
+			<div class="body yaml"><div class="muted" role="status" data-testid="drawer-yaml-loading">Loading the settings of this step...</div></div>
 		{:else}
 			<div class="body yaml">
-				<textarea data-testid="drawer-yaml" spellcheck="false" aria-label="Arguments as YAML" bind:value={yamlText} oninput={() => (dirty = true)}></textarea>
-				{#if yamlErrors.length}<ul class="error small" role="alert">{#each yamlErrors as e}<li>{e}</li>{/each}</ul>{/if}
+				{#if !plan}<div class="muted small" role="status">Luntu has no plan for this step yet, so only the settings that you changed are listed.</div>{/if}
+				<textarea data-testid="drawer-yaml" spellcheck="false" aria-label="Arguments as YAML" bind:value={yamlText} oninput={edited}></textarea>
+				{#if yamlErrors.length}<ul class="error small" role="alert" data-testid="drawer-yaml-errors">{#each yamlErrors as e}<li>{e}</li>{/each}</ul>{/if}
 				<div class="row wrap">
 					<button class="btn primary" data-testid="drawer-apply" disabled={!dirty} onclick={applyYaml}>Apply</button>
-					<button class="btn" disabled={!dirty} onclick={() => { dirty = false; yamlErrors = []; }}>Revert</button>
+					<button class="btn" data-testid="drawer-revert" disabled={!dirty} onclick={() => { dirty = false; yamlErrors = []; }}>Revert</button>
 					<span class="spacer"></span>
 					<button class="btn" onclick={copy}><Icon name="copy" /> Copy</button>
 					<button class="btn" onclick={download}><Icon name="download" /> Download</button>
 				</div>
-				<p class="muted small">Arguments exactly as they go to <span class="mono">swift {command}</span>. Values that equal the automatic ones stay automatic.</p>
+				<p class="muted small">The arguments of <span class="mono">swift {command}</span>, and the settings that Luntu plans with. Lines that you do not change stay as they are; a line that you remove goes back to its automatic value.</p>
 			</div>
 		{/if}
 

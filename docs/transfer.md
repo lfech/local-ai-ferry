@@ -45,7 +45,12 @@ between Close and Restore.
   again. Saving backups and restoring the other research volumes keep Luntu serving. Restoring `config` and `luntu`
   writes the archived settings and accounts into the live settings database under the guard's write lock: accounts
   that keep their ID keep their password hash, new ones wait blocked for a new password, and the secrets of the
-  running deployment stay (exports carry no secrets).
+  running deployment stay (exports carry no secrets). When no restored administrator (an account that manages users)
+  could sign in, the current administrators stay with their passwords (renamed `NAME.kept` when a restored account takes their name); the restore
+  says so and Activity records it. Once a restored administrator gets a password (`loaf research ui-account NAME` or
+  Luntu's account panel, which also lifts its block), the kept ones follow the export: they take its name and
+  permissions, or are removed when it does not hold them. A kept administrator whose password encrypts the secrets is
+  removed only from the host.
 - Every backup made in Luntu carries the standalone launcher, which the Luntu image bundles; it can be imported with
   `loaf` from the command line, and Luntu restores backups that `loaf` made. `source` is offered when the mounted
   project is a source checkout, using the `git` in the guard's image.

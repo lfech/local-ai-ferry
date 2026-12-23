@@ -1,5 +1,5 @@
 // Small helpers: formatting and a minimal YAML subset for MS-SWIFT's flat argument files.
-import type { Metric, Run } from './api';
+import type { Metric, Run, Foreign } from './api';
 
 const METHODS: Record<string, string> = { lora: 'LoRA', qlora: 'QLoRA', full: 'full parameters' };
 const trainingTitle = (kind: string, run: Pick<Run, 'recipe'>) => {
@@ -46,6 +46,16 @@ export function runDetail(run: Run): string {
 	const datasets = (run.datasets ?? []).map((d) => d.name).filter(Boolean).join(', ');
 	return [model, datasets].filter(Boolean).join(' · ');
 }
+
+/** Whether an item can be used in the research of the account that `of` belongs to: its own ones and the shared ones. */
+export const usableFor = (item: Foreign & { readonly?: boolean; importable?: boolean }, of?: Foreign | null) =>
+	!!item.readonly || !!item.importable || (item.owner?.id ?? '') === (of?.owner?.id ?? '');
+
+/** The sentence of a confirmation that changes the research of another account. */
+export const onBehalf = (item: Foreign) => (item.owner ? ` You do this for ${item.owner.name}, whose research it is.` : '');
+
+/** The name of a training in a selection, with its owner when it is not the own one. */
+export const withOwner = (item: Foreign & { name: string }) => (item.owner ? `${item.name} (${item.owner.name})` : item.name);
 
 /** What a waiting step waits for. `step` is the number of the earlier step where the steps are numbered; a text about a
  *  temporary problem stays as the server wrote it. */
@@ -158,9 +168,10 @@ export const label = (name: string) =>
 
 function scalarOut(v: unknown): string {
 	if (v === null || v === undefined) return 'null';
-	if (typeof v === 'boolean' || typeof v === 'number') return String(v);
-	if (Array.isArray(v)) return '[' + v.map(scalarOut).join(', ') + ']';
-	if (typeof v === 'object') return JSON.stringify(v);
+	// YAML 1.1 reads 1e-5 as text: an exponent needs a dot before it.
+	if (typeof v === 'number') return String(v).replace(/^(-?\d+)e/, '$1.0e');
+	if (typeof v === 'boolean') return String(v);
+	if (typeof v === 'object') return JSON.stringify(v); // lists too: parseYaml reads them as JSON
 	const s = String(v);
 	return /^[\w./+@-]+$/.test(s) && !/^(true|false|null|~|[-+]?[\d.]+(e[-+]?\d+)?)$/i.test(s)
 		? s
@@ -181,7 +192,9 @@ function scalarIn(raw: string): unknown {
 	if (/^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(s)) return Number(s);
 	if (s.startsWith('"')) return JSON.parse(s);
 	if (s.startsWith("'") && s.endsWith("'") && s.length > 1) return s.slice(1, -1).replace(/''/g, "'");
-	if (s.startsWith('[') || s.startsWith('{')) return JSON.parse(s.replace(/'/g, '"'));
+	if (s.startsWith('[') || s.startsWith('{')) {
+		try { return JSON.parse(s); } catch { return JSON.parse(s.replace(/'/g, '"')); }
+	}
 	return s;
 }
 

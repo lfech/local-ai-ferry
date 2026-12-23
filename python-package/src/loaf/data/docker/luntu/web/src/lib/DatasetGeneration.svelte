@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { ACTIVE, api, type Dataset, type Id, type ModelInfo, type OllamaModel, type Run, type RunStatus } from './api';
+	import { ACTIVE, api, type Dataset, type Foreign, type Id, type ModelInfo, type OllamaModel, type Run, type RunStatus } from './api';
 	import { cancelRun } from './actions';
 	import { can } from './app.svelte';
+	import { usableFor, withOwner } from './util';
 	import Icon from './Icon.svelte';
+	import Owner from './Owner.svelte';
 	import Offer from './Offer.svelte';
 
 	let {
@@ -14,7 +16,7 @@
 		onchanged
 	}: {
 		datasets: Dataset[];
-		projects?: { id: Id; name: string }[];
+		projects?: (Foreign & { id: Id; name: string })[];
 		projectId?: Id;
 		runs?: Run[];
 		onchanged: () => void;
@@ -38,6 +40,9 @@
 	let timer: ReturnType<typeof setInterval> | undefined;
 
 	const sources = $derived(datasets.filter((d) => d.format === 'text' && d.status === 'ok' && !d.importable && !d.missing));
+	// The result belongs to the owner of the text, and so does the training it can go to.
+	const text = $derived(sources.find((d) => String(d.id) === source));
+	const targets = $derived((projects ?? []).filter((p) => usableFor(p, text)));
 	const options = $derived(engine === 'ollama' ? chat.map((m) => m.name) : research.map((m) => m.path));
 	const latestProjectRun = $derived((runs ?? []).filter((r) => r.type === 'generate').at(-1) ?? null);
 	const shown = $derived(latestProjectRun ? {
@@ -71,6 +76,7 @@
 	});
 	$effect(() => {
 		if (projectId !== undefined) target = String(projectId);
+		else if (target && !targets.some((p) => String(p.id) === target)) target = '';
 	});
 
 	async function poll() {
@@ -129,7 +135,7 @@
 			<span class="muted small">Prepare or upload a PT text dataset (rows with <span class="mono">text</span>) first.</span>
 		{:else}
 			<label class="field"><span>Text dataset</span>
-				<select bind:value={source} data-testid="generate-source">{#each sources as d (d.id)}<option value={String(d.id)}>{d.name}{#if d.readonly}{' '}(read-only){/if}</option>{/each}</select>
+				<select bind:value={source} data-testid="generate-source">{#each sources as d (d.id)}<option value={String(d.id)}>{withOwner(d)}{#if d.readonly}{' '}(read-only){/if}</option>{/each}</select>
 			</label>
 			<label class="field"><span>Teacher</span>
 				<select bind:value={engine} data-testid="generate-engine"><option value="ollama">Ollama chat model</option><option value="swift">Research model</option></select>
@@ -140,12 +146,13 @@
 			<label class="field"><span>Name (optional)</span><input bind:value={name} placeholder="generated-qa" data-testid="generate-name" /></label>
 			{#if projects && projectId === undefined}
 				<label class="field"><span>Training</span>
-					<select bind:value={target} data-testid="generate-project"><option value="">No training</option>{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}</select>
+					<select bind:value={target} data-testid="generate-project"><option value="">No training</option>{#each targets as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}</select>
 				</label>
 			{/if}
 			<button class="btn primary" disabled={busy || !model} onclick={generate} data-testid="generate-start">{busy ? 'Starting...' : 'Generate'}</button>
 		{/if}
 	</div>
+	<Owner item={text} acting="the job and the new dataset belong to that account." />
 	{#if engine === 'ollama' && chatError && sources.length}<div class="error small">{chatError}</div><Offer text={chatError} />{/if}
 	{#if error}<div class="error" role="alert">{error}</div><Offer text={error} onchanged={() => (error = '')} />{/if}
 	{#if shown}

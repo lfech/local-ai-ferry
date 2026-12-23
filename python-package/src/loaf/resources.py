@@ -26,6 +26,8 @@ VOLUME_CONTENT = {"models": "Ollama models", "chats": "Open WebUI accounts and c
 TERMINAL_VOLUME_CONTENT = "terminal user folders"
 # The sessions of Luntu's sign-in gate, which no archive carries.
 GATE_VOLUME = "research-ui-gate"
+# The socket of the runner's Docker proxy, which no archive carries either.
+RUNNER_DOCKER_VOLUME = "luntu-runner-docker"
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
 COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
 # Labels that the terminal provisioner sets on its own resources.
@@ -96,8 +98,9 @@ def luntu_workers(namespace: str) -> list[tuple[Mapping[str, str], str]]:
     return [(record["Config"]["Labels"] or {}, record["State"]["Status"]) for record in found]
 
 
-def trainings_note(namespace: str, workers: Sequence[tuple[Mapping[str, str], str]]) -> str:
-    """The trainings that outlive a stop of Luntu or its runner, by run; empty when there are none."""
+def trainings_note(namespace: str, workers: Sequence[tuple[Mapping[str, str], str]], *, luntu: bool = True) -> str:
+    """The trainings that outlive a stop of Luntu or its runner, by run; empty when there are none. Without luntu,
+    Luntu keeps running and the next start of its job runner takes them over."""
     running, waiting = set(), set()
     for labels, state in workers:
         kind = labels.get(LUNTU_TYPE_LABEL, "")
@@ -114,8 +117,9 @@ def trainings_note(namespace: str, workers: Sequence[tuple[Mapping[str, str], st
     parts = [f"{quantity(len(names), noun)} ({', '.join(sorted(names))})" for names, noun in
              ((running, "running training"), (waiting, "waiting training")) if names]
     pronoun, stays = ("them", "stay") if len(running) + len(waiting) > 1 else ("it", "stays")
-    return (f"{' and '.join(parts)} {stays}: the next start of Luntu takes {pronoun} over, "
-            f"and you can cancel {pronoun} there.")
+    taker, place = ("Luntu", "there") if luntu else ("the job runner", "in Luntu")
+    return (f"{' and '.join(parts)} {stays}: the next start of {taker} takes {pronoun} over, "
+            f"and you can cancel {pronoun} {place}.")
 
 
 # Describe a container's state, adding health only while it runs.
@@ -191,6 +195,7 @@ def volumes(namespace: str) -> list[Resource]:
                 "models-training": "Research training outputs", "luntu": "Luntu state"}.get(
                 kind, f"Insight data ({kind})")
     expected[f"{namespace}-{GATE_VOLUME}"] = "Luntu sign-ins"
+    expected[f"{namespace}-{RUNNER_DOCKER_VOLUME}"] = "Job runner Docker access"
     listed = {}
 
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
@@ -257,7 +262,7 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-tools",
              *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys),
-             f"{namespace}-{GATE_VOLUME}"]),
+             f"{namespace}-{GATE_VOLUME}", f"{namespace}-{RUNNER_DOCKER_VOLUME}"]),
         "images": "Remove the images " + ", ".join(image_names(namespace)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]

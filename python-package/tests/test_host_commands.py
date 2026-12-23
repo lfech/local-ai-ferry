@@ -62,16 +62,40 @@ class StopTests(unittest.TestCase):
         return output.getvalue(), listed
 
     def test_a_stop_of_luntu_or_its_runner_names_the_trainings_that_stay(self):
-        for names in ([], ["all"], ["luntu"], ["research"]):
-            output, _ = self.stop(names, return_value={"c1"})
-            self.assertIn("1 running training (train-sft r1) stays: the next start of Luntu takes it over, "
-                          "and you can cancel it there.", output, names)
+        luntu_note = "1 running training (train-sft r1) stays: the next start of Luntu takes it over, and you can cancel it there."
+        runner_note = ("1 running training (train-sft r1) stays: the next start of the job runner takes it over, "
+                       "and you can cancel it in Luntu.")
+        for names, note in (([], luntu_note), (["luntu"], luntu_note), (["all"], runner_note), (["research"], runner_note),
+                            (["runner"], runner_note)):
+            for dry_run in (False, True):
+                with self.subTest(names=names, dry_run=dry_run):
+                    output, _ = self.stop(names, dry_run=dry_run, return_value={"c1"})
+                    self.assertIn(note, output)
+                    self.assertEqual("stopped" in output, not dry_run)
+
+    # Like Luntu's own Stop, `loaf stop luntu` stops the job runner too; the trainings go on in their workers.
+    def test_a_stop_of_luntu_stops_its_job_runner(self):
+        for dry_run in (False, True):
+            with self.subTest(dry_run=dry_run), patch.object(cli, "execute_plan") as executed, \
+                    patch.object(resources, "labeled_ids", return_value=set()), redirect_stdout(io.StringIO()) as output:
+                cli.stop_command(SimpleNamespace(dry_run=dry_run), SimpleNamespace(namespace="test", project_dir=Path("/p")),
+                                 Mock(), ["luntu"], remove_containers=True)
+            step, = executed.call_args.args[1]
+            self.assertIn("luntu-runner", step.arguments)
+            self.assertIn("research-ui", step.arguments)
+            self.assertIs(executed.call_args.kwargs["dry_run"], dry_run)
+            if not dry_run:
+                self.assertIn("Job runner, Luntu: stopped and the containers removed.", output.getvalue())
+        # Other stops leave the runner alone.
+        with patch.object(cli, "execute_plan") as executed, redirect_stdout(io.StringIO()):
+            cli.stop_command(SimpleNamespace(dry_run=True), SimpleNamespace(namespace="test", project_dir=Path("/p")),
+                             Mock(), ["webui"], remove_containers=True)
+        self.assertNotIn("luntu-runner", executed.call_args.args[1][0].arguments)
 
     def test_other_stops_say_nothing_about_trainings(self):
         output, listed = self.stop(["webui"], return_value={"c1"})
         self.assertNotIn("training", output)
         listed.assert_not_called()
-        self.assertNotIn("training", self.stop([], dry_run=True, return_value={"c1"})[0])
         # Docker that does not answer costs the note, not the stop.
         self.assertNotIn("training", self.stop([], side_effect=subprocess.CalledProcessError(1, "docker"))[0])
 

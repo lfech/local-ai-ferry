@@ -278,15 +278,16 @@ def luntu_restart_command(scope) -> str:
 # Luntu's own services in the order they stop: the page, the sign-in and the runner first, the guard last (CTL-1).
 def _luntu_stops() -> tuple[deployment.Step, deployment.Step]:
     first = deployment.Step((deployment.LUNTU_PROFILE,), ("stop", deployment.UI_SERVICE, deployment.GATE_SERVICE,
-                                                          deployment.RUNNER_SERVICE), "Stop Luntu")
+                                                          deployment.RUNNER_SERVICE, deployment.RUNNER_PROXY_SERVICE),
+                            "Stop Luntu")
     last = deployment.Step((deployment.LUNTU_PROFILE,), ("stop", deployment.GUARD_SERVICE), "Stop the guard")
     return first, last
 
 
 # What a stop of Luntu or its runner leaves running, as a sentence for the confirmation.
-def _trainings_note(view) -> str:
+def _trainings_note(view, *, luntu: bool = True) -> str:
     return resources.trainings_note(view.namespace, [(entry.get("Labels") or {}, entry.get("State", ""))
-                                                     for entry in view.engine.containers()])
+                                                     for entry in view.engine.containers()], luntu=luntu)
 
 
 def _preview_luntu_stop(body: dict, view) -> dict:
@@ -309,7 +310,7 @@ def _preview_service_stop(body: dict, view) -> dict:
         return _preview_luntu_stop(body, view)
     return {"title": f"Stop {service.name}?",
             "text": "Its data stays. Its container is removed; you can start it again here."
-                    + (f" {note}" if service.id == "runner" and (note := _trainings_note(view)) else ""),
+                    + (f" {note}" if service.id == "runner" and (note := _trainings_note(view, luntu=False)) else ""),
             "docker": [f"docker compose rm --stop --force {service.compose(view.settings.online)}"],
             "verb": "Stop", "danger": True}
 
@@ -333,7 +334,7 @@ def _preview_services_start(body: dict, view) -> dict:
 def _preview_services_stop(body: dict, view) -> dict:
     return {"title": "Stop all services?",
             "text": "Chat, research and insight stop and their containers are removed. Luntu keeps running, so you "
-                    "can start them again here." + (f" {note}" if (note := _trainings_note(view)) else ""),
+                    "can start them again here." + (f" {note}" if (note := _trainings_note(view, luntu=False)) else ""),
             "docker": ["docker compose rm --stop --force (every service except Luntu)"], "verb": "Stop all",
             "danger": True}
 

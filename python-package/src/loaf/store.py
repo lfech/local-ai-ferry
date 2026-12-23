@@ -52,6 +52,13 @@ ACTIVE = ("queued", "running")
 COMMANDS_KEPT = 2000
 # The audit trail keeps this many events.
 AUDIT_KEPT = 5000
+# The fact that names the administrators that a restore kept until a restored one has a password (Issue 31).
+HELD = "held_administrators"
+# The permission that makes an account an administrator for that hold: it can give a restored account a password.
+MANAGES = "x.users"
+PASSWORDLESS = "restored_without_password"
+# How a refusal names a missing copy of an encrypted secret (F9); 'loaf secrets encrypt' recognizes it.
+MISSING_COPY = "has no copy in the secrets folder of Luntu's volume"
 # The fact that marks service files which a committed change has written and not placed yet.
 WAITING_FILES = "waiting_files"
 
@@ -77,7 +84,8 @@ class Store:
     REMOTE = ("exists", "stored", "snapshot", "fill", "save", "mark_applied", "settings", "pending", "applied",
               "secret_times", "facts", "accounts", "add_account", "set_facts", "export_accounts", "imported_accounts",
               "restore_accounts", "write_files", "vault", "seal", "show_secrets", "renew_secret", "replace_password",
-              "delete_account", "connect", "service_files", "change_account", "commands", "add_command", "audit_events")
+              "delete_account", "held_administrators", "connect", "service_files", "change_account", "commands",
+              "add_command", "audit_events", "restore_files")
 
     def __init__(self, path: str | os.PathLike):
         # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file and its SQLite
@@ -314,6 +322,8 @@ class Store:
             self._change_account(identifier, {"hash": replaced})
             if identifier == rules.FIRST_ACCOUNT:
                 self.set_secrets({rules.FIRST_PASSWORD: None})
+            self._has_password(identifier)
+            self._release_held(identifier, None, None)
 
     def replace_password(self, identifier: str, hashed: str, files: Mapping[str, Mapping[str, str]] | None = None, *,
                          unblock: bool = False, first: str | None = None, by: str | None = None) -> bool:
@@ -325,6 +335,8 @@ class Store:
             self._change_account(identifier, {"hash": hashed, **({"blocked": False} if unblock else {})})
             if identifier == rules.FIRST_ACCOUNT:
                 self.set_secrets({rules.FIRST_PASSWORD: first})
+            self._has_password(identifier)
+            self._release_held(identifier, files, by)
         return reopened
 
     def delete_account(self, identifier: str, files: Mapping[str, Mapping[str, str]] | None = None, *,
@@ -346,11 +358,11 @@ class Store:
         if files is None:
             raise self._host_only(identifier)
         self._place_files()
-        used = {secret for names in files.values() for secret in names.values()}
+        self._refuse_missing(files)
         copies, values = self._copies(files), {}
         for row in self.db.execute("SELECT name FROM secrets WHERE sealed = 1").fetchall():
-            # Without any copy the old value is lost; a secret that no service reads has none and needs none.
-            values[row["name"]] = copies.get(row["name"]) or (secrets.token_hex(32) if row["name"] in used else None)
+            # A secret that no service reads has no copy and needs none.
+            values[row["name"]] = copies.get(row["name"])
         self.db.execute("DELETE FROM vault")
         for name, value in values.items():
             self.db.execute("UPDATE secrets SET value = ?, sealed = 0 WHERE name = ?", (value or "", name))
@@ -400,7 +412,13 @@ class Store:
         """Change name, permissions, blocked or hash. A new password or a block ends the account's sessions."""
         if changes.get("hash") and self._owns_vault(identifier):
             raise self._host_only(identifier)
-        return self._change_account(identifier, changes)
+        with self._transaction():
+            changed = self._change_account(identifier, changes)
+            if changes.get("hash"):
+                self._has_password(identifier)
+            # Unblocking or promoting a restored administrator that has a password ends a restore's hold (Issue 31).
+            self._release_held(identifier, None, None)
+        return changed
 
     def _owns_vault(self, identifier: str) -> bool:
         return (self._vault() or {}).get("account") == identifier
@@ -429,6 +447,8 @@ class Store:
             raise self._host_only(identifier)
         retired = json.loads(self.facts().get("retired_accounts", "[]"))
         self.db.execute("DELETE FROM accounts WHERE id = ?", (identifier,))
+        if held := self.facts().get(HELD):
+            self.set_facts({HELD: json.dumps([note for note in json.loads(held) if note["id"] != identifier])})
         self.set_facts({"retired_accounts": json.dumps(sorted({*retired, identifier}))})
 
     # --- Commands (CTL-12) ---
@@ -508,20 +528,44 @@ class Store:
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
 
     def restore_accounts(self, entries: Iterable[Mapping], blocked_hash: str,
-                         files: Mapping[str, Mapping[str, str]] | None = None, *, by: str | None = None) -> None:
-        """Replace the accounts with a restored passwordless list.
+                         files: Mapping[str, Mapping[str, str]] | None = None, *, by: str | None = None) -> dict:
+        """Replace the accounts with a restored passwordless list. Returns `{"held": [{id, name}]}`.
 
         Accounts that keep their ID keep their password hash and blocked state; new ones are blocked with a hash that
         matches no password; removed ones are retired like deleted accounts. files and by as in replace_password.
+        Issue 31: when no restored administrator (MANAGES, not blocked, with its password) could sign in, the current ones
+        stay as they are, with their passwords, until a password is set for a restored administrator (_release_held); a
+        restored account that wants the name of one gets it, and the kept administrator is renamed NAME.kept.
         """
         entries = list(entries)
         with self._transaction():
             current = {row["id"]: row for row in self.db.execute("SELECT * FROM accounts")}
-            wanted = {entry["id"] for entry in entries}
+            wanted = {entry["id"]: entry for entry in entries}
             row = self.db.execute("SELECT value FROM facts WHERE name = 'retired_accounts'").fetchone()
             retired = set(json.loads(row["value"])) if row else set()
+
+            # An administrator who can sign in manages users, is not blocked and has a password: a new account has none.
+            def administrator(row) -> bool:
+                return not row["blocked"] and MANAGES in json.loads(row["permissions"])
+
+            signs_in = any(entry["id"] in current and not current[entry["id"]]["blocked"]
+                           and MANAGES in entry["permissions"] for entry in entries)
+            held = [] if signs_in else [row for row in current.values() if administrator(row)]
+            follow = {row["id"]: wanted.pop(row["id"], None) for row in held}
+            entries = list(wanted.values())
+            names = {entry["name"] for entry in entries}
+            for row in held:
+                if row["name"] in names:
+                    taken = names | {other["name"] for other in current.values()}
+                    base, number = row["name"][:58], 1
+                    kept = f"{base}.kept"
+                    while kept in taken:
+                        number += 1
+                        kept = f"{base}.kept{number}"
+                    self.db.execute("UPDATE accounts SET name = ? WHERE id = ?", (kept, row["id"]))
+                    names.add(kept)
             for identifier in current:
-                if identifier not in wanted:
+                if identifier not in wanted and identifier not in follow:
                     self._reopen(identifier, files, by, "account dropped by a restore")
                     self.db.execute("DELETE FROM accounts WHERE id = ?", (identifier,))
                     retired.add(identifier)
@@ -546,6 +590,70 @@ class Store:
                                     (entry["name"], permissions, entry["id"]))
             self.db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)",
                             ("retired_accounts", json.dumps(sorted(retired))))
+            notes = [{"id": row["id"], "follow": None if follow[row["id"]] is None else
+                      {"name": follow[row["id"]]["name"], "permissions": sorted(follow[row["id"]]["permissions"])}}
+                     for row in held]
+            self.db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)", (HELD, json.dumps(notes)))
+            # The restored accounts that have no password yet: they end the hold only once they get one.
+            self.db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)", (PASSWORDLESS, json.dumps(
+                sorted(entry["id"] for entry in entries if entry["id"] not in current) if held else [])))
+            kept = [{"id": row["id"], "name": self._account_name(row["id"])} for row in held]
+            if kept:
+                self.add_audit("accounts.held", by or "host", {
+                    "held": [entry["name"] for entry in kept], "reason": "the restored administrators have no password",
+                    "result": "ok"})
+        return {"held": kept}
+
+    def held_administrators(self) -> list[dict]:
+        """The administrators that a restore kept until a restored administrator has a password (Issue 31)."""
+        notes = json.loads(self.facts().get(HELD) or "[]")
+        kept = {note["id"] for note in notes}
+        # The restored administrators. One of them ends the hold when it has a password and is not blocked: 'loaf
+        # research ui-account NAME' does both; in the account panel, a new password and lifting the block.
+        until = [account["name"] for account in self.accounts()
+                 if account["id"] not in kept and MANAGES in account["permissions"]]
+        return [{"id": note["id"], "name": name, "removed": note["follow"] is None,
+                 "follows": None if note["follow"] is None else note["follow"]["name"], "until": until}
+                for note in notes if (name := self._account_name(note["id"]))]
+
+    def _has_password(self, identifier: str) -> None:
+        if passwordless := self.facts().get(PASSWORDLESS):
+            self.set_facts({PASSWORDLESS: json.dumps([item for item in json.loads(passwordless) if item != identifier])})
+
+    def _release_held(self, identifier: str, files: Mapping[str, Mapping[str, str]] | None, by: str | None) -> None:
+        """After a password for identifier: when it is an administrator that a restore brought, the kept administrators
+        follow the restored list, which removes those that it does not hold. One whose password encrypts the secrets
+        stays kept until the host does it, because only the host can end the encryption (CFG-9)."""
+        notes = json.loads(self.facts().get(HELD) or "[]")
+        account = self.account(identifier)
+        passwordless = set(json.loads(self.facts().get(PASSWORDLESS) or "[]"))
+        if (not notes or identifier in {note["id"] for note in notes} or account is None or account["blocked"]
+                or MANAGES not in account["permissions"] or identifier in passwordless):
+            return
+        waiting, removed, followed = [], [], []
+        for note in notes:
+            name = self._account_name(note["id"])
+            if name is None:
+                continue
+            if note["follow"] is None:
+                if self._owns_vault(note["id"]) and files is None:
+                    waiting.append(note)
+                    continue
+                self._reopen(note["id"], files, by, "administrator kept by a restore removed")
+                self.remove_account(note["id"])
+                if note["id"] == rules.FIRST_ACCOUNT:
+                    self.set_secrets({rules.FIRST_PASSWORD: None})
+                removed.append(name)
+            else:
+                taken = self.db.execute("SELECT 1 FROM accounts WHERE name = ? AND id != ?",
+                                        (note["follow"]["name"], note["id"])).fetchone()
+                self._change_account(note["id"], {"permissions": note["follow"]["permissions"],
+                                                  **({} if taken else {"name": note["follow"]["name"]})})
+                followed.append(name)
+        self.set_facts({HELD: json.dumps(waiting), **({} if waiting else {PASSWORDLESS: "[]"})})
+        self.add_audit("accounts.released", by or account["id"], {
+            "id": identifier, "removed": removed, "followed": followed,
+            "kept": [self._account_name(note["id"]) for note in waiting], "result": "ok"})
 
     def write_files(self, files: Mapping[str, Mapping[str, str]]) -> None:
         """Write the secrets that services read as files: one folder of Luntu's volume per service, which mounts only
@@ -553,14 +661,33 @@ class Store:
         secret stays as the folders have it; one that no folder has is replaced by a new value."""
         with self._transaction():
             self._place_files()
-            values, copies = self.secrets(), None
-            for name in sorted({secret for names in files.values() for secret in names.values()} & set(self.secret_times())):
-                if name not in values:
-                    copies = self._copies(files) if copies is None else copies
-                    values[name] = copies.get(name) or secrets.token_hex(32)
-                    if name not in copies:
-                        self.set_secrets({name: values[name]})
-            self._write_files(files, values)
+            self._refuse_missing(files)
+            self._write_files(files, {**self._copies(files), **self.secrets()})
+
+    # An encrypted secret is never replaced silently: OpenLIT and ClickHouse also keep their passwords in their own data.
+    def _missing(self, files: Mapping[str, Mapping[str, str]]) -> list[str]:
+        """The encrypted secrets that a service reads and that no service folder holds a copy of."""
+        used = {secret for names in files.values() for secret in names.values()}
+        sealed = {row["name"] for row in self.db.execute("SELECT name FROM secrets WHERE sealed = 1")}
+        return sorted((sealed & used) - set(self._copies(files)))
+
+    def _refuse_missing(self, files: Mapping[str, Mapping[str, str]]) -> None:
+        if missing := self._missing(files):
+            key = self.vault() or {"name": "the account that encrypted them"}
+            raise StoreError(
+                f"The encrypted secret {', '.join(missing)} {MISSING_COPY}, so its "
+                f"value is only in the vault. Nothing was changed. Write the copy back with 'loaf secrets encrypt', which "
+                f"asks for the password of {key['name']}, or replace the secret on purpose with 'loaf secrets renew NAME'.")
+
+    def restore_files(self, files: Mapping[str, Mapping[str, str]], password: str) -> list[str]:
+        """Write the missing copies of encrypted secrets from the vault, opened with the password. Returns their names."""
+        with self._transaction():
+            self._place_files()
+            if not (missing := self._missing(files)):
+                return []
+            values = self.show_secrets(password, missing)
+            self._write_files(files, {**self._copies(files), **self.secrets(), **values})
+        return missing
 
     def connect(self, files: Mapping[str, Mapping[str, str]]) -> dict[str, str]:
         """What a start of services needs: their folders complete, and the facts about the host."""

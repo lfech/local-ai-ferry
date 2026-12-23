@@ -59,16 +59,36 @@ function clickAt(x, y) {
 }
 
 /* ---------- terminal ---------- */
-const TERM = [
-  { kind: 'cmd', text: 'loaf build' },
-  { kind: 'out', html: '<span class="term-ico">✓</span><span class="term-out"><strong>built</strong> loaf/luntu + loaf/swift <span class="term-dim">· 26.4 GB</span></span>' },
-  { kind: 'cmd', text: 'loaf download models' },
-  { kind: 'out', html: '<span class="term-ico">✓</span><span class="term-out"><strong>imported</strong> Qwen3-4B <span class="term-dim">·</span> qwen2.5-0.5b-instruct</span>' },
-  { kind: 'cmd', text: 'loaf run all' },
-  { kind: 'out', html: '<span class="term-ico">✓</span><span class="term-out"><strong>Luntu</strong> <span class="term-url">http://localhost:3002/luntu/</span></span>', svc: [1] },
-  { kind: 'out', html: '<span class="term-ico">✓</span><span class="term-out"><strong>Open WebUI</strong> <span class="term-url">http://localhost:3000</span></span>', svc: [3] },
-  { kind: 'out', html: '<span class="term-ico">✓</span><span class="term-out"><strong>Ollama + MS-SWIFT worker</strong> <span class="term-dim">ready · offline</span></span>', svc: [2, 4] }
+// The output of `loaf run` as cli.py prints it: the status line of the plan step, then print_ready() and the hint.
+const PS1 = '<span class="term-ps1"><span class="v">(.venv) </span><span class="u">anna@workstation</span>:<span class="p">~/local-ai-ferry</span>$ </span>';
+const RUN_OUTPUT = [
+  { html: 'Ready, offline:' },
+  { html: '<span class="term-ready">  Luntu  http://localhost:3002/luntu/</span>' },
+  { html: 'Open Luntu to build images, download models and start the services, or use the same commands here: loaf run all' }
 ];
+
+function termLine(cls, html) {
+  const row = document.createElement('div');
+  row.className = 'term-line ' + cls;
+  row.innerHTML = html;
+  $('#term-body').appendChild(row);
+  requestAnimationFrame(() => row.classList.add('show'));
+  return row;
+}
+
+async function typeCommand(text, alive) {
+  const row = termLine('cmd', PS1 + '<span class="term-cmd"></span><span class="term-cursor"></span>');
+  const cmd = row.querySelector('.term-cmd');
+  await wait(380);
+  for (const ch of text) {
+    if (!alive()) return null;
+    cmd.textContent += ch;
+    await wait(62);
+  }
+  await wait(300);
+  row.querySelector('.term-cursor')?.remove();
+  return row;
+}
 
 async function playTerminal() {
   clearTimers();
@@ -76,97 +96,71 @@ async function playTerminal() {
   hideCursorNow();
   const body = $('#term-body');
   body.innerHTML = '';
-  const badge = $('#term-badge');
-  badge.classList.remove('ready');
-  $('#term-badge-text').textContent = 'starting stack…';
-  $$('#svc-rows .svc').forEach((el) => { el.classList.remove('on'); el.querySelector('.svc-state').textContent = 'starting'; });
-
+  body.classList.remove('done');
   const alive = () => state.run === run;
-  await wait(260);
+  await wait(200);
   if (!alive()) return;
-
-  for (const line of TERM) {
+  if (!(await typeCommand('loaf run', alive))) return;
+  const status = termLine('out', 'Start Luntu: <span class="term-work">[working]</span> <span class="term-dim">1s</span>');
+  for (const t of [2, 3]) {
+    await wait(380);
     if (!alive()) return;
-    if (line.kind === 'cmd') {
-      const row = document.createElement('div');
-      row.className = 'term-line cmd';
-      row.innerHTML = '<span class="term-prompt">$</span><span class="term-cmd"></span><span class="term-cursor"></span>';
-      body.appendChild(row);
-      requestAnimationFrame(() => { row.classList.add('show'); });
-      const cmdSpan = row.querySelector('.term-cmd');
-      const curSpan = row.querySelector('.term-cursor');
-      await wait(40);
-      for (const ch of line.text) {
-        if (!alive()) return;
-        cmdSpan.textContent += ch;
-        await wait(30);
-      }
-      await wait(270);
-      if (!alive()) return;
-      curSpan.remove();
-      continue;
-    }
-    const out = document.createElement('div');
-    out.className = 'term-line out';
-    out.innerHTML = line.html;
-    body.appendChild(out);
-    requestAnimationFrame(() => { out.classList.add('show'); });
-    if (line.svc) {
-      for (const index of line.svc) {
-        const svc = $$('#svc-rows .svc')[index - 1];
-        if (svc) {
-          svc.classList.add('on');
-          svc.querySelector('.svc-state').textContent = index === 4 ? 'ready' : 'running';
-        }
-      }
-    }
-    if (line.svc && line.svc.includes(4)) {
-      badge.classList.add('ready');
-      $('#term-badge-text').textContent = 'stack ready · offline';
-    }
-    await wait(360);
+    status.innerHTML = `Start Luntu: <span class="term-work">[working]</span> <span class="term-dim">${t}s</span>`;
   }
+  await wait(300);
   if (!alive()) return;
-  const prompt = document.createElement('div');
-  prompt.className = 'term-line cmd';
-  prompt.innerHTML = '<span class="term-prompt">$</span><span class="term-cmd"></span><span class="term-cursor"></span>';
-  body.appendChild(prompt);
-  await wait(40);
-  if (alive()) prompt.classList.add('show');
+  status.innerHTML = 'Start Luntu: <span class="term-ok">[ok]</span>';
+  for (const line of RUN_OUTPUT) {
+    await wait(110);
+    if (!alive()) return;
+    termLine('out', line.html);
+  }
+  await wait(160);
+  if (!alive()) return;
+  termLine('cmd', PS1 + '<span class="term-cursor"></span>');
+  body.classList.add('done');
 }
 
-/* ---------- chat ---------- */
+/* ---------- chat (Open WebUI mock-up) ---------- */
+const CHAT_MODEL = 'qwen3-4b-pcb-assistant:latest';
+const BASE_CHAT_MODEL = 'granite-4.0-h-350m:latest';
+const OW_LOGO = 'assets/open-webui/favicon.png';
 const PROMPT = 'What copper clearance should I use for a 3.3 V signal on a standard 4-layer board?';
 const ANSWER = [
-  ['For '], ['a '], ['standard '], ['4-layer '], ['board '], ['with '], ['1 '], ['oz '], ['copper, '], ['keep '], ['at '], ['least '],
-  ['6 mil (0.15 mm)', true], [' clearance '], ['between '], ['a '], ['3.3 V '], ['signal '], ['trace '], ['and '], ['adjacent '], ['copper. ', false],
-  ['Use '], ['8–10 mil', true], [' near '], ['board '], ['edges '], ['or '], ['with '], ['higher '], ['voltage. ', false],
-  ['A '], ['continuous '], ['ground '], ['plane '], ['on '], ['layer 2 '], ['keeps '], ['the '], ['return '], ['path '], ['short.', false]
+  ['For '], ['a '], ['standard '], ['4-layer '], ['board '], ['with '], ['1 oz '], ['copper, '], ['keep '], ['at '], ['least '],
+  ['6 mil (0.15 mm)', true], [' between '], ['a '], ['3.3 V '], ['signal '], ['and '], ['adjacent '], ['copper. '],
+  ['Use '], ['8–10 mil', true], [' near '], ['board '], ['edges '], ['or '], ['higher '], ['voltages. '],
+  ['A '], ['continuous '], ['ground '], ['plane '], ['on '], ['layer 2 '], ['keeps '], ['the '], ['return '], ['path '], ['short.']
 ];
+const ACTIONS = '<svg viewBox="0 0 24 24"><rect x="8" y="8" width="11" height="11" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5 15V6a1 1 0 0 1 1-1h9" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>'
+  + '<svg viewBox="0 0 24 24"><path d="M16.9 3.6a2 2 0 0 1 2.8 2.8L8.5 17.6 4.5 18.8l1.2-4z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>'
+  + '<svg viewBox="0 0 24 24"><path d="M7 11v8H4v-8zM7 11l4-7a2 2 0 0 1 2 2v4h5a2 2 0 0 1 2 2.3l-1.2 6A2 2 0 0 1 16.8 20H7" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></svg>'
+  + '<svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4v4h-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
 function center(el) {
   const r = el.getBoundingClientRect();
   return [r.left + r.width / 2, r.top + r.height / 2];
 }
 
+function setChatModel(name) {
+  $('#model-current').textContent = name;
+  $('#hello-model').textContent = name;
+}
+
 function resetChat() {
   clearTimers();
-  const msgs = $('#messages');
-  msgs.innerHTML = '';
+  $('#messages').innerHTML = '';
   $('#chat-empty').classList.remove('hide');
+  $('#ow-main').classList.remove('has-messages');
+  $('#ow-chat-new').textContent = 'New Chat';
   const composer = $('#chat-composer');
   composer.classList.remove('hot', 'typing', 'has-text');
   $('#composer-text').textContent = '';
-  const picker = $('#model-picker');
-  picker.classList.remove('hot');
+  $('#model-picker').classList.remove('hot');
   $('#model-menu').classList.remove('open');
   $$('.mm-option').forEach((o) => o.classList.remove('hot'));
-  $('#model-current').textContent = 'granite-4.0-h-350m:latest';
-  const send = $('#send-btn');
-  send.classList.remove('hot');
-  const status = $('#chat-status');
-  status.classList.remove('done');
-  status.textContent = 'Model ready · served locally by Ollama';
+  setChatModel(BASE_CHAT_MODEL);
+  $('#send-btn').classList.remove('hot');
 }
 
 async function playChat() {
@@ -175,31 +169,37 @@ async function playChat() {
   const alive = () => state.run === run;
   const picker = $('#model-picker');
   const menu = $('#model-menu');
-  const option = $('.mm-option[data-model="pcb-assistant:latest"]');
+  const option = $(`.mm-option[data-model="${CHAT_MODEL}"]`);
   const composer = $('#chat-composer');
   const composerText = $('#composer-text');
   const send = $('#send-btn');
 
-  cursorTo(center(picker)[0], center(picker)[1], true);
-  await wait(280);
-  if (!alive()) return;
   const pp = center(picker);
+  cursorTo(pp[0] + 60, pp[1] + 70, true);
+  await wait(300);
+  if (!alive()) return;
+  cursorTo(pp[0], pp[1]);
+  await wait(420);
+  if (!alive()) return;
   clickAt(pp[0], pp[1]);
   picker.classList.add('hot');
   menu.classList.add('open');
-  await wait(460);
+  await wait(480);
   if (!alive()) return;
   const op = center(option);
   cursorTo(op[0], op[1]);
   await wait(480);
   if (!alive()) return;
-  clickAt(op[0], op[1]);
   option.classList.add('hot');
-  $('#model-current').textContent = 'pcb-assistant:latest';
-  await wait(220);
+  await wait(160);
+  clickAt(op[0], op[1]);
+  setChatModel(CHAT_MODEL);
+  await wait(200);
   if (!alive()) return;
   menu.classList.remove('open');
   picker.classList.remove('hot');
+  await wait(380);
+  if (!alive()) return;
   const cp = center(composer);
   cursorTo(cp[0], cp[1]);
   await wait(420);
@@ -211,38 +211,37 @@ async function playChat() {
     if (!alive()) return;
     composerText.textContent += ch;
     composer.classList.add('has-text');
-    await wait(11);
+    await wait(14);
   }
-  await wait(180);
+  await wait(200);
   if (!alive()) return;
   const sp = center(send);
   cursorTo(sp[0], sp[1]);
-  await wait(260);
+  await wait(300);
   if (!alive()) return;
   clickAt(sp[0], sp[1]);
   send.classList.add('hot');
-  composer.classList.remove('hot', 'typing');
   const promptText = composerText.textContent;
-  composerText.textContent = '';
-  composer.classList.remove('has-text');
-  await wait(220);
+  await wait(160);
   if (!alive()) return;
+  composerText.textContent = '';
+  composer.classList.remove('hot', 'typing', 'has-text');
   send.classList.remove('hot');
-  // user message
   $('#chat-empty').classList.add('hide');
+  $('#ow-main').classList.add('has-messages');
+  $('#ow-chat-new').textContent = 'PCB copper clearance';
   const user = document.createElement('div');
   user.className = 'msg user';
   user.textContent = promptText;
   $('#messages').appendChild(user);
-  cursorTo(1460, 760);
-  await wait(280);
+  cursorTo(1640, 640);
+  await wait(260);
   if (!alive()) return;
-  // assistant message with thinking dots
   const asst = document.createElement('div');
   asst.className = 'msg assistant';
-  asst.innerHTML = '<div class="msg-head"><div class="avatar">P</div><strong>pcb-assistant</strong><span class="mini-pill accent">pcb-assistant:latest</span></div><div class="msg-text"><span class="thinking"><i></i><i></i><i></i></span></div>';
+  asst.innerHTML = `<img src="${OW_LOGO}" alt="" /><div><div class="msg-head"><strong>${CHAT_MODEL}</strong><small>Today at 14:32</small></div><div class="msg-text"><span class="thinking"><i></i><i></i><i></i></span></div><div class="msg-actions">${ACTIONS}</div></div>`;
   $('#messages').appendChild(asst);
-  await wait(620);
+  await wait(560);
   if (!alive()) return;
   const textEl = asst.querySelector('.msg-text');
   textEl.innerHTML = '';
@@ -257,17 +256,11 @@ async function playChat() {
     span.className = 'tok' + (bold ? ' bold' : '');
     span.textContent = word;
     answer.appendChild(span);
-    await wait(42);
+    await wait(40);
   }
   if (!alive()) return;
   caret.remove();
-  const meta = document.createElement('div');
-  meta.className = 'msg-meta';
-  meta.innerHTML = '<span class="cdot green"></span><span>Grounded in pcb-qa · best checkpoint (step 120) · Q4_K_M</span>';
-  textEl.appendChild(meta);
-  const status = $('#chat-status');
-  status.classList.add('done');
-  status.textContent = 'Answer complete · served locally by Ollama · pcb-assistant:latest';
+  asst.querySelector('.msg-actions').classList.add('show');
   window.demo.chatCompletedAt = performance.now();
 }
 
@@ -308,6 +301,7 @@ function highlightRect(x, y, w, h, label = '', opts = {}) {
   box.style.height = (y1 - y0) + 'px';
   if (label) {
     let place = opts.place || 'top';
+    if (place === 'right' && x1 > SAFE.x + SAFE.w - 420) place = 'top';
     if (place === 'top' && y0 < SAFE.y + 46) place = 'inside';
     if (place === 'bottom' && y1 > SAFE.y + SAFE.h - 46) place = 'inside';
     const tag = document.createElement('div');
@@ -357,6 +351,21 @@ function renderCaption(step, title, sub) {
   $('#stepcount').textContent = `${pad2(step)} / ${pad2(total)}`;
 }
 
+function appFrameUrl(value) {
+  const fallback = 'http://127.0.0.1:8787/luntu/';
+  if (!value) return fallback;
+  try {
+    const url = new URL(value, fallback);
+    if ((url.protocol === 'http:' || url.protocol === 'https:') &&
+        (url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '[::1]')) {
+      return url.href;
+    }
+  } catch (error) {
+    // Keep the local fallback for an invalid URL.
+  }
+  return fallback;
+}
+
 function setScene(name, opts = {}) {
   state.explicit = true;
   clearTimers();
@@ -380,7 +389,7 @@ function setScene(name, opts = {}) {
     playTerminal();
   } else if (name === 'app') {
     const frame = $('#app-frame');
-    const src = opts.appUrl || 'http://127.0.0.1:8787/luntu/';
+    const src = appFrameUrl(opts.appUrl);
     if (opts.reload || !frame.dataset.loaded || frame.getAttribute('src') !== src) {
       frame.dataset.loaded = '1';
       frame.src = src;
@@ -418,7 +427,6 @@ window.addEventListener('load', () => {
   const scene = q.get('scene');
   if (scene) {
     const opts = {};
-    if (q.get('appUrl')) opts.appUrl = q.get('appUrl');
     if (q.get('step')) {
       opts.step = Number(q.get('step'));
       opts.title = q.get('title') || '';

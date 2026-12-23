@@ -59,7 +59,7 @@ rmdir config
 
 # The package provides the guides and the documented installation permissions.
 loaf docs | grep -q '^  installation ' || fail "guide list"
-loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
+loaf docs readme | grep -q '>Local AI Ferry ' || fail "README guide"
 
 [ "$(stat -c %a:%U /etc/loaf)" = 750:root ] || fail "/etc/loaf permissions"
 [ "$(stat -c %a:%U /var/lib/loaf)" = 3770:root ] || fail "/var/lib/loaf permissions"

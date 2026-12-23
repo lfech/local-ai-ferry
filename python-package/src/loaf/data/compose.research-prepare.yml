@@ -1,6 +1,8 @@
 # compose.research-prepare.yml - loaf adds this file when [luntu] prepare = true and sources_dir is not blank.
 # Luntu learns that it may offer Prepare; the runner learns the dataprep image and the host path of the sources folder,
-# from which it mounts one subfolder, read-only, into a disposable worker without a network.
+# from which it mounts one subfolder, read-only, into a disposable worker without a network. Its socket proxy learns
+# the same, and allows that image and binds of those subfolders only; it sees the folder read-only at the same path to
+# refuse a subfolder that is a link.
 services:
   research-ui:
     environment:
@@ -10,3 +12,13 @@ services:
       LOAF_RESEARCH_UI_PREPARE: "true"
       LOAF_LUNTU_PREPARE_IMAGE: loaf/dataprep:${LOAF_NAMESPACE:-latest}
       LOAF_LUNTU_SOURCES_HOST: ${LOAF_RESEARCH_SOURCES_DIR:?}
+  luntu-runner-proxy:
+    environment:
+      LOAF_LUNTU_PREPARE_IMAGE: loaf/dataprep:${LOAF_NAMESPACE:-latest}
+      LOAF_LUNTU_SOURCES_HOST: ${LOAF_RESEARCH_SOURCES_DIR:?}
+    volumes:
+      - type: bind
+        source: ${LOAF_RESEARCH_SOURCES_DIR:?}
+        target: ${LOAF_RESEARCH_SOURCES_DIR:?}
+        read_only: true
+        bind: {create_host_path: false}

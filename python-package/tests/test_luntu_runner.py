@@ -1247,6 +1247,101 @@ class PromoteWorkerTests(unittest.TestCase):
             self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
 
 
+class HubWorkerTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("luntu_hub_worker", LUNTU / "luntu" / "workers" / "hub.py")
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    class Response:
+        def __init__(self, body, link=""):
+            self.body, self.headers = body, {"Link": link}
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+    def test_variants_ignore_auxiliary_files_and_shards(self):
+        entries = [
+            {"path": "Qwen3.5-4B-BF16.gguf", "size": 10},
+            {"path": "Qwen3.5-4B-Q4_K_M.gguf", "size": 20},
+            {"path": "Qwen3.5-4B-Q8_0.gguf", "size": 30},
+            {"path": "mmproj-Qwen3.5-4B-BF16.gguf", "size": 1},
+            {"path": "mtp-Qwen3.5-4B-Q8_0.gguf", "size": 2},
+            {"path": "sub/Qwen3.5-4B-Q3_K_S-00001-of-00002.gguf", "size": 3},
+            {"path": "sub/Qwen3.5-4B-Q3_K_S-00002-of-00002.gguf", "size": 4},
+        ]
+        answer = self.module.files_payload("ggml-org/Qwen3.5-4B-GGUF", "a" * 40, entries)
+        self.assertEqual([(v["quantization"], v["file"], v["size"], v["split"]) for v in answer["variants"]],
+                         [("BF16", "Qwen3.5-4B-BF16.gguf", 10, False),
+                          ("Q3_K_S", "sub/Qwen3.5-4B-Q3_K_S-00001-of-00002.gguf", 3, True),
+                          ("Q4_K_M", "Qwen3.5-4B-Q4_K_M.gguf", 20, False),
+                          ("Q8_0", "Qwen3.5-4B-Q8_0.gguf", 30, False)])
+        self.assertEqual(answer["auxiliary"], [
+            {"file": "mtp-Qwen3.5-4B-Q8_0.gguf", "role": "draft", "size": 2},
+            {"file": "mmproj-Qwen3.5-4B-BF16.gguf", "role": "projector", "size": 1}])
+
+    def test_search_and_files_read_metadata_by_url(self):
+        urls = []
+
+        def open_url(url):
+            urls.append(url)
+            if "/api/models?" in url:
+                return self.Response([{"id": "ggml-org/Qwen3.5-4B-GGUF", "downloads": 4, "likes": 2},
+                                      {"id": "private/x", "private": True}])
+            if url.endswith("/api/models/ggml-org/Qwen3.5-4B-GGUF"):
+                return self.Response({"sha": "a" * 40})
+            if "/tree/" in url and "page=2" not in url:
+                return self.Response([{"type": "directory", "path": "sub"},
+                                      {"type": "file", "path": "Qwen3.5-4B-Q8_0.gguf", "size": 30,
+                                       "lfs": {"size": 30}},
+                                      {"type": "file", "path": "README.md", "size": 1}],
+                                     '<https://example/tree?page=2>; rel="next"')
+            if "page=2" in url:
+                return self.Response([{"type": "file", "path": "Qwen3.5-4B-Q4_K_M.gguf", "size": 20,
+                                       "lfs": {"size": 20}}])
+            raise AssertionError(url)
+
+        self.module.open_url = open_url
+        with mock.patch.dict(os.environ, {"LOAF_LUNTU_HUB": json.dumps(
+                {"action": "search", "kind": "chat", "query": "Qwen3.5-4B"})}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.module.main()
+        self.assertEqual(json.loads(output.getvalue()), {"models": [
+            {"id": "ggml-org/Qwen3.5-4B-GGUF", "downloads": 4, "likes": 2}]})
+        self.assertIn("search=Qwen3.5-4B", urls[0])
+        self.assertIn("filter=gguf", urls[0])
+
+        with mock.patch.dict(os.environ, {"LOAF_LUNTU_HUB": json.dumps(
+                {"action": "files", "kind": "chat", "repository": "ggml-org/Qwen3.5-4B-GGUF"})}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.module.main()
+        answer = json.loads(output.getvalue())
+        self.assertEqual((answer["repository"], answer["commit"]), ("ggml-org/Qwen3.5-4B-GGUF", "a" * 40))
+        self.assertEqual([v["quantization"] for v in answer["variants"]], ["Q4_K_M", "Q8_0"])
+
+    def test_a_repository_needs_a_commit_and_a_search_filters_by_kind(self):
+        urls = []
+
+        def open_url(url):
+            urls.append(url)
+            return self.Response([])
+
+        self.module.open_url = open_url
+        with mock.patch.dict(os.environ, {"LOAF_LUNTU_HUB": json.dumps(
+                {"action": "search", "kind": "research", "query": "granite"})}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.module.main()
+        self.assertEqual(json.loads(output.getvalue()), {"models": []})
+        self.assertIn("filter=safetensors", urls[0])
+        self.assertNotIn("gguf", urls[0])
+
+
 class DownloadWorkerTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("luntu_download_worker", LUNTU / "luntu" / "workers" / "download.py")
@@ -1337,6 +1432,95 @@ class DownloadWorkerTests(unittest.TestCase):
         self.assertFalse((snapshot / ".cache").exists())
         self.assertFalse((snapshot / "modeling.py").exists())
         self.assertEqual([p.name for p in folder.iterdir()], ["o--n"])
+
+    # Like vLLM's loader, the safetensors index selects its shards and drops other copies such as consolidated one.
+    def test_an_index_selects_only_its_shards_and_is_downloaded_once(self):
+        folder = Path(tempfile.mkdtemp(prefix="luntu-download-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        commit = "b" * 40
+        index = json.dumps({"weight_map": {"a": "model-00001-of-00002.safetensors",
+                                           "b": "model-00002-of-00002.safetensors"}}).encode()
+
+        class Sibling:
+            def __init__(self, name, size):
+                self.rfilename, self.size = name, size
+
+        names = ["config.json", "consolidated.safetensors", "model-00001-of-00002.safetensors",
+                 "model-00002-of-00002.safetensors", "model.safetensors.index.json", "tokenizer.json"]
+
+        class Info:
+            sha = commit
+            siblings = [Sibling(name, len(index) if name.endswith("index.json") else 4) for name in names]
+
+        class Api:
+            def model_info(self, repository, revision):
+                return Info()
+
+        calls = []
+
+        def fetch(repository, name, *, revision, repo_type, local_dir, **kwargs):
+            calls.append(name)
+            path = Path(local_dir) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(index if name.endswith("index.json") else name.encode())
+            return str(path)
+
+        hub = mock.MagicMock(HfApi=Api, hf_hub_download=fetch)
+        self.module.TARGET = str(folder)
+        with mock.patch.dict(sys.modules, {"huggingface_hub": hub}), \
+                mock.patch.dict(os.environ, {"LOAF_LUNTU_DOWNLOAD": json.dumps(
+                    {"kind": "model", "repository": "o/n", "revision": "main"})}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.module.main()
+        self.assertEqual(calls, ["model.safetensors.index.json", "config.json",
+                                 "model-00001-of-00002.safetensors", "model-00002-of-00002.safetensors",
+                                 "tokenizer.json"])
+        snapshot = folder / "o--n"
+        manifest = json.loads((snapshot / "loaf-download.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(manifest["files"]), sorted(names[:1] + names[2:5] + names[5:]))
+        self.assertFalse((snapshot / "consolidated.safetensors").exists())
+
+    # A missing shard or invalid index fails before any weight file is fetched and leaves no partial folder.
+    def test_a_bad_index_is_refused_before_weight_downloads(self):
+        folder = Path(tempfile.mkdtemp(prefix="luntu-download-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        commit = "b" * 40
+        index = json.dumps({"weight_map": {"a": "missing.safetensors"}}).encode()
+
+        class Sibling:
+            def __init__(self, name):
+                self.rfilename = name
+
+        class Info:
+            sha = commit
+            siblings = [Sibling("config.json"), Sibling("model.safetensors"),
+                        Sibling("model.safetensors.index.json")]
+
+        class Api:
+            def model_info(self, repository, revision):
+                return Info()
+
+        calls = []
+
+        def fetch(repository, name, *, revision, repo_type, local_dir):
+            calls.append(name)
+            path = Path(local_dir) / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(index)
+            return str(path)
+
+        hub = mock.MagicMock(HfApi=Api, hf_hub_download=fetch)
+        self.module.TARGET = str(folder)
+        with mock.patch.dict(sys.modules, {"huggingface_hub": hub}), \
+                mock.patch.dict(os.environ, {"LOAF_LUNTU_DOWNLOAD": json.dumps(
+                    {"kind": "model", "repository": "o/n", "revision": "main"})}), \
+                contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()), \
+                self.assertRaises(SystemExit) as exit_:
+            self.module.main()
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertEqual(calls, ["model.safetensors.index.json"])
+        self.assertIn("names missing weight files: missing.safetensors", output.getvalue())
+        self.assertEqual(list(folder.iterdir()), [])
 
 
 class LineSeparatorTests(unittest.TestCase):
@@ -1477,6 +1661,10 @@ class FakeDocker:
                                "parameter_size": "350M", "quantization_level": "Q4_K_M"}]
         self.ollama_code = 0
         self.ollama_error = ""
+        self.hub_answer = {"models": [{"id": "ggml-org/Qwen3.5-4B-GGUF", "downloads": 4, "likes": 2}]}
+        self.hub_code = 0
+        self.hub_error = ""
+        self.hub_requests = []
 
     async def image_id(self, image):
         return "sha256:" + "ab" * 32
@@ -1495,6 +1683,8 @@ class FakeDocker:
                 request = json.loads(item[len("LOAF_LUNTU_EXPORT="):])
                 return f"export_{request.get('action')}"
         text = " ".join(body["Cmd"])
+        if "LOAF_LUNTU_HUB" in text:
+            return "hub"
         if "schema.py" in text:
             return "schema"
         if "torch.cuda" in text:
@@ -1534,6 +1724,8 @@ class FakeDocker:
             return self.check_code
         if kind == "ollama_list":
             return self.ollama_code
+        if kind == "hub":
+            return self.hub_code
         if kind in self.WORKERS and self.results:
             code, text = self.results.pop(0)
             self.finished[identifier] = text
@@ -1561,6 +1753,11 @@ class FakeDocker:
             return json.dumps({"deleted": True}) + "\n", ""
         if kind == "ollama_rename":
             return json.dumps({"renamed": True}) + "\n", ""
+        if kind == "hub":
+            request = json.loads(next(e for e in self.body(identifier)["Env"]
+                                     if e.startswith("LOAF_LUNTU_HUB="))[len("LOAF_LUNTU_HUB="):])
+            self.hub_requests.append((request, self.body(identifier)))
+            return ("" if self.hub_code else json.dumps(self.hub_answer) + "\n"), self.hub_error
         return self.finished.get(identifier, "done\n"), ""
 
     async def inspect(self, identifier):
@@ -1573,7 +1770,7 @@ class FakeDocker:
     async def remove(self, identifier):
         self.removed.append(identifier)
 
-    async def list(self, label):
+    async def list(self, *labels):
         return []
 
     def trainings(self):
@@ -2064,7 +2261,8 @@ class ResultDocker(FakeDocker):
             return json.dumps(self.answer) + "\n", ""
         return await super().logs(identifier, tail)
 
-    async def list(self, label):
+    async def list(self, *labels):
+        self.list_labels = labels
         return self.listed
 
     def specs(self):
@@ -2155,6 +2353,8 @@ class WaitingStepTests(unittest.IsolatedAsyncioTestCase):
         self.docker.release["c0"] = asyncio.Event()
         await adopted.adopt()
         self.assertEqual(adopted.jobs[SECOND].public()["result"], second.public()["result"])
+        # Issue 32: the list names only this deployment's workers, which the runner's socket proxy requires.
+        self.assertEqual(self.docker.list_labels, (template.LABEL_JOB, f"{template.LABEL_NAMESPACE}=loaf-rx"))
 
     # B3: a temporary problem at the start keeps the step; it is tried again until it works.
     async def test_a_temporary_problem_keeps_the_waiting_step(self):
@@ -2559,6 +2759,45 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
                           "LOAF_OLLAMA_URL": "http://ollama-offline:11434"})
         self.assertEqual(self.docker.removed, [identifier])
 
+    async def test_hub_endpoints_require_download_permission_and_use_the_online_network(self):
+        self.runner.config.online, self.runner.config.online_network = True, "loaf-rx_research-online"
+        for headers in ({}, {"Authorization": "Bearer wrong"}, self.AUTH,
+                        self.signed(permissions=["r.run"])):
+            response = await self.client.get("/hub/models?kind=chat&q=Qwen", headers=headers)
+            self.assertEqual(response.status, 401 if headers in ({}, {"Authorization": "Bearer wrong"}, self.AUTH) else 403)
+        for path in ("/hub/models?kind=code&q=x", "/hub/models?kind=chat", "/hub/models?kind=chat&q=" + "x" * 101,
+                     "/hub/files?kind=chat&repository=bad", "/hub/files?kind=code&repository=a/b"):
+            self.assertEqual((await self.client.get(path, headers=self.signed())).status, 400, path)
+        self.assertEqual(self.docker.created, [])
+        response = await self.client.get("/hub/models?kind=chat&q=Qwen3.5", headers=self.signed())
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), self.docker.hub_answer)
+        response = await self.client.get("/hub/files?kind=chat&repository=ggml-org/Qwen3.5-4B-GGUF",
+                                         headers=self.signed())
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.docker.hub_requests[-1][0],
+                         {"action": "files", "kind": "chat", "repository": "ggml-org/Qwen3.5-4B-GGUF"})
+        identifier, _, body = self.docker.created[0]
+        self.assertEqual(self.docker.kind(body), "hub")
+        self.assertEqual(body["HostConfig"]["NetworkMode"], "loaf-rx_research-online")
+        self.assertEqual(body["HostConfig"].get("Mounts", []), [])
+        self.assertNotIn("DeviceRequests", body["HostConfig"])
+        self.assertEqual(body["User"], "1000:1000")
+        self.assertTrue(body["HostConfig"]["ReadonlyRootfs"])
+        self.assertEqual(body["HostConfig"]["CapDrop"], ["ALL"])
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual(json.loads(env["LOAF_LUNTU_HUB"]), {"action": "search", "kind": "chat", "query": "Qwen3.5"})
+        self.assertEqual(self.docker.removed[0], identifier)
+        self.docker.hub_code, self.docker.hub_error = 1, "error: cannot fetch https://huggingface.co: offline\n"
+        failed = await self.client.get("/hub/files?kind=chat&repository=ggml-org/Qwen3.5-4B-GGUF",
+                                       headers=self.signed())
+        self.assertEqual(failed.status, 502)
+        self.assertIn("cannot fetch", (await failed.json())["error"])
+        self.runner.config.online = False
+        offline = await self.client.get("/hub/models?kind=chat&q=Qwen", headers=self.signed())
+        self.assertEqual(offline.status, 403)
+        self.assertIn("downloads are not enabled", (await offline.json())["error"])
+
     async def test_ollama_models_endpoint_lists_models_from_the_probe(self):
         for headers in ({}, {"Authorization": "Bearer wrong"}):
             self.assertEqual((await self.client.get("/ollama/models", headers=headers)).status, 401)
@@ -2639,6 +2878,20 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done.status, 200)
         unknown = await self.client.post("/jobs/rnone/cancel", headers=self.signed())
         self.assertEqual(unknown.status, 404)
+
+    # Issue 33: an account that changes all research starts and cancels jobs of another account; r.all alone does not.
+    async def test_a_job_of_another_account_needs_the_permission_to_change_all_research(self):
+        reader = self.signed("bob", ["r.view", "r.run", "r.all"])
+        self.assertEqual((await self.client.post("/jobs", json=train_job(), headers=reader)).status, 403)
+        self.assertEqual(self.runner.jobs, {})
+        writer = self.signed("bob", ["r.view", "r.run", "r.all", "r.all.write"])
+        without_run = self.signed("bob", ["r.view", "r.all", "r.all.write"])
+        self.assertEqual((await self.client.post("/jobs", json=train_job(), headers=without_run)).status, 403)
+        submitted = await self.client.post("/jobs", json=train_job(), headers=writer)
+        self.assertEqual(submitted.status, 202)
+        self.assertEqual(self.runner.jobs["r0123456789ab"].spec["account"], "alice")
+        self.assertEqual((await self.client.post("/jobs/r0123456789ab/cancel", headers=reader)).status, 403)
+        self.assertEqual((await self.client.post("/jobs/r0123456789ab/cancel", headers=writer)).status, 200)
 
     # Whoever may start a job type may cancel their own job of that type.
     async def test_cancel_follows_the_permission_of_the_job_type(self):
@@ -2864,18 +3117,34 @@ class LuntuEndToEndCase:
         (cls.root / "actor").write_bytes(cls.actor_key)
         (cls.root / "runner").write_text(secrets.token_hex(32))
         (cls.root / "guard").write_text(secrets.token_hex(32))
-        for name in ("signing", "runner", "guard", "actor"):
-            (cls.root / name).chmod(0o600)
+        (cls.root / "signing").chmod(0o600)
+        # The runner runs as Luntu's user and the guard reads its keys without capabilities, like in compose.yml; the
+        # folder of the keys is private to this test.
+        for name in ("runner", "actor", "guard"):
+            (cls.root / name).chmod(0o644)
         common = ["--security-opt", "no-new-privileges:true", "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,noexec,size=64m",
                   "--user", "0:0", "--network", cls.network, "--workdir", "/opt/luntu", "--init"]
-        cls.runner_name, cls.app_name = f"{ns}-runner", f"{ns}-app"
-        cls.docker("run", "-d", "--name", cls.runner_name, *common, "--cap-add", "DAC_OVERRIDE", "-v", "/var/run/docker.sock:/var/run/docker.sock",
+        cls.runner_name, cls.app_name, proxy = f"{ns}-runner", f"{ns}-app", f"{ns}-runner-proxy"
+        environment = ["-e", f"LOAF_NAMESPACE={ns}", "-e", f"LOAF_LUNTU_WORKER_IMAGE={cls.worker_image}",
+                       "-e", f"LOAF_LUNTU_MODELS_VOLUME={cls.models_volume}",
+                       "-e", f"LOAF_LUNTU_TRAINING_VOLUME={cls.training_volume}",
+                       "-e", f"LOAF_LUNTU_DATASETS_VOLUME={cls.datasets_volume}"]
+        # RUI-10, Issue 32: only the runner's socket proxy holds the host's Docker socket, as in compose.yml.
+        socket_volume = f"{ns}-runner-docker"
+        cls.docker("volume", "create", socket_volume)
+        cls.cleanups.append(lambda: cls.docker("volume", "rm", "--force", socket_volume, check=False))
+        cls.docker("run", "-d", "--name", proxy, "--security-opt", "no-new-privileges:true", "--cap-drop", "ALL",
+                   "--read-only", "--user", "0:1000", "--network", "none", "--workdir", "/opt/loaf", "--init",
+                   "-v", "/var/run/docker.sock:/var/run/docker.sock", "-v", f"{socket_volume}:/run/docker-proxy",
+                   *environment, cls.luntu_image, "python3", "-m", "loaf.dockerproxy", "--client", "runner")
+        cls.cleanups.append(lambda: cls.docker("rm", "-f", proxy, check=False))
+        cls.docker("run", "-d", "--name", cls.runner_name, *common, "--user", "1000:1000",
+                   "--mount", f"type=volume,src={socket_volume},dst=/run/docker-proxy,readonly",
+                   "-e", "LOAF_LUNTU_DOCKER_SOCKET=/run/docker-proxy/docker.sock",
                    "--mount", f"type=volume,src={cls.state_volume},dst=/state,readonly",
                    "-v", f"{cls.root / 'runner'}:/run/secrets/luntu-runner-key:ro",
-                   "-v", f"{cls.root / 'actor'}:/run/secrets/luntu-actor-key:ro", "-e", f"LOAF_NAMESPACE={ns}",
-                   "-e", f"LOAF_LUNTU_WORKER_IMAGE={cls.worker_image}", "-e", f"LOAF_LUNTU_WORKER_VARIANT={cls.VARIANT}",
-                   "-e", f"LOAF_LUNTU_MODELS_VOLUME={cls.models_volume}", "-e", f"LOAF_LUNTU_TRAINING_VOLUME={cls.training_volume}",
-                   "-e", f"LOAF_LUNTU_DATASETS_VOLUME={cls.datasets_volume}",
+                   "-v", f"{cls.root / 'actor'}:/run/secrets/luntu-actor-key:ro", *environment,
+                   "-e", f"LOAF_LUNTU_WORKER_VARIANT={cls.VARIANT}",
                    "-e", f"LOAF_RESEARCH_UI_GPUS={cls.GPUS}", cls.luntu_image, "python3", "-m", "luntu.runner")
         cls.cleanups.append(lambda: cls.docker("rm", "-f", cls.runner_name, check=False))
         cls.start_guard()
@@ -2921,7 +3190,10 @@ class LuntuEndToEndCase:
                    input=json.dumps({"method": "fill", "options": {}, "arguments": [
                        {}, {"luntu-guard-key": (cls.root / "guard").read_text(),
                             "luntu-actor-key": cls.actor_key_text}, people]}))
-        cls.docker("run", "-d", "--name", name, *common, "--user", "0:0", "-v", f"{project}:{project}", "-e",
+        # The guard reads its own keys from files, as the luntu volume's secrets/guard folder holds them (CFG-5).
+        cls.docker("run", "-d", "--name", name, *common, "--user", "0:0", "-v", f"{project}:{project}",
+                   "-v", f"{cls.root / 'guard'}:/run/secrets/luntu-guard-key:ro",
+                   "-v", f"{cls.root / 'actor'}:/run/secrets/luntu-actor-key:ro", "-e",
                    "LOAF_GUARD_ARGUMENTS=" + json.dumps(["--project-dir", str(project), f"--namespace={cls.namespace}"]),
                    cls.luntu_image, "python3", "-m", "loaf.guard")
         cls.cleanups.append(lambda: cls.docker("rm", "-f", name, check=False))
@@ -3025,6 +3297,8 @@ class LuntuEndToEndCase:
         self.assertTrue(any("eval" in data for name, data in events if name == "metric"))
         # The Release step suggests the newest checkpoint below ui/ and the default chat model name.
         export = self.api("GET", f"runs/{run['id']}/export")
+        # Which rule chose the checkpoint: the best evaluation or the last one.
+        self.assertIn(export.pop("rule"), ("best", "last"))
         self.assertEqual(export, {"checkpoint": f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-6",
                                   "name": "tiny-pcb"})
         # The worker left a manifest (RUI-14) and the checkpoint carries MS-SWIFT's args.json.
@@ -3058,7 +3332,10 @@ class LuntuEndToEndCase:
         find = ("import glob;print([open(p[:-7]+'status').read().split('Uid:')[1].split()[1] for p in glob.glob('/proc/[0-9]*/cmdline') "
                 "if b'luntu.%s' in open(p,'rb').read()])")
         self.assertEqual(self.docker("exec", self.app_name, "python3", "-c", find % "app").strip().count("'1000'"), 1)
-        self.assertIn("'0'", self.docker("exec", self.runner_name, "python3", "-c", find % "runner"))
+        # The runner too runs as Luntu's user: it reaches Docker only through its socket proxy (RUI-10, Issue 32).
+        runner = self.docker("exec", self.runner_name, "python3", "-c", find % "runner")
+        self.assertIn("'1000'", runner)
+        self.assertNotIn("'0'", runner)
 
 
 @unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 to train through the Luntu containers.")
@@ -3080,11 +3357,11 @@ class LuntuGpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
             self.assertLessEqual(gpu["free_mib"], gpu["total_mib"])
 
     def test_out_of_memory_halves_the_batch_and_doubles_the_accumulation(self):
-        # Eight rows of about 3,000 tokens: the logits of 151,936 vocabulary entries per token take about 1.8 GB per row
+        # Eight rows of about 3,000 tokens (" ferry" is two tokens), within max_length, which the plan checks: the logits of 151,936 vocabulary entries per token take about 1.8 GB per row
         # in float32, several times that with the loss, so a batch of eight runs out of memory on a 16 GB card.
         project = self.api("POST", "projects", body={"name": "oom", "description": "out of memory"}, expect=201)
         rows = [{"messages": [{"role": "user", "content": "Tell a long story."},
-                              {"role": "assistant", "content": " ferry" * 3000}]} for _ in range(8)]
+                              {"role": "assistant", "content": " ferry" * 1500}]} for _ in range(8)]
         upload = self.upload(project["id"], "long", rows)
         self.assertEqual(upload["errors"], [])
         self.wait_for_detection()

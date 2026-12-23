@@ -1,4 +1,4 @@
-"""The Luntu runner: the only research service with the Docker socket (RUI-10).
+"""The Luntu runner: the only research service that reaches Docker, through its own socket proxy (RUI-10).
 
 It accepts typed jobs from Luntu with a bearer key, validates them (`luntu.jobs`), plans the batch (`luntu.autobatch`)
 and starts every MS-SWIFT worker from one fixed template through the Docker Engine API: pinned local image, no pull,
@@ -255,6 +255,15 @@ class Runner:
         if not isinstance(models, list):
             raise RuntimeError("the model list did not print a JSON model list")
         return [model for model in models if isinstance(model, dict)]
+
+    # Read-only Hugging Face metadata for the download picker, through the disposable online network worker.
+    async def hub_lookup(self, request: dict) -> dict:
+        if not self.config.online or not self.config.online_network:
+            raise RuntimeError("downloads are not enabled ([online] enabled = false)")
+        env = {"LOAF_LUNTU_HUB": json.dumps(request),
+               **({"HF_ENDPOINT": self.config.hf_endpoint} if self.config.hf_endpoint else {})}
+        out = await self.probe(["-I", "-c", source("hub")], network=self.config.online_network, env=env, timeout=60)
+        return last_json_line(out)
 
     async def rename_research_model(self, old: str, new: str) -> dict:
         # The models volume is owned by the worker user; this fixed volume helper has no network or capabilities.
@@ -877,7 +886,8 @@ class Runner:
         """After a restart: workers that still run keep their job; stopped ones are removed (Luntu reads their manifest).
         Parked trainings wait again, or queue again in their former order."""
         waiting, queued = [], []
-        found = [item for item in await self.docker.list(LABEL_JOB)
+        # Only this deployment's workers: the runner's socket proxy refuses any other list.
+        found = [item for item in await self.docker.list(LABEL_JOB, f"{LABEL_NAMESPACE}={self.config.namespace}")
                  if item["Labels"].get(LABEL_NAMESPACE) == self.config.namespace]
         # A record whose worker has started is a leftover of a runner that ended at that moment, and so is the waiting
         # record of a step that already queues.
@@ -1097,6 +1107,44 @@ def make_app(runner: Runner) -> web.Application:
             return web.json_response({"error": str(exc)[:400] or "the model list failed"}, status=502)
         return web.json_response({"models": answer})
 
+    async def hub_models(request):
+        claims = require_actor(request, "m.download")
+        if not isinstance(claims, dict):
+            return claims
+        kind = request.query.get("kind", "chat")
+        query = request.query.get("q", "").strip()
+        if kind not in ("chat", "research"):
+            return web.json_response({"error": "kind must be chat or research"}, status=400)
+        if not 1 <= len(query) <= 100 or any(ord(char) < 32 for char in query):
+            return web.json_response({"error": "q must be text of 1 to 100 characters"}, status=400)
+        if not runner.config.online or not runner.config.online_network:
+            return web.json_response({"error": "downloads are not enabled ([online] enabled = false)"}, status=403)
+        try:
+            answer = await runner.hub_lookup({"action": "search", "kind": kind, "query": query})
+        except Exception as exc:
+            LOG.warning("Hugging Face search failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the Hugging Face search failed"}, status=502)
+        return web.json_response(answer)
+
+    async def hub_files(request):
+        claims = require_actor(request, "m.download")
+        if not isinstance(claims, dict):
+            return claims
+        kind = request.query.get("kind", "chat")
+        repository = request.query.get("repository", "")
+        if kind not in ("chat", "research"):
+            return web.json_response({"error": "kind must be chat or research"}, status=400)
+        if not jobs.REPOSITORY.fullmatch(repository):
+            return web.json_response({"error": "repository must be owner/name"}, status=400)
+        if not runner.config.online or not runner.config.online_network:
+            return web.json_response({"error": "downloads are not enabled ([online] enabled = false)"}, status=403)
+        try:
+            answer = await runner.hub_lookup({"action": "files", "kind": kind, "repository": repository})
+        except Exception as exc:
+            LOG.warning("Hugging Face file lookup failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the Hugging Face lookup failed"}, status=502)
+        return web.json_response(answer)
+
     async def rename_research_model(request):
         claims = require_actor(request, "m.edit")
         if not isinstance(claims, dict):
@@ -1194,7 +1242,8 @@ def make_app(runner: Runner) -> web.Application:
                     web.post("/jobs/{id}/cancel", cancel_job),
                     web.post("/jobs/{id}/withdraw", withdraw_job), web.get("/jobs/{id}/log", job_log),
                     web.get("/gpus", gpus), web.get("/schema/{command}", schema), web.get("/models", models),
-                    web.get("/ollama/models", ollama_models), web.post("/models/rename", rename_research_model),
+                    web.get("/ollama/models", ollama_models), web.get("/hub/models", hub_models),
+                    web.get("/hub/files", hub_files), web.post("/models/rename", rename_research_model),
                     web.post("/ollama/delete", ollama_delete),
                     web.post("/ollama/rename", ollama_rename), web.post("/export/check", export_check)])
     return app

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Loaf × Luntu — channel art</title>
+<style>
+@font-face { font-family: 'Luntu Sans'; src: url('fonts/segoeui.ttf') format('truetype'); font-weight: 400; font-display: block; }
+@font-face { font-family: 'Luntu Sans'; src: url('fonts/seguisb.ttf') format('truetype'); font-weight: 500 600; font-display: block; }
+@font-face { font-family: 'Luntu Sans'; src: url('fonts/segoeuib.ttf') format('truetype'); font-weight: 700 900; font-display: block; }
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; overflow: hidden; background: transparent; font-family: 'Luntu Sans', sans-serif; color: #f7f9ff; -webkit-font-smoothing: antialiased; }
+.art { display: none; position: relative; overflow: hidden; }
+body[data-a="banner"] .banner, body[data-a="avatar"] .avatar, body[data-a="lockup"] .lockup { display: flex; }
+.sky { background: radial-gradient(ellipse 60% 80% at 22% 30%, rgba(245,158,74,.30), transparent 70%), radial-gradient(ellipse 60% 80% at 80% 40%, rgba(44,95,230,.48), transparent 70%), linear-gradient(135deg, #070b18 0%, #0c1a3a 55%, #070b16 100%); }
+.pair { display: flex; align-items: center; }
+.pair img { display: block; filter: drop-shadow(0 18px 40px rgba(0,0,0,.5)); }
+.x { color: rgba(255,255,255,.55); font-weight: 400; }
+.title { white-space: nowrap; font-weight: 700; letter-spacing: -.02em; line-height: 1; }
+.title .a { color: #ffcf7a; } .title .b { color: #8fb0ff; }
+.sub { color: #b8c7e7; font-weight: 500; letter-spacing: .04em; }
+
+/* 2560×1440; YouTube shows the middle 1546×423 on every device */
+.banner { width: 2560px; height: 1440px; align-items: center; justify-content: center; }
+.banner .safe { width: 1546px; height: 423px; display: flex; align-items: center; justify-content: center; gap: 48px; }
+.banner .pair { gap: 22px; } .banner .pair img { width: 168px; height: 168px; } .banner .x { font-size: 54px; }
+.banner .title { font-size: 72px; } .banner .sub { font-size: 28px; margin-top: 22px; }
+.banner .waves { position: absolute; left: 0; right: 0; bottom: 0; height: 330px; }
+
+/* 800×800, shown as a circle: the combined logo (ferry, sun and sea) */
+.avatar { width: 800px; height: 800px; align-items: center; justify-content: center; }
+.avatar .full { width: 500px; height: 500px; filter: drop-shadow(0 24px 60px rgba(0,0,0,.55)); }
+
+/* transparent combined logo for the channel description and links */
+.lockup { width: 1400px; height: 360px; align-items: center; justify-content: center; gap: 44px; }
+.lockup .pair { gap: 18px; } .lockup .pair img { width: 210px; height: 210px; } .lockup .x { font-size: 60px; }
+.lockup .title { font-size: 78px; } .lockup .pair img { filter: none; } .lockup .sub { font-size: 30px; margin-top: 18px; }
+</style>
+</head>
+<body>
+<div class="art banner sky">
+  <svg class="waves" viewBox="0 0 2560 330" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 120Q320 70 640 120T1280 120T1920 120T2560 120V330H0Z" fill="#2c5fe6" opacity=".22"/>
+    <path d="M0 200Q320 160 640 200T1280 200T1920 200T2560 200V330H0Z" fill="#24479f" opacity=".35"/>
+    <path d="M0 270Q320 240 640 270T1280 270T1920 270T2560 270V330H0Z" fill="#16224f" opacity=".6"/>
+  </svg>
+  <div class="safe">
+    <div class="pair"><img src="assets/loaf-logo.svg" alt="" /><span class="x">×</span><img src="assets/luntu-mark.svg" alt="" /></div>
+    <div><div class="title"><span class="a">Local AI Ferry</span> <span class="x">×</span> <span class="b">Luntu</span></div>
+      <div class="sub">Prepare, fine-tune and serve local AI — offline, on your own hardware.</div></div>
+  </div>
+</div>
+<div class="art avatar sky">
+  <img class="full" src="assets/luntu-logo.svg" alt="" />
+</div>
+<div class="art lockup">
+  <div class="pair"><img src="assets/loaf-logo.svg" alt="" /><span class="x">×</span><img src="assets/luntu-mark.svg" alt="" /></div>
+  <div><div class="title"><span class="a">Local AI Ferry</span> <span class="x">×</span> <span class="b">Luntu</span></div>
+    <div class="sub">Local models, from raw data to chat.</div></div>
+</div>
+<script>document.body.dataset.a = new URLSearchParams(location.search).get('a') || 'banner';</script>
+</body>
+</html>

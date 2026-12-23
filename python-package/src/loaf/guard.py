@@ -345,11 +345,15 @@ class Guard:
         permissions = list(account["permissions"])
         with self.lock:
             key = self.store.vault()
+            held = next((entry for entry in self.store.held_administrators() if entry["id"] == account["id"]), None)
+        # Issue 31: an administrator that a restore kept until a restored one has a password, and what follows then.
+        hold = {"held": True, "held_until": held["until"], "held_removed": held["removed"],
+                "held_name": held["follows"]} if held else {"held": False}
         return {"id": account["id"], "name": account["name"], "permissions": permissions,
                 "role": accounts.role(permissions), "blocked": bool(account["blocked"]),
                 "created": account.get("created"), "me": account["id"] == viewer["id"],
                 "last_admin": accounts.last_administrator(all_accounts, account["id"]),
-                "encrypts": key is not None and key["account"] == account["id"]}
+                "encrypts": key is not None and key["account"] == account["id"], **hold}
 
     async def _view_call(self, action):
         def work():
@@ -464,7 +468,8 @@ class Guard:
             found = self.store.sign_in(name)
         if found is None:
             await self._derived(accounts.verify_password, password, accounts.NO_ACCOUNT)
-            self._audit("sign-in", name, name=name, result="failed")
+            # A name that matches no account name belongs to no account, also when it equals an account's ID (Issue 34).
+            self._audit("sign-in", None, name=name, result="failed")
             raise ApiError("The account or the password is wrong.", 401)
         account, stored = found
         valid = await self._derived(accounts.verify_password, password, stored)

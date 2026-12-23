@@ -147,7 +147,8 @@ export interface Upload {
 	errors: string[];
 	sample: unknown[];
 }
-/** Research items of other accounts come with their owner and read_only, only for accounts that may see all research. */
+/** Research of other accounts, only for accounts that may see it, comes with its owner. `read_only` is false for an account
+ *  that may change it too: it then acts for the owner. */
 export interface Foreign {
 	owner?: { id: string; name: string };
 	read_only?: boolean;
@@ -171,6 +172,10 @@ export interface ModelInfo extends Foreign {
 	error?: string | null;
 	export_name?: string;
 }
+export interface HubModel { id: string; downloads?: number | null; likes?: number | null }
+export interface HubVariant { quantization: string; file: string; size: number | null; split: boolean }
+export interface HubAuxiliary { file: string; role: 'draft' | 'projector'; size: number | null }
+export interface HubFiles { repository: string; commit: string; variants: HubVariant[]; auxiliary: HubAuxiliary[] }
 export interface OllamaModel {
 	name: string;
 	digest?: string | null;
@@ -444,5 +449,9 @@ export const api = {
 	ollamaModels: () => get<{ models: OllamaModel[]; error: string | null }>('ollama/models'),
 	download: (kind: 'model' | 'dataset', repository: string, revision?: string) =>
 		post<{ id?: Id }>('downloads', { kind, repository, ...(revision ? { revision } : {}) }),
+	hubModels: (kind: 'chat' | 'research', query: string) =>
+		get<{ models: HubModel[] }>(`hub/models?kind=${kind}&q=${encodeURIComponent(query)}`),
+	hubFiles: (kind: 'chat' | 'research', repository: string) =>
+		get<HubFiles>(`hub/files?kind=${kind}&repository=${encodeURIComponent(repository)}`),
 	eventsUrl: (id: Id) => `api/runs/${q(id)}/events`
 };

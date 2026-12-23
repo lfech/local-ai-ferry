@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { onMount, tick } from 'svelte';
+	import { onMount, tick, untrack } from 'svelte';
 	import { api, ACTIVE, type Checkpoint, type Dataset, type EvaluationRun, type Models, type Run } from '../../lib/api';
-	import { can, Loader } from '../../lib/app.svelte';
+	import { app, can, Loader } from '../../lib/app.svelte';
 	import { deleteRun } from '../../lib/actions';
-	import { checkpointName, hashQuery, runTitle, when } from '../../lib/util';
+	import { checkpointName, hashQuery, runTitle, when, usableFor } from '../../lib/util';
 	import EvaluationScores from '../../lib/EvaluationScores.svelte';
 	import Loading from '../../lib/Loading.svelte';
+	import Owner from '../../lib/Owner.svelte';
 	import Icon from '../../lib/Icon.svelte';
 	import Offer from '../../lib/Offer.svelte';
 
@@ -160,8 +161,15 @@
 		form?.scrollIntoView({ block: 'center' });
 		form?.querySelector<HTMLElement>('select')?.focus({ preventScroll: true });
 	}
+	// The link waits for the data and for the account's permissions: after a page reload either may come first.
+	let wanted = $state(true);
+	$effect(() => {
+		if (!wanted || !m || !app.loaded) return;
+		wanted = false;
+		untrack(() => void openWanted());
+	});
 	onMount(() => {
-		load().then(openWanted);
+		void load();
 		timer = setInterval(() => {
 			if (evals.some((e) => ACTIVE.includes(e.status))) void load();
 		}, 3000);
@@ -188,7 +196,7 @@
 				<label class="field"><span>Dataset</span>
 					<select bind:value={modelDataset} data-testid="model-evaluation-dataset">
 						<option value="">Use prompts below</option>
-						{#each evaluableDatasets as d (d.id)}<option value={String(d.id)}>{d.name}{#if d.format}{' '}({d.format}){/if}</option>{/each}
+						{#each evaluableDatasets.filter((d) => usableFor(d)) as d (d.id)}<option value={String(d.id)}>{d.name}{#if d.format}{' '}({d.format}){/if}</option>{/each}
 					</select>
 				</label>
 				<label class="field"><span>Limit</span><input type="number" min="1" max="10000" bind:value={modelLimit} data-testid="model-evaluation-limit" /></label>
@@ -215,7 +223,7 @@
 				<div class="row wrap headrow">
 					<div>
 						<strong>{runTitle(g.run)}{#if g.run.title && g.run.title !== runTitle(g.run)}{' '}<span class="muted">· {g.run.title}</span>{/if}</strong>
-						<div class="small muted">{#if g.run.owner}{g.run.owner.name} ·{' '}{/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
+						<div class="small muted">{#if g.run.owner}<Owner item={g.run} />{' '}{/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
 					</div>
 					<span class="spacer"></span>
 					<a class="btn ghost" href="#/jobs/{g.run.id}">Job</a>
@@ -224,6 +232,7 @@
 
 				{#if openEval === String(g.run.id)}
 					<form class="card eval-form" data-testid="evaluation-form" onsubmit={(e) => { e.preventDefault(); void startEvaluation(g.run); }}>
+						<Owner item={g.run} acting="the evaluation belongs to that account." />
 						<div class="row wrap">
 							<label class="field"><span>Checkpoint</span>
 								<select bind:value={evalCheckpoint} data-testid="evaluation-checkpoint">{#each g.checkpoints as c (c.path)}<option value={c.path} title={c.path}>{checkpointName(c.path)}{c.best ? ' (best)' : ''}</option>{/each}</select>
@@ -231,7 +240,7 @@
 							<label class="field"><span>Dataset</span>
 								<select bind:value={evalDataset} data-testid="evaluation-dataset">
 									<option value="">Use prompts below</option>
-									{#each evaluableDatasets as d (d.id)}<option value={String(d.id)}>{d.name}{#if d.source && d.source !== 'upload'}{' '}({d.source}){/if}</option>{/each}
+									{#each evaluableDatasets.filter((d) => usableFor(d, g.run)) as d (d.id)}<option value={String(d.id)}>{d.name}{#if d.source && d.source !== 'upload'}{' '}({d.source}){/if}</option>{/each}
 								</select>
 							</label>
 							<label class="field"><span>Base model</span>
@@ -287,7 +296,7 @@
 				{#each modelEvals as ev (ev.id)}
 					<div class="card eval-result" data-testid="evaluation-result">
 						<div class="row wrap">
-							<strong>{(ev.arguments?.['model'] as string) ?? 'Model'}</strong>{#if ev.owner} <span class="muted small">{ev.owner.name}</span>{/if}
+							<strong>{(ev.arguments?.['model'] as string) ?? 'Model'}</strong>{#if ev.owner}{' '}<Owner item={ev} />{/if}
 							<span class="muted">vs</span>
 							<span class="mono">{(ev.arguments?.['base_model'] as string) ?? '—'}</span>
 							<span class="pill {ev.status}">{ev.status}</span>

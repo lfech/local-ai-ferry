@@ -1327,6 +1327,8 @@ class ExportVisibilityTests(unittest.TestCase):
         self.assertFalse(training.export_visible(training_entry, "bob", ["r.publish"]))
         self.assertTrue(training.export_visible(training_entry, "bob", ["r.all"]))
         self.assertFalse(training.export_visible(training_entry, "bob", ["r.all"], write=True))
+        self.assertTrue(training.export_visible(training_entry, "bob", ["r.all", "r.all.write"], write=True))
+        self.assertFalse(training.export_visible(training_entry, "bob", ["r.all.write"], write=True))
         self.assertTrue(training.export_visible(training_entry, "admin", ["r.all", "x.users"], write=True))
         self.assertTrue(training.export_visible(training_entry, "admin", ["x.users"]))
         self.assertTrue(training.export_visible(direct, "bob", ["r.publish"]))

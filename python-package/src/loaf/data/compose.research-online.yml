@@ -2,7 +2,7 @@
 # Luntu itself stays offline. The runner learns that it may start download jobs and the name of the network with a
 # route out, research-online, which only a disposable download worker joins: no service is attached to it. loaf
 # creates the network and the hub/ folders of the research model and research datasets volumes that the download
-# workers write into before each start.
+# workers write into before each start. The runner's socket proxy learns the network too, which it then allows.
 services:
   research-ui:
     environment:
@@ -10,4 +10,7 @@ services:
   luntu-runner:
     environment:
       LOAF_RESEARCH_UI_ONLINE: "true"
+      LOAF_RESEARCH_ONLINE_NETWORK: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}_research-online"
+  luntu-runner-proxy:
+    environment:
       LOAF_RESEARCH_ONLINE_NETWORK: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}_research-online"

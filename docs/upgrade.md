@@ -45,7 +45,8 @@ recipes as unavailable. Until the other images are rebuilt, loaf refuses what an
   its administrator, and updates its stored ClickHouse connection to the current `openlit-clickhouse` secret. [OpenLIT](insight.md#openlit)
 - `models.local.ini` is no longer read. Move its entries into the `models.ini` beside it, then delete the file.
 - `config/secrets/` is no longer read. The secrets are in Luntu's settings database; `loaf secrets` lists them. Delete the
-  folder when you have taken over what you need: its files are in plain text.
+  folder when you have taken over what you need: its files are in plain text. While it exists in the project or the
+  system configuration folder, `loaf run`, `loaf status` and `loaf secrets` warn about it; loaf never reads or deletes it.
 - Generated files moved into the data folder: [Move generated files to the data folder](#move-generated-files-to-the-data-folder).
   `loaf setup` names the old `.venv`, `exports`, `dist` and `.run.lock` that it finds; loaf does not move them.
 - If you renewed the OpenLIT password with an earlier release and have not started the new image since, run

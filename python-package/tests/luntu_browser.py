@@ -15,6 +15,7 @@ training steps with resume, notes and the comparison, the audit events, and load
 """
 
 import argparse
+import json
 import pathlib
 import sys
 
@@ -812,8 +813,11 @@ def audit_events(page, url: str, theme: str, out: pathlib.Path, failures: list[s
     settle(page)
     row = lambda kind: page.locator(f"[data-testid=audit-row][data-kind='{kind}']")
     check(page, page.get_by_test_id("activity-table").count() == 0 and "Sign-in failed" in row("sign-in").last.inner_text()
-          and "guest" in row("sign-in").last.inner_text() and "Signed in" in row("sign-in").first.inner_text(),
-          "sign-ins are listed with the name that was used, failed ones included", failures)
+          and "unknown name (hidden)" in row("sign-in").last.inner_text() and "guest" not in page.locator("main").inner_text() and "Signed in" in row("sign-in").first.inner_text(),
+          "sign-ins are listed, and a failed name that is no account is hidden", failures)
+    check(page, "A restore kept the administrators" in row("accounts.held").inner_text() and "held: anna" in row("accounts.held").inner_text()
+          and "removed: admin.kept" in row("accounts.released").inner_text() and "followed" not in row("accounts.released").inner_text(),
+          "the administrators that a restore kept are named, and what became of them", failures)
     check(page, "Created the account tom" in row("account.create").inner_text() and "anna" in row("account.create").inner_text()
           and "s.services" in row("account.create").inner_text() and "a-" not in " ".join(names(page, "[data-testid=audit-row] td:nth-child(2)")),
           "account changes name the account and who made them, not its number", failures)
@@ -1023,6 +1027,85 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.wait_for_selector("main h1")
 
 
+def yaml_editor(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The YAML of a step while its plan is on the way: it is never empty, and applying it keeps the other settings."""
+    page.goto(url + "#/trainings/p1")
+    page.get_by_test_id("stage-train").click()
+    page.get_by_test_id("add-step").click()
+    page.get_by_test_id("recipe-sft-lora").click()
+    step = page.get_by_test_id("train-step").last
+    step.get_by_test_id("step-cost").wait_for()
+    setting = lambda name: step.locator(f"[data-setting={name}]")
+    def fill(name: str, value: str) -> None:
+        setting(name).fill(value)
+        setting(name).blur()
+    fill("num_train_epochs", "2")
+    fill("max_length", "1024")
+    fill("global_batch_size", "8")
+    step.get_by_test_id("step-eval").select_option("none")
+    page.wait_for_timeout(600)
+    held: list = []
+    plans = "**/api/runs/plan"
+    def release() -> None:
+        while held:
+            held.pop(0).continue_()
+        page.unroute(plans)
+    text = page.get_by_test_id("drawer-yaml")
+    def open_yaml() -> None:
+        step.get_by_test_id("step-advanced").click()
+        page.get_by_test_id("drawer-tab-yaml").click()
+    # No plan yet: the page was just loaded.
+    page.route(plans, held.append)
+    page.reload()
+    step.wait_for()
+    open_yaml()
+    page.get_by_test_id("drawer-yaml-loading").wait_for()
+    check(page, text.count() == 0, "without a plan the YAML waits instead of showing an empty document", failures)
+    page.wait_for_timeout(400)
+    release()
+    text.wait_for()
+    shown = text.input_value()
+    check(page, all(line in shown.splitlines() for line in ("num_train_epochs: 2", "max_length: 1024", "global_batch_size: 8")) and "learning_rate: " in shown,
+          "the YAML names every setting, the global batch included", failures)
+    page.get_by_test_id("drawer-done").click()
+    # An older plan: the field was edited a moment ago.
+    page.route(plans, held.append)
+    fill("max_length", "3000")
+    fill("learning_rate", "0.0000005")
+    open_yaml()
+    check(page, all(line in text.input_value().splitlines() for line in ("max_length: 3000", "learning_rate: 5.0e-7", 'target_modules: ["all-linear"]')), "the YAML has an edit that the plan does not know yet", failures)
+    text.fill(text.input_value() + "save_steps: 10\n")
+    page.get_by_test_id("drawer-apply").click()
+    page.wait_for_timeout(400)
+    asked = json.loads(held[-1].request.post_data)["overrides"]
+    check(page, asked == {"num_train_epochs": 2, "max_length": 3000, "global_batch_size": 8, "split_dataset_ratio": 0, "learning_rate": 5e-7, "save_steps": 10},
+          f"applying one line keeps the other settings (got {asked})", failures)
+    release()
+    page.wait_for_timeout(600)
+    check(page, "save_steps: 10" in text.input_value().splitlines(), "the applied line stays in the YAML", failures)
+    # The same setting changed in the form after the text was edited: nothing is replaced silently.
+    text.fill(text.input_value().replace("max_length: 3000", "max_length: 2000").replace("save_steps: 10\n", ""))
+    page.get_by_role("tab", name="Form").click()
+    page.get_by_label("Search settings").fill("max_length")
+    page.locator("#f-max_length").fill("2500")
+    page.locator("#f-max_length").blur()
+    page.get_by_test_id("drawer-tab-yaml").click()
+    page.get_by_test_id("drawer-apply").click()
+    page.get_by_test_id("drawer-yaml-errors").wait_for()
+    check(page, '"max_length" was also changed' in page.get_by_test_id("drawer-yaml-errors").inner_text() and setting("max_length").input_value() == "2500",
+          "a setting that changed meanwhile is not replaced", failures)
+    page.screenshot(path=str(out / f"{theme}-yaml-clash.png"))
+    page.get_by_test_id("drawer-revert").click()
+    check(page, "max_length: 2500" in text.input_value().splitlines(), "Revert reads the current settings", failures)
+    with page.expect_request(plans) as sent:
+        text.fill(text.input_value().replace("save_steps: 10\n", ""))
+        page.get_by_test_id("drawer-apply").click()
+    asked = json.loads(sent.value.post_data)["overrides"]
+    check(page, "save_steps" not in asked and asked["max_length"] == 2500 and asked["global_batch_size"] == 8, f"a removed line goes back to automatic (got {asked})", failures)
+    page.get_by_test_id("drawer-done").click()
+    step.get_by_role("button", name="Remove this step").click()
+
+
 def training_chain(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     """PT, SFT and DPO planned at once, kept, started together and following each other's result; resume, notes and compare."""
     end = lambda run, status: page.request.post(f"{url}api/runs/{run}/mock-finish", data={"status": status})
@@ -1226,7 +1309,7 @@ def notes_and_compare(page, url: str, theme: str, out: pathlib.Path, failures: l
     page.get_by_test_id("copy-settings").click()
     page.wait_for_timeout(200)
     copied = page.evaluate("navigator.clipboard.readText()")
-    check(page, "# recipe: pt-lora" in copied and "\nlearning_rate: " in copied and "\nglobal_batch_size: 32" in copied
+    check(page, "# recipe: pt-lora" in copied and "\nlearning_rate: " in copied and "\nglobal_batch_size: 32" in copied and '\ntarget_modules: ["all-linear"]' in copied
           and not any(name in copied for name in ("adapters", "val_dataset", "per_device_train", "gradient_accumulation")),
           "the resolved settings of a run can be copied without its paths and batch split", failures)
     # Compare: chosen in Jobs.
@@ -1638,6 +1721,156 @@ def account_panel(page, url: str, theme: str, out: pathlib.Path, failures: list[
     page.keyboard.press("Escape")
 
 
+def other_research(browser, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """Research of other accounts: with Change all research an account acts for the owner; without it nothing changes."""
+    ctx = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme=theme)
+    page = ctx.new_page()
+    api = page.request
+    api.post(url + "api/mock/reset")
+    page.goto(f"{url}?as=anna")
+    page.wait_for_selector("main h1")
+    # The new permission brings the one that it needs.
+    page.get_by_test_id("account-open").click()
+    page.get_by_test_id("tab-accounts").click()
+    page.get_by_test_id("account-new").click()
+    page.get_by_role("button", name="Operator").click()
+    page.get_by_test_id("perm-r.all.write").check()
+    check(page, page.get_by_test_id("perm-r.all").is_checked() and "Change all research" in page.get_by_test_id("account-panel").inner_text(),
+          "Change all research can be given and brings See all research", failures)
+    page.get_by_test_id("perm-r.all").uncheck()
+    check(page, not page.get_by_test_id("perm-r.all.write").is_checked(), "without See all research it goes too", failures)
+    page.get_by_role("button", name="Close the panel").click()
+    # Administrators that a restore kept say how long and what follows; a password for a restored one ends it.
+    api.post(url + "api/mock/restored")
+    page.get_by_test_id("account-open").click()
+    page.get_by_test_id("tab-accounts").click()
+    page.get_by_test_id("account-held").first.wait_for()
+    hints = names(page, "[data-testid=account-held]")
+    check(page, hints == ["Kept after the restore until boss or chief gets a password; then removed.",
+                          "Kept after the restore until boss or chief gets a password; then becomes deputy."], f"kept administrators say until when and what follows ({hints})", failures)
+    page.screenshot(path=str(out / f"{theme}-other-held.png"))
+    page.set_viewport_size({"width": 400, "height": 860})
+    settle(page)
+    page.screenshot(path=str(out / f"{theme}-other-held-400.png"))
+    check(page, no_overflow(page), f"{theme}: the hints do not scroll the page sideways at 400 px", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.get_by_role("button", name="Close the panel").click()
+    api.post(url + "api/accounts/a-boss/password", data={})
+    left = api.get(url + "api/accounts").json()
+    check(page, not any(a["held"] for a in left) and {"boss", "deputy"} <= {a["name"] for a in left} and "anna" not in {a["name"] for a in left},
+          "a password for a restored administrator ends the hold", failures)
+    api.post(url + "api/mock/reset")
+    page.goto(f"{url}?as=anna")
+    page.wait_for_selector("main h1")
+    base = ["r.view", "r.run", "r.publish", "r.all"]
+    for name, permissions in (("eve", base), ("max", [*base, "r.all.write"])):
+        api.post(url + "api/accounts", data={"name": name, "permissions": permissions})
+
+    # Without the permission: visible, read only.
+    page.goto(f"{url}?as=eve#/jobs/r10")
+    page.get_by_test_id("run-status").wait_for()
+    settle(page)
+    check(page, page.get_by_test_id("run-repeat").count() == 0 and page.get_by_test_id("run-delete").count() == 0 and page.get_by_test_id("run-notes-edit").count() == 0
+          and page.get_by_test_id("acting-for").count() == 0, "who may start jobs but not change all research has no action on another account's job", failures)
+    check(page, api.post(url + "api/runs/r10/repeat", data={}).status == 404 and api.delete(url + "api/projects/p3").status == 404, "and the server refuses it", failures)
+    page.goto(url + "#/models")
+    page.get_by_test_id("model-export-form").wait_for()
+    settle(page)
+    check(page, "writing-helper" not in page.get_by_test_id("model-export-training").inner_text() and "writing-helper" not in page.get_by_test_id("promote-training").inner_text(),
+          "nor offers Publish to Chat that training", failures)
+    page.goto(url + "#/datasets")
+    page.wait_for_selector("text=mira-qa")
+    check(page, page.get_by_test_id("dataset-delete").count() == 0, "nor can its dataset be deleted", failures)
+
+    # With it: every action, each says for whom.
+    page.goto(f"{url}?as=max#/jobs/r10")
+    page.get_by_test_id("acting-for").wait_for()
+    check(page, "For mira" in page.get_by_test_id("acting-for").inner_text(), "a job of another account says for whom one acts", failures)
+    page.get_by_test_id("run-notes-edit").click()
+    page.get_by_test_id("run-notes-input").fill("Checked by max.")
+    page.get_by_test_id("run-notes-save").click()
+    page.get_by_test_id("run-notes-input").wait_for(state="detached")
+    page.screenshot(path=str(out / f"{theme}-other-run.png"))
+    page.get_by_test_id("run-repeat").click()
+    page.get_by_test_id("confirm").wait_for()
+    check(page, "You do this for mira" in page.get_by_test_id("confirm").inner_text(), "the confirmation names the owner", failures)
+    page.screenshot(path=str(out / f"{theme}-other-confirm.png"))
+    yes(page)
+    page.wait_for_function("() => !location.hash.endsWith('/r10')")
+    page.get_by_test_id("run-cancel").wait_for()
+    page.get_by_test_id("run-cancel").click()
+    check(page, "You do this for mira" in page.get_by_test_id("confirm").inner_text(), "cancelling names the owner", failures)
+    yes(page)
+    page.get_by_test_id("run-delete").click()
+    check(page, "You do this for mira" in page.get_by_test_id("confirm").inner_text(), "deleting names the owner", failures)
+    yes(page)
+    page.goto(url + "#/trainings/p3")
+    page.get_by_test_id("training-owner").wait_for()
+    check(page, "belongs to mira" in page.get_by_test_id("training-owner").inner_text(), "the training says that changes belong to its owner", failures)
+    page.get_by_test_id("stage-data").click()
+    page.get_by_test_id("data-of-owner").wait_for()
+    page.wait_for_selector("text=mira-qa")
+    check(page, page.get_by_test_id("dataset-upload").count() == 0 and page.get_by_test_id("source-row").count() == 0 and "pcb-corpus" not in page.get_by_test_id("datasets-table").inner_text(),
+          "in it only the datasets of its owner and the shared ones are offered", failures)
+    page.screenshot(path=str(out / f"{theme}-other-data.png"))
+    page.get_by_test_id("stage-train").click()
+    if page.get_by_test_id("recipe-picker").count() == 0:
+        page.get_by_test_id("add-step").click()
+    page.get_by_test_id("recipe-sft-lora").click()
+    step = page.get_by_test_id("train-step")
+    step.get_by_test_id("step-cost").wait_for()
+    options = step.get_by_test_id("step-dataset").inner_text() + step.get_by_test_id("step-model").inner_text()
+    check(page, "pcb-qa" not in options and "r1/" not in options and "mira-qa" in step.inner_text(), "a step offers no dataset or checkpoint of a third account", failures)
+    page.screenshot(path=str(out / f"{theme}-other-train.png"))
+    page.wait_for_function("() => !document.querySelector('[data-testid=step-start]').disabled")
+    step.get_by_test_id("step-start").click()
+    step.wait_for(state="detached")
+    newest = api.get(url + "api/runs?project=p3").json()[-1]
+    check(page, newest["owner"]["name"] == "mira" and not newest["read_only"], "a step started in another account's training belongs to its owner", failures)
+    page.goto(url + "#/evaluation?run=r10")
+    page.get_by_test_id("evaluation-form").wait_for()
+    check(page, "For mira" in page.get_by_test_id("evaluation-form").inner_text() and "pcb-qa" not in page.get_by_test_id("evaluation-dataset").inner_text()
+          and "mira-qa" in page.get_by_test_id("evaluation-dataset").inner_text(), "an evaluation is for the owner and offers the owner's data", failures)
+    page.goto(url + "#/models")
+    page.get_by_test_id("promote-training").select_option(label="writing-helper (mira)")
+    page.get_by_test_id("promote-model-form").get_by_test_id("acting-for").wait_for()
+    page.get_by_test_id("model-export-training").select_option(label="writing-helper (mira)")
+    page.get_by_test_id("model-export-form").get_by_test_id("acting-for").wait_for()
+    page.goto(url + "#/datasets")
+    row = page.locator("[data-testid=dataset-row]", has_text="mira-qa")
+    row.get_by_test_id("dataset-rename").click()
+    page.get_by_test_id("dataset-rename-input").fill("mira-qa 2")
+    page.get_by_test_id("dataset-rename-save").click()
+    page.wait_for_selector("text=mira-qa 2")
+    row.get_by_test_id("dataset-delete").click()
+    check(page, "You do this for mira" in page.get_by_test_id("confirm").inner_text(), "deleting a dataset names the owner", failures)
+    page.get_by_test_id("confirm-cancel").click()
+    for width in (780, 400):
+        page.set_viewport_size({"width": width, "height": 860})
+        for path in ("jobs", "trainings/p3", "datasets", "models", "evaluation"):
+            page.goto(f"{url}#/{path}")
+            settle(page)
+            check(page, no_overflow(page), f"{theme}: {path} with other accounts' research does not scroll sideways at {width} px", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+
+    # Activity tells who did what for whom. Only admin reads names that are no account.
+    page.goto(f"{url}?as=anna#/system/activity?view=accounts")
+    events = page.locator("[data-testid=audit-row][data-kind='research.on-behalf']")
+    events.first.wait_for()
+    told = " | ".join(events.all_inner_texts())
+    check(page, "Changed the research of mira" in told and "max" in told and all(done in told for done in ("changed the notes", "repeated a job", "cancelled a job",
+          "deleted a job", "started a training step", "renamed a dataset")) and "/api/" not in told and "anna" not in told, f"Activity names the actor, the owner and the change ({told[:200]})", failures)
+    page.screenshot(path=str(out / f"{theme}-other-activity.png"))
+    everything = api.get(url + "api/me").json()["permissions"]
+    api.post(url + "api/accounts", data={"name": "admin", "permissions": everything})
+    page.goto(f"{url}?as=admin#/system/activity?view=accounts")
+    page.get_by_test_id("audit-row").first.wait_for()
+    check(page, "guest" in page.get_by_test_id("audit-table").inner_text() and "unknown name (hidden)" not in page.get_by_test_id("audit-table").inner_text(),
+          "admin reads the name of a failed sign-in", failures)
+    api.post(url + "api/mock/reset")
+    ctx.close()
+
+
 def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
     """A Viewer sees everything and changes nothing; a Researcher has no System; an Operator no research."""
     def visit(account: str, size: tuple[int, int] = (1280, 860)):
@@ -1658,22 +1891,36 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
         check(page, changing_buttons(page) == [], f"a Viewer has no changing button on {name}: {changing_buttons(page)}", failures)
     open_page(page, url, "secrets")
     check(page, page.locator("[data-testid=secret-eye]:not(:disabled)").count() == 0, "a Viewer cannot show a secret", failures)
-    check(page, page.get_by_test_id("project-link").count() == 0, "the sidebar lists the own trainings only", failures)
+    check(page, page.get_by_test_id("project-link").count() == 3 and page.get_by_test_id("training-menu").count() == 0
+          and "mira" in names(page, "[data-testid=project-link] [data-testid=owner]"), "a Viewer sees the trainings of every account with their owner, and no menu", failures)
     page.goto(url + "#/trainings/p3")
-    page.get_by_test_id("load-error").wait_for()
-    check(page, "belongs to another account" in page.locator("main").inner_text() and page.get_by_test_id("add-step").count() == 0,
-          "a training of another account does not open", failures)
+    page.get_by_test_id("training-owner").wait_for()
+    check(page, "Training of mira, read only" in page.get_by_test_id("training-owner").inner_text() and page.get_by_test_id("add-step").count() == 0
+          and page.get_by_role("button", name="Delete").count() == 0 and page.get_by_test_id("training-title-input").is_disabled(), "a Viewer cannot change a training", failures)
+    page.get_by_test_id("stage-train").click()
+    page.get_by_test_id("run-card").first.wait_for()
+    check(page, page.get_by_test_id("run-card").get_by_test_id("owner").inner_text() == "mira" and page.get_by_test_id("run-repeat").count() == 0
+          and page.get_by_test_id("run-delete").count() == 0, "the steps in it are read only too", failures)
     page.goto(url + "#/jobs")
-    page.wait_for_selector("text=No jobs yet")
-    check(page, page.get_by_test_id("run-row").count() == 0, "Jobs lists the own jobs only", failures)
+    page.get_by_test_id("run-row").first.wait_for()
+    check(page, page.get_by_test_id("job-delete").count() == 0 and page.get_by_test_id("job-cancel").count() == 0
+          and "mira" in names(page, "[data-testid=run-row] [data-testid=owner]"), "a Viewer sees other accounts' jobs with the owner and cannot change them", failures)
+    page.get_by_test_id("runs-filter-owner").select_option(label="mira")
+    check(page, page.get_by_test_id("run-row").count() == 1 and page.locator("[data-run-id=r10]").count() == 1, "jobs can be filtered by account", failures)
+    page.goto(url + "#/jobs/r10")
+    owner = page.locator("main").get_by_test_id("owner").first  # the sidebar names owners too
+    page.get_by_test_id("run-status").wait_for()
+    settle(page)
+    check(page, owner.inner_text() == "mira" and page.get_by_test_id("acting-for").count() == 0 and page.get_by_test_id("run-notes-edit").count() == 0
+          and page.get_by_test_id("run-repeat").count() == 0, "a job of another account is read only", failures)
     page.goto(url + "#/compare?a=r1&b=r10")
     page.get_by_test_id("compare-finals").wait_for()
     check(page, page.get_by_test_id("load-error").count() == 0, "a Viewer compares trainings of other accounts", failures)
     refused = page.request.patch(url + "api/runs/r10", data={"notes": "x"})
-    check(page, refused.status == 404, "notes on a training of another account are refused", failures)
+    check(page, refused.status in (403, 404), "notes on a training of another account are refused", failures)
     page.goto(url + "#/datasets")
-    page.get_by_test_id("datasets-table").wait_for()
-    check(page, "mira-qa" not in page.locator("main").inner_text() and page.get_by_test_id("dataset-rename").count() == 0 and page.get_by_test_id("dataset-delete").count() == 0
+    page.wait_for_selector("text=mira-qa")
+    check(page, page.get_by_test_id("dataset-rename").count() == 0 and page.get_by_test_id("dataset-delete").count() == 0
           and page.get_by_test_id("generate-start").count() == 0, "a Viewer cannot change datasets", failures)
     page.goto(url + "#/checkpoints")
     settle(page)
@@ -2009,7 +2256,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     steps = (sidebar_and_dialogs, audit_events, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups,
-             stop_luntu, training_chain, notes_and_compare, feedback, sealing)
+             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing)
     if theme == "light":
         steps = (parity_controls,) + steps
     if only:
@@ -2035,6 +2282,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
     context.close()
     page = None
+    other_research(browser, url, theme, out, failures)
     if theme == "light":
         limited(browser, url, out, failures)
     narrow(browser, url, theme, out, failures)

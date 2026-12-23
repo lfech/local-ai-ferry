@@ -191,9 +191,87 @@ class FakeHub:
 
 
 GGUF_FILES = {"small-Q4_K_M.gguf": b"GGUF" + b"q4" * 50, "small-Q8_0.gguf": b"GGUF8", "small-Q2_K-00001-of-00002.gguf": b"G",
-              "small-Q2_K-00002-of-00002.gguf": b"G", "mmproj-Q4_K_M.gguf": b"GGUFmm", "README.md": b"# hi"}
+              "small-Q2_K-00002-of-00002.gguf": b"G", "mmproj-Q4_K_M.gguf": b"GGUFmm",
+              "mtp-small-Q8_0.gguf": b"GGUFmtp", "README.md": b"# hi"}
 RESEARCH_FILES = {"config.json": b"{}", "model.safetensors": b"weights" * 20, "tokenizer.json": b"{}", "README.md": b"x",
                   "LICENSE": b"MIT", "pytorch_model.bin": b"no"}
+
+
+# The command guard downloads through a disposable worker with a route out (RUI-5, CTL-7).
+class RemotePrepareTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.scratch = Path(folder.name).resolve()
+        (self.scratch / "chat").mkdir()
+        (self.scratch / "chat/small.gguf").write_bytes(b"GGUFsmall")
+        (self.scratch / "research/tiny").mkdir(parents=True)
+        self.selected = models.ModelSet(
+            chat=(models.ChatModel("small", "small:latest", "owner/repo-GGUF", "Q4_K_M"),),
+            research=(models.ResearchModel("tiny", "owner/tiny", REV),))
+
+    def answer(self, data=b"GGUFsmall", chat_file="chat/small.gguf"):
+        return {
+            "chat": [{"name": "small:latest", "section": "small", "file": chat_file,
+                      "sha256": sha256(data).hexdigest(), "size": len(data), "revision": OTHER}],
+            "research": [{"name": "tiny", "folder": "research/tiny",
+                          "manifest": {"files": {"model.safetensors": {"size": 1, "sha256": "1" * 64}}}}],
+        }
+
+    # The worker runs the Luntu image with only the online network and the scratch folder writable.
+    def test_prepare_remote_uses_an_online_worker_and_maps_the_files(self):
+        completed = subprocess.CompletedProcess([], 0, "small: 100%\nLOAF_PREPARED=" + json.dumps(self.answer()) + "\n", "")
+        with patch("loaf.models.subprocess.run", return_value=completed) as run:
+            prepared = models.prepare_remote(self.selected, self.scratch, image="loaf/luntu:v2", network="v2_research-online")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:4], ["docker", "run", "--rm", "--pull"])
+        self.assertEqual(command[command.index("--network") + 1], "v2_research-online")
+        self.assertEqual(command[command.index("--user") + 1], f"{models.os.getuid()}:{models.os.getgid()}")
+        self.assertIn("--read-only", command)
+        self.assertEqual(command[command.index("--cap-drop") + 1], "ALL")
+        self.assertIn("no-new-privileges:true", command)
+        self.assertFalse(any("docker.sock" in part for part in command))
+        self.assertEqual(command[command.index("--volume") + 1], f"{self.scratch}:/out")
+        self.assertEqual(command[-3], "loaf/luntu:v2")
+        env = next(part[len("LOAF_MODEL_PREPARE="):] for part in command if part.startswith("LOAF_MODEL_PREPARE="))
+        self.assertEqual(json.loads(env), {
+            "chat": [{"section": "small", "ollama_name": "small:latest", "repository": "owner/repo-GGUF",
+                      "quantization": "Q4_K_M", "revision": ""}],
+            "research": [{"name": "tiny", "repository": "owner/tiny", "revision": REV}]})
+        chat, = prepared.chat
+        self.assertEqual((chat.name, chat.file, chat.sha256, chat.size, chat.section, chat.revision),
+                         ("small:latest", self.scratch / "chat/small.gguf", sha256(b"GGUFsmall").hexdigest(),
+                          len(b"GGUFsmall"), "small", OTHER))
+        research, = prepared.research
+        self.assertEqual((research.name, research.folder, research.manifest), ("tiny", self.scratch / "research/tiny",
+                                                                              self.answer()["research"][0]["manifest"]))
+
+    # A worker failure returns its message without Docker details; a file outside scratch is refused.
+    def test_prepare_remote_reports_failures_and_refuses_escapes(self):
+        failed = subprocess.CompletedProcess([], 1, "progress\nerror: Name the model as OWNER/REPO:QUANTIZATION.\n", "")
+        with patch("loaf.models.subprocess.run", return_value=failed):
+            with self.assertRaisesRegex(models.ModelError, "Name the model as OWNER/REPO:QUANTIZATION"):
+                models.prepare_remote(self.selected, self.scratch, image="loaf/luntu:v2", network="net")
+        escaped = subprocess.CompletedProcess([], 0, "LOAF_PREPARED=" + json.dumps(self.answer(chat_file="../outside.gguf")) + "\n", "")
+        with patch("loaf.models.subprocess.run", return_value=escaped):
+            with self.assertRaisesRegex(models.ModelError, "outside the scratch folder"):
+                models.prepare_remote(self.selected, self.scratch, image="loaf/luntu:v2", network="net")
+        missing = subprocess.CompletedProcess([], 0, "", "")
+        with patch("loaf.models.subprocess.run", return_value=missing):
+            with self.assertRaisesRegex(models.ModelError, "printed no result"):
+                models.prepare_remote(self.selected, self.scratch, image="loaf/luntu:v2", network="net")
+
+    # The source is parsed without a network; only resolving its commit fetches from Hugging Face.
+    def test_source_model_needs_no_network_and_with_revision_pins_it(self):
+        hub = FakeHub({})
+        with patch.object(models, "open_url", side_effect=AssertionError("no network")):
+            model = models.source_model("hf.co/owner/repo-GGUF:Q8_0", "Tiny")
+        self.assertEqual(model, models.ChatModel("tiny", "tiny:latest", "owner/repo-GGUF", "Q8_0", ""))
+        def open_url(url):
+            self.assertEqual(url, f"{models.HUGGING_FACE}/api/models/owner/repo-GGUF")
+            return FakeResponse(json.dumps({"sha": OTHER}).encode())
+        with patch.object(models, "open_url", open_url):
+            self.assertEqual(models.with_revision(model).revision, OTHER)
 
 
 # MOD-5
@@ -209,6 +287,7 @@ class HubTests(unittest.TestCase):
         names = list(GGUF_FILES)
         self.assertEqual(models.gguf_file(names, "Q4_K_M"), "small-Q4_K_M.gguf")
         self.assertEqual(models.gguf_file(names, "q8_0"), "small-Q8_0.gguf")
+        self.assertEqual(models.gguf_file([*names, "mtp-small-Q4_K_M.gguf"], "Q4_K_M"), "small-Q4_K_M.gguf")
         self.assertEqual(models.gguf_file(["a/model-q4_k_m.gguf", "model-q4_k_m-00001-of-00002.gguf"], "Q4_K_M"),
                          "a/model-q4_k_m.gguf")
         with self.assertRaisesRegex(models.ModelError, "only split into several files"):
@@ -220,6 +299,11 @@ class HubTests(unittest.TestCase):
         # A longer quantization name never matches by its tail.
         with self.assertRaisesRegex(models.ModelError, "found none"):
             models.gguf_file(["small-IQ4_XS.gguf"], "Q4_XS")
+        # Projectors and draft heads never select a model, also when only they carry the quantization.
+        for auxiliary in (["mmproj-small-Q8_0.gguf"], ["mtp-small-Q8_0.gguf"],
+                          ["mtp/small-Q8_0.gguf"], ["mtp-small-Q8_0-00001-of-00002.gguf"]):
+            with self.subTest(files=auxiliary), self.assertRaisesRegex(models.ModelError, "found none"):
+                models.gguf_file(auxiliary, "Q8_0")
 
     # The chat download fetches the one file and verifies its LFS size and SHA-256.
     def test_chat_download_verifies_the_lfs_checksum(self):
@@ -283,6 +367,29 @@ class HubTests(unittest.TestCase):
         with patch.object(models, "open_url", hub.open), tempfile.TemporaryDirectory() as folder, \
                 self.assertRaisesRegex(models.ModelError, "needs the Hugging Face layout"):
             models.download_research(read(RESEARCH).research[0], Path(folder))
+
+    # Like vLLM, the safetensors index selects the shards and drops a consolidated duplicate; bad indexes stop early.
+    def test_research_download_follows_the_safetensors_index(self):
+        index = json.dumps({"weight_map": {"a": "tiny-00001-of-00002.safetensors",
+                                           "b": "tiny-00002-of-00002.safetensors"}}).encode()
+        files = {"config.json": b"{}", "tiny-00001-of-00002.safetensors": b"one",
+                 "tiny-00002-of-00002.safetensors": b"two", "consolidated.safetensors": b"duplicate",
+                 "model.safetensors.index.json": index, "tokenizer.json": b"{}"}
+        hub = FakeHub({"owner/tiny": files})
+        with patch.object(models, "open_url", hub.open), tempfile.TemporaryDirectory() as folder:
+            item = models.download_research(read(RESEARCH).research[0], Path(folder))
+        self.assertEqual(sorted(item.manifest["files"]),
+                         ["config.json", "model.safetensors.index.json", "tiny-00001-of-00002.safetensors",
+                          "tiny-00002-of-00002.safetensors", "tokenizer.json"])
+        self.assertFalse((item.folder / "consolidated.safetensors").exists())
+        broken = {"config.json": b"{}", "model.safetensors": b"w", "gone.safetensors": b"g",
+                  "model.safetensors.index.json": json.dumps({"weight_map": {"a": "missing.safetensors"}}).encode()}
+        hub = FakeHub({"owner/tiny": broken})
+        with patch.object(models, "open_url", hub.open), tempfile.TemporaryDirectory() as folder, \
+                self.assertRaisesRegex(models.ModelError, "names missing weight files: missing.safetensors"):
+            models.download_research(read(RESEARCH).research[0], Path(folder))
+        self.assertEqual([request for request in hub.requests if "/resolve/" in request],
+                         [f"{models.HUGGING_FACE}/owner/tiny/resolve/{REV}/model.safetensors.index.json"])
 
 
 # --- Local entries and the import plan --- (MOD-6)
@@ -1015,6 +1122,26 @@ class CommandTests(StockDefaultsTestCase):
         started.assert_not_called()
         imported.assert_not_called()
         self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
+
+    # In the guard the online worker downloads and resolves the commit; the guard itself never fetches.
+    def test_guard_model_download_uses_the_online_worker(self):
+        prepared = models.Prepared(chat=[models.ChatImport("small:latest", self.project / "small.gguf", "1" * 64, 3,
+                                                           section="small", revision=REV)])
+        with patch.object(cli.luntu, "in_guard", return_value=True), \
+                patch.object(cli.luntu, "stored_settings", return_value={"online.enabled": "true"}), \
+                patch.object(cli.models, "hugging_face_model", side_effect=AssertionError("guard fetched")), \
+                patch.object(cli.models, "prepare_remote", return_value=prepared) as remote, \
+                patch.object(cli.models, "prepare", side_effect=AssertionError("guard downloaded")), \
+                patch.object(cli.training, "ensure_online_network") as network, \
+                patch("loaf.cli.Compose.execute"), patch.object(cli.models, "import_models") as imported:
+            code, output, errors = self.invoke("model", "download", "owner/repo-GGUF:Q4_K_M")
+        self.assertEqual(code, 0, errors)
+        network.assert_called_once_with(self.project, "loaf-v2")
+        self.assertEqual(remote.call_args.kwargs["network"], f"loaf-v2_{cli.training.ONLINE_NETWORK}")
+        self.assertEqual(remote.call_args.kwargs["image"], cli.luntu.image_name("loaf-v2"))
+        self.assertEqual(remote.call_args.args[0].chat[0].revision, "")
+        imported.assert_called_once()
+        self.assertIn(f"repo:q4_k_m is ready, from commit {REV} of owner/repo-GGUF", output)
 
     # download models does not resume: it never asks which services run.
     def test_download_models_does_not_resume_serving(self):

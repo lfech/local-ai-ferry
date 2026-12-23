@@ -1,9 +1,9 @@
 // Confirmed changes of research jobs and checkpoints: one text per action, wherever its button is. An error stays in the
 // dialog; each function resolves true when the change was made.
-import { ACTIVE, api, type Run } from './api';
+import { ACTIVE, api, type Foreign, type Run } from './api';
 import { can } from './app.svelte';
 import { confirmAction } from './command.svelte';
-import { checkpointName, isTraining, runDetail, runTitle } from './util';
+import { checkpointName, isTraining, onBehalf, runDetail, runTitle } from './util';
 
 type Item = Pick<Run, 'id' | 'type' | 'title' | 'recipe' | 'kind' | 'status' | 'progress'> & Partial<Run>;
 const named = (run: Item) => [runTitle(run), runDetail(run as Run)].filter(Boolean).join(', ');
@@ -20,20 +20,20 @@ export function cancelRun(run: Item): Promise<boolean> {
 			? `${started ? `It is at ${Math.round(run.progress! * 100)} %. ` : ''}Checkpoints that it has saved stay; the progress after the last one is lost.`
 			: `${started ? `It is at ${Math.round(run.progress! * 100)} %. ` : ''}Its unfinished result is discarded.`;
 	return confirmAction({
-		title: `Cancel ${runTitle(run)}?`, text: `${named(run)} (${run.id}). ${lost}${isTraining(run) ? ' Steps that wait for its result are cancelled too.' : ''}`,
+		title: `Cancel ${runTitle(run)}?`, text: `${named(run)} (${run.id}). ${lost}${isTraining(run) ? ' Steps that wait for its result are cancelled too.' : ''}${onBehalf(run)}`,
 		verb: 'Cancel job', keep: run.status === 'running' ? 'Keep running' : 'Keep it', danger: true, run: () => api.cancel(run.id)
 	});
 }
 
 export const deleteRun = (run: Item) => confirmAction({
 	title: `Delete ${runTitle(run)}?`,
-	text: `${named(run)} (${run.id}) leaves every list.${isTraining(run) ? ' Its checkpoint files stay on disk, but Luntu no longer shows them.' : run.type === 'evaluate' ? ' Its scores are removed.' : ' What it produced stays.'}`,
+	text: `${named(run)} (${run.id}) leaves every list.${isTraining(run) ? ' Its checkpoint files stay on disk, but Luntu no longer shows them.' : run.type === 'evaluate' ? ' Its scores are removed.' : ' What it produced stays.'}${onBehalf(run)}`,
 	verb: 'Delete', danger: true, run: () => api.deleteRun(run.id)
 });
 
-export const deleteCheckpoint = (path: string) => confirmAction({
+export const deleteCheckpoint = (path: string, of: Foreign = {}) => confirmAction({
 	title: `Delete ${checkpointName(path)}?`,
-	text: `The folder ${path} is deleted and cannot be restored. Models exported from it stay.`,
+	text: `The folder ${path} is deleted and cannot be restored. Models exported from it stay.${onBehalf(of)}`,
 	verb: 'Delete', danger: true, run: () => api.deleteCheckpoint(path)
 });
 
@@ -70,14 +70,14 @@ export async function repeatRun(run: Item): Promise<Run | null> {
 	let next: Run | null = null;
 	if (neverStarted(run)) {
 		await confirmAction({
-			title: 'Queue this step again?', text: `${named(run)} (${run.id}) never started. It waits again for the result of the step before it, or of the newest repetition of that step.`,
+			title: 'Queue this step again?', text: `${named(run)} (${run.id}) never started. It waits again for the result of the step before it, or of the newest repetition of that step.${onBehalf(run)}`,
 			verb: 'Queue again', danger: false, run: async () => (next = await api.repeat(run.id, await stepToWaitFor(run)))
 		});
 		return next;
 	}
 	await confirmAction({
 		title: 'Train again?',
-		text: `${named(run)} trains again from its start as a new job, with the same model, datasets and settings. The checkpoints of ${run.id} stay.`,
+		text: `${named(run)} trains again from its start as a new job, with the same model, datasets and settings. The checkpoints of ${run.id} stay.${onBehalf(run)}`,
 		verb: 'Train again', danger: false, run: async () => (next = await api.repeat(run.id))
 	});
 	return next;
@@ -87,14 +87,14 @@ export async function resumeRun(run: Item): Promise<Run | null> {
 	let next: Run | null = null;
 	await confirmAction({
 		title: 'Resume training?',
-		text: `A new job continues ${named(run)} from its newest checkpoint that holds the optimizer state, with the same settings and datasets.`,
+		text: `A new job continues ${named(run)} from its newest checkpoint that holds the optimizer state, with the same settings and datasets.${onBehalf(run)}`,
 		verb: 'Resume', danger: false, run: async () => (next = await api.resume(run.id))
 	});
 	return next;
 }
 
-export const deleteTraining = (id: string, name: string) => confirmAction({
+export const deleteTraining = (id: string, name: string, of: Foreign = {}) => confirmAction({
 	title: `Delete training ${name}?`,
-	text: 'Its page and steps are removed. The jobs, checkpoints, datasets and exports that it made stay.',
+	text: `Its page and steps are removed. The jobs, checkpoints, datasets and exports that it made stay.${onBehalf(of)}`,
 	verb: 'Delete', danger: true, run: () => api.deleteProject(id)
 });

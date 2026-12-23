@@ -1,1797 +1,1744 @@
 {
- "account": "anna",
- "online": true,
- "ollama": {
-  "kept": [],
-  "other": [],
-  "exported": []
- },
- "projects": [],
- "datasets": [],
- "ollama_models": [
-  {
-   "name": "granite-4.0-h-350m:latest",
-   "digest": "2222222222222222222222222222222222222222222222222222222222222222",
-   "size": 709460480,
-   "modified_at": "2026-12-18T18:00:00Z",
-   "family": "granite",
-   "parameter_size": "350M",
-   "quantization_level": "Q4_K_M"
-  }
- ],
- "models": [
-  {
-   "name": "Qwen3-4B",
-   "path": "/models/Qwen3-4B",
-   "model_type": "qwen3",
-   "size_bytes": 8044936192,
-   "readable": true,
-   "error": null,
-   "export_name": "qwen3-4b"
-  },
-  {
-   "name": "qwen2.5-0.5b-instruct",
-   "path": "/models/qwen2.5-0.5b-instruct",
-   "model_type": "qwen2",
-   "size_bytes": 988097824,
-   "readable": true,
-   "error": null,
-   "export_name": "qwen2.5-0.5b-instruct"
-  }
- ],
- "checkpoints": [],
- "recipes": [
-  {
-   "id": "pt-lora",
-   "command": "pt",
-   "title": "Continued pre-training (LoRA)",
-   "description": "Let a model read your documents (plain text rows) with small adapter layers.",
-   "stats": [
-    "first in cycle",
-    "long \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "lora_rank",
-     "label": "LoRA rank"
-    }
-   ],
-   "defaults": {
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 0.0001,
-    "max_length": 2048,
-    "global_batch_size": 32,
-    "lora_rank": 16,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.03,
-    "split_dataset_ratio": 0.02
-   },
-   "version": 1,
-   "formats": [
-    "text",
-    "messages"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "pt-qlora",
-   "command": "pt",
-   "title": "Continued pre-training (QLoRA)",
-   "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
-   "stats": [
-    "first in cycle",
-    "long \u00b7 lightest"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "lora_rank",
-     "label": "LoRA rank"
-    }
-   ],
-   "defaults": {
-    "tuner_type": "lora",
-    "quant_method": "bnb",
-    "quant_bits": "4",
-    "bnb_4bit_quant_type": "nf4",
-    "bnb_4bit_use_double_quant": true,
-    "num_train_epochs": 1,
-    "learning_rate": 0.0001,
-    "max_length": 2048,
-    "global_batch_size": 32,
-    "lora_rank": 16,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.03,
-    "split_dataset_ratio": 0.02
-   },
-   "version": 1,
-   "formats": [
-    "text",
-    "messages"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "qlora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "pt-full",
-   "command": "pt",
-   "title": "Continued pre-training (full)",
-   "description": "Continue training every weight on your documents. Needs the most memory.",
-   "stats": [
-    "first in cycle",
-    "long \u00b7 heavy"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "save_steps",
-     "label": "Save every N steps"
-    }
-   ],
-   "defaults": {
-    "tuner_type": "full",
-    "num_train_epochs": 1,
-    "learning_rate": 1e-05,
-    "max_length": 2048,
-    "global_batch_size": 32,
-    "save_steps": 100,
-    "warmup_ratio": 0.03,
-    "split_dataset_ratio": 0.02
-   },
-   "version": 1,
-   "formats": [
-    "text",
-    "messages"
-   ],
-   "artifact": "Full model",
-   "method": "full",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "sft-lora",
-   "command": "sft",
-   "title": "Fine-tuning (SFT, LoRA)",
-   "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
-   "stats": [
-    "after PT",
-    "quick \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "lora_rank",
-     "label": "LoRA rank"
-    }
-   ],
-   "defaults": {
-    "tuner_type": "lora",
-    "num_train_epochs": 3,
-    "learning_rate": 0.0001,
-    "max_length": 2048,
-    "global_batch_size": 16,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "messages",
-    "query-response"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "sft-qlora",
-   "command": "sft",
-   "title": "Fine-tuning (SFT, QLoRA)",
-   "description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
-   "stats": [
-    "after PT",
-    "quick \u00b7 lightest"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "lora_rank",
-     "label": "LoRA rank"
-    }
-   ],
-   "defaults": {
-    "tuner_type": "lora",
-    "quant_method": "bnb",
-    "quant_bits": "4",
-    "bnb_4bit_quant_type": "nf4",
-    "bnb_4bit_use_double_quant": true,
-    "num_train_epochs": 3,
-    "learning_rate": 0.0001,
-    "max_length": 2048,
-    "global_batch_size": 16,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "messages",
-    "query-response"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "qlora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "sft-full",
-   "command": "sft",
-   "title": "Fine-tuning (SFT, full)",
-   "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
-   "stats": [
-    "after PT",
-    "quick \u00b7 heavy"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "save_steps",
-     "label": "Save every N steps"
-    }
-   ],
-   "defaults": {
-    "tuner_type": "full",
-    "num_train_epochs": 2,
-    "learning_rate": 1e-05,
-    "max_length": 2048,
-    "global_batch_size": 16,
-    "save_steps": 100,
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "messages",
-    "query-response"
-   ],
-   "artifact": "Full model",
-   "method": "full",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "dpo-lora",
-   "command": "rlhf",
-   "title": "Preference tuning (DPO, LoRA)",
-   "description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "dpo",
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-05,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 0.1,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "preference"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "dpo-qlora",
-   "command": "rlhf",
-   "title": "Preference tuning (DPO, QLoRA)",
-   "description": "DPO with a 4-bit base model, for less GPU memory.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 lightest"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "dpo",
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-05,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 0.1,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05,
-    "quant_method": "bnb",
-    "quant_bits": 4
-   },
-   "version": 1,
-   "formats": [
-    "preference"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "qlora",
-   "available": false,
-   "reason": "the worker image has no bitsandbytes, which QLoRA needs: rebuild it with loaf build (GPU variants only)"
-  },
-  {
-   "id": "dpo-full",
-   "command": "rlhf",
-   "title": "Preference tuning (DPO, full)",
-   "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 heavy"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "dpo",
-    "tuner_type": "full",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-06,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 0.1,
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "preference"
-   ],
-   "artifact": "Full model",
-   "method": "full",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "orpo-lora",
-   "command": "rlhf",
-   "title": "Preference tuning (ORPO, LoRA)",
-   "description": "Teach a chat model to prefer chosen answers over rejected ones without a reference model.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "orpo",
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-05,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 0.1,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "preference"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "simpo-lora",
-   "command": "rlhf",
-   "title": "Preference tuning (SimPO, LoRA)",
-   "description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "simpo",
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-05,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 2.0,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "preference"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "cpo-lora",
-   "command": "rlhf",
-   "title": "Preference tuning (CPO, LoRA)",
-   "description": "Contrastive preference optimization, without a reference model.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "cpo",
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-05,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 2.0,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "preference"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  },
-  {
-   "id": "kto-lora",
-   "command": "rlhf",
-   "title": "Preference tuning (KTO, LoRA)",
-   "description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
-   "stats": [
-    "last in cycle",
-    "slow \u00b7 light"
-   ],
-   "essentials": [
-    {
-     "name": "num_train_epochs",
-     "label": "Epochs"
-    },
-    {
-     "name": "learning_rate",
-     "label": "Learning rate"
-    },
-    {
-     "name": "max_length",
-     "label": "Max length"
-    },
-    {
-     "name": "global_batch_size",
-     "label": "Global batch"
-    },
-    {
-     "name": "beta",
-     "label": "Preference strength (beta)"
-    }
-   ],
-   "defaults": {
-    "rlhf_type": "kto",
-    "tuner_type": "lora",
-    "num_train_epochs": 1,
-    "learning_rate": 5e-05,
-    "max_length": 1024,
-    "global_batch_size": 8,
-    "beta": 0.1,
-    "lora_rank": 8,
-    "lora_alpha": 32,
-    "target_modules": [
-     "all-linear"
-    ],
-    "warmup_ratio": 0.05,
-    "split_dataset_ratio": 0.05
-   },
-   "version": 1,
-   "formats": [
-    "kto"
-   ],
-   "artifact": "LoRA adapter",
-   "method": "lora",
-   "available": true,
-   "reason": null
-  }
- ],
- "runs": [],
- "sources": [],
- "accounts": [
-  {
-   "id": "a-anna",
-   "name": "anna",
-   "permissions": [
-    "r.view",
-    "r.all",
-    "r.run",
-    "r.publish",
-    "s.view",
-    "s.services",
-    "s.mode",
-    "s.images",
-    "s.config",
-    "m.download",
-    "m.edit",
-    "x.volumes",
-    "x.secrets",
-    "x.users",
-    "x.backups"
-   ],
-   "blocked": false,
-   "created": "2026-12-16T17:20:00Z"
-  },
-  {
-   "id": "a-tom",
-   "name": "tom",
-   "permissions": [
-    "s.view",
-    "s.services",
-    "s.mode",
-    "s.images",
-    "m.download",
-    "m.edit"
-   ],
-   "blocked": false,
-   "created": "2026-12-17T09:00:00Z"
-  },
-  {
-   "id": "a-mira",
-   "name": "mira",
-   "permissions": [
-    "r.view",
-    "r.run",
-    "r.publish",
-    "m.download"
-   ],
-   "blocked": false,
-   "created": "2026-12-17T09:05:00Z"
-  },
-  {
-   "id": "a-lea",
-   "name": "lea",
-   "permissions": [
-    "r.all",
-    "s.view"
-   ],
-   "blocked": false,
-   "created": "2026-12-18T11:30:00Z"
-  },
-  {
-   "id": "a-rex",
-   "name": "rex",
-   "permissions": [
-    "r.view",
-    "s.view",
-    "x.secrets"
-   ],
-   "blocked": true,
-   "created": "2026-12-18T12:00:00Z"
-  }
- ],
- "system": {
-  "online": true,
-  "config": {
-   "sections": [
-    {
-     "id": "general",
-     "title": "General",
-     "help": "Switch services on and off. Ollama, Open WebUI and Luntu always run. The section of a service that is off is greyed out.",
-     "recreates": [],
-     "settings": [
-      {
-       "key": "openwebui.enabled",
-       "label": "Chat (OpenWebUI)",
-       "help": "The chat interface. Turn it off to keep its settings while the chat tools wait.",
-       "kind": "switch",
-       "value": "true",
-       "default": "true",
-       "applied": "true",
-       "state": "Running",
-       "tone": "ok",
-       "group": "Chats"
-      },
-      {
-       "key": "open_terminal.enabled",
-       "label": "Terminal server",
-       "help": "Gives each chat its own Linux container.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true",
-       "group": "Chats",
-       "depends": "openwebui.enabled"
-      },
-      {
-       "key": "mcpo.enabled",
-       "label": "MCP tools",
-       "help": "Tools for chat models, such as a clock or a file search.",
-       "kind": "switch",
-       "value": "false",
-       "default": "false",
-       "applied": "false",
-       "group": "Chats",
-       "depends": "openwebui.enabled"
-      },
-      {
-       "key": "searxng.enabled",
-       "label": "Web search",
-       "help": "Lets chats search the web while loaf is online.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true",
-       "group": "Chats",
-       "depends": "openwebui.enabled"
-      },
-      {
-       "key": "luntu.enabled",
-       "label": "Research",
-       "help": "Trains and evaluates models on this host.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true",
-       "group": "Research"
-      },
-      {
-       "key": "luntu.prepare",
-       "label": "Document preparation",
-       "help": "Turns documents into datasets. Part of Research.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true",
-       "group": "Research"
-      },
-      {
-       "key": "openlit.enabled",
-       "label": "Insight",
-       "help": "OpenLIT shows usage, speed and cost of the chats.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true",
-       "group": "Insight"
-      },
-      {
-       "key": "openlit.telemetry_enabled",
-       "label": "Chat traces",
-       "help": "Collects the traces that Insight shows.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true",
-       "group": "Insight"
-      },
-      {
-       "key": "general.wait",
-       "label": "Wait for services",
-       "help": "Seconds until a start counts as failed. 0 waits without a limit.",
-       "kind": "number",
-       "value": "300",
-       "default": "300",
-       "applied": "300"
-      }
-     ],
-     "switch": null,
-     "enabled": true
-    },
-    {
-     "id": "ollama",
-     "title": "Ollama",
-     "help": "A change recreates Ollama.",
-     "recreates": [
-      "Ollama"
-     ],
-     "settings": [
-      {
-       "key": "ollama.context_length",
-       "label": "Context length",
-       "help": "Default number of tokens for every chat model.",
-       "kind": "number",
-       "value": "16384",
-       "default": "16384",
-       "applied": "16384"
-      },
-      {
-       "key": "ollama.startup_timeout",
-       "label": "Startup timeout",
-       "help": "Seconds to wait for the Ollama API before models are imported.",
-       "kind": "number",
-       "value": "60",
-       "default": "60",
-       "applied": "60"
-      },
-      {
-       "key": "ollama.visible_gpus",
-       "label": "Visible GPUs",
-       "help": "NVIDIA GPU numbers or UUIDs, separated by commas. Blank uses all.",
-       "kind": "text",
-       "value": "",
-       "default": "",
-       "applied": ""
-      },
-      {
-       "key": "ollama.build_for",
-       "label": "Build for",
-       "help": "Changing this rebuilds the Ollama image.",
-       "kind": "choice",
-       "value": "cuda13",
-       "default": "cuda13",
-       "applied": "cuda13",
-       "choices": [
-        "cpu",
-        "cuda12",
-        "cuda13",
-        "rocm"
-       ]
-      }
-     ],
-     "switch": null,
-     "enabled": true
-    },
-    {
-     "id": "webui",
-     "title": "Open WebUI",
-     "help": "A change recreates Open WebUI. Chats stay.",
-     "recreates": [
-      "Open WebUI"
-     ],
-     "settings": [
-      {
-       "key": "openwebui.bind",
-       "label": "Listen address",
-       "help": "127.0.0.1 keeps Open WebUI on this host.",
-       "kind": "text",
-       "value": "127.0.0.1",
-       "default": "127.0.0.1",
-       "applied": "127.0.0.1"
-      },
-      {
-       "key": "openwebui.port",
-       "label": "Port",
-       "help": "",
-       "kind": "number",
-       "value": "3000",
-       "default": "3000",
-       "applied": "3000"
-      },
-      {
-       "key": "openwebui.auth",
-       "label": "Require sign-in",
-       "help": "Can be turned off only before the first account exists.",
-       "kind": "switch",
-       "value": "true",
-       "default": "true",
-       "applied": "true"
-      },
-      {
-       "key": "openwebui.api_keys",
-       "label": "Personal API keys",
-       "help": "For accounts that have the permission.",
-       "kind": "switch",
-       "value": "true",
-       "default": "true",
-       "applied": "true"
-      },
-      {
-       "key": "openwebui.subagents",
-       "label": "Subagents",
-       "help": "",
-       "kind": "switch",
-       "value": "true",
-       "default": "true",
-       "applied": "true"
-      },
-      {
-       "key": "openwebui.background_subagents",
-       "label": "Background subagents",
-       "help": "",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true"
-      },
-      {
-       "key": "openwebui.code_execution",
-       "label": "Code execution",
-       "help": "Runs Python in the browser.",
-       "kind": "switch",
-       "value": "true",
-       "default": "true",
-       "applied": "true"
-      },
-      {
-       "key": "openwebui.image_generation",
-       "label": "Image generation",
-       "help": "Choose the provider in the Open WebUI admin panel.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true"
-      },
-      {
-       "key": "openwebui.video_generation",
-       "label": "Video generation",
-       "help": "Choose the provider in the Open WebUI admin panel.",
-       "kind": "switch",
-       "value": "true",
-       "default": "false",
-       "applied": "true"
-      }
-     ],
-     "switch": null,
-     "enabled": true
-    },
-    {
-     "id": "term",
-     "title": "Terminal server",
-     "help": "A change recreates the terminal server. User folders stay.",
-     "recreates": [
-      "Terminal server"
-     ],
-     "settings": [
-      {
-       "key": "term.net",
-       "label": "Local routes of chat containers",
-       "help": "isolated: none, host: this host, local: your network. They stay open while offline, and loaf does not check what your network reaches.",
-       "kind": "choice",
-       "value": "local",
-       "default": "local",
-       "applied": "local",
-       "choices": [
-        "isolated",
-        "host",
-        "local"
-       ]
-      },
-      {
-       "key": "term.acc",
-       "label": "Who may use it",
-       "help": "",
-       "kind": "choice",
-       "value": "admins",
-       "default": "admins",
-       "applied": "admins",
-       "choices": [
-        "admins",
-        "users"
-       ]
-      },
-      {
-       "key": "term.cpus",
-       "label": "CPUs per container",
-       "help": "",
-       "kind": "number",
-       "value": "2",
-       "default": "2",
-       "applied": "2"
-      },
-      {
-       "key": "term.mem",
-       "label": "Memory per container",
-       "help": "MiB",
-       "kind": "number",
-       "value": "2048",
-       "default": "2048",
-       "applied": "2048"
-      },
-      {
-       "key": "term.root",
-       "label": "Run as root",
-       "help": "",
-       "kind": "switch",
-       "value": "false",
-       "default": "false",
-       "applied": "false"
-      }
-     ],
-     "switch": "open_terminal.enabled",
-     "enabled": true
-    },
-    {
-     "id": "mcpo",
-     "title": "MCP tools",
-     "help": "A change prepares the tools again and recreates MCPO.",
-     "recreates": [
-      "MCPO"
-     ],
-     "settings": [
-      {
-       "key": "mcpo.srv",
-       "label": "Tool servers",
-       "help": "One row for each server of mcpo.json. The editor opens here.",
-       "kind": "text",
-       "value": "clock",
-       "default": "clock",
-       "applied": "clock"
-      },
-      {
-       "key": "mcpo.reg",
-       "label": "npm registry",
-       "help": "",
-       "kind": "text",
-       "value": "https://registry.npmjs.org/",
-       "default": "https://registry.npmjs.org/",
-       "applied": "https://registry.npmjs.org/"
-      }
-     ],
-     "switch": "mcpo.enabled",
-     "enabled": true
-    },
-    {
-     "id": "web",
-     "title": "Web search",
-     "help": "A change recreates SearXNG and Open WebUI.",
-     "recreates": [
-      "SearXNG, Open WebUI"
-     ],
-     "settings": [
-      {
-       "key": "web.ask",
-       "label": "Confirm each search",
-       "help": "",
-       "kind": "switch",
-       "value": "true",
-       "default": "true",
-       "applied": "true"
-      },
-      {
-       "key": "web.lang",
-       "label": "Language",
-       "help": "",
-       "kind": "text",
-       "value": "all",
-       "default": "all",
-       "applied": "all"
-      },
-      {
-       "key": "web.cnt",
-       "label": "Results per query",
-       "help": "1 to 20",
-       "kind": "number",
-       "value": "5",
-       "default": "5",
-       "applied": "5"
-      }
-     ],
-     "switch": "searxng.enabled",
-     "enabled": true
-    },
-    {
-     "id": "research",
-     "title": "Research",
-     "help": "A change recreates the research services. Running jobs finish first.",
-     "recreates": [
-      "Luntu runner"
-     ],
-     "settings": [
-      {
-       "key": "luntu.gpus",
-       "label": "GPUs for training",
-       "help": "all, none, or numbers such as 0,1.",
-       "kind": "text",
-       "value": "all",
-       "default": "all",
-       "applied": "all"
-      },
-      {
-       "key": "luntu.sources_dir",
-       "label": "Dataset sources folder",
-       "help": "A folder on this host, read in place.",
-       "kind": "text",
-       "value": "data/datasets",
-       "default": "data/datasets",
-       "applied": "data/datasets"
-      }
-     ],
-     "switch": "luntu.enabled",
-     "enabled": true
-    },
-    {
-     "id": "insight",
-     "title": "Insight",
-     "help": "A change recreates OpenLIT and the collector.",
-     "recreates": [
-      "OpenLIT, Telemetry collector"
-     ],
-     "settings": [
-      {
-       "key": "openlit.port",
-       "label": "Port",
-       "help": "",
-       "kind": "number",
-       "value": "3001",
-       "default": "3001",
-       "applied": "3001"
-      },
-      {
-       "key": "openlit.url",
-       "label": "Public address",
-       "help": "https address of your reverse proxy. Blank uses this host.",
-       "kind": "text",
-       "value": "",
-       "default": "",
-       "applied": ""
-      }
-     ],
-     "switch": "openlit.enabled",
-     "enabled": true
-    },
-    {
-     "id": "transfer",
-     "title": "Export and import",
-     "help": "Defaults for loaf export.",
-     "recreates": [],
-     "settings": [
-      {
-       "key": "transfer.dir",
-       "label": "Export folder",
-       "help": "",
-       "kind": "text",
-       "value": "exports",
-       "default": "exports",
-       "applied": "exports"
-      },
-      {
-       "key": "transfer.lvl",
-       "label": "Compression",
-       "help": "gzip level, 0 to 9",
-       "kind": "number",
-       "value": "4",
-       "default": "4",
-       "applied": "4"
-      }
-     ],
-     "switch": null,
-     "enabled": true
-    }
-   ]
-  },
-  "services": [
-   {
-    "id": "ollama",
-    "group": "Chat",
-    "name": "Ollama",
-    "info": "loaf/ollama-offline",
-    "service": "ollama-offline",
-    "onlineService": "ollama-connected",
-    "image": "ollama"
-   },
-   {
-    "id": "webui",
-    "group": "Chat",
-    "name": "Open WebUI",
-    "info": "http://localhost:3000",
-    "url": "http://localhost:3000",
-    "service": "open-webui",
-    "onlineService": "open-webui-online",
-    "image": "webui"
-   },
-   {
-    "id": "terminal",
-    "group": "Chat",
-    "name": "Terminal server",
-    "info": "loaf/open-terminal",
-    "service": "terminal-server",
-    "switch": "open_terminal.enabled",
-    "image": "term"
-   },
-   {
-    "id": "mcpo",
-    "group": "Chat",
-    "name": "MCPO tools",
-    "info": "loaf/mcpo",
-    "service": "mcpo",
-    "switch": "mcpo.enabled",
-    "image": "mcpo"
-   },
-   {
-    "id": "web-search",
-    "group": "Chat",
-    "name": "Web search",
-    "info": "loaf/searxng",
-    "service": "searxng",
-    "switch": "searxng.enabled",
-    "image": "sx"
-   },
-   {
-    "id": "runner",
-    "group": "Research",
-    "name": "Training runner",
-    "info": "Starts the MS-SWIFT worker for each job",
-    "service": "luntu-runner",
-    "switch": "luntu.enabled",
-    "image": "swift",
-    "needsImage": true
-   },
-   {
-    "id": "openlit",
-    "group": "Insight",
-    "name": "OpenLIT",
-    "info": "http://localhost:3001",
-    "url": "http://localhost:3001",
-    "service": "insight-openlit",
-    "switch": "openlit.enabled",
-    "image": "lit"
-   },
-   {
-    "id": "clickhouse",
-    "group": "Insight",
-    "name": "ClickHouse",
-    "info": "Database of OpenLIT",
-    "service": "insight-openlit-clickhouse",
-    "switch": "openlit.enabled",
-    "image": "ch"
-   },
-   {
-    "id": "telemetry",
-    "group": "Insight",
-    "name": "Telemetry collector",
-    "info": "loaf/telemetry",
-    "service": "insight-telemetry",
-    "switch": "openlit.telemetry_enabled",
-    "image": "tel"
-   },
-   {
-    "id": "luntu",
-    "group": "Luntu",
-    "name": "Luntu and sign-in gate",
-    "info": "http://localhost:3002/luntu/ (reconnects by itself)",
-    "service": "research-ui",
-    "image": "luntu",
-    "self": true
-   }
-  ],
-  "stopped": [],
-  "images": [
-   [
-    "ollama",
-    "Ollama",
-    "ollama/ollama:0.40.18",
-    1370000000,
-    "2026-12-18T19:07:00Z"
-   ],
-   [
-    "webui",
-    "Open WebUI",
-    "open-webui/open-webui:v0.13.4-slim",
-    709000000,
-    "2026-12-18T19:07:00Z"
-   ],
-   [
-    "term",
-    "Open Terminal",
-    "open-webui/open-terminal:0.17.20-slim",
-    770000000,
-    "2026-12-18T19:07:00Z"
-   ],
-   [
-    "mcpo",
-    "MCPO",
-    "shipped with loaf",
-    364000000,
-    "2026-12-18T22:07:00Z"
-   ],
-   [
-    "sx",
-    "SearXNG",
-    "searxng/searxng:2026.12.1-6438ff578",
-    277000000,
-    "2026-12-05T15:49:00Z"
-   ],
-   [
-    "swift",
-    "MS-SWIFT worker",
-    "vllm/vllm-openai:v0.34.0",
-    26600000000,
-    "2026-12-19T03:41:00Z"
-   ],
-   [
-    "prep",
-    "Document preparation",
-    "python:3.12-slim-trixie",
-    9910000000,
-    "2026-12-19T02:27:00Z"
-   ],
-   [
-    "lit",
-    "OpenLIT",
-    "openlit/openlit:2.2.0",
-    592000000,
-    "2026-12-18T19:07:00Z"
-   ],
-   [
-    "ch",
-    "ClickHouse",
-    "clickhouse/clickhouse-server:26.3.62.3",
-    903000000,
-    "2026-12-18T19:07:00Z"
-   ],
-   [
-    "tel",
-    "Telemetry collector",
-    "otel/opentelemetry-collector:0.166.0",
-    304000000,
-    "2026-12-18T19:07:00Z"
-   ],
-   [
-    "luntu",
-    "Luntu",
-    "shipped with loaf",
-    144000000,
-    "2026-12-19T04:07:00Z"
-   ]
-  ],
-  "volumes": [
-   [
-    "models",
-    "loaf-models",
-    "Chat models",
-    1290000000,
-    "ollama",
-    "16T17:26"
-   ],
-   [
-    "models-research",
-    "loaf-models-research",
-    "Research models",
-    1690000000,
-    "luntu",
-    "16T17:26"
-   ],
-   [
-    "training",
-    "loaf-models-training",
-    "Runs, checkpoints, exports",
-    4580000000,
-    "luntu",
-    "16T17:28"
-   ],
-   [
-    "datasets",
-    "loaf-research-datasets",
-    "Datasets",
-    6300000,
-    "luntu",
-    "18T23:27"
-   ],
-   [
-    "chats",
-    "loaf-chats",
-    "Open WebUI accounts and chats",
-    934000,
-    "webui",
-    "16T17:28"
-   ],
-   [
-    "terminals",
-    "loaf-terminals",
-    "Terminal user folders",
-    4600,
-    "terminal",
-    "16T17:28"
-   ],
-   [
-    "tools",
-    "loaf-tools",
-    "Prepared MCP tools",
-    63500000,
-    "mcpo",
-    "16T17:26"
-   ],
-   [
-    "telemetry",
-    "loaf-telemetry",
-    "OpenLIT traces",
-    113000000,
-    "clickhouse",
-    "16T17:28"
-   ],
-   [
-    "dashboard",
-    "loaf-telemetry-dashboard",
-    "OpenLIT accounts",
-    369000,
-    "openlit",
-    "16T17:28"
-   ],
-   [
-    "luntu",
-    "loaf-luntu",
-    "Luntu: settings, secrets, trainings",
-    2100000,
-    "self",
-    "18T23:27"
-   ]
-  ],
-  "secrets": [
-   [
-    "owui-admin",
-    "Open WebUI administrator",
-    "Chosen at the first sign-up. Only its hash exists.",
-    ""
-   ],
-   [
-    "openlit-password",
-    "OpenLIT password",
-    "Sign-in of user@openlit.io",
-    "mock-openlit-password"
-   ],
-   [
-    "clickhouse-password",
-    "ClickHouse password",
-    "OpenLIT to its database",
-    "mock-clickhouse-password"
-   ],
-   [
-    "openlit-session",
-    "OpenLIT session key",
-    "Signs OpenLIT sign-ins",
-    "mock-session-key"
-   ],
-   [
-    "terminal-key",
-    "Terminal server key",
-    "Open WebUI to the terminal server",
-    "mock-terminal-key"
-   ],
-   [
-    "luntu-admin",
-    "Luntu password of anna",
-    "This sign-in",
-    "mock-anna-password"
-   ],
-   [
-    "luntu-signing",
-    "Luntu signing key",
-    "Sign-in gate to Luntu",
-    "mock-signing-key"
-   ],
-   [
-    "luntu-runner",
-    "Luntu runner key",
-    "Luntu to the runner and the command guard",
-    "mock-runner-key"
-   ]
-  ],
-  "models": {
-   "chat": [
-    [
-     "granite-4.0-h-350m:latest",
-     "Shipped with loaf",
-     222000000,
-     "2026-12-16T17:26:00Z",
-     true
-    ],
-    [
-     "qwen2.5-0.5b-pcb-assistant:latest",
-     "Published from pcb-assistant",
-     531000000,
-     "2026-12-19T00:52:00Z",
-     false
-    ]
-   ],
-   "research": [
-    [
-     "qwen2.5-0.5b-instruct",
-     "Shipped with loaf",
-     988000000,
-     "2026-12-16T17:26:00Z",
-     true
-    ],
-    [
-     "restored-checkpoint-model",
-     "Created from a checkpoint",
-     988000000,
-     "2026-12-19T02:04:00Z",
-     false
-    ]
-   ]
-  },
-  "untagged": {
-   "count": 67,
-   "size": 11000000000
-  },
-  "cache": {
-   "size": 40000000000,
-   "reclaimable": 39000000000
-  },
-  "commands": [
-   {
-    "id": "c0",
-    "time": "2026-12-19T10:40:00Z",
-    "account": "anna",
-    "command": "backup.create",
-    "title": "Export",
-    "docker": [
-     "loaf export --yes config luntu"
-    ],
-    "status": "done",
-    "result": "The export finished.\nArchive: 20261219-1040_local-ai-ferry.tar.gz\nContents: config, luntu\nFourth line of the result",
-    "finished": "2026-12-19T10:40:02Z"
-   },
-   {
-    "id": "c9",
-    "type": "loaf",
-    "time": "2026-12-19T10:35:00Z",
-    "account": "op (host)",
-    "command": "loaf",
-    "title": "loaf build open-webui",
-    "docker": [
-     "docker compose build open-webui"
-    ],
-    "status": "failed",
-    "result": "The image could not be pulled.",
-    "finished": "2026-12-19T10:35:20Z"
-   },
-   {
-    "id": "c3",
-    "time": "2026-12-19T10:31:00Z",
-    "account": "anna",
-    "command": "service.recreate open-webui",
-    "title": "Recreate Open WebUI",
-    "docker": [
-     "docker compose up -d --force-recreate --no-build --pull never --wait open-webui"
-    ],
-    "status": "done",
-    "result": "done in 6 s",
-    "finished": "2026-12-19T10:31:06Z"
-   },
-   {
-    "id": "c2",
-    "time": "2026-12-19T10:24:00Z",
-    "account": "anna",
-    "command": "volume.delete other-project-data",
-    "title": "Delete other-project-data",
-    "docker": [],
-    "status": "refused",
-    "result": "This is not a volume of this deployment.",
-    "finished": "2026-12-19T10:24:00Z"
-   },
-   {
-    "id": "c1",
-    "time": "2026-12-19T10:02:00Z",
-    "account": "anna",
-    "command": "image.build swift",
-    "title": "Build MS-SWIFT worker",
-    "docker": [
-     "docker compose build research-worker"
-    ],
-    "status": "done",
-    "result": "done in 412 s",
-    "finished": "2026-12-19T10:09:00Z",
-    "log": "[1/22] FROM vllm/vllm-openai:v0.34.0\\n[22/22] COPY evaluate.py\\nBuild finished"
-   }
-  ],
-  "cpu": false,
-  "measure_datasets": [
-   "eval.jsonl",
-   "general-mcq.jsonl"
-  ],
-  "exports": [],
-  "audit": [
-   {
-    "id": 1,
-    "time": "2026-12-19T08:00:00Z",
-    "kind": "account.create",
-    "account": "a-anna",
-    "detail": {
-     "id": "a-tom",
-     "name": "tom",
-     "permissions": [
-      "s.view",
-      "s.services"
-     ]
-    }
-   },
-   {
-    "id": 2,
-    "time": "2026-12-19T09:00:00Z",
-    "kind": "sign-in",
-    "account": "guest",
-    "detail": {
-     "name": "guest",
-     "result": "failed"
-    }
-   },
-   {
-    "id": 3,
-    "time": "2026-12-19T09:05:00Z",
-    "kind": "sign-in",
-    "account": "a-anna",
-    "detail": {
-     "name": "anna",
-     "result": "ok"
-    }
-   },
-   {
-    "id": 4,
-    "time": "2026-12-19T09:10:00Z",
-    "kind": "account.password",
-    "account": "a-anna",
-    "detail": {
-     "id": "a-mira",
-     "name": "mira"
-    }
-   },
-   {
-    "id": 5,
-    "time": "2026-12-19T09:20:00Z",
-    "kind": "token.create",
-    "account": "a-anna",
-    "detail": {
-     "scope": "metrics"
-    }
-   }
-  ]
- },
- "evaluations": []
+	"account": "anna",
+	"online": false,
+	"ollama": {
+		"kept": [],
+		"other": [],
+		"exported": []
+	},
+	"projects": [],
+	"datasets": [],
+	"ollama_models": [
+		{
+			"name": "granite-4.0-h-350m:latest",
+			"digest": "22254e186227477d965814adee4db7c0ef64d2767961c25eec42adccc35d47a4",
+			"size": 222000000,
+			"modified_at": "2026-12-16T17:26:00Z",
+			"family": "granite",
+			"parameter_size": "350M",
+			"quantization_level": "Q4_K_M"
+		}
+	],
+	"models": [
+		{
+			"name": "Qwen3-4B",
+			"path": "/models/Qwen3-4B",
+			"model_type": "qwen3",
+			"size_bytes": 8044936192,
+			"readable": true,
+			"error": null,
+			"export_name": "qwen3-4b"
+		},
+		{
+			"name": "qwen2.5-0.5b-instruct",
+			"path": "/models/qwen2.5-0.5b-instruct",
+			"model_type": "qwen2",
+			"size_bytes": 988097824,
+			"readable": true,
+			"error": null,
+			"export_name": "qwen2.5-0.5b-instruct"
+		}
+	],
+	"checkpoints": [],
+	"recipes": [
+		{
+			"id": "pt-lora",
+			"command": "pt",
+			"title": "Continued pre-training (LoRA)",
+			"description": "Let a model read your documents (plain text rows) with small adapter layers.",
+			"stats": [
+				"first in cycle",
+				"long · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "lora_rank",
+					"label": "LoRA rank"
+				}
+			],
+			"defaults": {
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 0.0001,
+				"max_length": 2048,
+				"global_batch_size": 32,
+				"lora_rank": 16,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.03,
+				"split_dataset_ratio": 0.02
+			},
+			"version": 1,
+			"formats": [
+				"text",
+				"messages"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "pt-qlora",
+			"command": "pt",
+			"title": "Continued pre-training (QLoRA)",
+			"description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
+			"stats": [
+				"first in cycle",
+				"long · lightest"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "lora_rank",
+					"label": "LoRA rank"
+				}
+			],
+			"defaults": {
+				"tuner_type": "lora",
+				"quant_method": "bnb",
+				"quant_bits": "4",
+				"bnb_4bit_quant_type": "nf4",
+				"bnb_4bit_use_double_quant": true,
+				"num_train_epochs": 1,
+				"learning_rate": 0.0001,
+				"max_length": 2048,
+				"global_batch_size": 32,
+				"lora_rank": 16,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.03,
+				"split_dataset_ratio": 0.02
+			},
+			"version": 1,
+			"formats": [
+				"text",
+				"messages"
+			],
+			"artifact": "LoRA adapter",
+			"method": "qlora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "pt-full",
+			"command": "pt",
+			"title": "Continued pre-training (full)",
+			"description": "Continue training every weight on your documents. Needs the most memory.",
+			"stats": [
+				"first in cycle",
+				"long · heavy"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "save_steps",
+					"label": "Save every N steps"
+				}
+			],
+			"defaults": {
+				"tuner_type": "full",
+				"num_train_epochs": 1,
+				"learning_rate": 1e-05,
+				"max_length": 2048,
+				"global_batch_size": 32,
+				"save_steps": 100,
+				"warmup_ratio": 0.03,
+				"split_dataset_ratio": 0.02
+			},
+			"version": 1,
+			"formats": [
+				"text",
+				"messages"
+			],
+			"artifact": "Full model",
+			"method": "full",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "sft-lora",
+			"command": "sft",
+			"title": "Fine-tuning (SFT, LoRA)",
+			"description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
+			"stats": [
+				"after PT",
+				"quick · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "lora_rank",
+					"label": "LoRA rank"
+				}
+			],
+			"defaults": {
+				"tuner_type": "lora",
+				"num_train_epochs": 3,
+				"learning_rate": 0.0001,
+				"max_length": 2048,
+				"global_batch_size": 16,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"messages",
+				"query-response"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "sft-qlora",
+			"command": "sft",
+			"title": "Fine-tuning (SFT, QLoRA)",
+			"description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
+			"stats": [
+				"after PT",
+				"quick · lightest"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "lora_rank",
+					"label": "LoRA rank"
+				}
+			],
+			"defaults": {
+				"tuner_type": "lora",
+				"quant_method": "bnb",
+				"quant_bits": "4",
+				"bnb_4bit_quant_type": "nf4",
+				"bnb_4bit_use_double_quant": true,
+				"num_train_epochs": 3,
+				"learning_rate": 0.0001,
+				"max_length": 2048,
+				"global_batch_size": 16,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"messages",
+				"query-response"
+			],
+			"artifact": "LoRA adapter",
+			"method": "qlora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "sft-full",
+			"command": "sft",
+			"title": "Fine-tuning (SFT, full)",
+			"description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
+			"stats": [
+				"after PT",
+				"quick · heavy"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "save_steps",
+					"label": "Save every N steps"
+				}
+			],
+			"defaults": {
+				"tuner_type": "full",
+				"num_train_epochs": 2,
+				"learning_rate": 1e-05,
+				"max_length": 2048,
+				"global_batch_size": 16,
+				"save_steps": 100,
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"messages",
+				"query-response"
+			],
+			"artifact": "Full model",
+			"method": "full",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "dpo-lora",
+			"command": "rlhf",
+			"title": "Preference tuning (DPO, LoRA)",
+			"description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
+			"stats": [
+				"last in cycle",
+				"slow · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "dpo",
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-05,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 0.1,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"preference"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "dpo-qlora",
+			"command": "rlhf",
+			"title": "Preference tuning (DPO, QLoRA)",
+			"description": "DPO with a 4-bit base model, for less GPU memory.",
+			"stats": [
+				"last in cycle",
+				"slow · lightest"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "dpo",
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-05,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 0.1,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05,
+				"quant_method": "bnb",
+				"quant_bits": 4
+			},
+			"version": 1,
+			"formats": [
+				"preference"
+			],
+			"artifact": "LoRA adapter",
+			"method": "qlora",
+			"available": false,
+			"reason": "the worker image has no bitsandbytes, which QLoRA needs: rebuild it with loaf build (GPU variants only)"
+		},
+		{
+			"id": "dpo-full",
+			"command": "rlhf",
+			"title": "Preference tuning (DPO, full)",
+			"description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
+			"stats": [
+				"last in cycle",
+				"slow · heavy"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "dpo",
+				"tuner_type": "full",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-06,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 0.1,
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"preference"
+			],
+			"artifact": "Full model",
+			"method": "full",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "orpo-lora",
+			"command": "rlhf",
+			"title": "Preference tuning (ORPO, LoRA)",
+			"description": "Teach a chat model to prefer chosen answers over rejected ones without a reference model.",
+			"stats": [
+				"last in cycle",
+				"slow · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "orpo",
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-05,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 0.1,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"preference"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "simpo-lora",
+			"command": "rlhf",
+			"title": "Preference tuning (SimPO, LoRA)",
+			"description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
+			"stats": [
+				"last in cycle",
+				"slow · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "simpo",
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-05,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 2.0,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"preference"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "cpo-lora",
+			"command": "rlhf",
+			"title": "Preference tuning (CPO, LoRA)",
+			"description": "Contrastive preference optimization, without a reference model.",
+			"stats": [
+				"last in cycle",
+				"slow · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "cpo",
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-05,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 2.0,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"preference"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		},
+		{
+			"id": "kto-lora",
+			"command": "rlhf",
+			"title": "Preference tuning (KTO, LoRA)",
+			"description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
+			"stats": [
+				"last in cycle",
+				"slow · light"
+			],
+			"essentials": [
+				{
+					"name": "num_train_epochs",
+					"label": "Epochs"
+				},
+				{
+					"name": "learning_rate",
+					"label": "Learning rate"
+				},
+				{
+					"name": "max_length",
+					"label": "Max length"
+				},
+				{
+					"name": "global_batch_size",
+					"label": "Global batch"
+				},
+				{
+					"name": "beta",
+					"label": "Preference strength (beta)"
+				}
+			],
+			"defaults": {
+				"rlhf_type": "kto",
+				"tuner_type": "lora",
+				"num_train_epochs": 1,
+				"learning_rate": 5e-05,
+				"max_length": 1024,
+				"global_batch_size": 8,
+				"beta": 0.1,
+				"lora_rank": 8,
+				"lora_alpha": 32,
+				"target_modules": [
+					"all-linear"
+				],
+				"warmup_ratio": 0.05,
+				"split_dataset_ratio": 0.05
+			},
+			"version": 1,
+			"formats": [
+				"kto"
+			],
+			"artifact": "LoRA adapter",
+			"method": "lora",
+			"available": true,
+			"reason": null
+		}
+	],
+	"runs": [],
+	"sources": [],
+	"accounts": [
+		{
+			"id": "a-anna",
+			"name": "anna",
+			"permissions": [
+				"r.view",
+				"r.all",
+				"r.all.write",
+				"r.run",
+				"r.publish",
+				"s.view",
+				"s.services",
+				"s.mode",
+				"s.images",
+				"s.config",
+				"m.download",
+				"m.edit",
+				"x.volumes",
+				"x.secrets",
+				"x.users",
+				"x.backups"
+			],
+			"blocked": false,
+			"created": "2026-12-16T17:20:00Z"
+		},
+		{
+			"id": "a-tom",
+			"name": "tom",
+			"permissions": [
+				"s.view",
+				"s.services",
+				"s.mode",
+				"s.images",
+				"m.download",
+				"m.edit"
+			],
+			"blocked": false,
+			"created": "2026-12-17T09:00:00Z"
+		},
+		{
+			"id": "a-mira",
+			"name": "mira",
+			"permissions": [
+				"r.view",
+				"r.run",
+				"r.publish",
+				"m.download"
+			],
+			"blocked": false,
+			"created": "2026-12-17T09:05:00Z"
+		},
+		{
+			"id": "a-lea",
+			"name": "lea",
+			"permissions": [
+				"r.all",
+				"s.view"
+			],
+			"blocked": false,
+			"created": "2026-12-18T11:30:00Z"
+		},
+		{
+			"id": "a-rex",
+			"name": "rex",
+			"permissions": [
+				"r.view",
+				"s.view",
+				"x.secrets"
+			],
+			"blocked": true,
+			"created": "2026-12-18T12:00:00Z"
+		}
+	],
+	"system": {
+		"online": false,
+		"config": {
+			"sections": [
+				{
+					"id": "general",
+					"title": "General",
+					"help": "Switch services on and off. Ollama, Open WebUI and Luntu always run. The section of a service that is off is greyed out.",
+					"recreates": [],
+					"settings": [
+						{
+							"key": "openwebui.enabled",
+							"label": "Chat (OpenWebUI)",
+							"help": "The chat interface. Turn it off to keep its settings while the chat tools wait.",
+							"kind": "switch",
+							"value": "true",
+							"default": "true",
+							"applied": "true",
+							"state": "Running",
+							"tone": "ok",
+							"group": "Chats"
+						},
+						{
+							"key": "open_terminal.enabled",
+							"label": "Terminal server",
+							"help": "Gives each chat its own Linux container.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true",
+							"group": "Chats",
+							"depends": "openwebui.enabled"
+						},
+						{
+							"key": "mcpo.enabled",
+							"label": "MCP tools",
+							"help": "Tools for chat models, such as a clock or a file search.",
+							"kind": "switch",
+							"value": "false",
+							"default": "false",
+							"applied": "false",
+							"group": "Chats",
+							"depends": "openwebui.enabled"
+						},
+						{
+							"key": "searxng.enabled",
+							"label": "Web search",
+							"help": "Lets chats search the web while loaf is online.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true",
+							"group": "Chats",
+							"depends": "openwebui.enabled"
+						},
+						{
+							"key": "luntu.enabled",
+							"label": "Research",
+							"help": "Trains and evaluates models on this host.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true",
+							"group": "Research"
+						},
+						{
+							"key": "luntu.prepare",
+							"label": "Document preparation",
+							"help": "Turns documents into datasets. Part of Research.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true",
+							"group": "Research"
+						},
+						{
+							"key": "openlit.enabled",
+							"label": "Insight",
+							"help": "OpenLIT shows usage, speed and cost of the chats.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true",
+							"group": "Insight"
+						},
+						{
+							"key": "openlit.telemetry_enabled",
+							"label": "Chat traces",
+							"help": "Collects the traces that Insight shows.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true",
+							"group": "Insight"
+						},
+						{
+							"key": "general.wait",
+							"label": "Wait for services",
+							"help": "Seconds until a start counts as failed. 0 waits without a limit.",
+							"kind": "number",
+							"value": "300",
+							"default": "300",
+							"applied": "300"
+						}
+					],
+					"switch": null,
+					"enabled": true
+				},
+				{
+					"id": "ollama",
+					"title": "Ollama",
+					"help": "A change recreates Ollama.",
+					"recreates": [
+						"Ollama"
+					],
+					"settings": [
+						{
+							"key": "ollama.context_length",
+							"label": "Context length",
+							"help": "Default number of tokens for every chat model.",
+							"kind": "number",
+							"value": "16384",
+							"default": "16384",
+							"applied": "16384"
+						},
+						{
+							"key": "ollama.startup_timeout",
+							"label": "Startup timeout",
+							"help": "Seconds to wait for the Ollama API before models are imported.",
+							"kind": "number",
+							"value": "60",
+							"default": "60",
+							"applied": "60"
+						},
+						{
+							"key": "ollama.visible_gpus",
+							"label": "Visible GPUs",
+							"help": "NVIDIA GPU numbers or UUIDs, separated by commas. Blank uses all.",
+							"kind": "text",
+							"value": "",
+							"default": "",
+							"applied": ""
+						},
+						{
+							"key": "ollama.build_for",
+							"label": "Build for",
+							"help": "Changing this rebuilds the Ollama image.",
+							"kind": "choice",
+							"value": "cuda13",
+							"default": "cuda13",
+							"applied": "cuda13",
+							"choices": [
+								"cpu",
+								"cuda12",
+								"cuda13",
+								"rocm"
+							]
+						}
+					],
+					"switch": null,
+					"enabled": true
+				},
+				{
+					"id": "webui",
+					"title": "Open WebUI",
+					"help": "A change recreates Open WebUI. Chats stay.",
+					"recreates": [
+						"Open WebUI"
+					],
+					"settings": [
+						{
+							"key": "openwebui.bind",
+							"label": "Listen address",
+							"help": "127.0.0.1 keeps Open WebUI on this host.",
+							"kind": "text",
+							"value": "127.0.0.1",
+							"default": "127.0.0.1",
+							"applied": "127.0.0.1"
+						},
+						{
+							"key": "openwebui.port",
+							"label": "Port",
+							"help": "",
+							"kind": "number",
+							"value": "3000",
+							"default": "3000",
+							"applied": "3000"
+						},
+						{
+							"key": "openwebui.auth",
+							"label": "Require sign-in",
+							"help": "Can be turned off only before the first account exists.",
+							"kind": "switch",
+							"value": "true",
+							"default": "true",
+							"applied": "true"
+						},
+						{
+							"key": "openwebui.api_keys",
+							"label": "Personal API keys",
+							"help": "For accounts that have the permission.",
+							"kind": "switch",
+							"value": "true",
+							"default": "true",
+							"applied": "true"
+						},
+						{
+							"key": "openwebui.subagents",
+							"label": "Subagents",
+							"help": "",
+							"kind": "switch",
+							"value": "true",
+							"default": "true",
+							"applied": "true"
+						},
+						{
+							"key": "openwebui.background_subagents",
+							"label": "Background subagents",
+							"help": "",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true"
+						},
+						{
+							"key": "openwebui.code_execution",
+							"label": "Code execution",
+							"help": "Runs Python in the browser.",
+							"kind": "switch",
+							"value": "true",
+							"default": "true",
+							"applied": "true"
+						},
+						{
+							"key": "openwebui.image_generation",
+							"label": "Image generation",
+							"help": "Choose the provider in the Open WebUI admin panel.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true"
+						},
+						{
+							"key": "openwebui.video_generation",
+							"label": "Video generation",
+							"help": "Choose the provider in the Open WebUI admin panel.",
+							"kind": "switch",
+							"value": "true",
+							"default": "false",
+							"applied": "true"
+						}
+					],
+					"switch": null,
+					"enabled": true
+				},
+				{
+					"id": "term",
+					"title": "Terminal server",
+					"help": "A change recreates the terminal server. User folders stay.",
+					"recreates": [
+						"Terminal server"
+					],
+					"settings": [
+						{
+							"key": "term.net",
+							"label": "Local routes of chat containers",
+							"help": "isolated: none, host: this host, local: your network. They stay open while offline, and loaf does not check what your network reaches.",
+							"kind": "choice",
+							"value": "local",
+							"default": "local",
+							"applied": "local",
+							"choices": [
+								"isolated",
+								"host",
+								"local"
+							]
+						},
+						{
+							"key": "term.acc",
+							"label": "Who may use it",
+							"help": "",
+							"kind": "choice",
+							"value": "admins",
+							"default": "admins",
+							"applied": "admins",
+							"choices": [
+								"admins",
+								"users"
+							]
+						},
+						{
+							"key": "term.cpus",
+							"label": "CPUs per container",
+							"help": "",
+							"kind": "number",
+							"value": "2",
+							"default": "2",
+							"applied": "2"
+						},
+						{
+							"key": "term.mem",
+							"label": "Memory per container",
+							"help": "MiB",
+							"kind": "number",
+							"value": "2048",
+							"default": "2048",
+							"applied": "2048"
+						},
+						{
+							"key": "term.root",
+							"label": "Run as root",
+							"help": "",
+							"kind": "switch",
+							"value": "false",
+							"default": "false",
+							"applied": "false"
+						}
+					],
+					"switch": "open_terminal.enabled",
+					"enabled": true
+				},
+				{
+					"id": "mcpo",
+					"title": "MCP tools",
+					"help": "A change prepares the tools again and recreates MCPO.",
+					"recreates": [
+						"MCPO"
+					],
+					"settings": [
+						{
+							"key": "mcpo.srv",
+							"label": "Tool servers",
+							"help": "One row for each server of mcpo.json. The editor opens here.",
+							"kind": "text",
+							"value": "clock",
+							"default": "clock",
+							"applied": "clock"
+						},
+						{
+							"key": "mcpo.reg",
+							"label": "npm registry",
+							"help": "",
+							"kind": "text",
+							"value": "https://registry.npmjs.org/",
+							"default": "https://registry.npmjs.org/",
+							"applied": "https://registry.npmjs.org/"
+						}
+					],
+					"switch": "mcpo.enabled",
+					"enabled": true
+				},
+				{
+					"id": "web",
+					"title": "Web search",
+					"help": "A change recreates SearXNG and Open WebUI.",
+					"recreates": [
+						"SearXNG, Open WebUI"
+					],
+					"settings": [
+						{
+							"key": "web.ask",
+							"label": "Confirm each search",
+							"help": "",
+							"kind": "switch",
+							"value": "true",
+							"default": "true",
+							"applied": "true"
+						},
+						{
+							"key": "web.lang",
+							"label": "Language",
+							"help": "",
+							"kind": "text",
+							"value": "all",
+							"default": "all",
+							"applied": "all"
+						},
+						{
+							"key": "web.cnt",
+							"label": "Results per query",
+							"help": "1 to 20",
+							"kind": "number",
+							"value": "5",
+							"default": "5",
+							"applied": "5"
+						}
+					],
+					"switch": "searxng.enabled",
+					"enabled": true
+				},
+				{
+					"id": "research",
+					"title": "Research",
+					"help": "A change recreates the research services. Running jobs finish first.",
+					"recreates": [
+						"Luntu runner"
+					],
+					"settings": [
+						{
+							"key": "luntu.gpus",
+							"label": "GPUs for training",
+							"help": "all, none, or numbers such as 0,1.",
+							"kind": "text",
+							"value": "all",
+							"default": "all",
+							"applied": "all"
+						},
+						{
+							"key": "luntu.sources_dir",
+							"label": "Dataset sources folder",
+							"help": "A folder on this host, read in place.",
+							"kind": "text",
+							"value": "data/datasets",
+							"default": "data/datasets",
+							"applied": "data/datasets"
+						}
+					],
+					"switch": "luntu.enabled",
+					"enabled": true
+				},
+				{
+					"id": "insight",
+					"title": "Insight",
+					"help": "A change recreates OpenLIT and the collector.",
+					"recreates": [
+						"OpenLIT, Telemetry collector"
+					],
+					"settings": [
+						{
+							"key": "openlit.port",
+							"label": "Port",
+							"help": "",
+							"kind": "number",
+							"value": "3001",
+							"default": "3001",
+							"applied": "3001"
+						},
+						{
+							"key": "openlit.url",
+							"label": "Public address",
+							"help": "https address of your reverse proxy. Blank uses this host.",
+							"kind": "text",
+							"value": "",
+							"default": "",
+							"applied": ""
+						}
+					],
+					"switch": "openlit.enabled",
+					"enabled": true
+				},
+				{
+					"id": "transfer",
+					"title": "Export and import",
+					"help": "Defaults for loaf export.",
+					"recreates": [],
+					"settings": [
+						{
+							"key": "transfer.dir",
+							"label": "Export folder",
+							"help": "",
+							"kind": "text",
+							"value": "exports",
+							"default": "exports",
+							"applied": "exports"
+						},
+						{
+							"key": "transfer.lvl",
+							"label": "Compression",
+							"help": "gzip level, 0 to 9",
+							"kind": "number",
+							"value": "4",
+							"default": "4",
+							"applied": "4"
+						}
+					],
+					"switch": null,
+					"enabled": true
+				}
+			]
+		},
+		"services": [
+			{
+				"id": "ollama",
+				"group": "Chat",
+				"name": "Ollama",
+				"info": "loaf/ollama-offline",
+				"service": "ollama-offline",
+				"onlineService": "ollama-connected",
+				"image": "ollama"
+			},
+			{
+				"id": "webui",
+				"group": "Chat",
+				"name": "Open WebUI",
+				"info": "http://localhost:3000",
+				"url": "http://localhost:3000",
+				"service": "open-webui",
+				"onlineService": "open-webui-online",
+				"image": "webui"
+			},
+			{
+				"id": "terminal",
+				"group": "Chat",
+				"name": "Terminal server",
+				"info": "loaf/open-terminal",
+				"service": "terminal-server",
+				"switch": "open_terminal.enabled",
+				"image": "term"
+			},
+			{
+				"id": "mcpo",
+				"group": "Chat",
+				"name": "MCPO tools",
+				"info": "loaf/mcpo",
+				"service": "mcpo",
+				"switch": "mcpo.enabled",
+				"image": "mcpo"
+			},
+			{
+				"id": "web-search",
+				"group": "Chat",
+				"name": "Web search",
+				"info": "loaf/searxng",
+				"service": "searxng",
+				"switch": "searxng.enabled",
+				"image": "sx"
+			},
+			{
+				"id": "runner",
+				"group": "Research",
+				"name": "Training runner",
+				"info": "Starts the MS-SWIFT worker for each job",
+				"service": "luntu-runner",
+				"switch": "luntu.enabled",
+				"image": "swift",
+				"needsImage": true
+			},
+			{
+				"id": "openlit",
+				"group": "Insight",
+				"name": "OpenLIT",
+				"info": "http://localhost:3001",
+				"url": "http://localhost:3001",
+				"service": "insight-openlit",
+				"switch": "openlit.enabled",
+				"image": "lit"
+			},
+			{
+				"id": "clickhouse",
+				"group": "Insight",
+				"name": "ClickHouse",
+				"info": "Database of OpenLIT",
+				"service": "insight-openlit-clickhouse",
+				"switch": "openlit.enabled",
+				"image": "ch"
+			},
+			{
+				"id": "telemetry",
+				"group": "Insight",
+				"name": "Telemetry collector",
+				"info": "loaf/telemetry",
+				"service": "insight-telemetry",
+				"switch": "openlit.telemetry_enabled",
+				"image": "tel"
+			},
+			{
+				"id": "luntu",
+				"group": "Luntu",
+				"name": "Luntu and sign-in gate",
+				"info": "http://localhost:3002/luntu/ (reconnects by itself)",
+				"service": "research-ui",
+				"image": "luntu",
+				"self": true
+			}
+		],
+		"stopped": [
+			"ollama",
+			"webui",
+			"terminal",
+			"web-search",
+			"runner"
+		],
+		"images": [
+			[
+				"ollama",
+				"Ollama",
+				"ollama/ollama:0.40.18",
+				1340000000,
+				"2026-12-18T19:07:00Z"
+			],
+			[
+				"webui",
+				"Open WebUI",
+				"open-webui/open-webui:v0.13.4-slim",
+				610000000,
+				"2026-12-18T19:07:00Z"
+			],
+			[
+				"term",
+				"Open Terminal",
+				"open-webui/open-terminal:0.17.20-slim",
+				770000000,
+				"2026-12-18T19:07:00Z"
+			],
+			[
+				"mcpo",
+				"MCPO",
+				"shipped with loaf",
+				364000000,
+				"2026-12-18T22:07:00Z"
+			],
+			[
+				"sx",
+				"SearXNG",
+				"searxng/searxng:2026.12.1-6438ff578",
+				277000000,
+				"2026-12-05T15:49:00Z"
+			],
+			[
+				"swift",
+				"MS-SWIFT worker",
+				"vllm/vllm-openai:v0.34.0",
+				26400000000,
+				"2026-12-19T03:41:00Z"
+			],
+			[
+				"prep",
+				"Document preparation",
+				"python:3.12-slim-trixie",
+				9910000000,
+				"2026-12-19T02:27:00Z"
+			],
+			[
+				"lit",
+				"OpenLIT",
+				"openlit/openlit:2.2.0",
+				592000000,
+				"2026-12-18T19:07:00Z"
+			],
+			[
+				"ch",
+				"ClickHouse",
+				"clickhouse/clickhouse-server:26.3.62.3",
+				903000000,
+				"2026-12-18T19:07:00Z"
+			],
+			[
+				"tel",
+				"Telemetry collector",
+				"otel/opentelemetry-collector:0.166.0",
+				304000000,
+				"2026-12-18T19:07:00Z"
+			],
+			[
+				"luntu",
+				"Luntu",
+				"shipped with loaf",
+				144000000,
+				"2026-12-19T04:07:00Z"
+			]
+		],
+		"volumes": [
+			[
+				"models",
+				"loaf-models",
+				"Chat models",
+				1290000000,
+				"ollama",
+				"16T17:26"
+			],
+			[
+				"models-research",
+				"loaf-models-research",
+				"Research models",
+				1690000000,
+				"luntu",
+				"16T17:26"
+			],
+			[
+				"training",
+				"loaf-models-training",
+				"Runs, checkpoints, exports",
+				4580000000,
+				"luntu",
+				"16T17:28"
+			],
+			[
+				"datasets",
+				"loaf-research-datasets",
+				"Datasets",
+				6300000,
+				"luntu",
+				"18T23:27"
+			],
+			[
+				"chats",
+				"loaf-chats",
+				"Open WebUI accounts and chats",
+				934000,
+				"webui",
+				"16T17:28"
+			],
+			[
+				"terminals",
+				"loaf-terminals",
+				"Terminal user folders",
+				4600,
+				"terminal",
+				"16T17:28"
+			],
+			[
+				"tools",
+				"loaf-tools",
+				"Prepared MCP tools",
+				63500000,
+				"mcpo",
+				"16T17:26"
+			],
+			[
+				"telemetry",
+				"loaf-telemetry",
+				"OpenLIT traces",
+				113000000,
+				"clickhouse",
+				"16T17:28"
+			],
+			[
+				"dashboard",
+				"loaf-telemetry-dashboard",
+				"OpenLIT accounts",
+				369000,
+				"openlit",
+				"16T17:28"
+			],
+			[
+				"luntu",
+				"loaf-luntu",
+				"Luntu: settings, secrets, trainings",
+				2100000,
+				"self",
+				"18T23:27"
+			]
+		],
+		"secrets": [
+			[
+				"owui-admin",
+				"Open WebUI administrator",
+				"Chosen at the first sign-up. Only its hash exists.",
+				""
+			],
+			[
+				"openlit-password",
+				"OpenLIT password",
+				"Sign-in of user@openlit.io",
+				"mock-openlit-password"
+			],
+			[
+				"clickhouse-password",
+				"ClickHouse password",
+				"OpenLIT to its database",
+				"mock-clickhouse-password"
+			],
+			[
+				"openlit-session",
+				"OpenLIT session key",
+				"Signs OpenLIT sign-ins",
+				"mock-session-key"
+			],
+			[
+				"terminal-key",
+				"Terminal server key",
+				"Open WebUI to the terminal server",
+				"mock-terminal-key"
+			],
+			[
+				"luntu-admin",
+				"Luntu password of anna",
+				"This sign-in",
+				"mock-anna-password"
+			],
+			[
+				"luntu-signing",
+				"Luntu signing key",
+				"Sign-in gate to Luntu",
+				"mock-signing-key"
+			],
+			[
+				"luntu-runner",
+				"Luntu runner key",
+				"Luntu to the runner and the command guard",
+				"mock-runner-key"
+			]
+		],
+		"models": {
+			"chat": [
+				[
+					"granite-4.0-h-350m:latest",
+					"Shipped with loaf",
+					222000000,
+					"2026-12-16T17:26:00Z",
+					true
+				]
+			],
+			"research": [
+				[
+					"Qwen3-4B",
+					"Downloaded from Hugging Face",
+					8044936192,
+					"2026-12-16T17:40:00Z",
+					false
+				],
+				[
+					"qwen2.5-0.5b-instruct",
+					"Shipped with loaf",
+					988000000,
+					"2026-12-16T17:26:00Z",
+					true
+				]
+			]
+		},
+		"untagged": {
+			"count": 67,
+			"size": 11000000000
+		},
+		"cache": {
+			"size": 40000000000,
+			"reclaimable": 39000000000
+		},
+		"commands": [
+			{
+				"id": "c0",
+				"time": "2026-12-19T10:40:00Z",
+				"account": "anna",
+				"command": "backup.create",
+				"title": "Export",
+				"docker": [
+					"loaf export --yes config luntu"
+				],
+				"status": "done",
+				"result": "The export finished.\nArchive: 20261219-1040_local-ai-ferry.tar.gz\nContents: config, luntu\nFourth line of the result",
+				"finished": "2026-12-19T10:40:02Z"
+			},
+			{
+				"id": "h1",
+				"type": "loaf",
+				"time": "2026-12-19T10:35:00Z",
+				"account": "op (host)",
+				"command": "loaf",
+				"title": "loaf build open-webui",
+				"docker": [
+					"docker compose build open-webui"
+				],
+				"status": "failed",
+				"result": "The image could not be pulled.",
+				"finished": "2026-12-19T10:35:20Z"
+			},
+			{
+				"id": "c3",
+				"time": "2026-12-19T10:31:00Z",
+				"account": "anna",
+				"command": "service.recreate open-webui",
+				"title": "Recreate Open WebUI",
+				"docker": [
+					"docker compose up -d --force-recreate --no-build --pull never --wait open-webui"
+				],
+				"status": "done",
+				"result": "done in 6 s",
+				"finished": "2026-12-19T10:31:06Z"
+			},
+			{
+				"id": "c2",
+				"time": "2026-12-19T10:24:00Z",
+				"account": "anna",
+				"command": "volume.delete other-project-data",
+				"title": "Delete other-project-data",
+				"docker": [],
+				"status": "refused",
+				"result": "This is not a volume of this deployment.",
+				"finished": "2026-12-19T10:24:00Z"
+			},
+			{
+				"id": "c1",
+				"time": "2026-12-19T10:02:00Z",
+				"account": "anna",
+				"command": "image.build swift",
+				"title": "Build MS-SWIFT worker",
+				"docker": [
+					"docker compose build research-worker"
+				],
+				"status": "done",
+				"result": "done in 412 s",
+				"finished": "2026-12-19T10:09:00Z",
+				"log": "[1/22] FROM vllm/vllm-openai:v0.34.0\\n[22/22] COPY evaluate.py\\nBuild finished"
+			}
+		],
+		"cpu": false,
+		"measure_datasets": [
+			"eval.jsonl",
+			"general-mcq.jsonl"
+		],
+		"exports": [],
+		"audit": [],
+		"sealed": "a-anna"
+	},
+	"evaluations": []
 }

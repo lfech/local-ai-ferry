@@ -2013,6 +2013,31 @@ class TransferTests(StockDefaultsTestCase):
         for folder in (self.project, self.project.parent):
             self.assertEqual(inside(folder), inside())
 
+    # Export archives and folders of earlier releases anywhere in the checkout stay out, by name or by loaf.json,
+    # also when .gitignore does not list them; other archives stay in.
+    def test_source_leaves_out_export_archives_and_folders_anywhere(self):
+        manifest = io.BytesIO()
+        with tarfile.open(fileobj=manifest, mode="w:gz") as archive:
+            data = b'{"format": 5}'
+            member = tarfile.TarInfo(transfer.MANIFEST)
+            member.size = len(data)
+            archive.addfile(member, io.BytesIO(data))
+        leftovers = ("local-ai-ferry.tar.gz", "20250101-1200_local-ai-ferry.tar.gz", "old/v2_local-ai-ferry-2.tar.gz",
+                     "20250101-1200_local-ai-ferry/chats.txt", "nested/20250101-1200_demo_local-ai-ferry-3/loaf",
+                     "renamed.tar.gz")
+        for name in leftovers:
+            path = self.project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(manifest.getvalue() if name.endswith(".tar.gz") else b"chats")
+        kept = ("other.tar.gz", "notes/local-ai-ferry.md")
+        for name in kept:
+            path = self.project / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"plain")
+        names = {name for _, name in transfer.source_entries(self.project)}
+        self.assertEqual(names & set(leftovers), set())
+        self.assertEqual(names & set(kept), set(kept))
+
     # A checkout owned by another user is still listed through the safe Git option.
     def test_backup_lists_the_selected_checkout_with_different_ownership(self):
         environment = {

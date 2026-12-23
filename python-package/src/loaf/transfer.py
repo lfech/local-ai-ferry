@@ -43,6 +43,8 @@ MANIFEST = "loaf.json"
 STDIN = Path("-")
 MANIFEST_LIMIT = 1024 * 1024
 BUNDLE_NAME = "local-ai-ferry"
+# An export folder of any release: YYYYMMDD-HHMM_[NAME_]local-ai-ferry[-N].
+EXPORT_FOLDER = re.compile(r"[0-9]{8}-[0-9]{4}_(?:.+_)?" + re.escape(BUNDLE_NAME) + r"(?:-[0-9]+)?")
 INSTALLER_ARCHIVE_ROOT = PurePosixPath("install-cache")
 # Export folders before 0.5.0 also held a SHA256SUMS file. loaf.json records every hash now; a release download
 # folder keeps its own SHA256SUMS for the release files.
@@ -1498,6 +1500,15 @@ def source_entries(project: Path, backup_dir: Path | None = None) -> list[tuple[
         kept = checkout_paths(project, untracked=False)
         paths = {path for path in paths if path in kept or not path.is_relative_to(folder.relative_to(root))}
     project_parts = CHECKOUT_RESERVED_PATHS | {"config", ".venv", ".test-artifacts"}
+
+    # Export archives and folders of any release stay out by name or by their loaf.json, whatever .gitignore says:
+    # they hold chats, accounts and secrets.
+    def export_part(relative: Path) -> bool:
+        if any(EXPORT_FOLDER.fullmatch(part) for part in relative.parts[:-1]):
+            return True
+        name = relative.name
+        return name.endswith(".tar.gz") and (BUNDLE_NAME in name or begins_with_manifest(project / relative))
+
     history = project / ".git"
     entries = [(history, ".git")]
     for directory, folders, files in os.walk(history):
@@ -1511,7 +1522,7 @@ def source_entries(project: Path, backup_dir: Path | None = None) -> list[tuple[
         # Staging folders of this and other loaf operations stay out, like the backup folders.
         if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
                 or any(part.startswith(".loaf-") for part in relative.parts)
-                or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
+                or any(relative.is_relative_to(bundle) for bundle in bundle_dirs) or export_part(relative)):
             continue
         if path.exists() or path.is_symlink():
             entries.append((path, relative.as_posix()))

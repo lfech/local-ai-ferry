@@ -2,7 +2,6 @@
 """Render the 1280x720 YouTube thumbnail into repository data/showcase/."""
 import asyncio, functools, http.server, threading
 from pathlib import Path
-from PIL import Image
 from playwright.async_api import async_playwright
 
 HERE = Path(__file__).resolve().parent
@@ -17,7 +16,7 @@ class Quiet(http.server.SimpleHTTPRequestHandler):
         pass
 
 
-async def render(port, png):
+async def render(port, png, jpg):
     async with async_playwright() as p:
         browser = await p.chromium.launch(args=['--no-sandbox'])
         ctx = await browser.new_context(viewport={'width': 1280, 'height': 720}, device_scale_factor=1)
@@ -30,6 +29,7 @@ async def render(port, png):
           return { scroll: [document.documentElement.scrollWidth, document.documentElement.scrollHeight], left: r('.left'), logo: r('.logo-card'), steps: r('.steps'), pills: r('.pill-row'), own: r('.t-own'), tag: r('.corner-tag'), headline: r('.headline'), chips: [...document.querySelectorAll('.float-chip')].map(e => { const b = e.getBoundingClientRect(); return [Math.round(b.x), Math.round(b.y), Math.round(b.width), Math.round(b.height)]; }) };
         }""")
         await page.screenshot(path=str(png), type='png')
+        await page.screenshot(path=str(jpg), type='jpeg', quality=93)
         await browser.close()
         return info
 
@@ -43,11 +43,9 @@ def main():
     png = OUT_DIR / 'loaf-luntu-workflow-demo-thumbnail.png'
     jpg = OUT_DIR / 'loaf-luntu-workflow-demo-thumbnail.jpg'
     try:
-        info = asyncio.run(render(port, png))
+        info = asyncio.run(render(port, png, jpg))
     finally:
         httpd.shutdown()
-    im = Image.open(png).convert('RGB')
-    im.save(jpg, 'JPEG', quality=93, subsampling=0, optimize=True)
     print('layout:', info)
     print('wrote', png, round(png.stat().st_size / 1024), 'KB')
     print('wrote', jpg, round(jpg.stat().st_size / 1024), 'KB')

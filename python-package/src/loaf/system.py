@@ -104,7 +104,9 @@ class View:
     def running(self, service: services.Service) -> str | None:
         """running, starting or unhealthy; None while no container of the service runs."""
         states = [entry for entry in self.containers_of(service) if entry["State"] in ("running", "restarting")]
-        if not states:
+        # A helper that runs on (the runner's socket proxy) does not make a stopped service run.
+        main = (service.offline, *((service.online,) if service.online else ()))
+        if not any((entry.get("Labels") or {}).get(SERVICE_LABEL) in main for entry in states):
             return None
         if any(entry["State"] == "restarting" or "starting" in entry["Status"] for entry in states):
             return "starting"

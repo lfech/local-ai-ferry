@@ -357,6 +357,42 @@ function events(req, res, id) {
 	req.on('close', () => clearInterval(t));
 }
 
+// As control.research_permission and acting() of app.py: the permission of a change, and the account that it is made for.
+// Returns a refusal, or null; what a change makes then belongs to that account.
+function research(m, path, [a, b, c], body, me, res) {
+	const has = (id) => me.permissions.includes(id);
+	const check = path.endsWith('/export/check');
+	const reads = m === 'GET' || path === '/api/runs/plan' || check;
+	if ((!reads || check) && ['runs', 'projects', 'datasets', 'checkpoints', 'models', 'evaluations', 'sources'].includes(a) && c !== 'cancel' && c !== 'mock-finish') {
+		const needed = path.startsWith('/api/models/export') || (a === 'runs' && c === 'export') ? 'r.publish' : path === '/api/models/rename' ? 'm.edit'
+			: a === 'projects' || (a === 'datasets' && (c === 'rename' || m === 'DELETE')) ? 'r.view' : 'r.run';
+		if (!has(needed)) return [403, { error: `This account lacks the permission "${needed}".` }];
+	}
+	const by = (list, id) => (list ?? []).find((x) => String(x.id) === String(id));
+	const item = a === 'projects' && b ? by(fx.projects, b)
+		: a === 'runs' && b && !['plan', 'compare'].includes(b) ? by(fx.runs, b)
+		: a === 'runs' && b !== 'compare' ? by(fx.projects, body.project)
+		: a === 'datasets' && b ? by(fx.datasets, b)
+		: a === 'checkpoints' && b === 'delete' ? fx.checkpoints.find((x) => x.path === body.path)
+		: a === 'checkpoints' || (a === 'models' && b === 'promote') ? by(fx.runs, body.run_id) : null;
+	const owner = item?._owner ?? (item && !String(item.id ?? '').includes(':') ? 'a-anna' : me.id);
+	const foreign = owner !== me.id;
+	if (c === 'mock-finish') return null;
+	if (foreign && !(has('r.all') && (reads || has('r.all.write')))) return [404, { error: { projects: 'no such training', datasets: 'no such dataset' }[a] ?? 'no such run' }];
+	// A dataset or training of another account than the owner is unknown to a job of that owner.
+	const used = a === 'runs' && !b ? body.datasets ?? [] : [body.dataset_id].filter(Boolean);
+	const strange = used.map((id) => by(fx.datasets, id)).find((d) => d && !d.readonly && !d.importable && (d._owner ?? 'a-anna') !== owner);
+	if (!reads && strange) return [404, { error: `no such dataset ${strange.id}` }];
+	if (reads) return null;
+	const lists = () => [...fx.runs, ...fx.datasets, ...fx.projects, ...(fx.evaluations ?? [])];
+	const before = new Set(lists());
+	res.once('finish', () => {
+		if (owner !== 'a-anna') for (const made of lists()) if (!before.has(made)) made._owner = owner;
+		if (foreign && res.statusCode < 400) system.audit('research.on-behalf', me.id, { id: owner, action: `${m} ${path}`, item: b && c ? b : item?.id ?? null });
+	});
+	return null;
+}
+
 http.createServer(async (req, res) => {
 	const url = new URL(req.url, 'http://x');
 	const p = url.pathname;
@@ -402,6 +438,7 @@ http.createServer(async (req, res) => {
 	const [, , a, b, c, d] = inner.split('/');
 	const m = req.method;
 	// The browser walk starts each pass from the fixtures again.
+	if (a === 'mock' && b === 'restored') return (system.restored(), json(res, {}));
 	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
 	if (a === 'restore-status') return json(res, system.restoreStatus());
 	const paused = system.paused();
@@ -414,18 +451,33 @@ http.createServer(async (req, res) => {
 	if (act.ended) return json(res, {}, 401);
 	const answer = system.handle(m, [a, b, c, d], url, body, me);
 	if (answer) return json(res, answer[1], answer[0]);
+	const refusal = research(m, inner, [a, b, c], body, me, res);
+	if (refusal) return json(res, refusal[1], refusal[0]);
 	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
 	if (a === 'export' && b === 'options' && m === 'GET') return json(res, { quantizations: EXPORT_QUANTIZATIONS, default: 'Q8_0', template: null });
 	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: Math.max(1, fx.runs.filter((x) => x.status === 'running' && isStep(x)).length), queued: fx.runs.filter((x) => ['queued', 'waiting'].includes(x.status)).length, cpu: 14, memory_total_mib: 65536, memory_used_percent: 41.5 });
+	const withDetail = (pr) => ({ ...pr, datasets: system.view(me, fx.datasets.filter((d) => d.project === pr.id)), runs: system.view(me, fx.runs.filter((r) => r.project === pr.id)).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
+	if (a === 'projects' && b && c === 'rename' && m === 'POST') {
+		const project = fx.projects.find((p) => String(p.id) === b);
+		if (!project) return json(res, { error: 'no such training' }, 404);
+		const name = String(body.name ?? '').trim();
+		if (!name) return json(res, { error: 'a training needs a name of up to 80 characters' }, 400);
+		if (fx.projects.some((p) => p.id !== project.id && p.name === name)) return json(res, { error: 'you already have a training with this name' }, 409);
+		project.name = name;
+		return json(res, { ...withDetail(system.view(me, [project])[0]), stage: project.stage ?? 'train', next: '', hidden: { train: [], evaluate: [], release: [] } });
+	}
+	if (a === 'projects' && b && m === 'DELETE') {
+		fx.projects = fx.projects.filter((x) => String(x.id) !== b);
+		return json(res, { deleted: b });
+	}
 	if (a === 'projects') {
-		if (m === 'POST') {
+		if (m === 'POST' && !b) {
 			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a training with this name' }, 400);
 			const pr = { _owner: me.id, id: 'p' + (fx.projects.length + 1), name: body.name, description: body.description ?? '', stage: 'data', next: 'Upload a dataset (JSONL with messages, query and response, or text) to start.' };
 			fx.projects.push(pr);
 			return json(res, { ...pr, datasets: [], runs: [] }, 201);
 		}
-		const withDetail = (pr) => ({ ...pr, datasets: system.mine(me, fx.datasets).filter((d) => d.project === pr.id), runs: system.mine(me, fx.runs).filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
-		const mine = system.mine(me, fx.projects);
+		const mine = system.view(me, fx.projects);
 		if (!b) return json(res, mine.map((pr) => ({ ...pr, datasets: [], runs: [] }))); // the list carries no details
 		const pr = mine.find((x) => String(x.id) === b);
 		return pr ? json(res, withDetail(pr)) : json(res, { error: 'no such training' }, 404);
@@ -434,16 +486,7 @@ http.createServer(async (req, res) => {
 		later(() => json(res, { models: fx.ollama_models ?? [], error: null }), 600);
 		return;
 	}
-	if (a === 'projects' && b && c === 'rename' && m === 'POST') {
-		const project = fx.projects.find((p) => String(p.id) === b);
-		if (!project) return json(res, { error: 'no such training' }, 404);
-		const name = String(body.name ?? '').trim();
-		if (!name) return json(res, { error: 'a training needs a name of up to 80 characters' }, 400);
-		if (fx.projects.some((p) => p.id !== project.id && p.name === name)) return json(res, { error: 'you already have a training with this name' }, 409);
-		project.name = name;
-		return json(res, { ...project, stage: project.stage ?? 'train', next: '', datasets: [], runs: [], hidden: { train: [], evaluate: [], release: [] } });
-	}
-	if (a === 'evaluations' && !b && m === 'GET') return json(res, system.mine(me, fx.evaluations ?? []));
+	if (a === 'evaluations' && !b && m === 'GET') return json(res, system.view(me, fx.evaluations ?? []));
 	if (a === 'checkpoints' && b === 'delete' && m === 'POST') {
 		const path = typeof body.path === 'string' ? body.path : '';
 		const found = (fx.checkpoints ?? []).some((c) => c.path === path)
@@ -531,7 +574,7 @@ http.createServer(async (req, res) => {
 			scheduleExport(item);
 			return json(res, item, 201);
 		}
-		return json(res, { models: fx.models, checkpoints: system.mine(me, fx.checkpoints), ollama: fx.ollama_models ?? [], ollama_error: null });
+		return json(res, { models: fx.models, checkpoints: system.view(me, fx.checkpoints), ollama: fx.ollama_models ?? [], ollama_error: null });
 	}
 	if (a === 'ollama' && b === 'delete' && m === 'POST') {
 		const name = normalizeName(body.name);
@@ -558,12 +601,21 @@ http.createServer(async (req, res) => {
 			fx.datasets.push(n);
 			return json(res, { id: n.id, rows: 12, format: 'messages', errors: [], sample: [] }, 201);
 		}
+		const own = b && fx.datasets.find((x) => x.id === b && !x.readonly && !x.importable);
+		if (own && c === 'rename') return (own.name = body.name), json(res, own);
+		if (own && m === 'DELETE') return (fx.datasets = fx.datasets.filter((x) => x !== own)), json(res, { deleted: b });
+		if (c === 'generate' && m === 'POST') {
+			const run = { id: nextRunId(), project: body.project ?? null, type: 'generate', kind: 'generate', title: `Generate messages from ${b}`, model: body.model, status: 'queued', progress: null, datasets: [], checkpoints: [], attempts: 1, created: new Date().toISOString(), finished: null, error: null };
+			fx.runs.push(run);
+			begin(run, 0.1);
+			return json(res, { id: run.id, dataset: 'dgen' }, 201);
+		}
 		if (m === 'POST') {
 			const n = { id: 'd' + (fx.datasets.length + 1), name: 'qa', project: null, rows: 1200, format: 'messages', readonly: false, importable: false, source: 'upload', valid: false, errors: ['row 17: "messages" must be a list'], missing: false, status: 'invalid' };
 			fx.datasets.push(n);
 			return json(res, { id: n.id, rows: 1200, format: 'messages', errors: n.errors, sample: [{ messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi' }] }] }, 201);
 		}
-		if (!b) return json(res, system.mine(me, fx.datasets));
+		if (!b) return json(res, system.view(me, fx.datasets));
 		const d = fx.datasets.find((x) => x.id === b);
 		if (!d) return json(res, { error: 'no such dataset' }, 404);
 		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), ...(d.report ? { report: d.report } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
@@ -610,6 +662,33 @@ http.createServer(async (req, res) => {
 		return (fx.presets = [...others(body.command, body.name), preset]), json(res, preset, 201);
 	}
 	if (a === 'schema') return json(res, schema);
+	if (a === 'hub' && (b === 'models' || b === 'files') && m === 'GET') {
+		if (!me.permissions.includes('m.download')) return json(res, { error: 'This account lacks the permission "m.download".' }, 403);
+		if (!fx.online) return json(res, { error: 'downloads are not enabled ([online] enabled = false)' }, 403);
+		const kind = url.searchParams.get('kind') ?? 'chat';
+		if (!['chat', 'research'].includes(kind)) return json(res, { error: 'kind must be chat or research' }, 400);
+		if (b === 'models') {
+			const q = (url.searchParams.get('q') ?? '').toLowerCase();
+			const all = kind === 'chat'
+				? [{ id: 'ggml-org/Qwen3.5-4B-GGUF', downloads: 453697, likes: 17 },
+					{ id: 'ibm-granite/granite-4.0-h-350m-GGUF', downloads: 1200, likes: 8 }]
+				: [{ id: 'Qwen/Qwen3.5-4B', downloads: 3496219, likes: 1402 }];
+			return json(res, { models: all.filter((x) => x.id.toLowerCase().includes(q)) });
+		}
+		const repository = url.searchParams.get('repository') ?? '';
+		if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) return json(res, { error: 'repository must be owner/name' }, 400);
+		if (repository !== 'ggml-org/Qwen3.5-4B-GGUF') return json(res, { repository, commit: 'a'.repeat(40), variants: [], auxiliary: [] });
+		return json(res, {
+			repository, commit: '8d43d974efc48399cb58957ad49c8b26bf5a109c',
+			variants: [
+				{ quantization: 'BF16', file: 'Qwen3.5-4B-BF16.gguf', size: 8424393664, split: false },
+				{ quantization: 'Q4_K_M', file: 'Qwen3.5-4B-Q4_K_M.gguf', size: 3032091584, split: false },
+				{ quantization: 'Q8_0', file: 'Qwen3.5-4B-Q8_0.gguf', size: 4482403264, split: false }],
+			auxiliary: [
+				{ file: 'mtp-Qwen3.5-4B-Q8_0.gguf', role: 'draft', size: 814560704 },
+				{ file: 'mmproj-Qwen3.5-4B-BF16.gguf', role: 'projector', size: 675569120 }]
+		});
+	}
 	if (a === 'downloads') return fx.online ? json(res, { id: 'r4' }, 201) : json(res, { error: 'Downloads are off.' }, 403);
 	if (a === 'runs') {
 		if (b === 'plan') return json(res, plan(body));
@@ -618,7 +697,7 @@ http.createServer(async (req, res) => {
 			const pl = plan(body);
 			if (pl.errors.length) return json(res, { error: pl.errors.join('; '), errors: pl.errors }, 400);
 			const rec = fx.recipes.find((x) => x.id === body.recipe);
-			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, notes: '', ...(me.id === 'a-anna' ? {} : { _owner: me.id }), status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
+			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, notes: '', status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
 			if (body.after) {
 				const before = fx.runs.find((x) => x.id === String(body.after));
 				Object.assign(r, { after: { run: before.id, status: before.status }, origin: { kind: 'after', run: before.id } });
@@ -646,9 +725,6 @@ http.createServer(async (req, res) => {
 			return json(res, { a: side(x), b: side(y), arguments: names.map((n) => ({ name: n, a: p1[n] ?? null, b: p2[n] ?? null })),
 				same: { model: x.model === y.model, datasets: ids(x) === ids(y), recipe: x.recipe === y.recipe } });
 		}
-		// A run of another account does not exist here; only its events are open to accounts with r.all (and the comparison above).
-		if (b && fx.runs.some((r) => String(r.id) === b && (r._owner ?? 'a-anna') !== me.id) && !(c === 'events' && me.permissions.includes('r.all')))
-			return json(res, { error: 'no such run' }, 404);
 		if (m === 'PATCH' && b && !c) {
 			if (!fx.runs.some((r) => String(r.id) === b)) return json(res, { error: 'no such run' }, 404);
 			if (typeof body.notes !== 'string' || body.notes.length > 4000) return json(res, { error: 'notes must be text of up to 4000 characters' }, 400);
@@ -674,7 +750,7 @@ http.createServer(async (req, res) => {
 			begin(copy, 0.4);
 			return json(res, inDetail(copy), 201);
 		}
-		if (!b) return json(res, system.mine(me, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs).map((r) => ({ ...r, checkpoints: [] })));
+		if (!b) return json(res, system.view(me, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs).map((r) => ({ ...r, checkpoints: [] })));
 		if (c === 'events') return events(req, res, b);
 		if (c === 'export') {
 			const r = fx.runs.find((x) => String(x.id) === b);
@@ -746,6 +822,11 @@ http.createServer(async (req, res) => {
 			return json(res, inDetail(r));
 		}
 		if (m === 'DELETE' && fx.runs.some((x) => String(x.id) === b && x.status === 'waiting')) return json(res, { error: 'cancel the waiting step first' }, 409);
+		if (m === 'DELETE') {
+			fx.runs = fx.runs.filter((x) => String(x.id) !== b);
+			fx.evaluations = (fx.evaluations ?? []).filter((x) => String(x.id) !== b);
+			return json(res, { deleted: b });
+		}
 		const r = system.view(me, fx.runs).find((x) => String(x.id) === b);
 		return r ? json(res, inDetail(r)) : json(res, { error: 'no such run' }, 404);
 	}

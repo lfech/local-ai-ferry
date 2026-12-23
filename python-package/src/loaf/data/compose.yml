@@ -439,7 +439,7 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # Luntu, where the whole deployment is operated; it always runs (CTL-1). Four services of one image:
+  # Luntu, where the whole deployment is operated; it always runs (CTL-1). Five services of one image:
   # research-ui is the web app. It has no route out and no Docker socket and is not published: only research-ui-gate
   # reaches it, over an internal network, with account headers that the gate signs. It hands typed commands to
   # luntu-guard and typed jobs to luntu-runner, each over its own internal network (RUI-5, RUI-8, CTL-2).
@@ -571,27 +571,30 @@ services:
       <<: *luntu-health
       test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://luntu-guard:8091/health', timeout=4)"]
     restart: unless-stopped
-  # The only research service with the Docker socket: it validates Luntu's typed jobs and starts the MS-SWIFT workers
-  # from a fixed template (no network, no capabilities, read-only root). It has no published port (SYS-6, RUI-10, RES-3).
+  # It validates Luntu's typed jobs and starts the MS-SWIFT workers from a fixed template (no network, no capabilities,
+  # read-only root). It reaches Docker only through its socket proxy and has no published port (SYS-6, RUI-10, RES-3).
   luntu-runner:
     scale: 1
     profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     init: true
-    # Root with the one capability that the host's Docker socket needs, like the terminal server's provisioner.
-    user: "0:0"
+    # Luntu's user: group 1000 opens the proxy's socket; no capability.
+    user: "1000:1000"
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    cap_add: [DAC_OVERRIDE]
     pids_limit: 128
     mem_limit: 512m
     working_dir: /opt/luntu
     command: [python3, -m, luntu.runner]
-    environment:
-      # The environment of luntu.runner: the deployment's Compose project, the worker image and its variant, and the
-      # volumes that it gives to the workers.
+    depends_on:
+      luntu-runner-proxy:
+        condition: service_healthy
+    environment: &luntu-runner-environment
+      # The environment of luntu.runner and of its socket proxy, which allows exactly these images, volumes and
+      # networks: the deployment's Compose project, the worker image and its variant, and the volumes that it gives
+      # to the workers.
       LOAF_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
       LOAF_LUNTU_WORKER_IMAGE: loaf/swift:${LOAF_NAMESPACE:-latest}
       # loaf sets the variant (cuda, cuda-slim or cpu) from [images] swift_mode; empty means cuda.
@@ -600,10 +603,14 @@ services:
       LOAF_LUNTU_TRAINING_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-training"
       LOAF_LUNTU_DATASETS_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-datasets"
       LOAF_RESEARCH_UI_GPUS: ${LOAF_RESEARCH_UI_GPUS:-all}
+      LOAF_LUNTU_DOCKER_SOCKET: /run/docker-proxy/docker.sock
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: luntu-runner-docker
+        target: /run/docker-proxy
+        read_only: true
       - type: volume
         source: luntu
         target: /state
@@ -623,6 +630,38 @@ services:
       # The runner answers 401 without its bearer key: any answer below 500 shows that it listens.
       test: [CMD, python3, -c, "import sys, urllib.request as u, urllib.error as e\ntry:\n    u.urlopen('http://luntu-runner:8090/', timeout=4)\nexcept e.HTTPError as error:\n    sys.exit(error.code >= 500)"]
     stop_grace_period: 30s
+    restart: unless-stopped
+  # The runner's Docker socket proxy: the only Luntu service with the host's socket besides the command guard. Without a
+  # network, it forwards only the runner's Docker calls and refuses container bodies outside the worker template
+  # (loaf/dockerproxy.py). Its socket lies in a volume that only the runner mounts; root owns the host's socket, and
+  # group 1000 of the socket in the volume is the runner's (RUI-10, SYS-6).
+  luntu-runner-proxy:
+    scale: 1
+    profiles: [luntu]
+    image: loaf/luntu:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    init: true
+    user: "0:1000"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: 128m
+    network_mode: none
+    working_dir: /opt/loaf
+    command: [python3, -m, loaf.dockerproxy, --client, runner]
+    environment:
+      <<: *luntu-runner-environment
+      LOAF_DOCKER_PROXY_SOCKET: /run/docker-proxy/docker.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: luntu-runner-docker
+        target: /run/docker-proxy
+    healthcheck:
+      <<: *luntu-health
+      # A ping through the proxy reaches Docker too.
+      test: [CMD, python3, -m, loaf.dockerproxy, --ping]
     restart: unless-stopped
   # The sign-in gate, published on this host's loopback: accounts reach Luntu through it. It asks the guard whether a
   # password fits and whether an account may still sign in; Luntu trusts the account headers that only the gate can sign
@@ -739,6 +778,9 @@ volumes:
   # The gate's sign-in sessions: they survive a gate container restart so that users need not sign in again.
   gate-sessions:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-ui-gate"
+  # The socket of the runner's Docker proxy; it holds nothing else and no archive carries it.
+  luntu-runner-docker:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu-runner-docker"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:

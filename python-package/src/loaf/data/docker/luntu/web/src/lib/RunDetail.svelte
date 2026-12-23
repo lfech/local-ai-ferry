@@ -8,6 +8,7 @@
 	import CheckpointTable from './CheckpointTable.svelte';
 	import Loading from './Loading.svelte';
 	import RunNotes from './RunNotes.svelte';
+	import Owner from './Owner.svelte';
 	import Chart from './Chart.svelte';
 	import Icon from './Icon.svelte';
 	import Offer from './Offer.svelte';
@@ -36,7 +37,7 @@
 	let pinned = true;
 	let restarts = $state(0); // a waiting step has started: connect to its stream
 
-	const may = $derived(!run?.read_only && can('r.run')); // jobs of other accounts are read only
+	const may = $derived(!run?.read_only && can('r.run')); // jobs of other accounts can be read only
 	const active = $derived(may && ACTIVE.includes(status));
 	const repeatable = $derived(may && ['succeeded', 'failed', 'cancelled'].includes(status));
 	const deletable = $derived(repeatable);
@@ -258,7 +259,7 @@
 			}}>
 			<div>
 				<div class="small muted">
-					{#if run.project !== undefined}<a href="#/trainings/{run.project}">{projectName(run.project) || 'Training'}</a> /{/if} Run {run.id}{#if run.owner} <span class="muted small">of {run.owner.name}</span>{/if}
+					{#if run.project !== undefined}<a href="#/trainings/{run.project}">{projectName(run.project) || 'Training'}</a> /{/if} Run {run.id}{#if run.owner}{' '}<Owner item={run} />{/if}
 				</div>
 				<h1>{runTitle(run)}</h1>
 			</div>
@@ -290,6 +291,7 @@
 			{#if ab}<span title={ab.reason ?? ''}>batch {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
 		</div>
 
+		{#if may}<Owner item={run} acting="notes and jobs from this page belong to that account." />{/if}
 		{#if isTraining(run)}<RunNotes {run} editable={may} onsaved={(notes) => { run!.notes = notes; if (onchanged) onchanged(); }} />{/if}
 
 		{#if spilled && cardMib !== undefined}
@@ -323,7 +325,7 @@
 
 		{#if !isExport && run.checkpoints?.length}
 			<div data-testid="run-checkpoints">
-				<CheckpointTable checkpoints={run.checkpoints.map((c) => ({ read_only: run!.read_only, run_id: run!.id, ...c }))} job={false}
+				<CheckpointTable checkpoints={run.checkpoints.map((c) => ({ owner: run!.owner, read_only: run!.read_only, run_id: run!.id, ...c }))} job={false}
 					ondeleted={async () => { run = await api.run(id); if (onchanged) onchanged(); }} />
 			</div>
 		{/if}

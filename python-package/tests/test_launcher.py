@@ -269,6 +269,12 @@ class HelpTests(unittest.TestCase):
         run.assert_not_called()
         return output.getvalue()
 
+    # The help word is the same as --help, alone and with a command.
+    def test_help_word_matches_the_help_option(self):
+        self.assertEqual(self.read_help("help"), self.read_help("--help"))
+        self.assertEqual(self.read_help("help", "model", "import"), self.read_help("model", "import", "--help"))
+        self.assertEqual(self.read_help("help", "backup"), self.read_help("backup", "--help"))
+
     # Top-level help lists commands before global options.
     def test_top_level_lists_commands_before_global_options(self):
         output = self.read_help("--help")

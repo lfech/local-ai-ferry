@@ -5,6 +5,36 @@
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-23 09:45:42 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 1522 cases and 3 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `RUN_BROWSER_TESTS=1`.
+
+| Suite | Passed / executed |
+| --- | ---: |
+| Configuration and credentials | 98/98 |
+| Setup, deployment and cleanup | 117/117 |
+| Command line | 61/61 |
+| Models | 55/55 |
+| WebUI, Open Terminal and MCPO | 111/111 |
+| Research and insight | 758/758 ¹ |
+| Archives and resources | 120/120 |
+| Packaging and documentation | 101/101 |
+| Model catalog | 1/1 |
+| Open WebUI accounts | 1/1 |
+| Docker and Debian package workflows | 39/39 ¹ |
+| Terminal and web search configuration | 4/4 |
+| OpenLIT accounts | 1/1 |
+| MCPO workflow | 1/1 |
+| Open Terminal workflows | 7/7 ¹ |
+| Model serving and transfer on CPU | 6/6 |
+| Model serving and transfer on GPU | 6/6 |
+| Research worker workflow | 12/12 ¹ |
+| Browser workflow | 6/6 ¹ |
+
+¹ Corrected by hand on 2026-12-23 from reruns of only the failed tests after test and build-script fixes (no product code changed): `test_dockerproxy` (2), `test_package` workflow preview, `test_debian` (Debian 12 and 13), Luntu CPU/GPU end-to-end (4), the whole browser workflow class (6) and the Open Terminal restart test after `loaf build luntu`. All failed tests pass; see the [verification record](verification.md).
+
 ## 2026-12-22 01:07:55 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

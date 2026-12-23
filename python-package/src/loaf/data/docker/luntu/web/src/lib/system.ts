@@ -18,6 +18,12 @@ export interface Account {
 	me?: boolean;
 	last_admin?: boolean;
 	encrypts?: boolean; // its password encrypts the secrets: only the host can replace it, and the account stays
+	// An administrator that a restore kept until one of the restored ones (held_until) has a password. Then it is removed, or
+	// becomes the account of the restored list that is named held_name.
+	held?: boolean;
+	held_until?: string[];
+	held_removed?: boolean;
+	held_name?: string | null;
 	password?: string; // only in the answer that creates the account or renews its password
 }
 
@@ -48,7 +54,7 @@ export interface Preview {
 	replaces?: { label: string; size: string | null }[]; // the parts that a restore will replace
 }
 /** An entry of the audit trail: sign-ins and changes of accounts, passwords and secrets. New kinds may appear. */
-export interface AuditEvent { id: number; time: string; kind: string; account: string | null; detail: Record<string, unknown>; account_name?: string | null; target_name?: string | null }
+export interface AuditEvent { id: number; time: string; kind: string; account: string | null; detail: Record<string, unknown>; account_name?: string | null; target_name?: string | null; redacted?: boolean }
 
 export interface CommandEntry {
 	id: string;

@@ -1,26 +1,21 @@
 import asyncio, json, pathlib, shutil, sys, time
 from demo_env import DemoEnv
 from demo_driver import *
+from timeline import SEQUENCE, XFADE
 from playwright.async_api import async_playwright
 
 OUT = pathlib.Path(__file__).resolve().parent / 'build' / 'recordings'
 OUT.mkdir(parents=True, exist_ok=True)
 
-TARGETS = {
-    '01-intro': 5.2,
-    'stinger': 8.16,
-    '02-terminal': 6.4,
-    '03-project': 8.4,
-    '04-data': 11.0,
-    '05-plan': 11.6,
-    '06-pt': 8.6,
-    '07-sft': 9.2,
-    '08-evaluate': 6.4,
-    '09-release': 9.6,
-    '10-chat': 9.8,
-    '11-outro': 6.8,
-}
+# Minimum clip lengths (timeline.py); stage-only clips need no app.
+TARGETS = {source: minimum for _, source, minimum, _ in SEQUENCE}
+HOLD = 0.35  # seconds that the last state of a scene stays on screen before the crossfade
 MANIFEST = []
+
+# Names that every scene, the stage and the thumbnail use alike.
+BASE_MODEL = 'Qwen3-4B'
+PROJECT = 'pcb-assistant'
+CHAT_MODEL = 'qwen3-4b-pcb-assistant:latest'  # Luntu's default export name: <source model>-<project>
 
 
 async def start_stage(browser, record_dir):
@@ -34,8 +29,10 @@ async def start_stage(browser, record_dir):
 
 
 async def finish_clip(name, ctx, page, video, t_page, t_ready, trim_start=0.0):
-    target = TARGETS[name]
-    print(f'    · actions end @ +{time.monotonic() - t_ready:.2f}s / target {target}s', flush=True)
+    actions = time.monotonic() - t_ready
+    # A scene whose actions ran long gets longer instead of losing its last highlight to the crossfade.
+    target = TARGETS[name] if name == 'stinger' else max(TARGETS[name], round(actions + HOLD + XFADE, 2))
+    print(f'    · actions end @ +{actions:.2f}s / length {target}s (minimum {TARGETS[name]}s)', flush=True)
     extra = (t_ready + target + 0.9) - time.monotonic()
     if extra > 0:
         await page.wait_for_timeout(int(extra * 1000))
@@ -74,38 +71,38 @@ async def app_scene(browser, name, opts, url, wait_selector):
     return ctx, page, frame, t_page, t_ready, trim_start
 
 
-async def scene_intro(browser):
-    recdir = OUT / '_raw_01-intro'
-    shutil.rmtree(recdir, ignore_errors=True)
-    ctx, page, t_page = await start_stage(browser, recdir)
-    await open_stage(page, 'intro')
-    await page.wait_for_timeout(150)
-    t_ready = time.monotonic()
-    await finish_clip('01-intro', ctx, page, page.video, t_page, t_ready)
-
-
-async def scene_stinger(browser):
-    recdir = OUT / '_raw_stinger'
-    shutil.rmtree(recdir, ignore_errors=True)
-    ctx, page, t_page = await start_stage(browser, recdir)
-    await open_stage(page, 'stinger')
-    await page.wait_for_timeout(150)
-    t_ready = time.monotonic()
-    await finish_clip('stinger', ctx, page, page.video, t_page, t_ready)
-
-
 async def scene_terminal(browser):
-    opts = {'step': 1, 'title': 'Start the offline stack', 'sub': 'Build, download and launch Luntu with Ollama and Open WebUI.', 'url': 'terminal — loaf'}
+    opts = {'step': 1, 'title': 'Start Luntu', 'sub': 'loaf run starts Luntu alone; everything else is operated from there.', 'url': 'terminal · loaf'}
     recdir = OUT / '_raw_02-terminal'
     shutil.rmtree(recdir, ignore_errors=True)
     ctx, page, t_page = await start_stage(browser, recdir)
     await open_stage(page, 'terminal', opts)
     t_ready = time.monotonic()
-    await page.wait_for_selector('#term-badge.ready', timeout=9000)
-    await page.wait_for_timeout(400)
-    await stage_highlight(page, '.side-card', 'All services running · offline', pad=5, opts={'place': 'top'}, wait_ms=260)
-    await page.wait_for_timeout(500)
+    await page.wait_for_selector('#term-body.done', timeout=9000)
+    await page.wait_for_timeout(250)
+    await stage_highlight(page, '.term-ready', 'Luntu is ready · open it in the browser', pad=8, opts={'place': 'right'}, wait_ms=260)
+    await page.wait_for_timeout(900)
     await finish_clip('02-terminal', ctx, page, page.video, t_page, t_ready)
+
+
+async def record_overview(browser):
+    opts = {'step': 1, 'title': 'Start the chat services', 'sub': 'Luntu\'s Overview starts Ollama, Open WebUI and the training runner, offline.', 'url': 'localhost:3002/luntu/'}
+    ctx, page, frame, t_page, t_ready, trim = await app_scene(browser, '02b-overview', opts, '#/system/overview', '[data-testid=service-row]')
+    start = frame.get_by_test_id('start-all')
+    await frame_cursor_to(page, frame, start, move_ms=300, instant=True)
+    await page.wait_for_timeout(420)
+    await frame_cursor_to(page, frame, start, click=True, move_ms=20, click_wait=90)
+    await frame.wait_for_selector('[data-testid=confirm]', timeout=5000)
+    await page.wait_for_timeout(950)
+    yes = frame.get_by_test_id('confirm-yes')
+    await frame_cursor_to(page, frame, yes, click=True, move_ms=360)
+    await page.wait_for_timeout(200)
+    await page.evaluate("() => demo.cursorTo(1720, 600)")
+    await frame.wait_for_function("() => ['ollama', 'webui'].every((id) => /running/i.test(document.querySelector(`[data-testid=service-row][data-service=${id}]`)?.textContent ?? ''))", timeout=9000)
+    await page.wait_for_timeout(350)
+    await frame_highlight(page, frame, frame.get_by_test_id('services-chat'), 'Ollama + Open WebUI running · offline', pad=6, opts={'place': 'top'}, wait_ms=300)
+    await page.wait_for_timeout(1100)
+    await finish_clip('02b-overview', ctx, page, page.video, t_page, t_ready, trim)
 
 
 async def record_project(browser):
@@ -133,7 +130,7 @@ async def record_project(browser):
     await page.wait_for_timeout(320)
     await reset_app_zoom(page)
     await page.wait_for_timeout(950)
-    await frame_highlight(page, frame, frame.locator('.title-block').first, 'Project created · pcb-assistant', pad=10, opts={'place': 'bottom'}, wait_ms=360)
+    await frame_highlight(page, frame, frame.locator('.title-block').first, f'Project created · {PROJECT}', pad=10, opts={'place': 'right'}, wait_ms=360)
     await page.wait_for_timeout(600)
     await finish_clip('03-project', ctx, page, page.video, t_page, t_ready, trim)
 
@@ -209,7 +206,7 @@ async def record_plan(browser):
     await frame.wait_for_function("() => document.querySelectorAll('[data-testid=run-card]').length === 2", timeout=8000)
     await page.wait_for_timeout(800)
     cards = frame.get_by_test_id('run-card')
-    await frame_highlight(page, frame, cards.nth(0), 'Pipeline running · PT now, SFT queued', pad=6, opts={'place': 'top'}, wait_ms=260)
+    await frame_highlight(page, frame, cards.nth(0), 'Pipeline started · step 2 waits for step 1', pad=6, opts={'place': 'top'}, wait_ms=260)
     await page.wait_for_timeout(900)
     await finish_clip('05-plan', ctx, page, page.video, t_page, t_ready, trim)
 
@@ -236,7 +233,7 @@ async def record_train(browser, name, step, title, sub, card_index, best_label, 
     await smooth_scroll(frame, '[data-testid=run-checkpoints]', offset=340, duration=620)
     await page.wait_for_timeout(480)
     rows = frame.locator('[data-testid=run-checkpoints] [data-testid=checkpoint-row]')
-    best_row = rows.last
+    best_row = rows.filter(has=frame.locator('[data-testid=checkpoint-best]')).first
     await frame_highlight(page, frame, best_row, best_label, pad=6, opts={'place': 'top'}, wait_ms=300)
     await page.wait_for_timeout(1400)
     await finish_clip(name, ctx, page, page.video, t_page, t_ready, trim)
@@ -256,10 +253,11 @@ async def record_evaluate(browser):
     rows = frame.locator('[data-testid=checkpoint-row]')
     await frame_cursor_to(page, frame, rows.nth(0).locator('td').nth(1), move_ms=460)
     await page.wait_for_timeout(260)
-    best = frame.locator('[data-testid=checkpoint-best]').last
+    best = rows.filter(has=frame.locator('[data-testid=checkpoint-best]')).filter(has_text='300').first.locator('[data-testid=checkpoint-best]')
     await frame_cursor_to(page, frame, best, move_ms=520)
     await page.wait_for_timeout(240)
-    await frame_highlight(page, frame, rows.last, 'Best overall · step 120 · eval loss 0.63 · token acc 0.86', pad=7, opts={'place': 'top'}, wait_ms=300)
+    best_row = rows.filter(has=frame.locator('[data-testid=checkpoint-best]')).filter(has_text='300').first
+    await frame_highlight(page, frame, best_row, 'Best overall · SFT step 300 · eval loss 0.63 · token acc 0.86', pad=7, opts={'place': 'top'}, wait_ms=300)
     await page.wait_for_timeout(1400)
     await finish_clip('08-evaluate', ctx, page, page.video, t_page, t_ready, trim)
 
@@ -294,13 +292,13 @@ async def record_release(browser):
     await page.evaluate("() => demo.cursorTo(1700, 330)")
     await frame.wait_for_function("() => document.querySelector('[data-testid=selected-run] [data-testid=run-status]')?.textContent?.trim() === 'succeeded'", timeout=10000)
     await page.wait_for_timeout(450)
-    await frame_highlight(page, frame, frame.locator('[data-testid=selected-run]'), 'pcb-assistant:latest · Q4_K_M · ready in Ollama', pad=6, opts={'place': 'top'}, wait_ms=300)
+    await frame_highlight(page, frame, frame.locator('[data-testid=selected-run]'), f'{CHAT_MODEL} · Q4_K_M · ready in Ollama', pad=6, opts={'place': 'top'}, wait_ms=300)
     await page.wait_for_timeout(1500)
     await finish_clip('09-release', ctx, page, page.video, t_page, t_ready, trim)
 
 
 async def scene_chat(browser):
-    opts = {'step': 9, 'title': 'Chat with your model', 'sub': 'In Open WebUI, pcb-assistant:latest answers questions from the knowledge it just learned.', 'url': 'localhost:3000'}
+    opts = {'step': 9, 'title': 'Chat with your model', 'sub': f'In Open WebUI, {CHAT_MODEL} answers from the knowledge it just learned.', 'url': 'localhost:3000'}
     recdir = OUT / '_raw_10-chat'
     shutil.rmtree(recdir, ignore_errors=True)
     ctx, page, t_page = await start_stage(browser, recdir)
@@ -314,46 +312,101 @@ async def scene_chat(browser):
     oy = (mbox['y'] + mbox['height'] / 2) - wbox['y']
     await page.evaluate("([s, x, y]) => demo.zoomChat(s, x, y)", [1.07, ox, oy])
     await page.wait_for_timeout(900)
-    await stage_highlight(page, '.msg.assistant', 'Served locally · pcb-assistant:latest · Q4_K_M', pad=10, opts={'place': 'top'}, wait_ms=280)
+    await stage_highlight(page, '.msg.assistant', f'Served by Ollama on this host · {CHAT_MODEL}', pad=10, opts={'place': 'bottom'}, wait_ms=280)
     await page.wait_for_timeout(1200)
     await finish_clip('10-chat', ctx, page, page.video, t_page, t_ready)
 
 
+# The intro, stinger and outro are pure CSS animation. A live screen recording drops frames on their large blurred
+# gradients, so they are rendered frame by frame instead: Playwright's fake clock drives the page timers, every CSS
+# animation is paused and set to the frame's time, and each frame is a screenshot. The result is evenly spaced frames.
+CINEMATIC_FPS = 50
+SYNC_ANIMATIONS = """(t) => {
+  for (const a of document.getAnimations()) {
+    if (a.__t0 === undefined) a.__t0 = t;
+    a.pause();
+    a.currentTime = t - a.__t0;
+  }
+}"""
+
+
+async def render_cinematic(browser, name, scene):
+    frames = OUT / f'_frames_{name}'
+    shutil.rmtree(frames, ignore_errors=True)
+    frames.mkdir(parents=True)
+    ctx = await make_context(browser)
+    await init_context(ctx)
+    page = await ctx.new_page()
+    page.on('pageerror', lambda e: print('  PAGEERROR', e))
+    await page.clock.install(time=0)
+    await page.goto(STAGE_URL, wait_until='load')
+    await page.evaluate("() => document.fonts.ready.then(() => !!window.demo)")
+    await page.evaluate("(s) => demo.scene(s)", scene)
+    length = TARGETS[name] + 0.5
+    count = round(length * CINEMATIC_FPS)
+    step = 1000 / CINEMATIC_FPS
+    for i in range(count):
+        if i:
+            await page.clock.run_for(round(step))
+        await page.evaluate(SYNC_ANIMATIONS, i * step)
+        await page.screenshot(path=str(frames / f'{i:05d}.png'), animations='allow')
+    await ctx.close()
+    MANIFEST.append({'name': name, 'frames': str(frames), 'fps': CINEMATIC_FPS, 'target': TARGETS[name], 'trim_start': 0.0})
+    print(f'[clip] {name}: {count} frames at {CINEMATIC_FPS} fps', flush=True)
+
+
+async def scene_intro(browser):
+    await render_cinematic(browser, '01-intro', 'intro')
+
+
+async def scene_stinger(browser):
+    await render_cinematic(browser, 'stinger', 'stinger')
+
+
 async def scene_outro(browser):
-    recdir = OUT / '_raw_11-outro'
-    shutil.rmtree(recdir, ignore_errors=True)
-    ctx, page, t_page = await start_stage(browser, recdir)
-    await open_stage(page, 'outro')
-    await page.wait_for_timeout(150)
-    t_ready = time.monotonic()
-    await finish_clip('11-outro', ctx, page, page.video, t_page, t_ready)
+    await render_cinematic(browser, '11-outro', 'outro')
 
 
-async def _main():
+async def scene_state(browser):
+    ctx = await make_context(browser); pg = await ctx.new_page()
+    resp = await pg.request.get(APP_URL + 'api/models'); models = (await resp.json())['ollama']
+    print('[state] ollama models:', [m['name'] for m in models], flush=True)
+    await ctx.close()
+
+
+# Recorded in this order; app scenes build on the mock state that the scenes before them leave.
+SCENES = [
+    ('01-intro', scene_intro), ('stinger', scene_stinger), ('02-terminal', scene_terminal), ('02b-overview', record_overview),
+    ('03-project', record_project), ('04-data', record_data), ('05-plan', record_plan),
+    ('06-pt', lambda b: record_train(b, '06-pt', 5, 'Stage 1: continued pre-training', f'{BASE_MODEL} reads the PCB corpus; the loss falls and the best checkpoint is kept.', 0, 'Best checkpoint · step 570 · eval loss 0.91')),
+    ('07-sft', lambda b: record_train(b, '07-sft', 6, 'Stage 2: LoRA fine-tuning', 'SFT on the Q&A pairs starts from the best PT checkpoint and evaluates while it trains.', 1, 'Best checkpoint · step 300 · eval loss 0.63, not the last one', pre_highlight='Starts from the result of step 1')),
+    ('08-evaluate', record_evaluate), ('09-release', record_release), ('10-chat', scene_chat), ('11-outro', scene_outro),
+]
+
+
+async def _main(selected):
+    names = [n for n, _ in SCENES]
+    unknown = [n for n in selected if n not in names]
+    if unknown:
+        raise SystemExit(f'unknown scene(s) {unknown}; choose from {names}')
     async with async_playwright() as p:
         browser = await p.chromium.launch(args=['--no-sandbox'])
         await reset_state_ctx(browser)
-        await scene_intro(browser)
-        await scene_stinger(browser)
-        await scene_terminal(browser)
-        await record_project(browser)
-        await record_data(browser)
-        await record_plan(browser)
-        await record_train(browser, '06-pt', 5, 'Stage 1 — Continued pre-training', 'Qwen3-4B learns the PCB corpus; loss falls and the best checkpoint is selected.', 0, 'Best checkpoint · step 600 · eval loss 0.91')
-        await record_train(browser, '07-sft', 6, 'Stage 2 — LoRA fine-tuning', 'SFT on the Q&A pairs starts from the best PT checkpoint and evaluates as it trains.', 1, 'Best checkpoint · step 120 · eval loss 0.63', pre_highlight='Starts from PT best checkpoint')
-        await record_evaluate(browser)
-        await record_release(browser)
-        ctx = await make_context(browser); pg = await ctx.new_page()
-        resp = await pg.request.get(APP_URL + 'api/models'); models = (await resp.json())['ollama']
-        print('[state] ollama models:', [m['name'] for m in models], flush=True)
-        await ctx.close()
-        await scene_chat(browser)
-        await scene_outro(browser)
+        for name, fn in SCENES:
+            if selected and name not in selected:
+                continue
+            await fn(browser)
+            if name == '09-release':
+                await scene_state(browser)
         await browser.close()
-    (OUT / 'manifest.json').write_text(json.dumps(MANIFEST, indent=2))
-    print('WROTE', OUT / 'manifest.json')
+    manifest_path = OUT / 'manifest.json'
+    merged = {c['name']: c for c in (json.loads(manifest_path.read_text()) if selected and manifest_path.exists() else [])}
+    merged.update({c['name']: c for c in MANIFEST})
+    manifest_path.write_text(json.dumps([merged[n] for n in names if n in merged], indent=2))
+    print('WROTE', manifest_path)
 
 
 if __name__ == '__main__':
     with DemoEnv():
-        asyncio.run(_main())
+        # Optional scene names record only those (and merge them into the manifest); app scenes need the ones before them.
+        asyncio.run(_main(sys.argv[1:]))

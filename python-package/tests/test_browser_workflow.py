@@ -256,6 +256,7 @@ class BrowserWorkflowTests(unittest.TestCase):
     def test_6_removed_version_stays_away_after_a_restart(self):
         self.loaf("model", "rm", "ferry:v1", "--yes")
         self.loaf("stop")
-        self.loaf("run")
+        # A plain run starts Luntu only; `run last` repeats the most recent run with names, here chat.
+        self.loaf("run", "last")
         self.assertEqual(self.models(), ["ferry:latest", BASE])
         self.assertTrue(self.chat("ferry:latest"))

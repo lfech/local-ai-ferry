@@ -538,8 +538,65 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.call("GET", "/system/audit", account="nobody", expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
         await self.sign_in("nobody-here", "wrong-password-123", expect=401)
-        unknown = (await self.call("GET", "/system/audit?limit=1", account="viewer"))[0]
-        self.assertEqual((unknown["account"], unknown["account_name"], unknown["target_name"]), ("nobody-here", None, None))
+        # Issue 34: only admin sees a typed name that matched no account; the others see it redacted. Known names stay.
+        unknown = (await self.call("GET", "/system/audit?limit=1", account="admin"))[0]
+        self.assertEqual((unknown["account"], unknown["account_name"], unknown["target_name"], unknown["detail"]["name"]),
+                         (None, None, None, "nobody-here"))
+        self.assertNotIn("redacted", unknown)
+        for viewer in ("viewer", "manager"):
+            hidden = await self.call("GET", "/system/audit", account=viewer)
+            self.assertEqual((hidden[0]["account"], hidden[0]["detail"]["name"], hidden[0]["redacted"],
+                              hidden[0]["detail"]["result"]), (None, None, True, "failed"))
+            self.assertNotIn("nobody-here", json.dumps(hidden))
+            self.assertTrue(any(e["kind"] == "sign-in" and e["detail"].get("name") == "admin" and not e.get("redacted")
+                                for e in hidden))
+        # Stored as typed, in the detail only: redacted on read.
+        self.assertEqual((self.store.audit_events(1)[0]["account"], self.store.audit_events(1)[0]["detail"]["name"]),
+                         (None, "nobody-here"))
+        # The old name of a renamed account equals its ID but matches no account name: it names no account either.
+        self.store.change_account("operator", {"name": "op2"})
+        await self.sign_in("operator", "wrong-password-123", expect=401)
+        stored = self.store.audit_events(1)[0]
+        self.assertEqual((stored["account"], stored["account_name"], stored["detail"]["name"]), (None, None, "operator"))
+        hidden = (await self.call("GET", "/system/audit?limit=1", account="viewer"))[0]
+        self.assertEqual((hidden["account"], hidden["detail"]["name"], hidden["redacted"]), (None, None, True))
+        # Events recorded before this fix name the typed text as account: they are redacted alike.
+        self.store.add_audit("sign-in", "typed-secret", {"name": "typed-secret", "result": "failed"})
+        hidden = (await self.call("GET", "/system/audit?limit=1", account="viewer"))[0]
+        self.assertNotIn("typed-secret", json.dumps(hidden))
+
+    # Issue 31: the account panel shows which administrator a restore kept and what follows a password.
+    async def test_the_accounts_answer_marks_held_administrators(self):
+        listed = {row["id"]: row for row in await self.call("GET", "/accounts", account="admin")}
+        self.assertEqual({row["held"] for row in listed.values()}, {False})
+        self.assertNotIn("held_until", listed["admin"])
+        entries = [{"id": "chief", "name": "chief", "permissions": list(accounts.ALL)},
+                   {"id": "admin", "name": "admin", "permissions": ["r.view"]}]
+        self.store.restore_accounts(entries, accounts.NO_ACCOUNT)
+        listed = {row["id"]: row for row in await self.call("GET", "/accounts", account="admin")}
+        self.assertEqual({key: listed["admin"][key] for key in ("held", "held_until", "held_removed", "held_name")},
+                         {"held": True, "held_until": ["chief"], "held_removed": False, "held_name": "admin"})
+        self.assertFalse(listed["chief"]["held"])
+
+    # Issue 33: the names of research owners for r.all, and the record of a change of another account's research.
+    async def test_research_owners_and_changes_for_another_account(self):
+        owners = await self.call("GET", "/research/owners", account="viewer")
+        self.assertEqual(owners["researcher"], "researcher")
+        denied = await self.call("GET", "/research/owners", account="researcher", expect=403)
+        self.assertIn("r.all", denied["error"])
+        before = len(self.store.audit_events())
+        body = {"owner": "researcher", "action": "PATCH /api/runs/r1", "item": "r1"}
+        for account in ("viewer", "researcher"):
+            await self.call("POST", "/research/on-behalf", account=account, body=body, expect=403)
+        for bad in ({**body, "owner": "admin"}, {**body, "owner": "Bad Name"}, {**body, "action": ""},
+                    {**body, "item": "x" * 81}, {"owner": "researcher"}):
+            await self.call("POST", "/research/on-behalf", account="admin", body=bad, expect=400)
+        self.assertEqual(len(self.store.audit_events()), before)
+        self.assertEqual(await self.call("POST", "/research/on-behalf", account="admin", body=body), {"ok": True})
+        event = self.store.audit_events(1)[0]
+        self.assertEqual((event["kind"], event["account"], event["account_name"], event["target_name"], event["detail"]),
+                         ("research.on-behalf", "admin", "admin", "researcher",
+                          {"id": "researcher", "action": "PATCH /api/runs/r1", "item": "r1"}))
 
     def test_a_database_without_names_in_its_audit_trail_gets_them(self):
         with tempfile.TemporaryDirectory() as folder:

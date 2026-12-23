@@ -1232,6 +1232,7 @@
       "permissions": [
         "r.view",
         "r.all",
+        "r.all.write",
         "r.run",
         "r.publish",
         "s.view",
@@ -2334,6 +2335,38 @@
         },
         "account_name": "former",
         "target_name": "oldname"
+      },
+      {
+        "id": 7,
+        "time": "2026-12-19T09:40:00Z",
+        "kind": "accounts.held",
+        "account": "host",
+        "detail": {
+          "held": [
+            "anna"
+          ],
+          "reason": "the restored administrators have no password",
+          "result": "ok"
+        },
+        "account_name": null,
+        "target_name": null
+      },
+      {
+        "id": 8,
+        "time": "2026-12-19T09:50:00Z",
+        "kind": "accounts.released",
+        "account": "a-anna",
+        "detail": {
+          "id": "a-anna",
+          "removed": [
+            "admin.kept"
+          ],
+          "followed": [],
+          "kept": [],
+          "result": "ok"
+        },
+        "account_name": "anna",
+        "target_name": "anna"
       }
     ]
   }

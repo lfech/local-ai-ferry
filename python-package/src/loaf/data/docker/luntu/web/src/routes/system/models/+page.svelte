@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { api } from '../../../lib/api';
+	import { onDestroy } from 'svelte';
+	import { api, type HubAuxiliary, type HubModel, type HubVariant } from '../../../lib/api';
 	import { can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { confirmAction, runCommand } from '../../../lib/command.svelte';
 	import Icon from '../../../lib/Icon.svelte';
@@ -12,9 +13,23 @@
 
 	type Key = 'name' | 'size' | 'time';
 	type Kind = 'chat' | 'research';
+	const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 	let data = $state<SystemModels | null>(null);
 	let kind = $state<Kind>('chat');
 	let repo = $state('');
+	let quantization = $state('');
+	let suggestions = $state<HubModel[]>([]);
+	let showSuggestions = $state(false);
+	let suggestActive = $state(-1);
+	let suggestBusy = $state(false);
+	let suggestError = $state('');
+	let variants = $state<HubVariant[]>([]);
+	let auxiliary = $state<HubAuxiliary[]>([]);
+	let filesBusy = $state(false);
+	let filesError = $state('');
+	let suggestTimer: ReturnType<typeof setTimeout> | undefined;
+	let filesTimer: ReturnType<typeof setTimeout> | undefined;
+	let suggestSeq = 0, filesSeq = 0, lastRepository = '';
 	let importPath = $state('');
 	let importName = $state('');
 	let exportName = $state('');
@@ -33,14 +48,154 @@
 		{ kind: 'chat', title: 'Chat models', empty: 'No chat model is left. Open WebUI has nothing to chat with until you download one.' },
 		{ kind: 'research', title: 'Research models', empty: 'No research model is left. Training needs one as its base.' }
 	];
-	const valid = $derived(kind === 'chat' ? /^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(repo.trim()) : /^[\w.-]+\/[\w.-]+$/.test(repo.trim()));
+	const cleanSource = (value: string) => value.trim()
+		.replace(/^https?:\/\/(?:www\.)?huggingface\.co\//i, '')
+		.replace(/^hf\.co\//i, '')
+		.replace(/\/+$/, '');
+	function parseSource(value: string) {
+		const text = cleanSource(value);
+		const cut = text.indexOf(':');
+		return cut < 0 ? { repository: text.trim(), quant: '' }
+			: { repository: text.slice(0, cut).trim(), quant: text.slice(cut + 1).trim() };
+	}
+	const parsedSource = $derived(parseSource(repo));
+	const repositoryReady = $derived(REPOSITORY.test(parsedSource.repository));
+	const chosenQuant = $derived(quantization || parsedSource.quant);
+	const valid = $derived(kind === 'chat'
+		? repositoryReady && !!chosenQuant
+			&& (variants.length ? variants.some((v) => v.quantization === chosenQuant && !v.split) : /^[\w.-]+$/.test(chosenQuant))
+		: repositoryReady);
+	const canonical = $derived(kind === 'chat' && chosenQuant ? `${parsedSource.repository}:${chosenQuant}` : parsedSource.repository);
+	const compact = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
+	const canLocal = $derived(!!data && can('m.download'));
+	const importReady = $derived(canLocal && !!importPath.trim() && !!importName.trim());
+	const exportReady = $derived(canLocal && !!exportName && !!exportPath.trim());
 	const modelChoices = $derived([...new Set([
 		...(data?.chat ?? []).map((m) => m.name),
 		...(data?.research ?? []).map((m) => m.name)
 	])]);
-	const canLocal = $derived(!!data && can('m.download'));
-	const importReady = $derived(canLocal && !!importPath.trim() && !!importName.trim());
-	const exportReady = $derived(canLocal && !!exportName && !!exportPath.trim());
+
+	function clearLookup() {
+		clearTimeout(filesTimer);
+		filesSeq++;
+		filesBusy = false;
+		filesError = '';
+		variants = [];
+		auxiliary = [];
+	}
+
+	function scheduleFiles(repository: string) {
+		clearLookup();
+		if (kind !== 'chat' || !REPOSITORY.test(repository) || !online) return;
+		const seq = filesSeq;
+		filesBusy = true;
+		filesTimer = setTimeout(async () => {
+			try {
+				const answer = await api.hubFiles(kind, repository);
+				if (seq !== filesSeq) return;
+				variants = answer.variants;
+				auxiliary = answer.auxiliary;
+				filesError = '';
+				if (!quantization && !parseSource(repo).quant && variants.length === 1) quantization = variants[0].quantization;
+			} catch (x) {
+				if (seq !== filesSeq) return;
+				variants = [];
+				auxiliary = [];
+				filesError = x instanceof Error ? x.message : String(x);
+			} finally {
+				if (seq === filesSeq) filesBusy = false;
+			}
+		}, 300);
+	}
+
+	function scheduleSearch(query: string) {
+		clearTimeout(suggestTimer);
+		const seq = ++suggestSeq;
+		if (!online || query.length < 2) {
+			suggestions = []; showSuggestions = false; suggestBusy = false; suggestError = '';
+			return;
+		}
+		suggestBusy = true;
+		suggestTimer = setTimeout(async () => {
+			try {
+				const answer = await api.hubModels(kind, query);
+				if (seq !== suggestSeq) return;
+				suggestions = answer.models;
+				suggestActive = -1;
+				showSuggestions = suggestions.length > 0;
+				suggestError = '';
+			} catch (x) {
+				if (seq !== suggestSeq) return;
+				suggestions = [];
+				showSuggestions = false;
+				suggestError = x instanceof Error ? x.message : String(x);
+			} finally {
+				if (seq === suggestSeq) suggestBusy = false;
+			}
+		}, 250);
+	}
+
+	function onRepoInput(event: Event) {
+		const value = (event.currentTarget as HTMLInputElement).value;
+		repo = value;
+		const next = parseSource(value).repository;
+		if (next !== lastRepository) {
+			lastRepository = next;
+			quantization = '';
+			scheduleFiles(next);
+		}
+		suggestError = '';
+		scheduleSearch(next);
+	}
+
+	function selectSuggestion(model: HubModel) {
+		clearTimeout(suggestTimer);
+		suggestSeq++;
+		repo = model.id;
+		quantization = '';
+		lastRepository = model.id;
+		suggestions = []; showSuggestions = false; suggestActive = -1; suggestBusy = false; suggestError = '';
+		scheduleFiles(model.id);
+	}
+
+	function onRepoKey(event: KeyboardEvent) {
+		if (event.key === 'ArrowDown' && suggestions.length) {
+			event.preventDefault();
+			showSuggestions = true;
+			suggestActive = Math.min(suggestions.length - 1, suggestActive + 1);
+		} else if (event.key === 'ArrowUp' && suggestions.length) {
+			event.preventDefault();
+			showSuggestions = true;
+			suggestActive = Math.max(0, suggestActive - 1);
+		} else if (event.key === 'Enter' && showSuggestions && suggestActive >= 0) {
+			event.preventDefault();
+			selectSuggestion(suggestions[suggestActive]);
+		} else if (event.key === 'Escape') {
+			showSuggestions = false;
+		}
+	}
+
+	function setKind(next: Kind) {
+		if (kind === next) return;
+		kind = next;
+		quantization = '';
+		suggestions = []; showSuggestions = false; suggestActive = -1; suggestError = '';
+		scheduleFiles(parsedSource.repository);
+		scheduleSearch(parsedSource.repository);
+	}
+
+	function resetDownload() {
+		clearTimeout(suggestTimer);
+		clearLookup();
+		suggestSeq++;
+		repo = ''; quantization = ''; suggestions = []; showSuggestions = false; suggestActive = -1;
+		suggestBusy = false; suggestError = ''; lastRepository = '';
+	}
+
+	onDestroy(() => {
+		clearTimeout(suggestTimer);
+		clearTimeout(filesTimer);
+	});
 
 	async function importModel() {
 		const path = importPath.trim();
@@ -58,7 +213,8 @@
 	}
 
 	async function download() {
-		const name = repo.trim();
+		if (!valid) return;
+		const name = kind === 'chat' ? `${parsedSource.repository}:${chosenQuant}` : parsedSource.repository;
 		const ok = kind === 'chat'
 			? await runCommand({ type: 'model.download', model: name })
 			: await confirmAction({
@@ -66,7 +222,7 @@
 				text: 'The download runs in the background. Jobs shows its progress. Luntu pins the current commit and checks every file against its SHA-256.',
 				run: () => api.download('model', name)
 			});
-		if (ok) repo = '';
+		if (ok) resetDownload();
 	}
 	async function rename() {
 		const r = renaming;
@@ -87,13 +243,60 @@
 		<h2>Download from Hugging Face</h2>
 		<div class="row wrap end">
 			<div class="seg" role="group" aria-label="Use the model for">
-				{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => (kind = k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
+				{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => setKind(k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
 			</div>
 			<label class="field grow"><span>{kind === 'chat' ? 'GGUF repository and quantization' : 'Safetensors repository'}</span>
-				<input data-testid="model-repo" bind:value={repo} placeholder={kind === 'chat' ? 'OWNER/REPO:Q4_K_M' : 'OWNER/REPO'} autocomplete="off" spellcheck="false" />
+				<div class="repo-box">
+					<input data-testid="model-repo" bind:value={repo} placeholder={kind === 'chat' ? 'owner/name or hf.co/owner/name:Q4_K_M' : 'owner/name or hf.co/owner/name'}
+						autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list"
+						aria-expanded={showSuggestions} aria-controls="model-repo-suggestions"
+						oninput={onRepoInput} onkeydown={onRepoKey} onblur={() => (showSuggestions = false)}
+						onfocus={() => suggestions.length && (showSuggestions = true)} />
+					{#if showSuggestions && suggestions.length}
+						<ul class="suggestions" id="model-repo-suggestions" role="listbox" data-testid="model-suggestions">
+							{#each suggestions as model, index (model.id)}
+								<li role="option" aria-selected={index === suggestActive}>
+									<button type="button" class="suggestion" class:on={index === suggestActive}
+										onmousedown={(event) => event.preventDefault()} onclick={() => selectSuggestion(model)}>
+										<span class="mono">{model.id}</span>
+										{#if model.downloads != null}<span class="small muted">{compact(model.downloads ?? 0)} downloads</span>{/if}
+									</button>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
 			</label>
+			{#if kind === 'chat'}
+				<label class="field quant"><span>Quantization</span>
+					<select data-testid="model-variant" value={chosenQuant} disabled={!repositoryReady || filesBusy || !variants.length}
+						onchange={(event) => (quantization = event.currentTarget.value)}>
+						<option value="" disabled>{filesBusy ? 'Loading variants…' : variants.length ? 'Choose a quantization' : 'No quantization found'}</option>
+						{#each variants as variant (variant.quantization)}
+							<option value={variant.quantization} disabled={variant.split}>
+								{variant.quantization}{#if variant.split}{' · split, not supported'}{:else if variant.size != null}{' · '}{sizeText(variant.size)}{/if}
+							</option>
+						{/each}
+					</select>
+				</label>
+			{/if}
 			<button class="btn primary" data-testid="model-download" disabled={!data || !online || !can('m.download') || !valid} onclick={download}>Download</button>
 		</div>
+		{#if suggestBusy}<div class="small muted" data-testid="model-search-status">Searching Hugging Face…</div>{/if}
+		{#if suggestError}<div class="small error" role="alert">Hugging Face search: {suggestError}</div>{/if}
+		{#if filesBusy}<div class="small muted" data-testid="model-files-status">Looking up model files…</div>{/if}
+		{#if filesError}<div class="small error" role="alert">Model files: {filesError}</div>{/if}
+		{#if kind === 'chat' && auxiliary.length}
+			<div class="small muted aux" data-testid="model-auxiliary">
+				<span>Also in this repository (not downloaded):</span>
+				{#each auxiliary as item (item.file)}
+					<span class="pill" title={item.file}>{item.role === 'draft' ? 'draft' : 'projector'} · {item.file.split('/').pop()}{#if item.size != null}{' · '}{sizeText(item.size)}{/if}</span>
+				{/each}
+			</div>
+		{/if}
+		{#if repositoryReady && (kind === 'research' || chosenQuant)}
+			<p class="muted small" data-testid="model-canonical">Source: <span class="mono">hf.co/{canonical}</span></p>
+		{/if}
 		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
 		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
 	</div>
@@ -192,6 +395,19 @@
 	.dl p { margin: 0; }
 	.end { align-items: flex-end; }
 	.grow { flex: 1 1 320px; }
+	.quant { flex: 0 1 220px; }
+	.repo-box { position: relative; }
+	.suggestions {
+		position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px;
+		list-style: none; background: var(--bg-card); border: 1px solid var(--line); border-radius: 8px;
+		box-shadow: var(--shadow); max-height: 260px; overflow-y: auto; display: grid; gap: 2px;
+	}
+	.suggestion {
+		display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%;
+		border: 0; background: none; padding: 6px 8px; border-radius: 6px; text-align: left; cursor: pointer;
+	}
+	.suggestion:hover, .suggestion.on { background: var(--bg-hover); }
+	.aux { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 	.group { display: grid; gap: 8px; }
 	.group p { margin: 0; }
 	td, th { width: auto; }

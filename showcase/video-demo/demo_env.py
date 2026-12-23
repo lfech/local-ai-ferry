@@ -8,22 +8,36 @@ NODE_BIN = os.environ.get('NODE_BIN') or shutil.which('node')
 NODE = Path(NODE_BIN) if NODE_BIN else None
 
 
+WEB_SRC = REPO_ROOT / 'python-package' / 'src' / 'loaf' / 'data' / 'docker' / 'luntu' / 'web'
+STAMP = WORKDIR / '.demo-source-stamp'
+
+
+def _source_stamp():
+    """Newest modification time and file count of the Luntu web source (without its mock): a changed app rebuilds."""
+    files = [p for p in WEB_SRC.rglob('*') if p.is_file() and not ({'node_modules', 'build', '.svelte-kit', 'mock'} & set(p.relative_to(WEB_SRC).parts))]
+    return f"{max((p.stat().st_mtime_ns for p in files), default=0)}:{len(files)}"
+
+
 def prepare_workdir(log=print):
-    """Build the Luntu web app into WORKDIR if needed and sync the demo mock files."""
-    if not WORKDIR.exists() or not (WORKDIR / 'build' / 'index.html').exists():
-        src = REPO_ROOT / 'python-package' / 'src' / 'loaf' / 'data' / 'docker' / 'luntu' / 'web'
-        log(f'[prepare] copying Luntu web source from {src}')
-        WORKDIR.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(src, WORKDIR, ignore=shutil.ignore_patterns('node_modules', 'build', '.svelte-kit'))
+    """Build the current Luntu web app into WORKDIR when its source changed, and sync the demo mock files."""
+    stamp = _source_stamp()
+    built = (WORKDIR / 'build' / 'index.html').exists() and STAMP.exists() and STAMP.read_text() == stamp
+    if not built or os.environ.get('LOAF_DEMO_REBUILD') == '1':
+        log(f'[prepare] copying Luntu web source from {WEB_SRC}')
+        WORKDIR.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(WEB_SRC, WORKDIR, dirs_exist_ok=True, ignore=shutil.ignore_patterns('node_modules', 'build', '.svelte-kit', 'mock'))
         npm = str(NODE.parent / 'npm') if NODE else shutil.which('npm')
-        if not NODE or not Path(npm).exists():
-            raise RuntimeError('Node.js/npm not found. Put node on PATH or set NODE_BIN=/path/to/node.')
         env = os.environ.copy()
-        env['PATH'] = str(NODE.parent) + os.pathsep + env.get('PATH', '')
-        log('[prepare] npm ci')
-        subprocess.run([npm, 'ci', '--no-audit', '--no-fund'], cwd=WORKDIR, env=env, check=True)
-        log('[prepare] npm run build')
-        subprocess.run([npm, 'run', 'build'], cwd=WORKDIR, env=env, check=True)
+        if NODE:
+            env['PATH'] = str(NODE.parent) + os.pathsep + env.get('PATH', '')
+        if not (WORKDIR / 'node_modules').exists():
+            if not npm or not Path(npm).exists():
+                raise RuntimeError('npm not found: put Node.js 22 + npm on PATH, set NODE_BIN, or provide node_modules in ' + str(WORKDIR))
+            log('[prepare] npm ci')
+            subprocess.run([npm, 'ci', '--no-audit', '--no-fund'], cwd=WORKDIR, env=env, check=True)
+        log('[prepare] vite build')
+        subprocess.run([str(NODE) if NODE else 'node', 'node_modules/vite/bin/vite.js', 'build'], cwd=WORKDIR, env=env, check=True)
+        STAMP.write_text(stamp)
     mock_dir = WORKDIR / 'mock'
     mock_dir.mkdir(parents=True, exist_ok=True)
     for name in ('server-demo.mjs', 'fixtures-demo.json', 'system.mjs'):

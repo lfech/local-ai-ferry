@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64" role="img" aria-label="Local AI Ferry logo">
+  <defs>
+    <linearGradient id="loaf-sky" x1="0" y1="0" x2="0.35" y2="1">
+      <stop offset="0" stop-color="#ffd98a"/>
+      <stop offset="0.55" stop-color="#f6a04c"/>
+      <stop offset="1" stop-color="#e0672d"/>
+    </linearGradient>
+    <radialGradient id="loaf-glow" cx="0.72" cy="0.22" r="0.6">
+      <stop offset="0" stop-color="#fff4d2" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#fff4d2" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="loaf-hull" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#233566"/>
+      <stop offset="1" stop-color="#0a0e22"/>
+    </linearGradient>
+    <clipPath id="loaf-clip"><rect width="64" height="64" rx="16"/></clipPath>
+  </defs>
+  <g clip-path="url(#loaf-clip)">
+    <rect width="64" height="64" fill="url(#loaf-sky)"/>
+    <rect width="64" height="64" fill="url(#loaf-glow)"/>
+    <path d="M0 40Q8 37 16 40T32 40T48 40T64 40V64H0Z" fill="#3d63c9"/>
+    <g transform="translate(-1.25 -26.6) scale(1.75)">
+      <rect x="11.76" y="34.88" width="15.12" height="4.32" rx="0.9" fill="url(#loaf-hull)"/>
+      <rect x="21.48" y="31.28" width="2.88" height="3.96" rx="0.45" fill="url(#loaf-hull)"/>
+      <rect x="21.48" y="32.15" width="2.88" height="0.7" fill="#ffd77c" opacity="0.9"/>
+      <rect x="13.56" y="36.32" width="2.16" height="1.44" rx="0.32" fill="#ffe9a8"/>
+      <rect x="17.16" y="36.32" width="2.16" height="1.44" rx="0.32" fill="#ffe9a8"/>
+      <rect x="20.76" y="36.32" width="2.16" height="1.44" rx="0.32" fill="#ffe9a8"/>
+      <path d="M6 39.2H31.92L29.2 44.2Q28.85 44.6 28.3 44.6H9.7Q9.15 44.6 8.8 44.2Z" fill="url(#loaf-hull)"/>
+      <path d="M6 39.2H31.92" fill="none" stroke="#ffd9a0" stroke-opacity="0.55" stroke-width="0.4"/>
+    </g>
+    <path d="M0 51Q8 48 16 51T32 51T48 51T64 51V64H0Z" fill="#24479f"/>
+    <path d="M0 58Q8 55.5 16 58T32 58T48 58T64 58V64H0Z" fill="#16224f" opacity="0.7"/>
+  </g>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+</svg>

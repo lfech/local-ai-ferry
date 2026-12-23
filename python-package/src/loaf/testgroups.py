@@ -29,7 +29,7 @@ FUNCTIONAL_GROUPS = (
         "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests", "test_mcpo.McpoDefinitionTests", "test_packagelocks",
         "test_mcpo_docker", "test_mcpo_payload", "test_mcpo_runtime")),
     Group("Research and insight", "cli", 0.05, ("test_host_commands", "test_research", "test_training", "test_swift_export", "test_luntu_gate", "test_guard", "test_commands", "test_backups", "test_interrupted_import",
-                                                 "test_luntu_autobatch", "test_luntu_backend", "test_luntu_runner",
+                                                 "test_luntu_autobatch", "test_luntu_backend", "test_luntu_runner", "test_dockerproxy",
                                                  "test_dataprep.RouteTests", "test_dataprep.CorpusTests",
                                                  "test_dataprep.LibreOfficeTests", "test_dataprep.ConvertDocumentTests",
                                                  "test_dataprep.PrepareFlowTests",

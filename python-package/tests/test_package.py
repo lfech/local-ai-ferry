@@ -181,7 +181,7 @@ class PackageTests(ProjectCase):
             self.assertEqual(len(commands), 5)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
             self.assertIn(b'docker', commands[0])
-            self.assertIn(b'luntu-guard research-ui research-ui-gate luntu-runner', commands[0])
+            self.assertIn(b'luntu-guard research-ui research-ui-gate luntu-runner-proxy luntu-runner', commands[0])
             self.assertTrue(any(b'searxng' in line for line in commands))
             self.assertTrue(any(b'--profile offline up' in line for line in commands))
             self.assertTrue(any(b'--no-build' in line for line in commands))
@@ -849,7 +849,7 @@ class PackageTests(ProjectCase):
 @unittest.skipUnless(environ.get('RUN_DOCKER_TESTS') == '1', 'Set RUN_DOCKER_TESTS=1 to enable Docker tests.')
 class WorkflowPreviewTests(ProjectCase):
     # Every Compose workflow and the export accept the current directory as their project. The export reviews small
-    # example data only: the project's two settings files and the empty volumes of an unused namespace.
+    # example data only: the project's three settings files (cli.ini, luntu.ini, models.ini) and the empty volumes of an unused namespace.
     def test_every_workflow_can_use_the_current_directory(self):
         with tempfile.TemporaryDirectory(prefix='loaf project with spaces ') as folder, ThreadPoolExecutor(4) as workers:
             root = self.project(folder, default_images_included='', default_optional_parts='config')
@@ -862,7 +862,7 @@ class WorkflowPreviewTests(ProjectCase):
                 self.assertEqual(result.returncode, 1, result.stdout)
                 self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "data/dist/loaf"}'.encode(),
                               result.stderr)
-            (root / 'dist').mkdir()
+            (root / 'data/dist').mkdir(parents=True, exist_ok=True)
             (root / 'data/dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             previews = {
                 mode: workers.submit(
@@ -875,7 +875,7 @@ class WorkflowPreviewTests(ProjectCase):
                     result = preview.result()
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertIn(str(root.resolve()), result.stdout.decode('utf-8'))
-            self.assertRegex(previews['export'].result().stdout.decode(), r'config +files +no previous export +2 files')
+            self.assertRegex(previews['export'].result().stdout.decode(), r'config +files +no previous export +3 files')
             self.assertNotIn(b'images', previews['export'].result().stdout)
             self.assertFalse((root/'data/.run.lock').exists())
 

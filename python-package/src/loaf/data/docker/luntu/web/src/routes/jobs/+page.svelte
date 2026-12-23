@@ -5,6 +5,7 @@
 	import { cancelRun, deleteRun, mayCancel } from '../../lib/actions';
 	import { isTraining, runDetail, runTitle, when } from '../../lib/util';
 	import Loading from '../../lib/Loading.svelte';
+	import Owner from '../../lib/Owner.svelte';
 	import Icon from '../../lib/Icon.svelte';
 	import SortHead from '../../lib/SortHead.svelte';
 	import { Sort } from '../../lib/sort.svelte';
@@ -16,6 +17,7 @@
 	let nameFilter = $state('');
 	let projectFilter = $state('all');
 	let statusFilter = $state('all');
+	let ownerFilter = $state('all');
 	const sort = new Sort<SortKey>('created', { created: -1 });
 
 	const loader = new Loader(() => api.runs().then((r) => (runs = r)), () => runs !== null);
@@ -65,6 +67,8 @@
 		if ((runs ?? []).some((r) => r.project == null)) found.set('none', 'No training');
 		return [...found].map(([id, label]) => ({ id, label })).sort((a, b) => a.label.localeCompare(b.label));
 	});
+	// Whose jobs: offered only to accounts that see those of others.
+	const owners = $derived([...new Map((runs ?? []).flatMap((r) => (r.owner ? [[r.owner.id, r.owner.name] as const] : [])))].sort((a, b) => a[1].localeCompare(b[1])));
 	const statusOptions = $derived.by(() => {
 		const found = new Map<string, string>();
 		for (const r of runs ?? []) found.set(r.status, r.status);
@@ -84,18 +88,20 @@
 			const name = `${runName(r)} ${runSubtitle(r)} ${r.name ?? ''}`.toLowerCase();
 			return (typeFilter === 'all' || runType(r).key === typeFilter)
 				&& (statusFilter === 'all' || r.status === statusFilter)
+				&& (ownerFilter === 'all' || (r.owner?.id ?? 'own') === ownerFilter)
 				&& (projectFilter === 'all' || projectKey(r) === projectFilter)
 				&& (!needle || name.includes(needle));
 		});
 		return sort.rows(filtered, (r, key) => sortingText(r, key).toLowerCase(), (r) => String(r.id));
 	});
 	const filtersActive = $derived.by(() => typeFilter !== 'all' || nameFilter.trim() !== ''
-		|| projectFilter !== 'all' || statusFilter !== 'all');
+		|| projectFilter !== 'all' || statusFilter !== 'all' || ownerFilter !== 'all');
 	function clearFilters() {
 		typeFilter = 'all';
 		nameFilter = '';
 		projectFilter = 'all';
 		statusFilter = 'all';
+		ownerFilter = 'all';
 	}
 </script>
 
@@ -132,6 +138,14 @@
 					{#each statusOptions as s (s.key)}<option value={s.key}>{s.label}</option>{/each}
 				</select>
 			</label>
+			{#if owners.length}<label class="field">
+				<span>Account</span>
+				<select bind:value={ownerFilter} data-testid="runs-filter-owner">
+					<option value="all">All accounts</option>
+					<option value="own">My jobs</option>
+					{#each owners as [id, name] (id)}<option value={id}>{name}</option>{/each}
+				</select>
+			</label>{/if}
 			{#if filtersActive}<button class="btn ghost" data-testid="runs-filter-clear" onclick={clearFilters}>Clear filters</button>{/if}
 		</div>
 
@@ -163,7 +177,7 @@
 						{#each visible as r (r.id)}
 							<tr data-testid="run-row" data-run-id={r.id} data-run-type={runType(r).key}>
 								<td class="pick">{#if comparable(r)}<input type="checkbox" title="Compare this training" aria-label="Compare {runName(r)} {r.id}" data-testid="run-compare" checked={chosen.includes(String(r.id))} onchange={() => pick(String(r.id))} />{/if}</td>
-								<td><a href="#/jobs/{r.id}">{runName(r)}</a>{#if runSubtitle(r)}<div class="muted small">{runSubtitle(r)}</div>{/if}{#if r.owner}<div class="muted small">{r.owner.name}</div>{/if}</td>
+								<td><a href="#/jobs/{r.id}">{runName(r)}</a>{#if runSubtitle(r)}<div class="muted small">{runSubtitle(r)}</div>{/if}{#if r.owner}<div><Owner item={r} /></div>{/if}</td>
 								<td><span class="pill">{runType(r).label}</span></td>
 								<td>{projectLabel(r)}</td>
 								<td>

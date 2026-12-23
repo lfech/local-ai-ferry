@@ -128,10 +128,10 @@ model again whose saved definition still exists.
 
 Luntu stands for **Loaf Unified Training UI**.
 
-Luntu runs from the first `loaf run` on. `loaf stop luntu` stops it, and so does Stop on Luntu's row of the Overview, after a confirmation that names the host command that starts it again (`loaf … run luntu`); a running training goes on without Luntu, and waiting and queued trainings stay. The next start of Luntu takes them over in their order, and you can cancel them there. Other queued jobs, such as downloads, are lost; start them again. The Activity page lists each command with a short description and opens its full request, Docker commands and output in a popup; the Images page's More info lists the untagged images and build cache that cleaning removes, with the disk space it frees, shared layers counted once. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
+Luntu runs from the first `loaf run` on. `loaf stop luntu` stops it together with its job runner, and so does Stop on Luntu's row of the Overview, after a confirmation that names the host command that starts it again (`loaf … run luntu`); a running training goes on without Luntu, and waiting and queued trainings stay. The next start of Luntu takes them over in their order, and you can cancel them there. Other queued jobs, such as downloads, are lost; start them again. The Activity page lists each command with a short description and opens its full request, Docker commands and output in a popup; the Images page's More info lists the untagged images and build cache that cleaning removes, with the disk space it frees, shared layers counted once. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
 steps, follow the runs and release a checkpoint. It runs no commands. It has no route out and no Docker socket. Its
-runner, `luntu-runner`, is the only research service with the Docker socket, and it starts only typed jobs from fixed
-templates: a `train-pt` or `train-sft` job for the training workers, a `download` job for a download worker (see
+runner, `luntu-runner`, is the only research service that reaches Docker, and only through its own socket proxy,
+`luntu-runner-proxy`; it starts only typed jobs from fixed templates: a `train-pt` or `train-sft` job for the training workers, a `download` job for a download worker (see
 [Downloads](#downloads)), a `prepare` job for the data-preparation worker with `[luntu] prepare = true` (see
 [Prepare a source folder](#prepare-a-source-folder)) and an `export` job for the networkless conversion and the
 registration worker on `research-llm` (see [Export a checkpoint](#export-a-checkpoint)).
@@ -140,7 +140,8 @@ registration worker on `research-llm` (see [Export a checkpoint](#export-a-check
 | --- | --- | --- |
 | `research-ui-gate` | Published on `127.0.0.1` at `[luntu] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
 | `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts or the settings database. |
-| `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key and actor key, the state volume read-only, the GPUs. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
+| `luntu-runner` | Its own network to Luntu | Its key and actor key, the state volume read-only, the GPUs, and the socket of its Docker proxy. It runs as Luntu's user without capabilities. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
+| `luntu-runner-proxy` | None | The host's Docker socket, and its own socket in a volume that only the runner mounts. It forwards only the Docker calls of the runner (worker images, its own workers, create, start, wait, stop, logs, remove) and refuses, with 403 in the runner's log and its own, any container outside the worker template: privileged, a host namespace, a capability, a device other than the GPU, a volume of another deployment or a write outside the template's folders, missing or larger limits (memory, CPUs, processes, memory scratch space), a bind other than one real subfolder of the sources folder read-only (it sees that folder read-only and refuses links), root, another image; it lists only this deployment's workers. It fails closed. |
 
 ### Storage
 
@@ -196,10 +197,17 @@ Every forwarded request carries a gate-signed actor token (`X-Loaf-Actor`) with 
 permissions. The command guard and the runner verify it with the `luntu-actor-key` secret, which Luntu itself never
 receives, so the guard and runner keys alone do not let a compromised web app act as another account. Commands, failed
 and successful sign-ins, password changes and account changes are recorded in the guard's audit trail
-(`GET /system/audit`, requiring `s.view`); secrets and password values are never recorded. Host-file staging and backup
+(`GET /system/audit`, requiring `s.view`); secrets and password values are never recorded. A failed sign-in whose
+typed name matches no account shows that name only to `admin` and to `loaf activity` on the host; every other account
+sees it redacted, because a password typed into the name field would show there. Host-file staging and backup
 inspection are confined to the configured `sources_dir` and backup folder, and accept no other host path.
 
-Each account sees only its own projects, datasets, runs and checkpoints. Reach Luntu from another machine through your own
+Each account sees only its own projects, datasets, runs and checkpoints. "See all research" (`r.all`) lists those of
+every account as well, read only and marked with their owner; "Change all research" (`r.all.write`, needs `r.all`) also
+lets the account add notes, rename, delete, cancel, repeat and resume them and start steps in another account's
+training. Such a change acts for the owner: new runs and datasets belong to the owner, Activity records the account
+and the owner, and each action still needs its own permission, such as "Start jobs" to start or repeat a training.
+Reach Luntu from another machine through your own
 SSH tunnel to the port; do not publish it to a network.
 
 ### Projects and the workflow

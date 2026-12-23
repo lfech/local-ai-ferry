@@ -818,9 +818,10 @@ def export_visible(entry: dict, account: str, permissions: Sequence[str], *, wri
     if owner is not None:
         if owner == account:
             return True
-        # RUI-8: "see all research" is read only; managing accounts keeps administrator access to every release.
+        # RUI-8: "see all research" is read only; "change all research" (Issue 33) and managing accounts change every
+        # release.
         if write:
-            return "x.users" in permissions
+            return "x.users" in permissions or {"r.all", "r.all.write"} <= set(permissions)
         return "r.all" in permissions or "x.users" in permissions
     # A direct research-model export carries no project/run data; release accounts share it.
     if write:

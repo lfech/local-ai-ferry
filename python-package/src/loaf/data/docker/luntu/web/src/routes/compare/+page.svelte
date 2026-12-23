@@ -97,7 +97,7 @@
 		return row.low && data?.same.datasets && x !== null && y !== null && x < y;
 	};
 	const shown = (v: unknown) => (v === null || v === undefined ? 'not set' : typeof v === 'object' ? JSON.stringify(v) : String(v));
-	const optionText = (r: Run) => `${r.id} · ${r.title ?? runTitle(r)} · ${[r.project != null ? projectName(r.project) : '', runDetail(r)].filter(Boolean).join(' · ')}`;
+	const optionText = (r: Run) => `${r.id} · ${r.title ?? runTitle(r)} · ${[r.owner?.name ?? '', r.project != null ? projectName(r.project) : '', runDetail(r)].filter(Boolean).join(' · ')}`;
 	$effect(() => { app.title = ready ? `Compare ${a} and ${b}` : 'Compare'; });
 </script>
 

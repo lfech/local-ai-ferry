@@ -120,16 +120,6 @@ def last_administrator(accounts: Sequence[dict], identifier: str) -> bool:
             if not account["blocked"] and set(account["permissions"]) == set(ALL)] == [identifier]
 
 
-# The permissions that a release added after an account list was written: an account that holds every permission of the
-# list and manages accounts was an Administrator and gets them, as at the guard's start (Issue 31).
-def grant_added(entries: Sequence[dict]) -> list[dict]:
-    known = {item for entry in entries for item in entry["permissions"]}
-    if not known or known >= set(ALL):
-        return [dict(entry) for entry in entries]
-    return [{**entry, "permissions": sorted(ALL)} if "x.users" in entry["permissions"] and known <= set(entry["permissions"])
-            else dict(entry) for entry in entries]
-
-
 # Whether an account may see the name that a failed sign-in typed and that matched no account: only admin (Issue 34).
 def sees_unknown_names(account: dict | None) -> bool:
     return account is None or account.get("id") == FIRST_ACCOUNT
@@ -140,7 +130,7 @@ def sees_unknown_names(account: dict | None) -> bool:
 def redact_sign_ins(events: Sequence[dict]) -> list[dict]:
     redacted = []
     for event in events:
-        if event.get("kind") == "sign-in" and event.get("account_name") is None:
+        if event.get("kind") == "sign-in" and (event.get("account") is None or event.get("account_name") is None):
             detail = {**(event.get("detail") or {}), "name": None}
             event = {**event, "account": None, "detail": detail, "redacted": True}
         redacted.append(event)

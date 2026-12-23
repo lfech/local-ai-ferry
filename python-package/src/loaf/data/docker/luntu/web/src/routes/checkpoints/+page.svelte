@@ -7,6 +7,7 @@
 	import { runTitle, when } from '../../lib/util';
 	import CheckpointTable from '../../lib/CheckpointTable.svelte';
 	import Loading from '../../lib/Loading.svelte';
+	import Owner from '../../lib/Owner.svelte';
 
 	let m = $state<Models | null>(null);
 	let runs = $state<Run[]>([]);
@@ -57,7 +58,7 @@
 				<div class="row wrap">
 					<div class="grow">
 						<strong>{runTitle(g.run)}{#if g.run.title && g.run.title !== runTitle(g.run)}{' '}<span class="muted">· {g.run.title}</span>{/if}</strong>
-						<div class="small muted">{#if g.run.owner}{g.run.owner.name} ·{' '}{/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
+						<div class="small muted">{#if g.run.owner}<Owner item={g.run} />{' '}{/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
 					</div>
 					<a class="btn ghost" href="#/jobs/{g.run.id}">Job</a>
 					{#if can('r.run') && !g.run.read_only}<button class="btn" data-testid="evaluation-repeat" onclick={() => repeat(g.run)}>Train again</button>{/if}

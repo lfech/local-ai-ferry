@@ -61,6 +61,12 @@
 	// A role needs permissions that the signed-in account lacks: the server would refuse it, so it is not offered.
 	const lacking = (ids: string[] | null) => !!ids && ids.some((id) => !can(id));
 
+	// A password for a restored administrator ends the hold; where the kept one's password encrypts the secrets, only the host can.
+	function heldHint(a: Account): string {
+		const until = a.held_until?.length ? a.held_until.join(' or ') : 'a restored administrator';
+		const then = a.held_removed ? 'removed' : a.held_name && a.held_name !== a.name ? `becomes ${a.held_name}` : 'gets the restored permissions';
+		return `Kept after the restore until ${until} gets a password${a.held_removed && a.encrypts ? ' on the host' : ''}; then ${then}.`;
+	}
 	async function save() {
 		if (!draft || busy) return;
 		busy = true;
@@ -196,7 +202,7 @@
 						<tbody>
 							{#each accounts as a (a.id)}
 								<tr data-testid="account-row">
-									<th scope="row">{a.name}</th>
+									<th scope="row">{a.name}{#if a.held}<div class="held muted small" data-testid="account-held">{heldHint(a)}</div>{/if}</th>
 									<td>{a.role}{a.blocked ? ', blocked' : ''}</td>
 									<td class="muted small">{a.permissions.length} of {items.length}</td>
 									<td class="end"><button class="btn" aria-label="Edit {a.name}" disabled={!can('x.users')} onclick={() => edit(a)}>Edit</button></td>
@@ -274,6 +280,7 @@
 	.perm input { margin-top: 3px; }
 	.lines { display: block; }
 	.list { padding: 0; overflow-x: auto; }
+	.held { font-weight: 400; }
 	.end { text-align: right; }
 	.foot { flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 14px; margin-top: auto; }
 	.reveal { display: grid; gap: 8px; border-color: var(--accent); }

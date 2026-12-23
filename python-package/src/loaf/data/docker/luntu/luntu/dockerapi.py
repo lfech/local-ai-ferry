@@ -83,5 +83,6 @@ class Docker:
             if exc.status != 404:
                 raise
 
-    async def list(self, label: str) -> list[dict]:
-        return await self.request("GET", "/containers/json", params={"all": 1, "filters": json.dumps({"label": [label]})})
+    # Containers that carry every one of the labels (`KEY` or `KEY=VALUE`).
+    async def list(self, *labels: str) -> list[dict]:
+        return await self.request("GET", "/containers/json", params={"all": 1, "filters": json.dumps({"label": list(labels)})})

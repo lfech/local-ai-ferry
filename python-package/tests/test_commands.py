@@ -167,12 +167,28 @@ class CommandTests(StockDefaultsTestCase):
                 with self.assertRaises(commands.CommandError):
                     commands.build_preview(kind, {"type": kind, **body}, self.view)
 
+    # Issue 32: the runner's socket proxy belongs to the runner, but a proxy that runs alone does not make it run.
+    def test_the_runner_runs_only_with_its_own_container(self):
+        runner = services.SERVICE["runner"]
+        self.assertEqual(runner.names, ("luntu-runner", "luntu-runner-proxy"))
+
+        def container(service, status="Up 1 minute (healthy)"):
+            return {"State": "running", "Status": status, "Mounts": [],
+                    "Labels": {PROJECT_LABEL: "loaf", "com.docker.compose.service": service}}
+
+        self.engine.containers_data = [container("luntu-runner-proxy")]
+        self.assertIsNone(self.make_view().running(runner))
+        self.engine.containers_data.append(container("luntu-runner"))
+        self.assertEqual(self.make_view().running(runner), "running")
+        self.engine.containers_data[0] = container("luntu-runner-proxy", "Up 1 minute (unhealthy)")
+        self.assertEqual(self.make_view().running(runner), "unhealthy")
+
     def test_stopping_luntu_asks_with_the_command_that_brings_it_back(self):
         preview = commands.build_preview("service.stop", {"type": "service.stop", "service": "luntu"}, self.view)
         self.assertEqual((preview["title"], preview["verb"], preview["danger"], preview["reconnects"],
                           preview["stops_luntu"]), ("Stop Luntu?", "Stop Luntu", True, False, True))
         self.assertIn("unavailable until Luntu is started again", preview["text"])
-        self.assertEqual(preview["docker"], ["docker compose stop research-ui research-ui-gate luntu-runner",
+        self.assertEqual(preview["docker"], ["docker compose stop research-ui research-ui-gate luntu-runner luntu-runner-proxy",
                                              "docker compose stop luntu-guard"])
         self.assertEqual(preview["restart"], f"loaf --project-dir {self.project} --namespace= run luntu")
         namespaced = ["--project-dir", str(self.project), "--namespace=test"]
@@ -203,11 +219,15 @@ class CommandTests(StockDefaultsTestCase):
             self.assertNotIn("next start of Luntu", text, name)
         self.engine.containers_data += [worker("r1", "train-sft", "running"),
                                         worker("w1", "train-dpo", "created", **{"loaf.luntu.parked": "{}"})]
-        note = ("1 running training (train-sft r1) and 1 waiting training (train-dpo w1) stay: the next start of "
-                "Luntu takes them over, and you can cancel them there.")
+        trainings = "1 running training (train-sft r1) and 1 waiting training (train-dpo w1) stay: the next start of "
         found = texts()
-        for name in ("luntu", "runner", "all"):
-            self.assertTrue(found[name].endswith(note), found[name])
+        self.assertTrue(found["luntu"].endswith(trainings + "Luntu takes them over, and you can cancel them there."),
+                        found["luntu"])
+        # Luntu keeps running when only the runner or every other service stops: the runner takes them over.
+        for name in ("runner", "all"):
+            self.assertTrue(found[name].endswith(trainings + "the job runner takes them over, and you can cancel them "
+                                                 "in Luntu."), found[name])
+            self.assertNotIn("next start of Luntu", found[name])
         self.assertNotIn("stay:", found["telemetry"])
         self.assertIn("A running training goes on without Luntu", found["luntu"])
 
@@ -222,7 +242,8 @@ class CommandTests(StockDefaultsTestCase):
         with mock.patch.object(cli, "execute_plan") as plan:
             commands.run("service.stop", {"service": "luntu"}, runtime, recorder)
         steps = plan.call_args.args[1]
-        self.assertEqual([step.arguments for step in steps], [("stop", "research-ui", "research-ui-gate", "luntu-runner")])
+        self.assertEqual([step.arguments for step in steps], [("stop", "research-ui", "research-ui-gate", "luntu-runner",
+                                                                 "luntu-runner-proxy")])
         # The guard's stop waits until the caller has recorded the entry as done.
         compose.execute.assert_not_called()
         self.assertEqual(recorder.docker[-1], "docker compose stop luntu-guard")

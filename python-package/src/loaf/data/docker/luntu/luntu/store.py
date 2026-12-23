@@ -46,7 +46,8 @@ def new_id(prefix: str) -> str:
     return prefix + os.urandom(6).hex()
 
 
-# RUI-8
+# RUI-8. Lists are in the order of creation: items of the same second keep the order in which they were added (rowid), so the
+# steps of a chain number the same every time.
 class Store:
     def __init__(self, path: str):
         self.path = path
@@ -90,7 +91,7 @@ class Store:
         """The projects, datasets or runs of every account, ordered as the lists of one account."""
         if table not in self.OWNED:
             raise ValueError(table)
-        order = "created DESC, id" if table == "runs" else "created, id"
+        order = "created DESC, rowid DESC" if table == "runs" else "created, rowid"
         if project and table != "projects":
             return self.many(f"SELECT * FROM {table} WHERE project = ? ORDER BY {order}", project)
         return self.many(f"SELECT * FROM {table} ORDER BY {order}")
@@ -109,7 +110,7 @@ class Store:
         return self.one("SELECT * FROM projects WHERE account = ? AND name = ?", account, name)
 
     def projects(self, account: str) -> list[dict]:
-        return self.many("SELECT * FROM projects WHERE account = ? ORDER BY created, id", account)
+        return self.many("SELECT * FROM projects WHERE account = ? ORDER BY created, rowid", account)
 
     def rename_project(self, account: str, project: str, name: str, description: str | None = None) -> dict | None:
         if description is None:
@@ -193,8 +194,8 @@ class Store:
 
     def datasets(self, account: str, project: str | None = None) -> list[dict]:
         if project:
-            return self.many("SELECT * FROM datasets WHERE account = ? AND project = ? ORDER BY created, id", account, project)
-        return self.many("SELECT * FROM datasets WHERE account = ? ORDER BY created, id", account)
+            return self.many("SELECT * FROM datasets WHERE account = ? AND project = ? ORDER BY created, rowid", account, project)
+        return self.many("SELECT * FROM datasets WHERE account = ? ORDER BY created, rowid", account)
 
     # --- Runs ---
     def add_run(self, account: str, run: dict):
@@ -214,8 +215,8 @@ class Store:
 
     def runs(self, account: str, project: str | None = None) -> list[dict]:
         if project:
-            return self.many("SELECT * FROM runs WHERE account = ? AND project = ? ORDER BY created, id", account, project)
-        return self.many("SELECT * FROM runs WHERE account = ? ORDER BY created DESC, id", account)
+            return self.many("SELECT * FROM runs WHERE account = ? AND project = ? ORDER BY created, rowid", account, project)
+        return self.many("SELECT * FROM runs WHERE account = ? ORDER BY created DESC, rowid DESC", account)
 
     def active_runs(self) -> list[dict]:
         marks = ", ".join("?" * len(ACTIVE))

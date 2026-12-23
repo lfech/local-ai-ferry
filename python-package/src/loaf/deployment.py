@@ -22,6 +22,9 @@ UI_SERVICE = "research-ui"
 GUARD_SERVICE = "luntu-guard"
 GATE_SERVICE = "research-ui-gate"
 RUNNER_SERVICE = "luntu-runner"
+# The runner reaches Docker only through its socket proxy: they start and stop together, the proxy first.
+RUNNER_PROXY_SERVICE = "luntu-runner-proxy"
+RUNNER_SERVICES = (RUNNER_PROXY_SERVICE, RUNNER_SERVICE)
 TERMINAL_SERVICE = "terminal-server"
 SERVING_WEBUI = ("open-webui", "open-webui-online")
 SERVING_OLLAMA = ("ollama-offline", "ollama-connected")

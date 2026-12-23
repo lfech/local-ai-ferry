@@ -35,8 +35,18 @@
 		'sign-in': 'Signed in', 'password.change': 'Changed the own password', 'account.create': 'Created the account',
 		'account.update': 'Changed the account', 'account.password': 'Set a new password for', 'account.delete': 'Deleted the account',
 		'secrets.seal': 'Encrypted the secrets', 'secrets.open': 'Ended the encryption of the secrets',
-		'secret.show': 'Showed a secret'
+		'secret.show': 'Showed a secret', 'research.on-behalf': 'Changed the research of',
+		'accounts.held': 'A restore kept the administrators', 'accounts.released': 'The accounts of the restore apply to the kept administrators'
 	};
+	// What was done for another account: the request as words. The item is a detail of its own.
+	const DONE: [RegExp, string][] = [
+		[/^PATCH \/api\/runs\//, 'changed the notes'], [/^POST \/api\/runs$/, 'started a training step'], [/\/runs\/[^/]+\/cancel$/, 'cancelled a job'],
+		[/\/runs\/[^/]+\/repeat$/, 'repeated a job'], [/\/runs\/[^/]+\/resume$/, 'resumed a training step'], [/\/runs\/[^/]+\/export$/, 'exported a checkpoint'],
+		[/^DELETE \/api\/runs\//, 'deleted a job'], [/\/projects\/[^/]+\/rename$/, 'renamed a training'], [/^DELETE \/api\/projects\//, 'deleted a training'],
+		[/\/datasets\/[^/]+\/rename$/, 'renamed a dataset'], [/\/datasets\/[^/]+\/generate$/, 'generated a dataset'], [/^DELETE \/api\/datasets\//, 'deleted a dataset'],
+		[/\/checkpoints\/evaluate$/, 'evaluated a checkpoint'], [/\/checkpoints\/delete$/, 'deleted a checkpoint'], [/\/models\/promote$/, 'created a research model']
+	];
+	const done = (action: unknown) => DONE.find(([pattern]) => pattern.test(String(action)))?.[1] ?? String(action);
 	const FAILED: Record<string, string> = {
 		'sign-in': 'Sign-in failed', 'password.change': 'Changing the own password failed', 'secrets.seal': 'Encrypting the secrets failed',
 		'secrets.open': 'Ending the encryption of the secrets failed', 'secret.show': 'Showing a secret failed'
@@ -48,13 +58,13 @@
 		if (e.kind === 'sign-in' && e.detail.result === 'blocked') return 'Sign-in refused: the account is blocked';
 		if (failed(e)) return FAILED[e.kind] ?? `${readable(e.kind)} failed`;
 		const title = TITLES[e.kind] ?? readable(e.kind);
-		return /^account\./.test(e.kind) ? `${title} ${target(e)}` : title;
+		return /^account\./.test(e.kind) || e.kind === 'research.on-behalf' ? `${title} ${target(e)}` : title;
 	}
 	const show = (v: unknown) => (Array.isArray(v) ? v.join(', ') : v === null ? 'none' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 	const details = (e: AuditEvent) => Object.entries(e.detail)
-		.filter(([k, v]) => k !== 'id' && !(k === 'name' && (e.kind === 'sign-in' || (e.kind.startsWith('account.') && v === target(e)))) && !(k === 'result' && (v === 'ok' || e.kind === 'sign-in')))
-		.map(([k, v]) => `${k.replace(/_/g, ' ')}: ${show(v)}`).join('; ');
-	const who = (e: AuditEvent) => e.account_name ?? (e.kind === 'sign-in' && typeof e.detail.name === 'string' ? e.detail.name : e.account ? nameOf(e.account) : 'unknown account');
+		.filter(([k, v]) => k !== 'id' && !(Array.isArray(v) && !v.length) && !(k === 'name' && (e.kind === 'sign-in' || (e.kind.startsWith('account.') && v === target(e)))) && !(k === 'result' && (v === 'ok' || e.kind === 'sign-in')))
+		.map(([k, v]) => k === 'action' ? done(v) : `${k.replace(/_/g, ' ')}: ${show(v)}`).join('; ');
+	const who = (e: AuditEvent) => e.redacted ? 'unknown name (hidden)' : e.account_name ?? (e.kind === 'sign-in' && typeof e.detail.name === 'string' ? e.detail.name : e.account ? nameOf(e.account) : 'unknown account');
 </script>
 
 {#if rows}

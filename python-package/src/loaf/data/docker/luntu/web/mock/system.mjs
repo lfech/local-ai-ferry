@@ -8,6 +8,7 @@ const GROUPS = [
 	['Research', [
 		['r.view', 'Open Research', 'See and keep own trainings, datasets and jobs', null],
 		['r.all', 'See all research', 'Trainings, datasets and jobs of every account, read only', null],
+		['r.all.write', 'Change all research', 'Notes, renames, deletions and jobs on the research of every account; starting jobs needs Start jobs', 'r.all'],
 		['r.run', 'Start jobs', 'Training, evaluation and dataset preparation on the GPU', 'r.view'],
 		['r.publish', 'Publish models to chat', 'Export a checkpoint to Ollama', 'r.view']]],
 	['System', [
@@ -157,21 +158,42 @@ export function createSystem(getFx, later) {
 	};
 	const can = (a, id) => a.permissions.includes(id);
 	const lastAdmin = (a) => same(a.permissions, ALL) && !a.blocked && accounts().filter((x) => same(x.permissions, ALL) && !x.blocked).length === 1;
-	const present = (a, me) => ({ id: a.id, name: a.name, permissions: a.permissions, role: roleOf(a.permissions), blocked: a.blocked, created: a.created, me: a.id === me.id, last_admin: lastAdmin(a), ...(sys().sealed === a.id ? { encrypts: true } : {}) });
+	const present = (a, me) => ({ id: a.id, name: a.name, permissions: a.permissions, role: roleOf(a.permissions), blocked: a.blocked, created: a.created, me: a.id === me.id, last_admin: lastAdmin(a), encrypts: sys().sealed === a.id, ...holdOf(a) });
+	// As store.held_administrators: a restore (POST api/mock/restored) keeps administrators until a restored one gets a password.
+	const heldNotes = () => (sys().held ??= []);
+	const holdOf = (a) => {
+		const note = heldNotes().find((n) => n.id === a.id);
+		if (!note) return { held: false };
+		const until = accounts().filter((x) => same(x.permissions, ALL) && !heldNotes().some((n) => n.id === x.id)).map((x) => x.name);
+		return { held: true, held_until: until, held_removed: note.follow === null, held_name: note.follow };
+	};
+	const restored = () => {
+		const add = (name) => (accounts().push({ id: `a-${name}`, name, permissions: [...ALL], blocked: false, created: iso() }), `a-${name}`);
+		const renamed = add('boss.kept');
+		add('boss');
+		add('chief');
+		sys().held = [{ id: 'a-anna', follow: null }, { id: renamed, follow: 'deputy' }];
+	};
+	const release = (target) => {
+		if (!heldNotes().length || holdOf(target).held || target.blocked || !same(target.permissions, ALL)) return;
+		const notes = heldNotes();
+		sys().held = [];
+		for (const { id, follow } of notes) {
+			const kept = accounts().find((x) => x.id === id);
+			if (kept && follow === null) fx().accounts = accounts().filter((x) => x !== kept);
+			else if (kept) kept.name = follow;
+		}
+	};
 
-	// Research items of other accounts: only with r.all, read only, with their owner. Shared samples pass. Only the comparison
-	// uses this; the lists hold the own items (see mine).
+	// Research items of other accounts: only with r.all, with their owner, and read only without r.all.write. Shared samples pass.
 	const owner = (item) => item._owner ?? 'a-anna';
 	const view = (me, items) => items.flatMap(({ _owner, ...item }) => {
 		if (!_owner && item.source && !['upload', 'import', 'prepare', 'generate'].includes(item.source)) return [item];
 		const id = _owner ?? 'a-anna';
-		if (id === me.id) return can(me, 'r.view') ? [item] : [];
+		if (id === me.id) return can(me, 'r.view') || can(me, 'r.all') ? [item] : [];
 		const who = accounts().find((a) => a.id === id);
-		return can(me, 'r.all') && who ? [{ ...item, owner: { id: who.id, name: who.name }, read_only: true }] : [];
+		return can(me, 'r.all') && who ? [{ ...item, owner: { id: who.id, name: who.name }, read_only: !can(me, 'r.all.write') }] : [];
 	});
-
-	// The lists hold the account's own items, also with r.all.
-	const mine = (me, items) => view(me, items).filter((item) => !item.read_only);
 
 	// ---- State of the deployment ----
 	const settings = () => sys().config.sections.flatMap((s) => s.settings);
@@ -640,7 +662,7 @@ export function createSystem(getFx, later) {
 			if (!target) return [404, { error: 'No such account.' }];
 			if (target.id === sys().sealed && (m === 'DELETE' || c === 'password')) return [409, { error: `The secrets are encrypted with the password of ${target.name}. Only the host can replace that password or delete the account: loaf research ui-account ${target.name}` }];
 			if (m === 'DELETE') return lastAdmin(target) ? [409, { error: 'The last administrator cannot be deleted.' }] : (fx().accounts = accounts().filter((x) => x !== target), [200, { deleted: target.id }]);
-			if (c === 'password') return [200, { password: pass() }];
+			if (c === 'password') return release(target), [200, { password: pass() }];
 			if (lacking(target.permissions)) return [409, { error: 'This account has more permissions than yours.' }];
 			if (lacking(body.permissions)) return [409, { error: `You cannot give a permission that you lack: ${lacking(body.permissions)}.` }];
 			if (lastAdmin(target) && ((body.permissions && !same(body.permissions, ALL)) || body.blocked)) return [409, { error: 'The last administrator keeps every permission and cannot be blocked.' }];
@@ -657,7 +679,8 @@ export function createSystem(getFx, later) {
 		if (a !== 'system') return null;
 		if (isDown()) return [502, { error: 'Luntu restarts.' }];
 		if (b === 'summary') return [200, summary()];
-		if (b === 'audit') return can(me, 's.view') ? [200, [...(sys().audit ?? [])].reverse().slice(0, Number(url.searchParams.get('limit') ?? 200))] : deny('s.view');
+		if (b === 'audit') return can(me, 's.view') ? [200, [...(sys().audit ?? [])].reverse().map((e) => (e.kind === 'sign-in' && !e.account_name && e.detail.name && me.id !== 'admin'
+			? { ...e, account: null, detail: { ...e.detail, name: null }, redacted: true } : e)).slice(0, Number(url.searchParams.get('limit') ?? 200))] : deny('s.view');
 		if (b === 'commands') {
 			if (m === 'POST') {
 				const t = types[body.type];
@@ -756,5 +779,5 @@ export function createSystem(getFx, later) {
 		if (b === 'backups') return can(me, 's.view') ? [200, backups()] : deny('s.view');
 		return [404, { error: 'Not found.' }];
 	}
-	return { handle, actor, view, mine, reset, isDown, paused, restoreStatus };
+	return { handle, actor, view, audit, restored, reset, isDown, paused, restoreStatus };
 }

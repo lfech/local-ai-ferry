@@ -70,7 +70,7 @@ flowchart LR
 | `mcpo` | `mcpo` | Internal `mcpo-control` |
 | `web-search` | `searxng` | Internal `search-control`, outbound `web` |
 | `insight` | Telemetry collector, OpenLIT | Internal, dashboards on loopback |
-| `research` | `research-ui-gate`, `research-ui` (Luntu), `luntu-runner`, `research-worker` | Gate on loopback; Luntu internal only, plus the internal `research-llm` network to Ollama; the runner starts the workers |
+| `research` | `research-ui-gate`, `research-ui` (Luntu), `luntu-runner`, `luntu-runner-proxy`, `research-worker` | Gate on loopback; Luntu internal only, plus the internal `research-llm` network to Ollama; the runner starts the workers through its Docker socket proxy, which has no network |
 
 - Open WebUI is the only service published by default, at `127.0.0.1:3000`. It reaches only Ollama as model server,
   at `http://ollama-offline:11434` in both modes.
@@ -138,8 +138,9 @@ flowchart LR
    format and metrics, because quantization changes the model.
 4. The Open WebUI administrator grants users access; until then only administrators see the model.
 
-- Luntu runs no commands and has no route out and no Docker socket; only the runner has the socket, and it starts typed
-  jobs only. Luntu writes only `ui/` of the training volume. A sign-in gate on loopback admits accounts from
+- Luntu runs no commands and has no route out and no Docker socket; only the runner reaches Docker, through its own
+  socket proxy `luntu-runner-proxy` (no network), which forwards only the runner's Docker calls and refuses containers
+  outside the worker template; the runner starts typed jobs only, plus short-lived Hugging Face metadata probes on the online network for the Models page download picker, and the command guard starts a short-lived online worker for chat model downloads and default model restore while it has no route out itself. Luntu writes only `ui/` of the training volume. A sign-in gate on loopback admits accounts from
   `loaf research ui-account` and adds a signed actor token (account and permissions) to every forwarded request; the
   command guard and the runner verify it with the actor key, check the account and permissions themselves, confine host
   paths to the configured sources and backup folders, and keep an audit trail.

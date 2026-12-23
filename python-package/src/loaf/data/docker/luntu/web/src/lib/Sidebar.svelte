@@ -7,6 +7,7 @@
 	import { app, can, fail, mayOpen, refreshProjects, systemPages } from './app.svelte';
 	import type { Entry } from './system';
 	import Icon from './Icon.svelte';
+	import Owner from './Owner.svelte';
 	import ResourcePopup from './ResourcePopup.svelte';
 
 	let { onnew, onnavigate, width: sideWidth = $bindable(248) }:
@@ -80,7 +81,7 @@
 		event.preventDefault();
 		event.stopPropagation();
 		trainingMenu = null;
-		if (!(await deleteTraining(id, name))) return;
+		if (!(await deleteTraining(id, name, app.projects.find((p) => String(p.id) === id)))) return;
 		await refreshProjects();
 		if (page.params.id === id) await goto('#/');
 	}
@@ -194,9 +195,9 @@
 				{:else}
 					<div class="train-row">
 						<a class="item" data-testid="project-link" class:on={here('/trainings') && page.params.id === String(p.id)} href="#/trainings/{p.id}" onclick={onnavigate}>
-							<Icon name="folder" /> <span class="ellipsis">{p.name}</span>{#if p.owner}<span class="small muted ellipsis">{p.owner.name}</span>{/if}
+							<Icon name="folder" /> <span class="ellipsis">{p.name}</span><Owner item={p} />
 						</a>
-						{#if !p.read_only}
+						{#if !p.read_only && can('r.view')}
 						<button class="item more" aria-label="Training actions" aria-haspopup="menu" aria-expanded={trainingMenu === String(p.id)}
 							data-testid="training-menu" onclick={(e) => toggleTrainingMenu(e, String(p.id))}>⋯</button>
 						{#if trainingMenu === String(p.id)}

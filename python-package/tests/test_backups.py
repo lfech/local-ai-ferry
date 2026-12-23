@@ -873,6 +873,26 @@ class SettingsDatabaseRestoreTests(unittest.TestCase):
             self.assertEqual(db.secrets(), {"luntu-guard-key": "guard-secret", "terminal-key": "terminal-secret"})
             self.assertEqual(db.settings()["openwebui.port"], "3210")
 
+    # Issue 31: the restore says which administrator it kept.
+    def test_restoring_administrators_without_passwords_keeps_the_current_one_and_says_so(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "settings" / "loaf.db"
+            path.parent.mkdir()
+            db = store.Store(str(path))
+            self.addCleanup(db.close)
+            db.add_account("admin", accounts.hash_password("admin-pass-123", n=1024), list(accounts.ALL))
+            older = [permission for permission in accounts.ALL if permission != "r.all.write"]
+            path.with_name("accounts.json").write_text(json.dumps([
+                {"id": "chief", "name": "admin", "permissions": older}]), encoding="utf-8")
+            output = io.StringIO()
+            with mock.patch.dict(os.environ, {store.ENVIRONMENT: str(path)}), redirect_stdout(output):
+                luntu.restore_accounts(Path(folder), "loaf", "max (host)")
+            self.assertIn("Kept the administrator admin.kept with its password", output.getvalue())
+            self.assertIn("loaf research ui-account NAME", output.getvalue())
+            # The archived permissions stay as they are: nothing is added to an older export.
+            self.assertEqual(db.account("chief")["permissions"], sorted(older))
+            self.assertTrue(accounts.verify_password("admin-pass-123", db.sign_in("admin.kept")[1]))
+
     def test_restoring_an_empty_or_invalid_account_list_is_refused(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "settings" / "loaf.db"

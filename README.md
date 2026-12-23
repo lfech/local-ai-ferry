@@ -10,12 +10,12 @@
 
 <div align="center">
 
-[![CLI baseline · 2026-12-22 01:07 — 1184/1184 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-22-010755-0100--test-badge-run)
-[![GPU/CPU inference · 2026-12-21 18:52 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
-[![Core services · 2026-12-21 18:52 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)<br>
-[![Optional services · 2026-12-21 18:52 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
-[![Research · 2026-12-21 18:52 — 12/12 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
-[![Browser Workflow · 2026-12-21 18:52 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-21-185228-0100--test-badge-run)
+[![CLI baseline · 2026-12-23 09:45 — 1421/1421 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
+[![GPU/CPU inference · 2026-12-23 09:45 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
+[![Core services · 2026-12-23 09:45 — 41/41 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)<br>
+[![Optional services · 2026-12-23 09:45 — 13/13 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
+[![Research · 2026-12-23 09:45 — 12/12 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
+[![Browser Workflow · 2026-12-23 09:45 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
 
 </div>
 
@@ -199,15 +199,10 @@ The project developed solely out of joy from creating things in a fast iterative
 approach with the AI taking the developer role and the author being the system
 engineer.
 
-- Development uses one of the following models, one of:
-  + ChatGPT 6.2 Sol with 'Extra High' reasoning effort
-  + Claude Opus 5.5 with "Extra High" reasoning effort
-  + Deepseek V4.1 Flash 1017
-
-- Final verification and testing before each release use, one of:
-  + ChatGPT 6.2 Sol with 'Max' reasoning effort
-  + Claude Opus 5.5 with "Max" reasoning effort
-  + Deepseek V4.1 Flash 1017
+- Development, verification and testing use one of:
+  + ChatGPT Sol or Luna in version 6.2
+  + Claude Opus or Sonnet in versions 5.5, 5.6
+  + Deepseek V4.1 Flash 1017 and 1214
 
 Kimi K3.1 Pro with Kimi VS Code extension burnt all my 5-hour usage tokens in 15 Minutes,
 crashed two times and did write ~ 250 unusable code. Disregarded completely.

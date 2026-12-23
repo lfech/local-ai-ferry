@@ -101,7 +101,9 @@ export function reloadOnCommand(load: () => unknown, every = 0) {
 
 export async function refreshProjects() {
 	try {
-		app.projects = await api.projects();
+		// The own trainings come first, then those of the other accounts.
+		const list = await api.projects();
+		app.projects = [...list.filter((p) => !p.owner), ...list.filter((p) => p.owner)];
 	} catch (e) {
 		fail(e);
 	}
@@ -137,7 +139,7 @@ async function watchRuns() {
 	try {
 		for (const run of await api.runs()) {
 			const id = String(run.id);
-			if (run.read_only) continue;
+			if (run.owner) continue;
 			if (ACTIVE.includes(run.status)) active.set(id, run.status);
 			else if (active.delete(id) && run.status !== 'cancelled' && !location.hash.startsWith(`#/jobs/${id}`))
 				app.ended = [...app.ended, { id, title: runTitle(run), detail: runDetail(run), status: run.status }].slice(-3);

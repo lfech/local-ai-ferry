@@ -11,7 +11,7 @@ disposable container without a network.
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from configparser import ConfigParser, Error as INIError
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import fnmatch
 from hashlib import sha1, sha256
 import json
@@ -41,6 +41,8 @@ FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 REPOSITORY = re.compile(r"hf\.co/([A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95})")
 QUANTIZATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 OLLAMA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
+# Companion GGUF files that are no model: vision projectors and multi-token-prediction draft heads.
+AUXILIARY_GGUF = re.compile(r"(?:^|[-._/])(?:mmproj|mtp)(?:[-._/]|$)", re.IGNORECASE)
 # The files of a research model: weights, configuration, tokenizer, chat template and license.
 RESEARCH_FILES = ("*.safetensors", "*.json", "*.txt", "*.model", "*.tiktoken", "*.jinja", "LICENSE*")
 CHUNK = 1024 * 1024
@@ -187,8 +189,8 @@ def chat_entry(ini: Path, name: str, values) -> ChatModel:
         raise ValueError(f"model_gguf or revision_gguf: {exc}") from exc
 
 
-# The chat model that a source names without a commit: the repository's current one is looked up and pinned.
-def hugging_face_model(source: str, name: str | None = None) -> ChatModel:
+# The chat model that a source names before its commit is looked up.
+def source_model(source: str, name: str | None = None) -> ChatModel:
     repository, _, quantization = source.strip().partition(":")
     try:
         repository = repository_value(repository if "hf.co/" in repository else f"hf.co/{repository}")
@@ -201,13 +203,25 @@ def hugging_face_model(source: str, name: str | None = None) -> ChatModel:
         ollama = chat_name(name or f"{short}:{quantization}")
     except ValueError as exc:
         raise ModelError(str(exc)) from exc
-    url = f"{HUGGING_FACE}/api/models/{repository}"
+    return ChatModel(section_name(ollama), ollama, repository, quantization)
+
+
+# Pin a chat model to the repository's current commit.
+def with_revision(model: ChatModel) -> ChatModel:
+    if model.revision:
+        return model
+    url = f"{HUGGING_FACE}/api/models/{model.repository}"
     try:
         with open_url(url) as response:
             revision = revision_value(json.load(response)["sha"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise fetch_error(url, exc) from exc
-    return ChatModel(section_name(ollama), ollama, repository, quantization, revision)
+    return replace(model, revision=revision)
+
+
+# The chat model that a source names without a commit: the repository's current one is looked up and pinned.
+def hugging_face_model(source: str, name: str | None = None) -> ChatModel:
+    return with_revision(source_model(source, name))
 
 
 # Read one [models.research.<name>] section (MOD-3, MOD-4).
@@ -329,7 +343,12 @@ def repository_files(repository: str, revision: str) -> dict[str, RepoFile]:
     return files
 
 
-# The one GGUF file of a quantization. Vision projectors are no models, and split files are refused.
+# Whether a GGUF file is a companion of a model rather than the model itself (a projector or draft head).
+def auxiliary_gguf(name: str) -> bool:
+    return AUXILIARY_GGUF.search(name) is not None
+
+
+# The one GGUF file of a quantization. Projectors and draft heads are no models, and split files are refused.
 def gguf_file(files: Sequence[str], quantization: str) -> str:
     """Return the single .gguf file whose name ends in the quantization, ignoring case.
 
@@ -337,8 +356,9 @@ def gguf_file(files: Sequence[str], quantization: str) -> str:
     """
     ending = re.compile(rf"(?:.*[-._/])?{re.escape(quantization)}\.gguf", re.IGNORECASE)
     shards = re.compile(rf"(?:.*[-._/])?{re.escape(quantization)}-[0-9]+-of-[0-9]+\.gguf", re.IGNORECASE)
-    matches = sorted(name for name in files if ending.fullmatch(name) and "mmproj" not in name.lower())
-    if not matches and (split := sorted(name for name in files if shards.fullmatch(name))):
+    main = [name for name in files if not auxiliary_gguf(name)]
+    matches = sorted(name for name in main if ending.fullmatch(name))
+    if not matches and (split := sorted(name for name in main if shards.fullmatch(name))):
         raise ModelError(f"The quantization {quantization} exists only split into several files ({split[0]} ...). "
                          "Loaf imports single GGUF files; choose another quantization or merge the file.")
     if len(matches) != 1:
@@ -405,6 +425,8 @@ class ChatImport:
     # An exported folder: its Modelfile, with ./NAME for every file, and each file's size and SHA-256.
     modelfile: str = ""
     files: dict = field(default_factory=dict)
+    # The Hugging Face commit of a downloaded model, when the download ran in the online worker.
+    revision: str = ""
 
 
 # A research model ready to copy: its folder name, files and manifest.
@@ -448,11 +470,55 @@ def check_research_files(model: ResearchModel, names: Sequence[str]) -> None:
                          "model needs the Hugging Face layout.")
 
 
+# Read and verify one small repository file without keeping it.
+def read_repository_bytes(repository: str, revision: str, name: str, info: RepoFile) -> bytes:
+    url = f"{HUGGING_FACE}/{repository}/resolve/{revision}/{urllib.parse.quote(name)}"
+    try:
+        with open_url(url) as response:
+            data = response.read(info.size + 1)
+    except (OSError, ValueError) as exc:
+        raise fetch_error(url, exc) from exc
+    digest, blob = sha256(data), sha1(b"blob %d\0" % info.size)
+    blob.update(data)
+    expected = info.sha256 or ""
+    if len(data) != info.size or (expected and digest.hexdigest() != expected) \
+            or (not expected and blob.hexdigest() != info.git_oid):
+        raise ModelError(f"{name} does not match the size and checksum that Hugging Face lists; it was not imported.")
+    return data
+
+
+# The weight set of a research model: like vLLM, a model.safetensors.index.json selects the shards to load and drops
+# other safetensors copies (such as a Mistral consolidated file). Without an index all root safetensors are the set.
+def research_weights(repository: str, revision: str, files: dict[str, RepoFile]) -> dict[str, RepoFile]:
+    index_name = "model.safetensors.index.json"
+    if index_name not in files:
+        return files
+    data = read_repository_bytes(repository, revision, index_name, files[index_name])
+    try:
+        index = json.loads(data)
+        weight_map = index["weight_map"]
+        if not isinstance(weight_map, dict):
+            raise ValueError("weight_map is not an object")
+        shards = set(weight_map.values())
+        if not shards or not all(isinstance(name, str) for name in shards):
+            raise ValueError("weight_map needs file names")
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ModelError(f"{index_name} of {repository} is no valid safetensors index: {exc}") from exc
+    invalid = sorted(name for name in shards if not research_member(name) or not name.endswith(".safetensors"))
+    if invalid:
+        raise ModelError(f"{index_name} of {repository} names weight files outside the model root: {', '.join(invalid)}")
+    missing = sorted(shards - set(files))
+    if missing:
+        raise ModelError(f"{index_name} of {repository} names missing weight files: {', '.join(missing)}")
+    return {name: info for name, info in files.items() if not name.endswith(".safetensors") or name in shards}
+
+
 # Fetch a research model's snapshot into the folder.
 def download_research(model: ResearchModel, folder: Path) -> ResearchImport:
     files = {name: info for name, info in repository_files(model.repository, model.revision).items()
              if research_member(name)}
     check_research_files(model, list(files))
+    files = research_weights(model.repository, model.revision, files)
     target = folder / RESEARCH / model.name
     report = Report(model.name, sum(info.size for info in files.values()))
     found = {name: (info.size, fetch(model.repository, model.revision, name, info, target / name, report))
@@ -631,6 +697,95 @@ def import_models(project: Path, namespace: str, scratch: Path, chat: Sequence[C
 class Prepared:
     chat: list[ChatImport] = field(default_factory=list)
     research: list[ResearchImport] = field(default_factory=list)
+
+
+# The online worker's code: it runs from the Luntu image with a route out, resolves unpinned commits and downloads the
+# models into /out, then prints the prepared files as one JSON line. The guard itself has no route out.
+REMOTE_PREPARE_SCRIPT = r"""
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0, "/opt/loaf")
+from loaf import models
+try:
+    request = json.loads(os.environ["LOAF_MODEL_PREPARE"])
+    chats = []
+    for item in request["chat"]:
+        model = models.ChatModel(item["section"], item["ollama_name"], item["repository"], item["quantization"],
+                                 item.get("revision", ""))
+        chats.append(models.with_revision(model))
+    research = [models.ResearchModel(item["name"], item["repository"], item.get("revision", ""))
+                for item in request["research"]]
+    prepared = models.prepare(models.ModelSet(tuple(chats), tuple(research)), Path("/out"), download=True)
+    answer = {
+        "chat": [{"name": item.name, "section": item.section, "file": item.file.relative_to("/out").as_posix(),
+                  "sha256": item.sha256, "size": item.size, "revision": chats[index].revision}
+                 for index, item in enumerate(prepared.chat)],
+        "research": [{"name": item.name, "folder": item.folder.relative_to("/out").as_posix(),
+                      "manifest": item.manifest} for item in prepared.research],
+    }
+    print("LOAF_PREPARED=" + json.dumps(answer, separators=(",", ":")), flush=True)
+except Exception as exc:
+    print(f"error: {exc}", flush=True)
+    sys.exit(1)
+"""
+# Where the remote worker mounts the scratch folder.
+REMOTE_TARGET = "/out"
+
+
+def prepare_remote(selected: ModelSet, scratch: Path, *, image: str, network: str) -> Prepared:
+    """Download the selected Hugging Face models in a disposable worker with a route out.
+
+    The worker runs the Luntu image (which carries loaf), joins only the deployment's online network and sees only
+    the scratch folder writable. The prepared files keep their paths below scratch, so the import container reads them.
+    """
+    request = {
+        "chat": [{"section": model.section, "ollama_name": model.ollama_name, "repository": model.repository,
+                  "quantization": model.quantization, "revision": model.revision} for model in selected.chat],
+        "research": [{"name": model.name, "repository": model.repository, "revision": model.revision}
+                     for model in selected.research],
+    }
+    command = ["docker", "run", "--rm", "--pull", "never", "--network", network, "--read-only", "--cap-drop", "ALL",
+               "--security-opt", "no-new-privileges:true", "--user", f"{os.getuid()}:{os.getgid()}",
+               "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=256m",
+               "--volume", f"{scratch}:{REMOTE_TARGET}",
+               "--env", "HOME=/tmp", "--env", "PYTHONDONTWRITEBYTECODE=1",
+               "--env", f"LOAF_MODEL_PREPARE={json.dumps(request, separators=(',', ':'))}",
+               "--workdir", "/opt/loaf", "--entrypoint", "python3", image, "-c", REMOTE_PREPARE_SCRIPT]
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
+    except OSError as exc:
+        raise ModelError(f"Cannot start the online download worker: {exc}") from exc
+    if result.returncode:
+        lines = [line.strip() for line in (result.stdout + "\n" + result.stderr).splitlines() if line.strip()]
+        detail = next((line.removeprefix("error: ") for line in reversed(lines) if line.startswith("error: ")),
+                      lines[-1] if lines else f"the worker exited with {result.returncode}")
+        raise ModelError(detail[:400])
+    payload = next((line[len("LOAF_PREPARED="):] for line in reversed(result.stdout.splitlines())
+                    if line.startswith("LOAF_PREPARED=")), None)
+    if payload is None:
+        raise ModelError("The online download worker printed no result.")
+    try:
+        answer = json.loads(payload)
+        chats, research = answer["chat"], answer["research"]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ModelError(f"The online download worker returned an invalid result: {exc}") from exc
+    if not isinstance(chats, list) or not isinstance(research, list) \
+            or len(chats) != len(selected.chat) or len(research) != len(selected.research):
+        raise ModelError("The online download worker returned a different model list.")
+    root = scratch.resolve()
+    prepared = Prepared()
+    for item in chats:
+        path = (root / item["file"]).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            raise ModelError("The online download worker returned a file outside the scratch folder.")
+        prepared.chat.append(ChatImport(item["name"], path, item["sha256"], int(item["size"]),
+                                        section=item["section"], revision=item.get("revision", "")))
+    for item in research:
+        folder = (root / item["folder"]).resolve()
+        if not folder.is_relative_to(root) or not folder.is_dir():
+            raise ModelError("The online download worker returned a folder outside the scratch folder.")
+        prepared.research.append(ResearchImport(item["name"], folder, item["manifest"]))
+    return prepared
 
 
 # Describe what a command would do for these entries.

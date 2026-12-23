@@ -2192,7 +2192,7 @@ MODEL_VOLUME_SERVICES = tuple(service for name in PROFILES for service in SERVIC
 
 # Fetch or read the selected models, then copy them into their volumes with one disposable container.
 def models_command(args, scope: Scope, compose: Compose, model_set: models.ModelSet, models_file: Path | None, *,
-                   download: bool, new_only: bool = False) -> tuple[str, ...]:
+                   download: bool, new_only: bool = False, outcome: dict | None = None) -> tuple[str, ...]:
     """Download the Hugging Face entries, or import the path entries that loaf model import prepared.
 
     Every file is fetched or read and checked before Docker changes anything. The import container then verifies
@@ -2222,7 +2222,17 @@ def models_command(args, scope: Scope, compose: Compose, model_set: models.Model
 
     with project_lock(scope.project_dir), models.scratch_folder() as folder:
         scratch = Path(folder)
-        prepared = models.prepare(selected, scratch, download=download, step=step)
+        if download and luntu.in_guard():
+            # The guard has no route out (RUI-5): fetch in a disposable worker that joins the online network.
+            def remote_download():
+                training.ensure_online_network(scope.project_dir, compose.namespace)
+                return models.prepare_remote(selected, scratch, image=luntu.image_name(compose.namespace),
+                                             network=f"{compose.namespace}_{training.ONLINE_NETWORK}")
+            prepared = step("Download Hugging Face models", remote_download)
+        else:
+            prepared = models.prepare(selected, scratch, download=download, step=step)
+        if outcome is not None:
+            outcome["prepared"] = prepared
         # Asked before anything stops: a failing query changes nothing.
         serving = [name for name in ("ollama", "webui") if name in running_services(compose)]
         if serving:
@@ -2354,10 +2364,14 @@ def model_import_command(args, scope: Scope, compose: Compose, models_file: Path
 # Download one chat model by its current commit.
 def model_download_command(args, scope: Scope, compose: Compose, source: str) -> int:
     require_online(scope.settings)
-    model = models.hugging_face_model(source, args.as_name)
-    resumed = models_command(args, scope, compose, models.ModelSet(chat=(model,)), None, download=True)
+    # In the guard the online worker resolves the commit; the host resolves it here before calling Docker.
+    model = models.source_model(source, args.as_name) if luntu.in_guard() else models.hugging_face_model(source, args.as_name)
+    outcome: dict = {}
+    resumed = models_command(args, scope, compose, models.ModelSet(chat=(model,)), None, download=True, outcome=outcome)
     if not args.dry_run:
-        print(f"{model.ollama_name} is ready, from commit {model.revision} of {model.repository}. "
+        prepared = outcome.get("prepared")
+        revision = model.revision or (prepared.chat[0].revision if prepared and prepared.chat else "")
+        print(f"{model.ollama_name} is ready, from commit {revision} of {model.repository}. "
               + resume_note(scope, resumed), flush=True)
     return 0
 
@@ -2504,6 +2518,7 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
     widths = [max(map(len, column)) for column in zip(*rows)]
     for row in rows:
         print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)).rstrip(), flush=True)
+    # The vault's name is the Luntu account name; no password or secret value is logged here.
     print(f"\nEncrypted with the password of the Luntu account {key['name']}." if key else
           "\nNot encrypted in the settings database. Encrypt them with: " + scope_command(scope, "secrets", "encrypt"),
           flush=True)
@@ -2530,6 +2545,15 @@ def encrypt_secrets(args, scope: Scope) -> int:
     require_luntu(scope)
     target = luntu.file_store(scope.project_dir, scope.namespace)
     if key := target.vault():
+        # Issue F9: a service folder that lost the copy of an encrypted secret gets it back from the vault.
+        with project_lock(scope.project_dir):
+            try:
+                target.write_files(luntu.SECRET_FILES)
+            except store.StoreError as exc:
+                if store.MISSING_COPY not in str(exc):
+                    raise
+                restored = target.restore_files(luntu.SECRET_FILES, read_password(args, key["name"]))
+                print(f"Wrote the copies of {', '.join(restored)} back from the encrypted secrets.", flush=True)
         print(f"The secrets are encrypted already, with the password of the Luntu account {key['name']}.", flush=True)
         return 0
     people = accounts.keepers(target.accounts())
@@ -2886,7 +2910,7 @@ def service_plan(settings: config.Settings, chosen: Collection[str], *, recreate
         if insights:
             steps += services.start_steps(insights, settings, wait_timeout=timeout, recreate=recreate)
     if services.SERVICE["runner"] in ready:
-        steps.append(luntu.start_step((deployment.RUNNER_SERVICE,), wait_timeout=timeout, recreate=recreate))
+        steps.append(luntu.start_step(deployment.RUNNER_SERVICES, wait_timeout=timeout, recreate=recreate))
     return steps
 
 
@@ -3107,28 +3131,43 @@ def build_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
     return 0
 
 
-# loaf stop: every service with Luntu, or the named ones.
+# loaf stop: every service with Luntu, or the named ones. Luntu stops with its job runner, as Luntu's own Stop does.
 def stop_command(args, scope: Scope, compose: Compose, names: Sequence[str], *, remove_containers: bool) -> int:
+    chosen = services.expand(names)
+    if services.LUNTU in chosen:
+        chosen = services.expand((*chosen, "runner"))
     if names:
-        steps = services.stop_steps([services.SERVICE[name] for name in services.expand(names)],
-                                    remove_containers=remove_containers)
+        steps = services.stop_steps([services.SERVICE[name] for name in chosen], remove_containers=remove_containers)
     else:
         steps = plan("stop", remove_containers=remove_containers)
     execute_plan(compose, steps, lock=scope.project_dir, dry_run=args.dry_run)
     if not args.dry_run:
-        print((f"{', '.join(services.SERVICE[name].name for name in services.expand(names))}: stopped"
+        print((f"{', '.join(services.SERVICE[name].name for name in chosen)}: stopped"
                if names else "Every service is stopped") + (" and the containers removed." if remove_containers else "."),
               flush=True)
-        # Trainings run in containers of their own, so they outlive Luntu and its job runner.
-        if not names or {"runner", services.LUNTU} & set(services.expand(names)):
-            if note := resources.trainings_note(scope.namespace, resources.luntu_workers(scope.namespace)):
-                print(note, flush=True)
+    # Trainings run in containers of their own, so they outlive Luntu and its job runner; a preview names them too.
+    stops_luntu = not names or services.LUNTU in chosen
+    if stops_luntu or "runner" in chosen:
+        if note := resources.trainings_note(scope.namespace, resources.luntu_workers(scope.namespace), luntu=stops_luntu):
+            print(note, flush=True)
     return 0
 
 
 # --- Luntu's accounts: loaf research ui-account ---
 # After an account whose password encrypted the secrets lost it.
 REOPENED = "\nThe secrets are not encrypted any more. Luntu asks for the new password to encrypt them again."
+
+
+# v0.13 kept the secrets as plain files in config/secrets/; an upgraded host may still have them. loaf never reads or
+# deletes them: it names them so the owner deletes them (F1).
+def warn_plain_secret_folders(scope: Scope) -> None:
+    folders = dict.fromkeys(path / "secrets" for path in (scope.project_dir / "config", scope.config_dir,
+                                                          assets.system_directories()[0]))
+    found = [str(folder) for folder in folders if folder.is_dir()]
+    if found:
+        print(f"Warning: {', '.join(found)} holds plain secrets from an earlier release that loaf no longer uses. Delete "
+              f"{'them' if len(found) > 1 else 'it'}: the settings database keeps the secrets now.",
+              file=sys.stderr, flush=True)
 
 
 # Create an account, give it a new password or remove it, for a host user who cannot sign in (RUI-3).
@@ -3512,6 +3551,10 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     parser.add_argument("arguments", nargs="*")
     add_options(parser)
     args = parser.parse_intermixed_args(argv)
+    if args.mode == "help":
+        args.help = True
+        args.mode = args.arguments[0] if args.arguments else None
+        args.arguments = args.arguments[1:]
     requested_mode = args.mode
     if args.mode in TRANSFER_ALIASES:
         args.mode = TRANSFER_ALIASES[args.mode]
@@ -4256,6 +4299,8 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
                           verbose=args.verbose, build_apt_sources=args.with_apt_repos, log_name=args.mode)
         if args.mode == "config":
             warn_unused_settings(config.unused_values(setting_texts(scope)))
+        if args.mode in ("run", "status", "secrets"):
+            warn_plain_secret_folders(scope)
         if args.mode == "secrets":
             return secrets_command(args, scope, compose, secret_operands)
         if args.mode == "config":

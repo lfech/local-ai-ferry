@@ -336,12 +336,52 @@ class EvaluationMetricTests(unittest.TestCase):
         self.assertEqual(metrics.checkpoint_summary(json.dumps({"global_step": 2, "log_history": [{"loss": 1.0}]}))["eval"], {})
 
 
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the Luntu API tests.")
+class CompareLabelTests(unittest.TestCase):
+    def test_the_comparison_names_models_and_checkpoints_without_worker_paths(self):
+        label = app_module.model_label
+        self.assertEqual([label(v) for v in ("/models/qwen05", "/models/hub/Qwen3-0.6B",
+                                             "/runs/luntu/admin/p1/r2/checkpoint-3", "/runs/luntu/admin/p1/r2/v0/checkpoint-7",
+                                             "@result", None, "")],
+                         ["qwen05", "Qwen3-0.6B", "checkpoint-3 of run r2", "checkpoint-7 of run r2",
+                          "the result of the earlier step", None, None])
+
+
 class LedgerTests(unittest.TestCase):
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="luntu-store-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         self.store = Store(str(self.folder / "luntu.db"))
         self.addCleanup(self.store.close)
+
+    # Items of the same second keep the order in which they were added, whatever their random IDs.
+    def test_runs_of_the_same_second_keep_their_order(self):
+        project = self.store.create_project("alice", "pcb", "")
+        check = {"rows": 1, "format": "text", "errors": []}
+        same = "2026-12-23T10:00:00Z"
+        for identifier in ("rzz", "raa", "rmm"):
+            self.store.add_run("alice", {"id": identifier, "project": project["id"], "type": "sft", "title": "t",
+                                         "created": same})
+        for identifier in ("dzz", "daa"):
+            self.store.add_dataset("alice", identifier, project["id"], identifier, check, "ab")
+        self.store.db.execute("UPDATE datasets SET created = ?", (same,))
+        self.assertEqual([r["id"] for r in self.store.runs("alice", project["id"])], ["rzz", "raa", "rmm"])
+        self.assertEqual([r["id"] for r in self.store.runs("alice")], ["rmm", "raa", "rzz"])
+        self.assertEqual([r["id"] for r in self.store.everyone("runs", project["id"])], ["rmm", "raa", "rzz"])
+        self.assertEqual([d["id"] for d in self.store.datasets("alice")], ["dzz", "daa"])
+        self.assertEqual([d["id"] for d in self.store.everyone("datasets")], ["dzz", "daa"])
+
+    # Issue 33: owner lookups and every account's lists serve only the three research tables.
+    def test_every_accounts_items_and_their_owner(self):
+        alice = self.store.create_project("alice", "pcb", "")
+        bob = self.store.create_project("bob", "pcb", "")
+        self.store.add_run("bob", {"id": "r1", "project": bob["id"], "type": "sft", "title": "t"})
+        self.assertEqual((self.store.owner("runs", "r1"), self.store.owner("projects", alice["id"]),
+                          self.store.owner("runs", "missing"), self.store.owner("presets", "r1"),
+                          self.store.owner("runs", None)), ("bob", "alice", None, None, None))
+        self.assertEqual({p["account"] for p in self.store.everyone("projects")}, {"alice", "bob"})
+        with self.assertRaises(ValueError):
+            self.store.everyone("presets")
 
     def test_accounts_never_see_each_others_objects(self):
         alice = self.store.create_project("alice", "pcb", "")
@@ -705,11 +745,24 @@ class FakeRunner:
         self.ollama_error = None
         self.ollama_deleted, self.ollama_renamed = [], []
         self.model_renamed = []
+        self.hub_models = {"models": [{"id": "ggml-org/Qwen3.5-4B-GGUF", "downloads": 453697, "likes": 17}]}
+        self.hub_files = {"repository": "ggml-org/Qwen3.5-4B-GGUF", "commit": "a" * 40,
+                          "variants": [{"quantization": "Q8_0", "file": "Qwen3.5-4B-Q8_0.gguf",
+                                        "size": 4482403264, "split": False}],
+                          "auxiliary": [{"file": "mtp-Qwen3.5-4B-Q8_0.gguf", "role": "draft", "size": 814560704}]}
+        self.hub_response = None
+        self.hub_calls = []
 
     async def call(self, method, path, body=None, timeout=None):
         self.calls.append((method, path))
         if self.down or (self.down_for_jobs and path == "/jobs"):
             raise app_module.RunnerUnavailable("the runner is not reachable: down")
+        if method == "GET" and path.startswith("/hub/models"):
+            self.hub_calls.append(path)
+            return self.hub_response or (200, self.hub_models)
+        if method == "GET" and path.startswith("/hub/files"):
+            self.hub_calls.append(path)
+            return self.hub_response or (200, self.hub_files)
         if method == "POST" and path == "/jobs":
             if self.refuse:
                 return 400, {"error": self.refuse, "errors": [self.refuse]}
@@ -3167,6 +3220,8 @@ class TrainingWorkflowTests(ApiTestCase):
         compared = await self.get(f"runs/compare?a={a['id']}&b={b['id']}")
         self.assertEqual([d["name"] for d in compared["arguments"]], ["learning_rate"])
         self.assertEqual((compared["same"]["model"], compared["same"]["datasets"]), (True, True))
+        self.assertEqual((compared["a"]["model"], compared["b"]["model"]), ("tiny", "tiny"))
+        self.assertNotIn("/models/", json.dumps(compared))
         self.assertEqual(compared["a"]["final"]["step"], 4)
         # `r.all` reads every account's runs; it changes none of them.
         self.fake_guard.add("own", "own", ["r.view", "r.run"])
@@ -3207,6 +3262,73 @@ class TrainingWorkflowTests(ApiTestCase):
         # The owner's account is gone: its id stays.
         del self.fake_guard.accounts["alice"]
         self.assertEqual((await self.get(f"runs/{run['id']}", "viewer"))["owner"], {"id": "alice", "name": "alice"})
+
+    # Issue 33: r.all lists every account's research read only; r.all.write changes it for its owner.
+    async def test_all_research_is_listed_and_changed_only_with_its_permission(self):
+        project, dataset = await self.dataset()
+        run, _ = await self.lora_run(project, dataset)
+        self.fake_guard.add("viewer", "viewer", ["r.all"])
+        self.fake_guard.add("manager", "manager", ["r.view", "r.run", "r.all", "r.all.write"])
+        self.fake_guard.add("lister", "lister", ["r.view", "r.all", "r.all.write"])
+        owner = {"id": "alice", "name": "alice"}
+        for account, read_only in (("viewer", True), ("manager", False)):
+            listed = await self.get("projects", account)
+            self.assertEqual([(p["id"], p["owner"], p["read_only"]) for p in listed], [(project["id"], owner, read_only)])
+            self.assertEqual([(r["id"], r["read_only"]) for r in await self.get("runs", account)], [(run["id"], read_only)])
+            self.assertEqual([r["id"] for r in await self.get(f"runs?project={project['id']}", account)], [run["id"]])
+            self.assertIn((dataset, read_only), [(d["id"], d.get("read_only")) for d in await self.get("datasets", account)])
+            self.assertTrue(all(c["owner"] == owner for c in (await self.get("models", account))["checkpoints"]))
+            self.assertEqual((await self.get(f"projects/{project['id']}", account))["read_only"], read_only)
+            self.assertEqual((await self.get(f"datasets/{dataset}", account))["owner"], owner)
+        # The owner's own lists carry no marks.
+        self.assertNotIn("owner", (await self.get("projects"))[0])
+        mine = await self.get(f"projects/{project['id']}")
+        self.assertFalse(any("owner" in item for item in (*mine["runs"], *mine["datasets"])))
+        # The runs and datasets of another account's training carry its marks too.
+        for account, read_only in (("viewer", True), ("manager", False)):
+            detail = await self.get(f"projects/{project['id']}", account)
+            self.assertTrue(detail["runs"] and detail["datasets"])
+            self.assertEqual({(item["owner"]["id"], item["read_only"]) for item in (*detail["runs"], *detail["datasets"])},
+                             {("alice", read_only)})
+        # Planning and checking an export name change nothing: r.all is enough, and nothing is recorded.
+        self.fake_guard.add("checker", "checker", ["r.all", "r.publish"])
+        planned = await self.post("runs/plan", self.plan_body(project, dataset), "viewer", expect=200)
+        self.assertEqual(planned["errors"], [])
+        await self.post("runs/plan", self.plan_body(project, dataset), "manager", expect=200)
+        checked = await self.post(f"runs/{run['id']}/export/check", {}, "checker", expect=200)
+        self.assertIn("name", checked)
+        await self.post(f"runs/{run['id']}/export/check", {}, "manager", expect=403)  # needs r.publish
+        self.assertEqual(self.fake_guard.on_behalf, [])
+        # Without r.all.write nothing changes, and nothing is recorded.
+        dataset_name = self.luntu.store.dataset("alice", dataset)["name"]
+        await self.api("PATCH", f"runs/{run['id']}", "bob", json_body={"notes": "bob"}, expect=404)
+        await self.api("POST", f"datasets/{dataset}/rename", "bob", json_body={"name": "bob"}, expect=404)
+        await self.api("POST", f"projects/{project['id']}/rename", "bob", json_body={"name": "bob"}, expect=404)
+        self.assertEqual((self.luntu.store.project("alice", project["id"])["name"],
+                          self.luntu.store.dataset("alice", dataset)["name"], self.fake_guard.on_behalf),
+                         (project["name"], dataset_name, []))
+        self.assertEqual(app_module.runmeta.get(self.luntu.store, run["id"])["notes"], "")
+        # r.all.write without the job permission starts nothing.
+        jobs_before = len(self.runner.jobs)
+        await self.api("POST", f"runs/{run['id']}/repeat", "lister", json_body={}, expect=403)
+        self.assertEqual(len(self.runner.jobs), jobs_before)
+        # With it, changes act for the owner and Activity names both.
+        await self.api("PATCH", f"runs/{run['id']}", "manager", json_body={"notes": "checked"}, expect=200)
+        self.assertEqual(app_module.runmeta.get(self.luntu.store, run["id"])["notes"], "checked")
+        renamed = await self.post(f"projects/{project['id']}/rename", {"name": "renamed"}, "manager", expect=200)
+        self.assertEqual(renamed["name"], "renamed")
+        repeated = await self.post(f"runs/{run['id']}/repeat", {}, "manager", expect=201)
+        self.assertEqual(self.luntu.store.run("alice", repeated["id"])["account"], "alice")
+        self.assertEqual(self.runner.jobs[-1]["account"], "alice")
+        self.assertIsNone(self.luntu.store.run("manager", repeated["id"]))
+        self.assertEqual([(e["actor"], e["owner"], e["item"]) for e in self.fake_guard.on_behalf],
+                         [("manager", "alice", run["id"]), ("manager", "alice", project["id"]),
+                          ("manager", "alice", run["id"])])
+        self.assertTrue(all(e["action"].startswith(("PATCH /api/runs/", "POST /api/")) for e in self.fake_guard.on_behalf))
+        # Own items are not recorded as changes for another account.
+        mine = await self.project("manager", "mine")
+        await self.post(f"projects/{mine['id']}/rename", {"name": "mine2"}, "manager", expect=200)
+        self.assertEqual(len(self.fake_guard.on_behalf), 3)
 
     async def test_the_comparison_shows_settings_and_no_plumbing(self):
         project, dataset = await self.dataset()
@@ -3548,11 +3670,31 @@ class DownloadTests(ApiTestCase):
         response = await self.api("POST", "downloads", json_body={"kind": "model", "repository": "Qwen/Qwen3-0.6B"},
                                   expect=403)
         self.assertIn("not enabled", (await response.json())["error"])
-        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+        for path in ("hub/models?kind=chat&q=Qwen", "hub/files?kind=chat&repository=ggml-org/Qwen3.5-4B-GGUF"):
+            refused = await self.api("GET", path, expect=403)
+            self.assertIn("not enabled", (await refused.json())["error"])
+        self.assertEqual((self.runner.jobs, self.runner.hub_calls, self.luntu.store.runs("alice")), ([], [], []))
 
 
 class OnlineDownloadTests(ApiTestCase):
     online = True
+
+    async def test_hub_lookup_returns_metadata_and_checks_permission_and_input(self):
+        self.fake_guard.add("reader", "reader", ["r.view"])
+        response = await self.api("GET", "hub/models?kind=chat&q=Qwen3.5-4B", "reader", expect=403)
+        self.assertIn("m.download", (await response.json())["error"])
+        self.assertEqual(await self.get("hub/models?kind=chat&q=Qwen3.5-4B"), self.runner.hub_models)
+        self.assertEqual(await self.get("hub/files?kind=chat&repository=ggml-org/Qwen3.5-4B-GGUF"),
+                         self.runner.hub_files)
+        self.assertEqual(self.runner.hub_calls,
+                         ["/hub/models?kind=chat&q=Qwen3.5-4B",
+                          "/hub/files?kind=chat&repository=ggml-org%2FQwen3.5-4B-GGUF"])
+        for path in ("hub/models?kind=code&q=x", "hub/models?kind=chat", "hub/models?kind=chat&q=" + "x" * 101,
+                     "hub/files?kind=chat&repository=bad", "hub/files?kind=code&repository=a/b"):
+            await self.api("GET", path, expect=400)
+        self.runner.hub_response = (502, {"error": "cannot fetch https://huggingface.co: offline"})
+        failed = await self.api("GET", "hub/models?kind=chat&q=Qwen", expect=502)
+        self.assertIn("cannot fetch", (await failed.json())["error"])
 
     async def test_settings_and_a_download_run(self):
         self.assertEqual(await self.get("settings"), {"online": True, "prepare": False, "sources": True})

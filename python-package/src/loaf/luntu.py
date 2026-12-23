@@ -19,7 +19,7 @@ import subprocess
 from typing import Mapping, Sequence
 
 from . import accounts, assets, config, insight, setup, store, training
-from .deployment import GATE_SERVICE, GUARD_SERVICE, LUNTU_PROFILE, RUNNER_SERVICE, Step, UI_SERVICE
+from .deployment import GATE_SERVICE, GUARD_SERVICE, LUNTU_PROFILE, RUNNER_SERVICES, Step, UI_SERVICE
 
 IMAGE = "loaf/luntu"
 VOLUME = "luntu"
@@ -27,7 +27,7 @@ VOLUME = "luntu"
 USER = 1000
 # Luntu itself. The runner belongs to it too, but the Overview can stop it alone.
 SERVICES = (GUARD_SERVICE, UI_SERVICE, GATE_SERVICE)
-ALL_SERVICES = (*SERVICES, RUNNER_SERVICE)
+ALL_SERVICES = (*SERVICES, *RUNNER_SERVICES)
 SOCKET = "/var/run/docker.sock"
 # What the guard passes to every loaf command that it starts: the options that select this deployment.
 ARGUMENTS = "LOAF_GUARD_ARGUMENTS"
@@ -380,15 +380,27 @@ def restore_accounts(project: Path, namespace: str, by: str | None = None) -> No
                                  "encrypts the secrets. Import it on the host with 'loaf import'.")
             if {field: kept[field] for field in ("id", "name", "permissions")} not in cleaned:
                 print(f"Kept the account {kept['name']} as it is: its password encrypts the secrets.", flush=True)
-            target.restore_accounts([*others, kept], accounts.NO_ACCOUNT)
+            report_held(target.restore_accounts([*others, kept], accounts.NO_ACCOUNT, by=by))
             return
         # Dropping the account that encrypted the secrets needs their values from the services' folders.
-        (file_store(project, namespace) if key else target).restore_accounts(cleaned, accounts.NO_ACCOUNT, SECRET_FILES,
-                                                                                   by=by)
+        report_held((file_store(project, namespace) if key else target).restore_accounts(
+            cleaned, accounts.NO_ACCOUNT, SECRET_FILES, by=by))
     finally:
         close = getattr(target, "close", None)
         if callable(close):
             close()
+
+
+# Issue 31: say which administrators a restore kept because no restored administrator can sign in yet.
+def report_held(answer) -> None:
+    held = [entry["name"] for entry in (answer or {}).get("held", [])] if isinstance(answer, dict) else []
+    if held:
+        print(f"Kept the administrator{'s' if len(held) > 1 else ''} {', '.join(held)} with "
+              f"{'their passwords' if len(held) > 1 else 'its password'}: no restored administrator can sign in yet. "
+              "Set a password for a restored administrator with 'loaf research ui-account NAME' or in Luntu's account "
+              f"panel; then {', '.join(held)} follow{'' if len(held) > 1 else 's'} the export and "
+              f"{'are' if len(held) > 1 else 'is'} removed if the export does not hold "
+              f"{'them' if len(held) > 1 else 'it'}.", flush=True)
 
 
 # Fill what the database lacks: settings from the files, new secrets, the accounts of an import, whose owners need a new
@@ -488,7 +500,7 @@ def start_step(services: Sequence[str] = ALL_SERVICES, *, wait_timeout: int, rec
     return Step((LUNTU_PROFILE,), ("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--remove-orphans",
                                    *(("--force-recreate",) if recreate else ()), "--wait",
                                    *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()), *services),
-                f"{'Recreate' if recreate else 'Start'} {'the job runner' if services == (RUNNER_SERVICE,) else 'Luntu'}")
+                f"{'Recreate' if recreate else 'Start'} {'the job runner' if tuple(services) == RUNNER_SERVICES else 'Luntu'}")
 
 
 # --- The image build ---

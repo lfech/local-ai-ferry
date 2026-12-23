@@ -133,15 +133,26 @@ class StoreTests(unittest.TestCase):
             self.store.renew_secret("openlit-clickhouse", "renewed-value-0123456789", FILES)
         self.assertEqual(self.state(), before)
 
-    def test_missing_files_come_from_another_service_or_get_a_new_value(self):
+    # F9: a lost copy comes from another service's folder, or back from the vault with the password; never a new value.
+    def test_missing_files_come_from_another_service_or_from_the_vault(self):
         self.store.seal("admin", PASSWORD)
         (self.root / "secrets/clickhouse/openlit-clickhouse").unlink()
-        (self.root / "secrets/terminal/terminal-server-key").unlink()
         self.assertEqual(self.store.connect(FILES), self.store.facts())
         self.assertEqual((self.root / "secrets/clickhouse/openlit-clickhouse").read_text(), VALUES["openlit-clickhouse"])
-        created = (self.root / "secrets/terminal/terminal-server-key").read_text()
-        self.assertRegex(created, r"[0-9a-f]{64}")
-        self.assertEqual(self.store.show_secrets(PASSWORD, ["terminal-key"]), {"terminal-key": created})
+        (self.root / "secrets/terminal/terminal-server-key").unlink()
+        before = self.state()
+        for refused in (lambda: self.store.connect(FILES), lambda: self.store.replace_password(
+                "admin", accounts.hash_password("Another-Pass-1"), FILES)):
+            with self.assertRaisesRegex(store.StoreError, "terminal-key has no copy.*loaf secrets encrypt.*admin"):
+                refused()
+            self.assertEqual(self.state(), before)
+        with self.assertRaises(store.WrongPassword):
+            self.store.restore_files(FILES, "wrong-password-1")
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.store.restore_files(FILES, PASSWORD), ["terminal-key"])
+        self.assertEqual((self.root / "secrets/terminal/terminal-server-key").read_text(), VALUES["terminal-key"])
+        self.assertEqual(self.store.restore_files(FILES, PASSWORD), [])
+        self.store.connect(FILES)
         # A renewal that stopped between two services: the newer file wins.
         stale = self.root / "secrets/openlit/openlit-clickhouse"
         os.utime(stale, ns=(1, 1))
@@ -254,6 +265,92 @@ class StoreTests(unittest.TestCase):
                          [("secrets.open", "host", "admin", "account deleted"),
                           ("secrets.open", "host", "bob", "account dropped by a restore")])
         self.assertEqual(self.store.secrets(), {name: VALUES[name] for name in self.names()})
+
+    # Issue 31: a restore whose administrators have no password keeps the current ones until one of them gets one.
+    def test_a_restore_keeps_the_administrator_until_a_restored_one_has_a_password(self):
+        entries = [{"id": "admin-x", "name": "admin", "permissions": list(accounts.ALL)},
+                   {"id": "eve", "name": "eve", "permissions": ["r.view"]}]
+        answer = self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES, by="max (host)")
+        self.assertEqual(answer, {"held": [{"id": "admin", "name": "admin.kept"}]})
+        found = {row["id"]: row for row in self.store.accounts()}
+        self.assertEqual((found["admin"]["name"], found["admin"]["blocked"], found["admin-x"]["name"],
+                          found["admin-x"]["blocked"], found["eve"]["blocked"]),
+                         ("admin.kept", False, "admin", True, True))
+        self.assertTrue(accounts.verify_password(PASSWORD, self.store.sign_in("admin.kept")[1]))
+        self.assertEqual(self.store.held_administrators(), [{"id": "admin", "name": "admin.kept", "removed": True, "follows": None, "until": ["admin"]}])
+        held, = [e for e in self.store.audit_events() if e["kind"] == "accounts.held"]
+        self.assertEqual((held["account"], held["detail"]["held"]), ("max (host)", ["admin.kept"]))
+        # A password for a restored account that is no administrator, or for the kept one, releases nothing.
+        hashed = accounts.hash_password(PASSWORD)
+        self.store.replace_password("eve", hashed, FILES, unblock=True)
+        self.store.change_password("admin", PASSWORD, "Another-Pass-1")
+        self.assertEqual(len(self.store.held_administrators()), 1)
+        self.store.replace_password("admin-x", hashed, FILES, unblock=True, by="max (host)")
+        self.assertEqual(([row["id"] for row in self.store.accounts()], self.store.held_administrators()),
+                         (["admin-x", "eve"], []))
+        self.assertIn("admin", json.loads(self.store.facts()["retired_accounts"]))
+        released = self.store.audit_events(1)[0]
+        self.assertEqual((released["kind"], released["account"], released["detail"]["removed"]),
+                         ("accounts.released", "max (host)", ["admin.kept"]))
+
+    # The hold names the restored administrators; a password ends it only together with lifting the block, in either order.
+    def test_a_blocked_restored_administrator_ends_the_hold_once_it_has_a_password_and_no_block(self):
+        entries = [{"id": "chief", "name": "chief", "permissions": list(accounts.ALL)}]
+        self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)
+        self.assertEqual(self.store.held_administrators()[0]["until"], ["chief"])
+        # Unblocked without a password: nobody can sign in as chief, the hold stays.
+        self.store.change_account("chief", {"blocked": False})
+        self.assertEqual(len(self.store.held_administrators()), 1)
+        self.store.change_account("chief", {"blocked": True})
+        # A password from the account panel keeps the block: the hold stays until the block is lifted.
+        self.store.replace_password("chief", accounts.hash_password(PASSWORD))
+        self.assertEqual(len(self.store.held_administrators()), 1)
+        self.store.change_account("chief", {"blocked": False})
+        self.assertEqual((self.store.held_administrators(), self.store.account("admin")), ([], None))
+
+    def test_a_kept_administrator_in_the_export_follows_it(self):
+        entries = [{"id": "admin", "name": "boss", "permissions": ["r.view"]},
+                   {"id": "new", "name": "new", "permissions": list(accounts.ALL)}]
+        self.assertEqual(self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)["held"],
+                         [{"id": "admin", "name": "admin"}])
+        self.assertEqual(self.store.account("admin")["permissions"], sorted(accounts.ALL))
+        self.assertEqual(self.store.held_administrators(),
+                         [{"id": "admin", "name": "admin", "removed": False, "follows": "boss", "until": ["new"]}])
+        self.store.replace_password("new", accounts.hash_password(PASSWORD), FILES, unblock=True)
+        kept = self.store.account("admin")
+        self.assertEqual((kept["name"], kept["permissions"], kept["blocked"]), ("boss", ["r.view"], False))
+        # A restore with a usable restored administrator keeps nobody.
+        self.assertEqual(self.store.restore_accounts([{"id": "new", "name": "new", "permissions": list(accounts.ALL)}],
+                                                     accounts.NO_ACCOUNT, FILES), {"held": []})
+        self.assertEqual([row["id"] for row in self.store.accounts()], ["new"])
+
+    def test_a_kept_administrator_that_encrypts_the_secrets_leaves_only_through_the_host(self):
+        self.store.seal("admin", PASSWORD)
+        entries = [{"id": "other", "name": "other", "permissions": list(accounts.ALL)}]
+        self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)
+        self.assertIsNotNone(self.store.vault())
+        # The guard has no service folders: the kept administrator stays, and says so in Activity.
+        self.store.replace_password("other", accounts.hash_password(PASSWORD), unblock=True)
+        self.assertIsNotNone(self.store.account("admin"))
+        self.assertEqual(self.store.held_administrators(),
+                         [{"id": "admin", "name": "admin", "removed": True, "follows": None, "until": ["other"]}])
+        self.assertEqual(self.store.audit_events(1)[0]["detail"]["kept"], ["admin"])
+        self.assertIsNotNone(self.store.vault())
+        self.assertTrue(self.store.delete_account("admin", FILES))
+        self.assertEqual((self.store.held_administrators(), self.store.vault()), ([], None))
+
+    # An administrator for the hold manages users: an export of an earlier release, which lacks newer permissions, counts.
+    def test_an_administrator_of_an_older_export_with_its_password_ends_no_hold(self):
+        older = [permission for permission in accounts.ALL if permission != "r.all.write"]
+        self.assertEqual(self.store.restore_accounts([{"id": "admin", "name": "admin", "permissions": older}],
+                                                     accounts.NO_ACCOUNT, FILES), {"held": []})
+        self.assertEqual(self.store.account("admin")["permissions"], sorted(older))
+        # One that does not manage users is no administrator for it, whatever else it holds.
+        self.store.add_account("bob", accounts.hash_password(PASSWORD), list(accounts.ALL))
+        entries = [{"id": "admin", "name": "admin", "permissions": [p for p in accounts.ALL if p != "x.users"]},
+                   {"id": "bob", "name": "bob", "permissions": ["r.view"]}]
+        self.assertEqual([entry["id"] for entry in self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)["held"]],
+                         ["admin", "bob"])
 
     # A database of v0.13.1 has neither the vault table nor the marker.
     def test_an_older_database_is_extended(self):
@@ -500,6 +597,26 @@ class CommandTests(StockDefaultsTestCase):
         self.asked = asked.call_count
         return status, output.getvalue(), error.getvalue()
 
+    # F1: plain secret files of an earlier release are named once, and never read or deleted.
+    def test_plain_secret_files_of_an_earlier_release_are_named(self):
+        system = self.root / "system"
+        with mock.patch.object(cli.assets, "system_directories", return_value=(system, self.root / "var")):
+            self.assertNotIn("plain secrets", self.run_loaf("secrets")[2])
+            old = self.project / "config/secrets"
+            old.mkdir()
+            (old / "luntu-gate-key.secret").write_text("plain")
+            (old / "luntu-gate-key.secret").chmod(0)
+            status, _, error = self.run_loaf("secrets")
+            self.assertEqual(status, 0)
+            self.assertEqual(error.count("plain secrets from an earlier release"), 1)
+            self.assertIn(str(old), error)
+            (system / "secrets").mkdir(parents=True)
+            error = self.run_loaf("secrets")[2]
+            self.assertEqual(error.count("Warning:"), 1)
+            self.assertIn(str(system / "secrets"), error)
+            (old / "luntu-gate-key.secret").chmod(0o600)
+            self.assertEqual((old / "luntu-gate-key.secret").read_text(), "plain")
+
     def test_encrypt_and_show(self):
         self.assertIn("Not encrypted", self.run_loaf("secrets")[1])
         self.assertEqual(self.run_loaf("secrets", "encrypt")[0], 1)
@@ -522,6 +639,20 @@ class CommandTests(StockDefaultsTestCase):
             status, output, _ = self.run_loaf(*arguments, stdin=stdin)
             self.assertEqual(status, 1, arguments)
             self.assertNotIn(VALUES["luntu-gate-key"], output)
+
+    # F9: 'loaf secrets encrypt' writes a lost copy back from the vault with the password; a wrong one changes nothing.
+    def test_encrypt_writes_a_lost_copy_back(self):
+        self.store.seal("admin", PASSWORD)
+        lost = self.root / "secrets/terminal/terminal-server-key"
+        lost.unlink()
+        status, _, error = self.run_loaf("secrets", "encrypt", "--password-stdin", stdin="wrong\n")
+        self.assertEqual((status, lost.exists()), (1, False))
+        self.assertIn("not the password", error)
+        status, output, _ = self.run_loaf("secrets", "encrypt", terminal=True, answer=PASSWORD)
+        self.assertEqual(status, 0)
+        self.assertIn("Wrote the copies of terminal-key back", output)
+        self.assertEqual(lost.read_text(), VALUES["terminal-key"])
+        self.assertNotIn(VALUES["terminal-key"], output)
 
     def test_renew_asks_first_and_previews(self):
         before = self.store.secrets()

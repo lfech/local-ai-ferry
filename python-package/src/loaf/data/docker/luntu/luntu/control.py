@@ -92,6 +92,9 @@ def local_permission_exempt(path: str) -> bool:
 # The permission that Luntu's own research API requires: "read" for r.view or r.all, or one permission id.
 def research_permission(method: str, path: str) -> str:
     method = method.upper()
+    # Hugging Face metadata for the Models page download picker.
+    if path.startswith("/api/hub/"):
+        return "m.download"
     if method in ("GET", "HEAD"):
         return "read"
     if path == "/api/runs/plan":
@@ -134,8 +137,13 @@ def reaches_all(permissions, method: str, path: str) -> bool:
     """Whether this request may use another account's item: reading needs r.all, a change also r.all.write. The
     permission of the action itself (research_permission) still applies."""
     held = set(permissions) if isinstance(permissions, (list, tuple, set)) else set()
-    needed = {READ_ALL} if research_permission(method, path) == "read" else {READ_ALL, WRITE_ALL}
+    needed = {READ_ALL} if reads_only(method, path) else {READ_ALL, WRITE_ALL}
     return needed <= held
+
+
+def reads_only(method: str, path: str) -> bool:
+    """Whether a request changes nothing: reading, planning a step or checking an export name."""
+    return research_permission(method, path) == "read" or path.endswith("/export/check")
 
 
 def allowed(permissions, required: str) -> bool:

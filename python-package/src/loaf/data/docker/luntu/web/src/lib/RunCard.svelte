@@ -5,6 +5,7 @@
 	import { can, fail } from './app.svelte';
 	import { checkpointName, etaText, isTraining, num, runDetail, runTitle, waitingText } from './util';
 	import Icon from './Icon.svelte';
+	import Owner from './Owner.svelte';
 
 	let { run, index, waitsFor, title, selected = false, onselect, onrepeated, onchanged }: {
 		run: Run; index?: number; waitsFor?: number; title?: string; selected?: boolean;
@@ -44,7 +45,7 @@
 		{#if index}<span class="num">{index}</span>{/if}
 		<div class="main">
 			<strong>{title ?? runTitle(run)}</strong>
-			<span class="muted small">{detail}{#if run.phase && run.status === 'running'}: {run.phase}{/if}{#if run.owner}{' '}· {run.owner.name}{/if}</span>
+			<span class="muted small">{detail}{#if run.phase && run.status === 'running'}: {run.phase}{/if}{#if run.owner}{' '}<Owner item={run} />{/if}</span>
 			{#if run.status === 'waiting'}<span class="muted small" data-testid="run-waiting">{waitingText(run, waitsFor)}</span>
 			{:else if run.result}<span class="muted small">Continues from {checkpointName(run.result.checkpoint)} of {run.result.run} ({run.result.rule === 'best' ? 'best evaluation' : 'last checkpoint'})</span>
 			{:else if run.origin?.kind === 'resume'}<span class="muted small">Resumed {run.origin.run}{#if run.origin.step} at step {run.origin.step}{/if}</span>{/if}

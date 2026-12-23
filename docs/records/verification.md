@@ -9,6 +9,47 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-23 10:50 CET — Hugging Face picker and GGUF companion filter
+
+- Scope: `models.gguf_file` auxiliary GGUF filtering; `luntu/workers/hub.py`; runner `/hub/models` and `/hub/files`;
+  Luntu `/api/hub/*` and `m.download` permission; System → Models autocomplete, variant selector, canonical source and
+  auxiliary info; guard model downloads through the online worker; index-based research weight filtering; security
+  alert triage; requirement RUI-5 and architecture wording.
+- Environment: WSL checkout, `data/.venv`, Python 3.13, `RUN_DOCKER_TESTS=0`; live Hugging Face API check of
+  `ggml-org/Qwen3.5-4B-GGUF` metadata; Svelte 5.61.1 compiler check of the edited page.
+- Expected: companion `mtp`/`mmproj` files never select or block the main quantization; lookup endpoints require
+  `m.download`, online mode and a short-lived network-enabled probe with no mounts or devices; UI lists variants and
+  auxiliary files only and sends the existing `OWNER/REPO:QUANT` source.
+- Observed: `tests.test_models` (59), `tests.test_luntu_runner` (162, 5 skipped), `tests.test_luntu_backend` (207),
+  `tests.test_guard` and `tests.test_commands` (46), `tests.test_launcher.HelpTests` (7),
+  `tests.test_documentation` (11) passed; full fast suite
+  `RUN_DOCKER_TESTS=0 ../data/.venv/bin/python -m unittest discover -b -s tests` → 1523 tests, OK (89 skipped). Live
+  worker lookup returned variants BF16/Q4_K_M/Q8_0 and draft/projector auxiliaries for `ggml-org/Qwen3.5-4B-GGUF`.
+  After the security changes `tests.test_vault` and `tests.test_launcher` passed (76 tests); the stage script passes
+  `node --check`. Open CodeQL stage URL/XSS alerts are fixed for the next scan; Pillow and logging alerts are dismissed.
+
+## 2026-12-23 10:30 CET — v0.14.0 verification
+
+- Fast suite: `cd python-package && RUN_DOCKER_TESTS=0 ../data/.venv/bin/python -m unittest discover -b -s tests`
+  → 1510 tests, OK (89 skipped).
+- Full opt-in run `loaf test --badges -vv` with all `RUN_*_TESTS=1` (RTX 4070 Ti SUPER, Python 3.13.5):
+  1522 tests, 6 failures, 4 errors, 3 skipped. Causes and reruns of only the failed tests:
+  - Luntu CPU/GPU end-to-end (4): the test's guard container lacked its key files; with the files mounted, plus test
+    updates for the export `rule` field, shorter OOM rows and the runner's uid 1000 → all 4 pass.
+  - `test_dockerproxy` (2): module teardown deleted the shared sources folder under `loaf test`; recreated per
+    module entry, PyYAML optional → pass.
+  - `test_package` workflow preview: test still wrote `dist/` (CFG-9) and expected 2 config files → passes.
+  - `test_debian` setUpClass: README title check expected `# Local AI Ferry`; build script and package check fixed →
+    2 tests pass on Debian 12 and 13.
+  - Browser workflow step 6: bare `loaf run` now starts Luntu only; the test uses `loaf run last` → class of 6 passes.
+  - Open Terminal `test_restart_applies_both_apt_settings_to_new_chat_containers`: the tagged `loaf/luntu:latest`
+    predated `loaf.dockerproxy`, so the runner proxy could not start; after `loaf build luntu` → passes (1 test, 35 s).
+- Live checks in disposable namespaces: encryption (no plain value in the settings database after sealing,
+  password per reveal, host-only reset, restarts without password), SFT→DPO chain, template choice, cancel/resume,
+  stop texts and plain `loaf run`; runner proxy refused 12 forbidden requests and ran a template worker.
+- Independent audit (security and data loss only): no confirmed blocker; F1, F2, F4–F9 fixed, F3 partly fixed
+  and recorded in Issue 32.
+
 ## 2026-12-22 10:45 CET — Release v0.13.1 preflight
 
 - Full non-Docker suite with the patch version: `cd python-package && RUN_DOCKER_TESTS=0 PYTHONPATH=src
@@ -955,24 +996,3 @@ Linux with Docker Compose 2.26.1 and an NVIDIA GPU. Each opt-in suite first ran 
   Rechecked live: chat-format measurement refused naming the missing target; `export models-training` with the
   research UI running refused before the question. S2/S4 and the BAK-5 `+PART` wording are open (I13, I14, Q9).
 - Not run: GPU paths, chats/terminals/tools import into a running deployment, the Docker-gated suites (71 skips).
-
-## 2026-12-14 CET — Live check of commit b8fb77c on CPU; gate and measurement fixes
-
-- Scope: commit b8fb77c plus the fixes of this date, in the disposable namespace `rx` (project copy from `git archive`,
-  `swift_mode = cpu`, research training on, web UI `manual` on port 7871, optional services off, `--cpu`). No GPU on
-  the host this day. The author's default `loaf` deployment kept running and was not touched.
-- Automated: unit suite 574 tests, 71 opt-in skips, all others pass (one failure before was a stale, git-ignored
-  `__pycache__` of the removed controller, deleted). `test_docker_swift` with `loaf/swift:rx` and
-  `loaf/ollama-offline:rx`: 4/4 pass in 259 s (LoRA and full exports chat in Ollama, EvalScope in training, rejections,
-  sign-in gate).
-- Live: `loaf build` (5 min, CPU worker 2.66 GB), `download models` (Granite 350M chat, Qwen2.5-0.5B-Instruct research),
-  `research ui-account` (0600 file), `run offline --cpu`, then `run research`: **failed**, gate unhealthy — the UI
-  listened on its `research-llm` address (172.21.0.3) only. After the alias fix the UI listens on 172.27.0.2
-  (`research-ui-backend`) only, gate and UI healthy.
-- Workflow: a 2-step LoRA SFT of Qwen2.5-0.5B with `swift sft` inside the running UI container (as the UI does) wrote
-  `ui/output/v0-20261214-122451/checkpoint-2`; `research export ... --as qwen-facts` took 60 s and registered
-  `qwen-facts:latest` in the running Ollama; `research measure` on a question/answer file scored 0.0567 (3 samples;
-  low as expected after 2 steps) with predictions and targets in the review file; `research list` showed checkpoint,
-  GGUF, "served by Ollama" and the latest score. On `ferry-facts.jsonl` (chat messages) it scored 0 with empty targets
-  before the fix and is refused with the line number after it.
-- Not run: CUDA worker, Open WebUI chat with the export through the browser, backup/restore of the research volumes.

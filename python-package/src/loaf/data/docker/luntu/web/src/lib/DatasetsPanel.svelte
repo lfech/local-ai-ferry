@@ -1,12 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import {
-		ACTIVE, api, type Dataset, type DatasetDetail, type Id, type Run, type Source, type Upload
+		ACTIVE, api, type Dataset, type DatasetDetail, type Foreign, type Id, type Run, type Source, type Upload
 	} from './api';
 	import { app, can, Loader, projectName } from './app.svelte';
 	import { cancelRun } from './actions';
 	import { confirmAction, errorText } from './command.svelte';
-	import { bytes } from './util';
+	import { bytes, onBehalf, usableFor } from './util';
 	import Loading from './Loading.svelte';
 	import Modal from './Modal.svelte';
 	import DownloadBox from './DownloadBox.svelte';
@@ -14,10 +14,12 @@
 	import DatasetGeneration from './DatasetGeneration.svelte';
 	import PrepareSummary from './PrepareSummary.svelte';
 	import Icon from './Icon.svelte';
+	import Owner from './Owner.svelte';
 	import Offer from './Offer.svelte';
 
-	let { projectId, runs, onchanged }: {
+	let { projectId, training, runs, onchanged }: {
 		projectId?: Id;
+		training?: Foreign; // whose training it is
 		runs?: Run[];
 		onchanged?: () => Promise<unknown>;
 	} = $props();
@@ -60,8 +62,11 @@
 	});
 
 	// In a training its own datasets come first; every other valid dataset can be used in it too.
+	const list = $derived((datasets ?? []).filter((d) => projectId === undefined || usableFor(d, training)));
+	// Files are uploaded, imported and prepared by an account for itself only.
+	const others = $derived(!!training?.owner);
+	const ownProjects = $derived(app.projects.filter((p) => !p.owner));
 	const groups = $derived.by(() => {
-		const list = datasets ?? [];
 		if (projectId === undefined) return [{ title: '', rows: list }];
 		const own = list.filter((d) => String(d.project ?? '') === String(projectId));
 		return [
@@ -140,7 +145,7 @@
 	async function removeDataset(d: Dataset) {
 		const ok = await confirmAction({
 			title: `Delete dataset ${d.name}?`,
-			text: `Its ${d.rows ?? ''} rows are deleted from Luntu. Jobs and checkpoints that used it stay, but a step cannot be repeated without it.`.replace('  ', ' '),
+			text: `Its ${d.rows ?? ''} rows are deleted from Luntu. Jobs and checkpoints that used it stay, but a step cannot be repeated without it.${onBehalf(d)}`.replace('  ', ' '),
 			verb: 'Delete', danger: true, run: () => api.deleteDataset(d.id)
 		});
 		if (!ok) return;
@@ -174,10 +179,13 @@
 {/snippet}
 
 <div class="panel">
-	{#if can('m.download')}<DownloadBox kind="dataset" />{/if}
-	<DatasetUpload {projectId} onuploaded={reloadAll} />
-	{#if can('r.run')}
-		<DatasetGeneration datasets={datasets ?? []} projects={app.projects} {projectId} {runs} onchanged={reloadAll} />
+	{#if others}<p class="muted small" data-testid="data-of-owner">These are the datasets of {training!.owner!.name} and the shared ones. Only {training!.owner!.name} can upload, import or prepare files for this training.</p>
+	{:else}
+		{#if can('m.download')}<DownloadBox kind="dataset" />{/if}
+		<DatasetUpload {projectId} onuploaded={reloadAll} />
+	{/if}
+	{#if can('r.run') && !training?.read_only}
+		<DatasetGeneration datasets={others ? list.filter((d) => d.owner) : list.filter((d) => !d.read_only)} projects={app.projects} {projectId} {runs} onchanged={reloadAll} />
 	{/if}
 
 	{#if datasets === null || sources === null}
@@ -199,7 +207,7 @@
 									<input bind:value={renameValue} aria-label="Dataset name" data-testid="dataset-rename-input" disabled={busy}
 										onkeydown={(e) => { if (e.key === 'Enter') saveRename(d); if (e.key === 'Escape') editing = null; }} />
 								{:else}
-									{d.name}{#if d.owner} <span class="muted small">{d.owner.name}</span>{/if} {#if d.readonly}<span class="pill">read-only</span>{/if}
+									{d.name}{#if d.owner}{' '}<Owner item={d} />{/if} {#if d.readonly}<span class="pill">read-only</span>{/if}
 									{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}
 								{/if}
 								{@render rowNote(String(d.id))}
@@ -207,10 +215,10 @@
 							<td>
 								{#if projectId !== undefined && d.importable}
 									<span class="muted">This one, once imported</span>
-								{:else if d.importable && app.projects?.length}
+								{:else if d.importable && ownProjects.length}
 									<select aria-label="Training for {d.name}" bind:value={target[String(d.id)]}>
 										<option value="">No training</option>
-										{#each app.projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+										{#each ownProjects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
 									</select>
 								{:else}
 									{d.project ? projectName(d.project) : ''}
@@ -225,8 +233,8 @@
 								{:else}
 									<button class="btn ghost" onclick={() => showPreview(d)}>Preview</button>
 									{#if d.importable}
-										<button class="btn" disabled={acting !== ''} onclick={() => importFile(d)}>{acting === String(d.id) ? 'Importing...' : 'Import'}</button>
-									{:else if !d.readonly && !d.read_only}
+										{#if !others}<button class="btn" disabled={acting !== ''} onclick={() => importFile(d)}>{acting === String(d.id) ? 'Importing...' : 'Import'}</button>{/if}
+									{:else if !d.readonly && !d.read_only && can('r.view')}
 										<button class="btn ghost icon-btn" title="Rename dataset" aria-label="Rename {d.name}" data-testid="dataset-rename" disabled={busy} onclick={() => startRename(d)}><Icon name="pencil" /></button>
 										<button class="btn ghost icon-btn danger" title="Delete dataset" aria-label="Delete {d.name}" data-testid="dataset-delete" disabled={busy} onclick={() => removeDataset(d)}><Icon name="trash" /></button>
 									{/if}
@@ -235,8 +243,8 @@
 						</tr>
 					{/each}
 					{/each}
-					{#if projectId !== undefined && sources.length}<tr class="group-row"><th colspan="6" scope="colgroup">Files to import or prepare for this training</th></tr>{/if}
-					{#each sources as s (s.name)}
+					{#if projectId !== undefined && !others && sources.length}<tr class="group-row"><th colspan="6" scope="colgroup">Files to import or prepare for this training</th></tr>{/if}
+					{#each others ? [] : sources as s (s.name)}
 						<tr data-testid="source-row">
 							<td class="mono">{s.name}<div class="muted small">{s.files}{s.truncated ? '+' : ''} files, {bytes(s.size)}{#if types(s)}: {types(s)}{/if}</div>
 								{#if running(s) && s.prepared?.progress !== undefined}
@@ -250,10 +258,10 @@
 							<td>
 								{#if projectId !== undefined}
 									<span class="muted">This one</span>
-								{:else if app.projects?.length}
+								{:else if ownProjects.length}
 									<select aria-label="Training for {s.name}" bind:value={target[s.name]}>
 										<option value="">No training</option>
-										{#each app.projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+										{#each ownProjects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
 									</select>
 								{/if}
 							</td>

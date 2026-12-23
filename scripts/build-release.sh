@@ -583,7 +583,8 @@ run_logged bash -eu -c '
     version_report=$("$launcher" version)
     grep -Fxq "loaf ${5#v}" <<< "$version_report"
     grep -Eq "^Installation: +standalone executable " <<< "$version_report"
-    "$launcher" docs readme | grep -q "^# Local AI Ferry"
+    # The title is an HTML heading (README.md).
+    "$launcher" docs readme | grep -q ">Local AI Ferry "
     test ! -e .venv
     test ! -e data/.venv
     test ! -e .git

@@ -14,14 +14,16 @@ other. Without them, `loaf` uses the current directory if it is a project, then
 the project that holds the activated virtualenv. Otherwise it stops and names
 both options. `loaf --help` lists commands and global options, and
 `loaf COMMAND --help` its subcommands or arguments first, then its options and
-the global options. Options can appear before or
-after the command. Relative paths start at the shell's current directory.
-Write option names in full; `loaf` does not accept abbreviations.
+the global options. `loaf help` is the same as `loaf --help`, and
+`loaf help COMMAND` is the same as `loaf COMMAND --help`. Options can appear
+before or after the command. Relative paths start at the shell's current
+directory. Write option names in full; `loaf` does not accept abbreviations.
 
 ```bash
 loaf --help
+loaf help
 loaf run offline --help
-loaf integration systemd --help
+loaf help integration systemd
 ```
 
 ## Global options
@@ -402,7 +404,9 @@ Compose commands and the AMD details.
 
 Stop the selected deployment's services and remove their Compose containers.
 `loaf stop SERVICE...` stops only the named services or groups, such as `webui`, `chat`, `insight` or `luntu`. Without a
-name, `stop` stops every service, Luntu and the downloader included. Compose removes the containers and any project
+name, `stop` stops every service, Luntu and the downloader included. `luntu` stops its job runner too, as Stop in
+Luntu does. A stop of Luntu or the job runner, and its `--dry-run`, names the running and waiting trainings: they go
+on in their own containers, and the next start of Luntu or the runner takes them over. Compose removes the containers and any project
 network that no kept service still uses. Named volumes, bind-mounted files, images, container logs and files in a
 container's writable layer stay. Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
 `--attach`.
@@ -414,7 +418,7 @@ container's writable layer stay. Uses `--config-dir PATH`, `--namespace NAME`, `
 ### research
 
 List, export and measure the checkpoints of Luntu's runs as chat models, keep versions, manage Luntu's accounts and
-call Luntu's workspace API. `loaf run luntu` and `loaf stop luntu` start and stop Luntu and its sign-in gate.
+call Luntu's workspace API. `loaf run luntu` and `loaf stop luntu` start and stop Luntu with its sign-in gate and job runner.
 
 `research export` needs `[luntu] enabled = true` and the worker image from `loaf build`. It runs one
 disposable MS-SWIFT worker container without a network and takes `--dry-run`, `--config-dir PATH` and `--namespace NAME`.

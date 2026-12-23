@@ -42,6 +42,29 @@ def sha256(path):
     return digest.hexdigest()
 
 
+# Like vLLM's loader: when model.safetensors.index.json exists, keep only the shards it names and drop other copies.
+def select_research_names(names, index_data):
+    index_name = "model.safetensors.index.json"
+    if index_name not in names:
+        return names
+    try:
+        weight_map = json.loads(index_data)["weight_map"]
+        if not isinstance(weight_map, dict):
+            raise ValueError("weight_map is not an object")
+        shards = set(weight_map.values())
+        if not shards or not all(isinstance(name, str) for name in shards):
+            raise ValueError("weight_map needs file names")
+    except (ValueError, KeyError, TypeError) as exc:
+        fail(f"{index_name} is no valid safetensors index: {exc}")
+    invalid = sorted(name for name in shards if not wanted(name, "model") or not name.endswith(".safetensors"))
+    if invalid:
+        fail(f"{index_name} names weight files outside the model root: {', '.join(invalid)}")
+    missing = sorted(shards - set(names))
+    if missing:
+        fail(f"{index_name} names missing weight files: {', '.join(missing)}")
+    return [name for name in names if not name.endswith(".safetensors") or name in shards]
+
+
 def main():
     from huggingface_hub import HfApi, hf_hub_download
 
@@ -57,11 +80,7 @@ def main():
         fail(f"{repository}@{commit} has no config.json and safetensors weights")
     if not names:
         fail(f"{repository}@{commit} has no dataset files of an accepted type")
-    print(f"{repository}@{commit}: {len(names)} files", flush=True)
     sizes = {sibling.rfilename: getattr(sibling, "size", None) for sibling in info.siblings or []}
-    total_bytes = sum(sizes.get(name) or 0 for name in names)
-    if any(not isinstance(sizes.get(name), int) or sizes.get(name, 0) <= 0 for name in names):
-        total_bytes = 0
     try:
         from tqdm.auto import tqdm as base_tqdm
     except ImportError:  # only in the host tests, where huggingface_hub is mocked
@@ -78,7 +97,7 @@ def main():
                 pass
     state = {"last": 0.0}
 
-    def progress_class(base):
+    def progress_class(base, total_bytes):
         class Progress(base_tqdm):
             def __init__(self, *args, **kwargs):
                 kwargs["disable"] = True
@@ -106,10 +125,23 @@ def main():
     files = {}
     base = 0
     try:
+        prefetched = {}
+        if kind == "model" and "model.safetensors.index.json" in names:
+            index_path = hf_hub_download(repository, "model.safetensors.index.json", revision=commit,
+                                         repo_type=kind, local_dir=staging)
+            prefetched["model.safetensors.index.json"] = index_path
+            with open(index_path, encoding="utf-8") as stream:
+                names = select_research_names(names, stream.read())
+        total_bytes = sum(sizes.get(name) or 0 for name in names)
+        if any(not isinstance(sizes.get(name), int) or sizes.get(name, 0) <= 0 for name in names):
+            total_bytes = 0
+        print(f"{repository}@{commit}: {len(names)} files", flush=True)
         for number, name in enumerate(names, 1):
             print(f"[{number}/{len(names)}] {name}", flush=True)
-            path = hf_hub_download(repository, name, revision=commit, repo_type=kind, local_dir=staging,
-                                   **({"tqdm_class": progress_class(base)} if total_bytes else {}))
+            path = prefetched.get(name)
+            if path is None:
+                path = hf_hub_download(repository, name, revision=commit, repo_type=kind, local_dir=staging,
+                                       **({"tqdm_class": progress_class(base, total_bytes)} if total_bytes else {}))
             files[name] = {"size": os.path.getsize(path), "sha256": sha256(path)}
             base += sizes.get(name) or 0
             if not total_bytes:

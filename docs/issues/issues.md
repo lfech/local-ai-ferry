@@ -2,19 +2,7 @@
 
 ### Problems to resolve (do not remove header)
 
-### Issue 34: Failed sign-ins record the typed name (2026-12-23)
-
-A failed sign-in records the name that was typed, and every account allowed to view the system sees it in Activity.
-A password typed into the name field by mistake would show there. This follows RUI-4. Options: keep it, record only
-known account names, or mask unknown names. Needs an author decision.
-
-### Issue 33: Permission to read all research shows only the own lists (2026-12-23)
-
-The permission `r.all` promises "Trainings, datasets and jobs of every account" (`accounts.py`) and CTL-10 says every
-account's research is visible. The backend serves another account's run, its curves and the compare page by ID, but
-the lists of projects, runs, datasets, checkpoints and evaluations hold only the account's own items, and other
-accounts' projects answer 404. Options: list other accounts' items read-only for `r.all`, or narrow the permission
-and CTL-10 to opening runs by ID. Needs an author decision.
+Issues 31, 33 and 34 were fixed on 2026-12-23.
 
 ### Issue 32: Command guard remains host-root equivalent by design (2026-12-22)
 
@@ -26,14 +14,11 @@ Options for further isolation: split validation/API from a minimal executor serv
 of the daemon, or narrow the guard's writable mounts per command; each changes the architecture/specification and needs
 an author decision.
 
-### Issue 31: Restored accounts can lock out a deployment when archived IDs differ (2026-12-21)
-
-Restoring `luntu` applies the archived passwordless accounts list to the live settings database. Accounts whose ID
-matches keep their stored password hash; archived IDs that do not exist yet are added blocked with the no-password
-hash (they need a new password through the host). Restoring an archive whose administrator IDs match no live
-administrator therefore leaves every restored administrator blocked with no usable password, and deleting the
-previous accounts locks the deployment out of Luntu. Options: keep the current administrator until a new password is
-set, generate and display a password, or leave the current behaviour. Needs an author decision.
+Author decision 2026-12-23: loaf's own socket proxy (`loaf/dockerproxy.py`), one per client. Done in v0.14.0 for the
+runner (RUI-10): `luntu-runner-proxy` holds the socket without a network and enforces the runner's calls and worker
+template; the runner runs as Luntu's user without the socket. Open for the next cycle: the command guard (Compose
+bodies, BuildKit `/grpc` and `/session` upgrades, attach streams, label-scoped ownership, bind allow-list from the
+deployment's folders) and the Open Terminal provisioner (`terminal-server`), which still mount the raw socket. Also open: the runner's rename, promote and export helpers mount `models-research` and `models-training` whole and writable; moving them to subpaths would let the proxy refuse whole writable mounts.
 
 ### Deferred items
 

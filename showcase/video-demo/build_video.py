@@ -1,4 +1,5 @@
 import json, os, pathlib, re, shutil, subprocess, sys
+import timeline
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = HERE.parents[1]
@@ -7,7 +8,8 @@ FP = os.environ.get('FFPROBE') or shutil.which('ffprobe')
 if not FF or not FP:
     raise SystemExit('ffmpeg and ffprobe are required. Set FFMPEG and FFPROBE (ffmpeg 6+ with xfade).')
 
-D = 0.55
+D = timeline.XFADE
+FPS = 50  # the intro, stinger and outro are rendered at 50 fps; screen-recorded scenes repeat their frames
 FADE_IN = 0.6
 FAST_FADE_OUT = 0.36
 BUILD = HERE / 'build'
@@ -17,42 +19,37 @@ OUT_DIR.mkdir(parents=True, exist_ok=True)
 shutil.rmtree(PARTS, ignore_errors=True)
 PARTS.mkdir(parents=True)
 
-SEQUENCE = [
-    ('01-intro', '01-intro', 5.2, None),
-    ('01b-stinger-in', 'stinger', 4.0, 0.0),
-    ('02-terminal', '02-terminal', 6.4, None),
-    ('03-project', '03-project', 8.4, None),
-    ('04-data', '04-data', 11.0, None),
-    ('05-plan', '05-plan', 11.6, None),
-    ('06-pt', '06-pt', 8.6, None),
-    ('07-sft', '07-sft', 9.2, None),
-    ('08-evaluate', '08-evaluate', 6.4, None),
-    ('09-release', '09-release', 9.6, None),
-    ('10-chat', '10-chat', 9.8, None),
-    ('11-outro', '11-outro', 6.8, None),
-    ('12-stinger-out', 'stinger', 8.16, 0.0),
-]
+manifest = timeline.manifest()
+SEQUENCE = timeline.parts()
 
-manifest = {c['name']: c for c in json.loads((BUILD / 'recordings' / 'manifest.json').read_text())}
+
+def native(path):
+    """A path as FFmpeg reads it: a Windows ffmpeg.exe under WSL needs Windows paths."""
+    if str(FF).lower().endswith('.exe') and shutil.which('wslpath'):
+        return subprocess.check_output(['wslpath', '-w', str(path)], text=True).strip()
+    return str(path)
 
 
 def probe_dur(path):
-    out = subprocess.check_output([FP, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', str(path)], text=True).strip()
+    out = subprocess.check_output([FP, '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', native(path)], text=True).strip()
     return float(out)
 
 
 parts = []
 for i, (name, source, target, trim_override) in enumerate(SEQUENCE):
     clip = manifest[source]
-    src = clip['file']
+    if 'frames' in clip:  # a frame-by-frame render (record_demo.render_cinematic)
+        src_in = ['-framerate', str(clip['fps']), '-start_number', '0', '-i', native(pathlib.Path(clip['frames']) / '%05d.png')]
+    else:
+        src_in = ['-i', native(clip['file'])]
     ts = clip['trim_start'] if trim_override is None else trim_override
-    frames = round(target * 25)
+    frames = round(target * FPS)
     dst = PARTS / f'{i:02d}_{name}.mp4'
-    cmd = [FF, '-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-ss', f'{ts:.3f}',
-           '-vf', 'fps=25,format=yuv420p,setpts=PTS-STARTPTS', '-frames:v', str(frames), '-an',
+    cmd = [FF, '-hide_banner', '-loglevel', 'error', '-y'] + src_in + ['-ss', f'{ts:.3f}',
+           '-vf', f'fps={FPS},format=yuv420p,setpts=PTS-STARTPTS', '-frames:v', str(frames), '-an',
            '-c:v', 'libx264', '-preset', 'slow', '-crf', '15', '-pix_fmt', 'yuv420p',
-           '-profile:v', 'high', '-level', '4.2', '-g', '50', '-keyint_min', '25', '-sc_threshold', '0',
-           '-video_track_timescale', '12800', '-movflags', '+faststart', str(dst)]
+           '-profile:v', 'high', '-level', '4.2', '-g', str(2 * FPS), '-keyint_min', str(FPS), '-sc_threshold', '0',
+           '-video_track_timescale', '12800', '-movflags', '+faststart', native(dst)]
     subprocess.run(cmd, check=True)
     dur = probe_dur(dst)
     if abs(dur - target) > 0.045:
@@ -63,7 +60,7 @@ for i, (name, source, target, trim_override) in enumerate(SEQUENCE):
 # xfade chain across all parts
 inputs = []
 for p in parts:
-    inputs += ['-i', str(p['path'])]
+    inputs += ['-i', native(p['path'])]
 chain = []
 cur = parts[0]['dur']
 for i in range(1, len(parts)):
@@ -81,22 +78,22 @@ print('xfade chain built; final duration', final_dur)
 
 final = OUT_DIR / 'loaf-luntu-workflow-demo.mp4'
 cmd = [FF, '-hide_banner', '-loglevel', 'error', '-y'] + inputs + [
-    '-i', str(BUILD / 'soundtrack.wav'),
+    '-i', native(BUILD / 'soundtrack.wav'),
     '-filter_complex', filter_complex,
     '-map', '[v]', '-map', f'{len(parts)}:a',
-    '-filter:a', f'volume=-2.5dB,afade=t=out:st={final_dur - FAST_FADE_OUT - 0.04:.4f}:d={FAST_FADE_OUT + 0.04:.4f}',
+    '-filter:a', f'afade=t=out:st={final_dur - FAST_FADE_OUT - 0.04:.4f}:d={FAST_FADE_OUT + 0.04:.4f}',
     '-c:v', 'libx264', '-preset', 'slow', '-crf', '16', '-pix_fmt', 'yuv420p',
-    '-profile:v', 'high', '-level', '4.2', '-r', '25', '-g', '50', '-video_track_timescale', '12800',
+    '-profile:v', 'high', '-level', '4.2', '-r', str(FPS), '-g', str(2 * FPS), '-video_track_timescale', '12800',
     '-c:a', 'aac', '-b:a', '192k', '-ar', '48000',
-    '-t', f'{final_dur:.4f}', '-shortest', '-movflags', '+faststart', str(final)
+    '-t', f'{final_dur:.4f}', '-shortest', '-movflags', '+faststart', native(final)
 ]
 subprocess.run(cmd, check=True)
 
 # poster from the intro title frame
 poster = OUT_DIR / 'loaf-luntu-workflow-demo-poster.png'
-subprocess.run([FF, '-hide_banner', '-loglevel', 'error', '-ss', '2.8', '-i', str(final), '-frames:v', '1', '-y', str(poster)], check=True)
+subprocess.run([FF, '-hide_banner', '-loglevel', 'error', '-ss', '2.8', '-i', native(final), '-frames:v', '1', '-y', native(poster)], check=True)
 
-info = subprocess.run([FF, '-hide_banner', '-i', str(final)], capture_output=True, text=True).stderr
+info = subprocess.run([FF, '-hide_banner', '-i', native(final)], capture_output=True, text=True).stderr
 print('\n--- FINAL ---')
 for line in info.splitlines():
     if any(k in line for k in ('Duration:', 'Stream #0', 'Video:', 'Audio:')):

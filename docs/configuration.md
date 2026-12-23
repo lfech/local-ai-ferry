@@ -335,6 +335,7 @@ starts, upgrades and renewals need nobody to type it.
 | The settings database or a copy of it | No secret. They can try to guess the administrator's password offline, so choose a strong one. |
 | Control of the Luntu web app | The service keys that the app itself uses. It serves the pages, so it could show a false password form. |
 | Read access to the files of Luntu's command guard | The settings and the guard's own three keys |
+| Control of Luntu's job runner | Its two keys. It reaches Docker only through its socket proxy, which starts nothing but workers of the fixed template. |
 | The Docker socket, or root on the host | Every secret |
 
 Services that run keep a readable copy of their own secrets, so that they can start without a person. Encryption does
@@ -520,7 +521,7 @@ connects to Open WebUI through the internal `terminal-control` network.
 | `terminal-server` | [terminal-server](../python-package/src/loaf/data/docker/terminal-server/Dockerfile) | Optional per-user Open Terminal provisioner. [Setup](terminal-server.md) |
 | `mcpo` | [mcpo](../python-package/src/loaf/data/docker/mcpo/) | Optional MCP tool proxy. [Setup](mcpo.md) |
 | `searxng` | [searxng](../python-package/src/loaf/data/docker/searxng/) | Optional web search. [Setup](web-search.md) |
-| `research-ui`, `research-ui-gate`, `luntu-runner` | [luntu](../python-package/src/loaf/data/docker/luntu/) | Luntu, the research web UI, its sign-in gate and its runner of training jobs. [Research](research.md) |
+| `research-ui`, `research-ui-gate`, `luntu-runner`, `luntu-runner-proxy` | [luntu](../python-package/src/loaf/data/docker/luntu/) | Luntu, the research web UI, its sign-in gate, its runner of training jobs and the runner's Docker socket proxy. [Research](research.md) |
 | `insight-telemetry`, `insight-openlit`, `insight-openlit-clickhouse` | [telemetry](../python-package/src/loaf/data/docker/telemetry/), [insight-openlit-app](../python-package/src/loaf/data/docker/insight-openlit-app/), [insight-openlit](../python-package/src/loaf/data/docker/insight-openlit/) | Chat trace collection and the OpenLIT dashboards. [Insight](insight.md) |
 
 All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-models`

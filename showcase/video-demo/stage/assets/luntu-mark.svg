@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Luntu mark (the Luntu logo without the ferry)</title>
+  <defs>
+    <linearGradient id="luntu-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#16224f"/>
+      <stop offset="1" stop-color="#2a4a9c"/>
+    </linearGradient>
+    <radialGradient id="luntu-sun" cx="0.4" cy="0.35" r="0.75">
+      <stop offset="0" stop-color="#fff7d6"/>
+      <stop offset="1" stop-color="#ffd77c"/>
+    </radialGradient>
+    <clipPath id="luntu-clip"><rect width="64" height="64" rx="16"/></clipPath>
+  </defs>
+  <g clip-path="url(#luntu-clip)">
+    <rect width="64" height="64" fill="url(#luntu-sky)"/>
+    <circle cx="42" cy="22" r="20" fill="#ffe9a8" opacity="0.08"/>
+    <circle cx="42" cy="22" r="15" fill="#ffe9a8" opacity="0.10"/>
+    <circle cx="42" cy="22" r="13.6" fill="url(#luntu-sun)"/>
+    <circle cx="42" cy="22" r="6.2" fill="#fffdf0" opacity="0.55"/>
+    <path d="M0 37Q8 34 16 37T32 37T48 37T64 37V64H0Z" fill="#4f7ae0"/>
+    <path d="M0 43Q8 40 16 43T32 43T48 43T64 43V64H0Z" fill="#2c5fe6"/>
+    <rect x="39" y="46.2" width="6.5" height="0.9" rx="0.45" fill="#ffe9a8" opacity="0.35"/>
+    <rect x="40.8" y="49.2" width="3.2" height="0.9" rx="0.45" fill="#ffe9a8" opacity="0.25"/>
+    <path d="M0 54Q8 51 16 54T32 54T48 54T64 54V64H0Z" fill="#1f45b8" opacity="0.6"/>
+  </g>
+  <rect x="0.5" y="0.5" width="63" height="63" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.16"/>
+</svg>
