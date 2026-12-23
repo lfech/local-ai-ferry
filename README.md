@@ -19,6 +19,10 @@
 
 </div>
 
+<p align="center">
+  <sub><b>Stats:</b> ~89k lines of code — 74k Python (40k source, 34k tests) · 11k web · 2k shell · 2k config — and 17k lines of docs</sub>
+</p>
+
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported).
 Its `loaf` CLI runs Ollama and Open WebUI with Docker Compose on Debian or
