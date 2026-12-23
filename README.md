@@ -3,6 +3,7 @@
 </p>
 
 <h1 align="center">Local AI Ferry <sub><sub><sup><sub><sup><a href="https://www.youtube.com/watch?v=H-TDFJtJO5g">Video Demo</a></sup></sub><sub></sup></sub></h1>
+To fix: the Video Demo needs to show the real Open WebUI logo per their license.
 
 <p align="center">
   This is software not production-ready - use for testing only · <a href="#development-disclosure">AI and Development Disclosure</a> - Read before use
