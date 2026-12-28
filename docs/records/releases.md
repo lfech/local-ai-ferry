@@ -1,5 +1,11 @@
 # Releases of Local AI Ferry
 
+## 2026-12-28 — Local AI Ferry v0.16.1
+
+Fixes the system deployment of the Debian package for users without root. *Save and apply* and every other change in Luntu
+failed there with "Cannot open the lock file /var/lib/loaf/.run.lock", and Luntu could not write its logs, copy the settings
+or rebuild its own image. v0.15.0 has the same fault. Checkouts and portable projects were not affected.
+
 ## 2026-12-27 — Local AI Ferry v0.16.0
 
 Exports can be encrypted with an export password (`loaf export --encrypt`); their content list stays readable. An import

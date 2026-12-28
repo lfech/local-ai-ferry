@@ -47,11 +47,18 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
         try:
             descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o660 if shared else 0o600)
         except OSError as exc:
-            # The command guard sees the project read-only (RUI-10). A lock needs only the file that loaf created on the host.
-            if exc.errno != errno.EROFS:
+            # A lock needs only an existing file that this user can read. The command guard sees the project read-only
+            # (RUI-10), and with fs.protected_regular=2, Debian's default, Linux refuses O_CREAT for another user's file in
+            # a shared sticky directory, such as the system deployment's, whatever the file's mode is.
+            if exc.errno not in (errno.EROFS, errno.EACCES) or os.name == "nt":
                 raise
             read_only = True
-            descriptor = os.open(path, flags & ~(os.O_RDWR | os.O_CREAT) | os.O_RDONLY)
+            try:
+                descriptor = os.open(path, flags & ~(os.O_RDWR | os.O_CREAT) | os.O_RDONLY)
+            except FileNotFoundError:
+                if exc.errno == errno.EACCES:
+                    raise exc from None
+                raise OSError(f"The lock file {path} is missing. Create it on the host with: loaf run luntu") from None
     except PermissionError as exc:
         if not path.is_file():
             raise

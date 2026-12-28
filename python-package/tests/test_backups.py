@@ -408,6 +408,13 @@ class NameTests(BackupFixture):
             backups.delete_folder(self.scope, "../project")
         self.assertTrue(self.project.is_dir())
 
+    def test_an_export_of_another_user_stays_visible_when_it_cannot_be_deleted(self):
+        folder = write_backup(self.dir)
+        with mock.patch.object(backups.os, "access", return_value=False), \
+                self.assertRaisesRegex(backups.BackupError, f"loaf export --remove --archive {NAME}"):
+            backups.delete_folder(self.scope, NAME)
+        self.assertEqual([path.name for path in self.dir.iterdir()], [folder.name])
+
 
 class CommandTests(BackupFixture):
     def setUp(self):
@@ -1122,6 +1129,28 @@ class LauncherContextTests(unittest.TestCase):
             self.assertTrue(transfer.standalone_executable(copied))
             self.assertTrue(os.access(copied, os.X_OK))
             self.assertEqual((context / "data" / "version").read_text(encoding="utf-8").strip(), "9.9.9")
+
+    # In the system deployment the host's users and the guard replace each other's copy, also one that stopped halfway.
+    def test_a_shared_build_context_stays_writable_for_the_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project, package = Path(folder) / "project", Path(folder) / "package"
+            context = project / "data/luntu-package"
+            context.mkdir(parents=True)
+            context.parent.chmod(0o2770)
+            (context / "stale").mkdir()
+            (package / "data/docker").mkdir(parents=True)
+            (package / "cli.py").write_text("x", encoding="utf-8")
+            with mock.patch.object(assets, "DATA_DIR", package / "data"), \
+                    mock.patch.object(transfer, "release_executable", side_effect=transfer.TransferError("none")):
+                inode = context.stat().st_ino
+                luntu.package_context(project)
+                self.assertEqual(context.stat().st_ino, inode, "the guard's mount must stay")
+                self.assertEqual(sorted(path.name for path in context.iterdir()), ["cli.py", "data"])
+                with mock.patch.object(luntu.shutil, "copy2", side_effect=OSError("full")), self.assertRaises(OSError):
+                    luntu.package_context(project)
+                luntu.package_context(project)
+            for path in (context, context / "data", context / "data/docker"):
+                self.assertEqual(path.stat().st_mode & 0o2070, 0o2070, path)
 
     def test_release_version_reads_the_image_version_file_when_metadata_is_absent(self):
         with tempfile.TemporaryDirectory() as folder, \

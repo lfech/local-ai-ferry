@@ -19,7 +19,7 @@ import socket
 import subprocess
 from typing import Mapping, Sequence
 
-from . import accounts, assets, config, dockeraccess, insight, setup, store, training
+from . import accounts, assets, config, dockeraccess, insight, locks, setup, store, training
 from .deployment import GATE_SERVICE, GUARD_PROXY_SERVICE, GUARD_SERVICE, LUNTU_PROFILE, RUNNER_SERVICES, Step, UI_SERVICE
 
 IMAGE = "loaf/luntu"
@@ -130,11 +130,13 @@ class Deployment:
 
     # A folder that the guard writes, created for the project's owner, as whom the guard runs.
     def _prepared(self, folder: Path) -> Path:
-        if not folder.is_dir():
-            setup.make_directory(folder)
-            if os.name != "nt" and os.geteuid() == 0:
-                owner = self.project.stat()
-                os.chown(folder, owner.st_uid, owner.st_gid)
+        missing = not folder.is_dir()
+        # Also for a folder that exists: one that this user created with its umask is opened for the shared group, which
+        # the guard of the system deployment needs.
+        setup.make_directory(folder)
+        if missing and os.name != "nt" and os.geteuid() == 0:
+            owner = self.project.stat()
+            os.chown(folder, owner.st_uid, owner.st_gid)
         return folder
 
     # What the guard writes in the project besides settings and exports; everything else there is read-only to it, so that
@@ -574,7 +576,13 @@ def package_context(project: Path) -> Path:
     target = setup.data_path(project, PACKAGE_CONTEXT)
     if target.is_symlink():
         raise LuntuError(f"{target} must not be a link.")
-    shutil.rmtree(target, ignore_errors=True)
+    # The folder itself stays: in the guard it is a mount, and another member of the shared group may own it.
+    setup.make_directory(target)
+    for entry in target.iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink()
     root = assets.DATA_DIR.parent
 
     def unwanted(folder: str, names: list[str]) -> set[str]:
@@ -582,23 +590,35 @@ def package_context(project: Path) -> Path:
         return {name for name in names if name in ("__pycache__", "node_modules", "build", ".svelte-kit")
                 or name.endswith(".pyc") or (top and name in ("docs", "packaging", "README.md"))}
 
-    # In the guard the folder itself is a mount, which stays.
-    shutil.copytree(root, target, ignore=unwanted, dirs_exist_ok=True)
-    # The guard image has no package metadata: carry the release version for its archive manifests and reports.
-    version = assets.release_version()
-    if version != "unknown":
-        (target / "data" / "version").write_text(version + "\n", encoding="utf-8")
-    # The guard runs from the image: it carries the standalone launcher so Luntu's backups include one (CTL-14).
-    from . import transfer
+    try:
+        names = [entry.name for entry in root.iterdir()]
+        for name in sorted(set(names) - unwanted(str(root), names)):
+            if (root / name).is_dir():
+                shutil.copytree(root / name, target / name, ignore=unwanted)
+            else:
+                shutil.copy2(root / name, target / name)
+        # The guard image has no package metadata: carry the release version for its archive manifests and reports.
+        version = assets.release_version()
+        if version != "unknown":
+            (target / "data" / "version").write_text(version + "\n", encoding="utf-8")
+        # The guard runs from the image: it carries the standalone launcher so Luntu's backups include one (CTL-14).
+        from . import transfer
 
-    launcher = target / "data/standalone/loaf"
-    if not transfer.standalone_executable(launcher):
-        try:
-            source = transfer.release_executable(project)
-        except transfer.TransferError:
-            source = None
-        if source is not None:
-            launcher.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source, launcher)
-            launcher.chmod(0o755)
+        launcher = target / "data/standalone/loaf"
+        if not transfer.standalone_executable(launcher):
+            try:
+                source = transfer.release_executable(project)
+            except transfer.TransferError:
+                source = None
+            if source is not None:
+                launcher.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, launcher)
+                launcher.chmod(0o755)
+    finally:
+        # The next build can come from another member of the group, or from the guard, which must be able to replace the copy,
+        # also one that stopped halfway.
+        if locks.shared_directory(target):
+            for folder, _, _ in os.walk(target):
+                if Path(folder) != target:
+                    os.chmod(folder, 0o2775)
     return target

@@ -596,6 +596,10 @@ def replacement_text(kinds: Iterable[str]) -> str:
 
 def delete_folder(scope, name: str) -> None:
     folder = folder_of(scope, name)
+    # In a shared export folder another user may only read it. The rename would work there and hide what stays on the disk.
+    if not os.access(folder, os.W_OK | os.X_OK):
+        raise BackupError(f"{folder.name} belongs to another user of this computer (UID {folder.stat().st_uid}), who can delete "
+                          f"it there with: loaf export --remove --archive {folder.name}")
     # Rename first: a failure then never leaves a half-deleted folder that still looks like a backup.
     hidden = folder.with_name(f".deleting-{folder.name}")
     folder.rename(hidden)

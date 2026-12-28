@@ -9,6 +9,22 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-28 05:49 CET — v0.16.1: shared system deployment, lock and folders for the group
+
+- Scope: v0.16.1: `locks.lock_file`, `Deployment.guard_folders`, `luntu.package_context`, `snapshots.take` and
+  `backups.delete_folder`.
+- Environment: WSL2 with `fs.protected_regular=2`; a disposable container with an empty `/var/lib/loaf` of mode 3770 and
+  three real users without capabilities: UID 1000, the guard's UID 0 and UID 1001, all in the `docker` group.
+- Expected: each of them takes the lock, copies the settings, prepares Luntu's image build and writes a log after the others.
+- Observed: v0.16.0 failed 8 of 17 steps, the first with the reported message; with the fix 17 of 17 pass. `test_locks`,
+  `test_backups`, `test_package`, `test_commands`, `test_setup`, `test_cli_dispatch`, `test_transfer`: OK. Ruff and mypy clean.
+- Observed, Debian package: `test_debian` 3 of 3 (Debian 12 and 13). The same steps with the built package installed in a clean
+  Debian 13, and the refused deletion of another user's export: as expected. `test_guard`, `test_release`,
+  `test_inventory` and `test_host_commands`: OK.
+- Skips: a running Luntu of a system deployment, because the test host's `/var/lib/loaf` belongs to the author; the browser
+  walk, because no page changed.
+- Timestamp: 2026-12-28 05:49 CET
+
 ## 2026-12-28 05:07 CET — v0.16.0: exports by purpose, passwords, read-only project for the guard
 
 - Scope: the working tree of v0.16.0: the entry of 2026-12-27 22:10 in the [development record](development.md).

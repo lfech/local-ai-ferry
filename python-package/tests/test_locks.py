@@ -32,6 +32,38 @@ class ReadOnlyProjectLockTests(unittest.TestCase):
                 with self.assertRaises(locks.AlreadyRunningError), patch.object(os, "open", opened), locks.project_lock(project):
                     pass
 
+    def test_another_users_lock_in_a_shared_folder_opens_without_creating_it(self):
+        with tempfile.TemporaryDirectory(prefix="loaf-lock-") as name:
+            project, opened = Path(name), os.open
+
+            # fs.protected_regular=2: no O_CREAT for another user's file in a sticky folder that the group writes.
+            def protected(path, flags, *mode):
+                if flags & os.O_CREAT:
+                    raise PermissionError(errno.EACCES, "Permission denied", str(path))
+                return opened(path, flags, *mode)
+
+            # Without a lock file the folder itself refuses, which stays a permission error.
+            with patch.object(os, "open", protected), self.assertRaises(PermissionError), locks.project_lock(project):
+                pass
+            with locks.project_lock(project):
+                with patch.object(os, "open", protected), self.assertRaises(locks.AlreadyRunningError), locks.project_lock(project):
+                    pass
+            with patch.object(os, "open", protected), locks.project_lock(project):
+                pass
+
+    def test_a_missing_lock_in_a_read_only_project_names_the_command_that_creates_it(self):
+        with tempfile.TemporaryDirectory(prefix="loaf-lock-") as name:
+            opened = os.open
+
+            def read_only(path, flags, *mode):
+                if flags & os.O_CREAT:
+                    raise OSError(errno.EROFS, "Read-only file system", str(path))
+                return opened(path, flags, *mode)
+
+            with patch.object(os, "open", read_only), self.assertRaisesRegex(OSError, "loaf run luntu"), \
+                    locks.project_lock(Path(name)):
+                pass
+
 
 # LCH-1
 class RuntimeCleanupLockTests(unittest.TestCase):

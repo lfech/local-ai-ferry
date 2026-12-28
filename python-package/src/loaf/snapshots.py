@@ -81,7 +81,7 @@ def take(scope) -> list[Path]:
     written = []
     folder = backups.backup_dir(scope) / FOLDER
     for kind, text in texts(scope).items():
-        folder.mkdir(parents=True, exist_ok=True)
+        transfer.make_directory(folder)
         # The namespace is part of the name, because deployments can share an export folder.
         known = sorted(folder.glob(f"{scope.namespace}_[0-9]*_{kind}"))
         if known and known[-1].read_text(encoding="utf-8") == text:

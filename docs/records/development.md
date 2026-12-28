@@ -9,6 +9,19 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-28 05:49 CET — Shared system deployment, lock and folders for the group: v0.16.1
+
+- Fixed, author report, in v0.15.0 and v0.16.0 too: *Save and apply* and every other command of Luntu failed in the Debian
+  package's deployment with "Cannot open the lock file /var/lib/loaf/.run.lock" when a user of the `docker` group had created
+  the lock. With `fs.protected_regular=2` Linux refuses `O_CREAT` for another user's file in a sticky folder that the group
+  writes. `locks.lock_file` now opens an existing lock for reading, which `flock` accepts. Several users of the group
+  excluded each other in the same way.
+- Fixed there as well: `dist/logs`, `dist/luntu-package` and `exports/settings-and-accounts` kept the umask of the user who
+  created them, so the guard could not write logs, build Luntu's image or copy the settings. `loaf run luntu` repairs the
+  folders of its user, and the build context keeps its folder, which is a mount of the guard.
+- Fixed there as well: deleting an export of another user in Luntu hid it and left its files on the disk. It is refused now
+  and names `loaf export --remove`. The folders keep the mode 0750 of CFG-5.
+
 ## 2026-12-27 22:10 CET — Encrypted exports, smaller functions, stricter types: v0.16.0
 
 - Encrypted exports (author request): `[transfer] encrypt_exports` or `loaf export --encrypt` encrypts everything after
