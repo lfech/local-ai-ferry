@@ -24,7 +24,7 @@ import time
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
-from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, exportcrypt, insight,
+from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight,
                integrations, interrupts, inventory, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
                statusline, store, testdeps, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
@@ -2194,16 +2194,6 @@ def read_new_export_password() -> str:
     return password
 
 
-def show_export_password(password: str) -> None:
-    """Show the saved export password once, to be written down. Only a terminal gets it: a pipe or a log would keep it."""
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return
-    print(f"\nExport password: write it down now, this export shows it only once\n  {password}\n"
-          "  Without it nobody can open the export. On another host, enter it when the import asks."
-          + (" It comes from a\n  Luntu password and still opens this export when that password changes."
-             if password.startswith(exportcrypt.FROM_LUNTU) else ""), flush=True)
-
-
 def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[str], steps: list[Step],
                    mcpo_path: Path, groups: Sequence[str], on_progress: Callable[[str], None] | None = None,
                    client: str = "cli", password: str | None = None) -> int:
@@ -2310,12 +2300,10 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
         print("\nHandle the export folder securely\n  "
               + ("It is encrypted, except the list of its contents and the launcher. Without its password nobody can open the "
                  "export. " + ("loaf does not keep the entered password: write it down now." if entered else
-                               "Keep the export password outside this deployment, which has the only copy. 'loaf secrets -v' "
-                               "shows it.") if encrypt else
+                               "Keep the export password outside this deployment, which has the only copy. Show it with: "
+                               + scope_command(scope, "secrets", "-v")) if encrypt else
                  "It contains the accounts' chats and data, and no secret of loaf. Restrict access and use an encrypted "
                  "channel when transferring it, or encrypt it with --encrypt."), flush=True)
-        if password is not None and not entered and not guarded:
-            show_export_password(password)
 
         if (stops_services or stops_luntu) and not guarded:
             resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run",

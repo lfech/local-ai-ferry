@@ -1375,25 +1375,17 @@ class TransferTests(StockDefaultsTestCase):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 transfer.verify_backup(piped, config.DEPLOYMENT)
 
-    # A saved export password is shown once, on a terminal only: a pipe or a log would keep it.
-    def test_the_export_password_shows_on_a_terminal_only(self):
-        derived = exportcrypt.from_luntu_password("Luntu-Password-1")
-        for password, terminal in ((derived, True), ("generated", True), (derived, False)):
-            shown = io.StringIO()
-            with redirect_stdout(shown), patch("sys.stdin.isatty", return_value=True), \
-                    patch.object(shown, "isatty", return_value=terminal):
-                cli.show_export_password(password)
-            self.assertEqual(password in shown.getvalue(), terminal)
-            self.assertEqual("write it down now" in shown.getvalue(), terminal)
-            self.assertEqual("Luntu password" in shown.getvalue(), terminal and password == derived)
-        # An export calls it for the saved password and never for an entered one.
+    # An export names the command that shows its saved password and never prints the password, also on a terminal.
+    def test_an_export_names_the_command_for_its_password(self):
         cheap(self)
         self.addCleanup(transfer._KEYS.clear)
-        with patch("loaf.luntu.export_password", return_value=derived), patch("loaf.cli.show_export_password") as show:
-            self.assertEqual(self.invoke("export", "project"), 0, self.progress.getvalue())
-            show.assert_not_called()
-            self.assertEqual(self.invoke("export", "project", "--encrypt"), 0, self.progress.getvalue())
-            show.assert_called_once_with(derived)
+        password = exportcrypt.from_luntu_password("Luntu-Password-1")
+        with patch("loaf.luntu.export_password", return_value=password):
+            for options, named in (((), False), (("--encrypt",), True)):
+                self.assertEqual(self.invoke("export", "project", *options, terminal=True), 0, self.progress.getvalue())
+                shown = self.output.getvalue() + self.progress.getvalue()
+                self.assertEqual("Show it with: " in shown and "secrets -v" in shown, named, shown)
+                self.assertNotIn(password, shown)
 
     def test_changed_old_or_newer_archives_fail_before_any_change(self):
         self.assertEqual(self.invoke("export", "project", "images"), 0, self.progress.getvalue())

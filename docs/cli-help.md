@@ -542,7 +542,7 @@ it stopped services, they start again.
   disables web search in the restored settings.
   [Web search](web-search.md#transfer)
 - `--encrypt` encrypts everything but the list of the contents with the
-  deployment's export password and shows it once at the end, on a terminal only;
+  deployment's export password, which `loaf secrets -v` shows;
   `--no-encrypt` does not; without either,
   `[transfer] encrypt_exports` decides.
   [Encrypted exports](transfer.md#encrypted-exports)

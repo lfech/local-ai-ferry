@@ -248,6 +248,19 @@ vulnerability database is current at every run and not pinned.
 Checked against osv.dev on 2026-12-27: orjson 3.13.0 in the MS-SWIFT locks has a critical advisory without a fixed release (GHSA-x24x-6cph-g679);
 aiohttp 3.11.16 in `tests/requirements.txt` has 13 high ones with a fix, in the test environment only.
 
+First run of the workflow, 2026-12-28 for v0.16.0: the lock files have no critical finding with a fix. Critical findings with a
+fix are in these upstream images:
+
+| Image | Used for | Critical, with a fix |
+| --- | --- | --- |
+| `alpine/git:2.47.2` | Build stage of the MS-SWIFT worker that fetches llama.cpp | OpenSSL, GnuTLS, curl, zlib, brotli, Go libraries |
+| `node:24.16.0-trixie-slim` | Build stage of Luntu's pages; Node.js stage of MCPO | Node.js (24.22.1), OpenSSL, glibc, Perl, tar |
+| `open-webui:v0.13.4-slim` | Chat | authlib (1.9.0), PyJWT (2.14.0) |
+| `openlit:2.2.0` | Insight | Next.js, Node.js, GnuTLS, Perl, tar, cross-spawn, Go libraries |
+| `searxng:2026.12.1-6438ff578` | Web search | Python (3.14.10) |
+
+A finding says that the image has the package, not that loaf reaches the faulty code; that was not examined.
+
 ## Scope of the checks
 
 Checked on 2026-12-06 with Engine 26.1.5 and Compose 2.26.1 on the WSL2 development host, and with Engine 29.10.1,

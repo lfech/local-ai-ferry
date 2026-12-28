@@ -23,7 +23,9 @@ DATA = "python-package/src/loaf/data"
 class InventoryTests(unittest.TestCase):
     # A small tree with one file of every kind that the inventory reads.
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        folder = tempfile.TemporaryDirectory()  # enterContext needs Python 3.11
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
         files = {
             "python-package/pyproject.toml": '[project]\nname = "local-ai-ferry"\nversion = "1.2.3"\n',
             f"{DATA}/docker/app/requirements.txt": (

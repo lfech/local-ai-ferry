@@ -87,10 +87,10 @@ that of a Luntu password: 12 to 256 characters, with at least three of lower-cas
 symbols. loaf does not keep this password.
 
 **Keep the export password outside the deployment.** Without it nobody can open the export, not even you, and the only copy
-is in the deployment that you are saving. Each encrypted export therefore shows it once, right after it starts in Luntu and
-at its end in a terminal: write it down then. Luntu asks for what the Secrets page asks for, too, and Activity notes that it was
-shown. Output into a file or a pipe never holds it. A generated one looks like `Loaf-7kq2m-x9wtr-...`, without letters and digits
-that look alike. Later, Luntu's Secrets page and `loaf secrets -v` show it.
+is in the deployment that you are saving. Luntu therefore shows it once, right after the export starts: write it down then.
+It asks for what the Secrets page asks for, too, and Activity notes that it was shown. `loaf export` never prints it and names
+the command that does, `loaf secrets -v`. Luntu's Secrets page shows it at any time. A generated one looks like
+`Loaf-7kq2m-x9wtr-...`, without letters and digits that look alike.
 
 An import opens the export with the export password of its own deployment. If that is another one, loaf asks for the password
 before it changes anything; scripts add `--password-stdin`. Luntu asks for it in the dialog of *Restore*, where

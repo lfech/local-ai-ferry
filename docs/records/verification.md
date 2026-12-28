@@ -30,8 +30,13 @@ Older entries use the current command and project names in examples.
 - Observed, Debian: `test_debian` 3 of 3 (Debian 12 and 13). Ruff, both mypy runs and `svelte-check` without findings.
 - Fixed while testing: a test of the option order failed on terminals of 100 columns and more; a full disk printed a second
   error of Python's gzip writer.
-- Skips: the rest of the online walk after the last change; the full 8 resets for each transfer; jobs on a GPU; the
-  vulnerability scan, which runs on GitHub after the push and before the tag.
+- Observed, GitHub on `a93c7a7`: **Verify** failed on Python 3.10 with 5 errors of `test_inventory`, whose set-up used
+  `enterContext` of Python 3.11; 3.11, 3.13, Ruff and mypy passed. Fixed in the test and repeated on Python 3.10.22: OK.
+  **Vulnerability scan**: no critical finding with a fix in the lock files; the images are in the
+  [dependency inventory](../issues/dependencies.md#d33-development-checks).
+- Observed, after `loaf export` stopped printing the password: `test_transfer` 111 and the modules of the command line, secrets,
+  packaging and documentation, OK.
+- Skips: the rest of the online walk after the last change; the full 8 resets for each transfer; jobs on a GPU.
 - Timestamp: 2026-12-28 05:07 CET
 
 ## 2026-12-27 20:45 CET — Messages without Docker access

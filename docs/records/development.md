@@ -32,8 +32,8 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Confirmations (author request 2026-12-28): a preview can carry `lists`, `facts`, `points` and one `warning` besides its text.
   The export and restore popups list their parts, folder, password and services instead of one paragraph; the long texts of
   stopping Luntu, offline mode, worker variants, model import and export, measuring, clean-up and of the job questions follow.
-- Shown export password (author request 2026-12-28): an export with the saved password shows it once, to be written down: Luntu
-  over the route of the Secrets page, the command line on a terminal only. The shown `luntu:...` value opens the export directly.
+- Shown export password (author request 2026-12-28): Luntu shows the saved password once with the export that it encrypts, to be
+  written down, over the route of the Secrets page. `loaf export` only names `loaf secrets -v` (author request, later that day). The shown `luntu:...` value opens the export directly.
   A generated export password is `Loaf-` and six groups of five characters instead of 64 hexadecimal digits, which failed the
   rule for an entered password; a stored one stays until it is renewed.
 - Verified exports (author request 2026-12-28): a passed check is kept in `.verified.json` of the backup folder with the size

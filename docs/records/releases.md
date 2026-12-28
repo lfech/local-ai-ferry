@@ -7,8 +7,8 @@ never changes an existing Luntu administrator and merges the other accounts. Set
 automatically, and the settings also export as a single file. The MS-SWIFT worker is about 9 GB instead of 27 GB, with a
 switch between its variants on the Images page. New deployments start online, and Luntu leads from missing images to
 running services. Luntu's dialog for exports and restores asks what they are for: Transfer, Local data or Full backup, also
-as `loaf export transfer`, `local` and `backup`. One export can have a password of its own, and the saved
-export password is shown once with each export that it encrypts. Luntu's command guard can no longer change the project's code, so a source checkout is restored on the host with `loaf import source`. Only three proxies still reach the Docker socket directly, and a threat model says what they protect.
+as `loaf export transfer`, `local` and `backup`. One export can have a password of its own. Luntu
+shows the saved export password once with each export that it encrypts, and `loaf secrets -v` shows it on the host. Luntu's command guard can no longer change the project's code, so a source checkout is restored on the host with `loaf import source`. Only three proxies still reach the Docker socket directly, and a threat model says what they protect.
 
 Changed: a restore in Luntu and `loaf import --replace` add chat models and no longer delete those that the export lacks
 (`--delete` does); the default export holds every part, also trainings and the research worker; the containers are `luntu-ui` and `luntu-gate`; the example model lists have no `models.` in their names; a new
