@@ -310,10 +310,7 @@
       "command": "pt",
       "title": "Continued pre-training (LoRA)",
       "description": "Let a model read your documents (plain text rows) with small adapter layers.",
-      "stats": [
-        "first in cycle",
-        "long · light"
-      ],
+      "memory": [[0.3, 7347], [0.5, 7907], [0.6, 8183], [1, 9266], [1.5, 10593], [1.7, 11118], [2, 11879], [3, 14426], [4, 16943], [7, 24413], [8, 26885], [9, 29359], [12, 36726], [14, 41613], [20, 56229], [24, 65929], [27, 73225], [32, 85354], [70, 177126], [120, 297362]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -365,10 +362,7 @@
       "command": "pt",
       "title": "Continued pre-training (QLoRA)",
       "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
-      "stats": [
-        "first in cycle",
-        "long · lightest"
-      ],
+      "memory": [[0.3, 7012], [0.5, 7306], [0.6, 7445], [1, 7968], [1.5, 8577], [1.7, 8812], [2, 9097], [3, 10043], [4, 10945], [7, 13730], [8, 14630], [9, 15494], [12, 18009], [14, 19650], [20, 24302], [24, 27358], [27, 29670], [32, 33495], [70, 62890], [120, 100824]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -424,10 +418,7 @@
       "command": "pt",
       "title": "Continued pre-training (full)",
       "description": "Continue training every weight on your documents. Needs the most memory.",
-      "stats": [
-        "first in cycle",
-        "long · heavy"
-      ],
+      "memory": [[0.3, 10736], [0.5, 13584], [0.6, 15006], [1, 20682], [1.5, 27762], [1.7, 30592], [2, 34814], [3, 48890], [4, 62952], [7, 105185], [8, 119254], [9, 133305], [12, 175430], [14, 203502], [20, 287625], [24, 343685], [27, 385735], [32, 455805], [70, 988877], [120, 1690092]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -475,10 +466,7 @@
       "command": "sft",
       "title": "Fine-tuning (SFT, LoRA)",
       "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
-      "stats": [
-        "after PT",
-        "quick · light"
-      ],
+      "memory": [[0.3, 7293], [0.5, 7832], [0.6, 8097], [1, 9146], [1.5, 10435], [1.7, 10947], [2, 11692], [3, 14174], [4, 16635], [7, 24003], [8, 26445], [9, 28880], [12, 36143], [14, 40965], [20, 55367], [24, 64935], [27, 72124], [32, 84083], [70, 175040], [120, 294365]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -530,10 +518,7 @@
       "command": "sft",
       "title": "Fine-tuning (SFT, QLoRA)",
       "description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
-      "stats": [
-        "after PT",
-        "quick · lightest"
-      ],
+      "memory": [[0.3, 6957], [0.5, 7230], [0.6, 7359], [1, 7848], [1.5, 8419], [1.7, 8640], [2, 8908], [3, 9790], [4, 10637], [7, 13319], [8, 14190], [9, 15015], [12, 17426], [14, 19003], [20, 23439], [24, 26363], [27, 28569], [32, 32224], [70, 60806], [120, 97827]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -589,10 +574,7 @@
       "command": "sft",
       "title": "Fine-tuning (SFT, full)",
       "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
-      "stats": [
-        "after PT",
-        "quick · heavy"
-      ],
+      "memory": [[0.3, 10736], [0.5, 13584], [0.6, 15006], [1, 20682], [1.5, 27762], [1.7, 30592], [2, 34814], [3, 48890], [4, 62952], [7, 105185], [8, 119254], [9, 133305], [12, 175430], [14, 203502], [20, 287625], [24, 343685], [27, 385735], [32, 455805], [70, 988877], [120, 1690092]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -640,10 +622,7 @@
       "command": "rlhf",
       "title": "Preference tuning (DPO, LoRA)",
       "description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
-      "stats": [
-        "last in cycle",
-        "slow · light"
-      ],
+      "memory": [[0.3, 7293], [0.5, 7832], [0.6, 8097], [1, 9146], [1.5, 10435], [1.7, 10947], [2, 11692], [3, 14174], [4, 16635], [7, 24003], [8, 26445], [9, 28880], [12, 36143], [14, 40965], [20, 55367], [24, 64935], [27, 72124], [32, 84083], [70, 175040], [120, 294365]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -696,10 +675,7 @@
       "command": "rlhf",
       "title": "Preference tuning (DPO, QLoRA)",
       "description": "DPO with a 4-bit base model, for less GPU memory.",
-      "stats": [
-        "last in cycle",
-        "slow · lightest"
-      ],
+      "memory": [[0.3, 6957], [0.5, 7230], [0.6, 7359], [1, 7848], [1.5, 8419], [1.7, 8640], [2, 8908], [3, 9790], [4, 10637], [7, 13319], [8, 14190], [9, 15015], [12, 17426], [14, 19003], [20, 23439], [24, 26363], [27, 28569], [32, 32224], [70, 60806], [120, 97827]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -754,10 +730,7 @@
       "command": "rlhf",
       "title": "Preference tuning (DPO, full)",
       "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
-      "stats": [
-        "last in cycle",
-        "slow · heavy"
-      ],
+      "memory": [[0.3, 11435], [0.5, 14749], [0.6, 16404], [1, 23013], [1.5, 31259], [1.7, 34555], [2, 39477], [3, 55884], [4, 72276], [7, 121503], [8, 137903], [9, 154285], [12, 203405], [14, 236138], [20, 334248], [24, 399634], [27, 448677], [32, 530403], [70, 1152062], [120, 1969836]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -805,10 +778,7 @@
       "command": "rlhf",
       "title": "Preference tuning (ORPO, LoRA)",
       "description": "Teach a chat model to prefer chosen answers over rejected ones without a reference model.",
-      "stats": [
-        "last in cycle",
-        "slow · light"
-      ],
+      "memory": [[0.3, 7293], [0.5, 7832], [0.6, 8097], [1, 9146], [1.5, 10435], [1.7, 10947], [2, 11692], [3, 14174], [4, 16635], [7, 24003], [8, 26445], [9, 28880], [12, 36143], [14, 40965], [20, 55367], [24, 64935], [27, 72124], [32, 84083], [70, 175040], [120, 294365]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -861,10 +831,7 @@
       "command": "rlhf",
       "title": "Preference tuning (SimPO, LoRA)",
       "description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
-      "stats": [
-        "last in cycle",
-        "slow · light"
-      ],
+      "memory": [[0.3, 7293], [0.5, 7832], [0.6, 8097], [1, 9146], [1.5, 10435], [1.7, 10947], [2, 11692], [3, 14174], [4, 16635], [7, 24003], [8, 26445], [9, 28880], [12, 36143], [14, 40965], [20, 55367], [24, 64935], [27, 72124], [32, 84083], [70, 175040], [120, 294365]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -917,10 +884,7 @@
       "command": "rlhf",
       "title": "Preference tuning (CPO, LoRA)",
       "description": "Contrastive preference optimization, without a reference model.",
-      "stats": [
-        "last in cycle",
-        "slow · light"
-      ],
+      "memory": [[0.3, 7293], [0.5, 7832], [0.6, 8097], [1, 9146], [1.5, 10435], [1.7, 10947], [2, 11692], [3, 14174], [4, 16635], [7, 24003], [8, 26445], [9, 28880], [12, 36143], [14, 40965], [20, 55367], [24, 64935], [27, 72124], [32, 84083], [70, 175040], [120, 294365]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -973,10 +937,7 @@
       "command": "rlhf",
       "title": "Preference tuning (KTO, LoRA)",
       "description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
-      "stats": [
-        "last in cycle",
-        "slow · light"
-      ],
+      "memory": [[0.3, 7293], [0.5, 7832], [0.6, 8097], [1, 9146], [1.5, 10435], [1.7, 10947], [2, 11692], [3, 14174], [4, 16635], [7, 24003], [8, 26445], [9, 28880], [12, 36143], [14, 40965], [20, 55367], [24, 64935], [27, 72124], [32, 84083], [70, 175040], [120, 294365]],
       "essentials": [
         {
           "name": "num_train_epochs",
@@ -1885,7 +1846,7 @@
       [
         "webui",
         "Open WebUI",
-        "open-webui/open-webui:v0.13.4-slim",
+        "open-webui/open-webui:v0.14.3-slim",
         709000000,
         "2026-12-18T19:07:00Z"
       ],
@@ -1906,7 +1867,7 @@
       [
         "sx",
         "SearXNG",
-        "searxng/searxng:2026.12.1-6438ff578",
+        "searxng/searxng:2026.12.26-34c191342",
         277000000,
         "2026-12-05T15:49:00Z"
       ],
@@ -1927,7 +1888,7 @@
       [
         "lit",
         "OpenLIT",
-        "openlit/openlit:2.2.0",
+        "openlit/openlit:2.3.0",
         592000000,
         "2026-12-18T19:07:00Z"
       ],
@@ -2046,7 +2007,15 @@
         "export-password",
         "Export password",
         "Opens the encrypted exports of this deployment",
-        "Loaf-7kq2m-x9wtr-b4hzn-e6pvc-3ydgs-u8fja"
+        "Loaf-7kq2m-x9wtr-b4hzn-e6pvc-3ydgs-u8fja",
+        "2026-12-18T10:00:00Z"
+      ],
+      [
+        "export-password-20261201",
+        "Former export password",
+        "Opens the exports that were made with it",
+        "Loaf-q4rnd-m7xkt-p2wzc-h9bvs-6ygje-a3tfu",
+        "2026-12-01T08:00:00Z"
       ],
       [
         "openlit-password",

@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 # --- Distribution metadata and command registration ---
 [project]
 name = "local-ai-ferry"
-version = "0.16.1"
+version = "0.17.0"
 description = "Local AI Ferry prepares, transfers and runs offline Ollama and Open WebUI deployments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -58,6 +58,7 @@ loaf = [
     "data/docker/terminal-server/*.py",
     "data/docker/open-webui/*.py",
     "data/docker/mcpo/*.py",
+    "data/docker/searxng/*.py",
     "data/docker/mcpo/requirements.txt",
     "data/docker/ollama/*.py",
     "data/docker/telemetry/*.py",

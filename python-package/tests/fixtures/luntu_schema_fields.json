@@ -52,6 +52,16 @@
       "safe"
     ],
     [
+      "activation_checkpointing",
+      "bool",
+      "safe"
+    ],
+    [
+      "activation_checkpointing_kwargs",
+      "json",
+      "safe"
+    ],
+    [
       "adam_beta1",
       "float",
       "safe"

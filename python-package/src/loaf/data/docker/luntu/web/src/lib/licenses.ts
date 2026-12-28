@@ -13,6 +13,7 @@ export const THIRD_PARTY: Group[] = [
 			{ name: 'Open Terminal', use: 'Terminal server', license: 'MIT', url: 'https://github.com/open-webui/open-terminal/blob/v0.17.20/LICENSE' },
 			{ name: 'MCPO', use: 'MCP tools', license: 'MIT', url: 'https://github.com/open-webui/mcpo/blob/main/LICENSE' },
 			{ name: 'SearXNG', use: 'Web search', license: 'AGPL-3.0-or-later', url: 'https://github.com/searxng/searxng/blob/master/LICENSE', review: 'Offer the source when you change it and serve it to others.' },
+			{ name: 'CPython 3.14 in the SearXNG image', use: 'Web search', license: 'PSF-2.0', url: 'https://github.com/astral-sh/python-build-standalone/releases/tag/20261215' },
 			{ name: 'Continue', use: 'Optional IDE integration', license: 'Apache-2.0', url: 'https://github.com/continuedev/continue/blob/main/LICENSE' }
 		]
 	},
@@ -44,6 +45,7 @@ export const THIRD_PARTY: Group[] = [
 		title: 'Insight',
 		items: [
 			{ name: 'OpenLIT', use: 'Insight dashboards', license: 'Apache-2.0', url: 'https://github.com/openlit/openlit/blob/5edb5450efa6be8cd4270cac3efa00985bf82302/LICENSE' },
+			{ name: 'Node.js in the OpenLIT image', use: 'Insight dashboards', license: 'MIT', url: 'https://github.com/nodejs/node/blob/v24.24.0/LICENSE' },
 			{ name: 'OpenTelemetry Collector', use: 'Chat traces', license: 'Apache-2.0', url: 'https://github.com/open-telemetry/opentelemetry-collector-releases/blob/main/LICENSE' },
 			{ name: 'ClickHouse', use: 'Insight database', license: 'Apache-2.0', url: 'https://github.com/ClickHouse/ClickHouse/blob/master/LICENSE' }
 		]

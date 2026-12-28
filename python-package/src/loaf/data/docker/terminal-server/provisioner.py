@@ -46,6 +46,8 @@ APT_REPOSITORY = "/run/loaf-apt/repository"
 ROOT_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETFCAP", "AUDIT_WRITE")
 # A workspace bridge holds its chat container, the provisioner and, unless it is isolated, the host's gateway address.
 WORKSPACE_PREFIX = 29
+# Subnets that Docker may refuse without a visible reason before creating a network fails.
+SUBNET_ATTEMPTS = 8
 GATEWAY = "com.docker.network.bridge.gateway_mode_ipv4"
 INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
 BRIDGE_NAME = "com.docker.network.bridge.name"
@@ -648,7 +650,7 @@ class Workspaces:
 
     # Create a bridge on the first free one of the candidate subnets.
     async def create_network(self, candidates, network):
-        used = await self.used_subnets()
+        used, refusals = await self.used_subnets(), []
 
         for subnet in candidates:
             if any(subnet.overlaps(other) for other in used if other.version == 4):
@@ -659,11 +661,19 @@ class Workspaces:
                 await self.docker.call("POST", "/networks/create", body={
                     **network, "IPAM": {"Config": [{"Subnet": str(subnet), "Gateway": str(subnet[1])}]}})
                 return
-            except DockerError:
-                # Another deployment may have taken the subnet since the list; any other failure is real.
+            except DockerError as error:
+                # Another deployment may have taken the subnet since the list.
                 used = await self.used_subnets()
-                if not any(subnet.overlaps(other) for other in used if other.version == 4):
-                    raise
+                if any(subnet.overlaps(other) for other in used if other.version == 4):
+                    continue
+
+                # Docker reserves a subnet before it lists the network, so the next one is tried; a real failure repeats itself.
+                refusals.append(error)
+                if len(refusals) == SUBNET_ATTEMPTS:
+                    break
+
+        if refusals:
+            raise refusals[-1]
 
         raise RuntimeError(f"No free subnet for the terminal server in {self.policy.subnet}")
 

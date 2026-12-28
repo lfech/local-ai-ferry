@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, luntu, setup, statusline
+from loaf import installcache, assets, cli, luntu, setup, statusline
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -356,7 +356,7 @@ class SetupTests(StockDefaultsTestCase):
                 action = "install" if "install" in command else "wheel"
                 offline = "--no-index" in command
                 calls.append((action, offline))
-                self.assertEqual(command[command.index("--find-links") + 1], str(wheels))
+                self.assertIn("loaf-installers-", command[command.index("--find-links") + 1])
                 if action == "install":
                     self.assertTrue(offline)
                     self.assertEqual(kwargs["env"]["PIP_CONFIG_FILE"], os.devnull)
@@ -737,11 +737,12 @@ class SetupTests(StockDefaultsTestCase):
                 cache = setup.data_path(project, setup.DOCKER_DEB_DIR) / f"{suite}-amd64"
                 cache.mkdir(parents=True)
                 (cache / "Packages").touch()
+                installcache.record(project, {cache / "Packages": sha256(b"").hexdigest()})
 
                 # Check the local-only apt invocation without touching the host.
                 def apt(mode, *args):
                     source = next(arg.split("=", 1)[1] for arg in args if arg.startswith("Dir::Etc::sourcelist="))
-                    self.assertEqual(Path(source).read_text(encoding="utf-8"), f"deb [trusted=yes] {cache.as_uri()} ./\n")
+                    self.assertRegex(Path(source).read_text(encoding="utf-8"), r"^deb \[trusted=yes\] file://\S+/loaf-installers-\S+ \./\n$")
                     self.assertIn("Dir::Etc::sourceparts=-", args)
                     if mode == "install":
                         self.assertEqual(args[-len(setup.DOCKER_PACKAGES[suite]):], setup.DOCKER_PACKAGES[suite])
@@ -795,7 +796,7 @@ class SetupTests(StockDefaultsTestCase):
                     patch.object(setup, "urlopen", return_value=BytesIO(key)),
                     patch.object(setup, "DOCKER_KEY_SHA256", sha256(key).hexdigest()),
                 ):
-                    setup.download_docker_packages(cache, suite)
+                    setup.download_docker_packages(Path(directory), cache, suite)
 
                 self.assertEqual([call[0] for call in calls], ["update", "install"])
                 for _, options, docker_list in calls:
@@ -819,7 +820,7 @@ class SetupTests(StockDefaultsTestCase):
             patch.object(setup, "urlopen", return_value=BytesIO(b"replaced key")),
             self.assertRaisesRegex(setup.SetupError, "does not match the pinned SHA-256"),
         ):
-            setup.download_docker_packages(Path(directory) / "bookworm-amd64", "bookworm")
+            setup.download_docker_packages(Path(directory), Path(directory) / "bookworm-amd64", "bookworm")
 
         run.assert_not_called()
 
@@ -837,10 +838,11 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(setup.docker_package_set(suite, installed), expected or setup.DOCKER_PACKAGES[suite])
 
         with tempfile.TemporaryDirectory() as directory:
-            cache = Path(directory) / "trixie-amd64"
-            cache.mkdir()
+            cache = setup.data_path(Path(directory), setup.DOCKER_DEB_DIR) / "trixie-amd64"
+            cache.mkdir(parents=True)
             (cache / "Packages").write_text("".join(
                 f"Package: {name}\nVersion: 26.1\nFilename: ./{name}.deb\n\n" for name in setup.DEBIAN_DOCKER))
+            installcache.record(Path(directory), {cache / "Packages": setup.file_digest(cache / "Packages")})
             self.assertEqual(setup.cached_package_set(cache, "trixie"), setup.DEBIAN_DOCKER)
             installed = {"docker.io": "26.1"}
 
@@ -957,7 +959,7 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 setup.install_toolkit(project)
 
-            self.assertEqual(staged.call_args.args[0][0], cache)
+            self.assertIn("loaf-installers-", str(staged.call_args.args[0][0]))
             apt.assert_called_once()
             self.assertEqual(sorted(cache.iterdir()), sorted(packages))
 
@@ -1006,7 +1008,6 @@ class SetupTests(StockDefaultsTestCase):
             package = project / setup.PYTHON_PACKAGE_DIR
             package.mkdir()
             (package / "pyproject.toml").touch()
-            wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             entry = python.with_name("loaf")
             entry.parent.mkdir(parents=True)
             entry.touch(mode=0o755)
@@ -1026,7 +1027,9 @@ class SetupTests(StockDefaultsTestCase):
                 setup.install_editable(project)
                 run.assert_called_once()
 
-            self.assertEqual(command[-6:], ["install", "--no-index", "--find-links", str(wheels), "-e", str(package)])
+            self.assertEqual(command[-6:-3], ["install", "--no-index", "--find-links"])
+            self.assertIn("loaf-installers-", command[-3])
+            self.assertEqual(command[-2:], ["-e", str(package)])
             self.assertNotIn("--no-deps", command)
             self.assertIn("already installed", status.getvalue())
             self.assertNotIn("successful pip install log", output.getvalue() + status.getvalue())
@@ -1071,7 +1074,7 @@ class SetupTests(StockDefaultsTestCase):
                     return subprocess.CompletedProcess(command, 0, stdout=installed)
                 if command[:2] == ["apt-get", "download"]:
                     for name in names:
-                        (cache / f"{name}_1.0_amd64.deb").touch()
+                        (kwargs["cwd"] / f"{name}_1.0_amd64.deb").touch()
                 return subprocess.CompletedProcess(command, 0)
 
             # Yield package metadata and paths from cached debs.
@@ -1089,12 +1092,13 @@ class SetupTests(StockDefaultsTestCase):
                 patch.object(setup.subprocess, "run", side_effect=run),
                 redirect_stdout(StringIO()) as output,
             ):
-                setup.cache_venv_packages(Path("/usr/bin/python3"), cache)
+                added = setup.cache_venv_packages(Path("/usr/bin/python3"), cache, Path(directory) / "none")
+                self.assertEqual(sorted(path.name for path in added), sorted(f"{name}_1.0_amd64.deb" for name in names))
 
                 self.assertEqual(calls[-1][:2], ["apt-get", "download"])
                 self.assertEqual(calls[-1][2:], [f"{name}:amd64=1.0" for name in names])
                 calls.clear()
-                setup.cache_venv_packages(Path("/usr/bin/python3"), cache)
+                self.assertEqual(setup.cache_venv_packages(Path("/usr/bin/python3"), cache, cache), {})
                 self.assertEqual(len(calls), 1)
             self.assertIn(f"Python venv packages ready in {cache}", output.getvalue())
 

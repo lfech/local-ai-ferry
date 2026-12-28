@@ -879,7 +879,7 @@ class WorkflowPreviewTests(ProjectCase):
     # example data only: the project's three settings files (cli.ini, luntu.ini, models.ini) and the empty volumes of an unused namespace.
     def test_every_workflow_can_use_the_current_directory(self):
         with tempfile.TemporaryDirectory(prefix='loaf project with spaces ') as folder, ThreadPoolExecutor(4) as workers:
-            root = self.project(folder, default_images_included='', default_optional_parts='config')
+            root = self.project(folder, default_export='config')
             # An export carries the standalone executable; without one the preview fails like the export would.
             result = self.invoke_project(folder, 'export', '--dry-run')
             if assets.debian_package():

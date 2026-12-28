@@ -784,7 +784,9 @@
 											{#if ex.measurement}
 												<div class="small muted" data-testid="ollama-measurement">
 													measured {Number(ex.measurement.score).toFixed(4)} on {ex.measurement.dataset.name} ({ex.measurement.samples} samples)
+													{#each ['exact_match', 'abstention', 'false_abstention'].filter((name) => ex.measurement?.scores?.[name] !== undefined) as name (name)}{' '}· {name.replace('_', ' ')} {Number(ex.measurement.scores?.[name]).toFixed(2)}{/each}
 												</div>
+												{#if ex.measurement.overlap?.found}<div class="small warn" data-testid="ollama-overlap">{ex.measurement.overlap.found} of {ex.measurement.overlap.samples} questions also occur in the training data. Leave them out for a fair score.</div>{/if}
 											{/if}
 										{/if}
 									{/if}

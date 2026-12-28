@@ -89,8 +89,13 @@ class WebUIChat:
         chat = self.request(f"/api/v1/chats/{chat_id}")["chat"]
         if chat["models"] != [model]:
             raise AssertionError("Open WebUI returned a different model selection for the saved chat.")
-        # The API adds authorship fields to the saved messages.
-        return [{"role": message["role"], "content": message["content"]} for message in chat["messages"]]
+        # The history links the messages from the last one back to the first. The API adds authorship fields to them.
+        history, messages = chat["history"]["messages"], []
+        current = chat["history"]["currentId"]
+        while current:
+            messages.append({"role": history[current]["role"], "content": history[current]["content"]})
+            current = history[current]["parentId"]
+        return messages[::-1]
 
 
 # Standalone mode: verify a restored chat fixture against a running WebUI.

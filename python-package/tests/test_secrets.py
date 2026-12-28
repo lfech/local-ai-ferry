@@ -62,6 +62,29 @@ class SecretsCommandTests(StockDefaultsTestCase):
         for value in ("admin-password", "database-secret", "terminal-key-value", "signing-secret"):
             self.assertNotIn(value, output)
 
+    # Issue 35: the export passwords are a list of their own with the day of their creation, and a former one can be removed.
+    def test_export_passwords_have_their_own_list(self):
+        self.write("")
+        self.database.set_secrets({"luntu-signing-key": "signing", "export-password": "present-value", "export-password-20261201": "old-value"},
+                                  {"export-password": "2026-12-24T00:00:00Z", "export-password-20261201": "2026-12-01T00:00:00Z"})
+        _, output, _ = self.run_secrets()
+        first, second = output.split("Export password", 1)
+        self.assertNotIn("export-password", first)
+        self.assertRegex(second, r"export-password +2026-12-24 +Opens the encrypted exports[^\n]*\nexport-password-20261201 +2026-12-01 ")
+        self.assertNotIn("old-value", output)
+        _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
+        self.assertRegex(output, r"export-password-20261201 +old-value +2026-12-01")
+        with mock.patch.object(luntu, "file_store", return_value=self.database), mock.patch.object(cli, "require_luntu"):
+            status, output, _ = self.run_secrets("remove", "export-password-20261201", "--dry-run")
+            self.assertEqual((status, len(self.database.secret_times())), (0, 3))
+            self.assertIn("2026-12-01", output)
+            for name in ("export-password", "luntu-signing-key"):
+                status, _, error = self.run_secrets("remove", name, "--yes")
+                self.assertEqual(status, 1)
+                self.assertIn("This deployment has: export-password-20261201.", error)
+            self.assertEqual(self.run_secrets("remove", "export-password-20261201", "--yes")[0], 0)
+        self.assertEqual(sorted(self.database.secret_times()), ["export-password", "luntu-signing-key"])
+
     # Verbose output on a pipe refuses to reveal values without explicit permission.
     def test_verbose_refuses_without_permission_on_a_pipe(self):
         self.write("[openlit]\nenabled = true\n")

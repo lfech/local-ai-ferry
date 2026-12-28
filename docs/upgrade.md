@@ -22,6 +22,28 @@ as its upgrade guide describes, and then upgrade to this release. Otherwise the 
 files stay where they are, unused and in plain text: delete them. The `secret_file` and `accounts_file` settings are no
 longer read. [OpenLIT sign-in](insight.md#openlit)
 
+## Upgrade to v0.17
+
+**Export before you upgrade, with the old release:** `loaf export backup`. Open WebUI 0.14 converts the chat database at its
+first start and cannot go back. To return to loaf 0.16, install it again and import that export.
+
+```bash
+loaf export backup   # with the old release
+loaf build           # with the new release, or import its images
+loaf run
+```
+
+- **Exports of loaf 0.16 and earlier** have an older format, which this release refuses. Each export folder carries the launcher
+  that imports it: import there, then upgrade.
+- **Installers:** `loaf setup` now installs only packages whose hash it recorded. The first setup online fetches the cache
+  again; offline, `loaf setup --accept-cache` accepts it. [Checked installers](installation.md#checked-installers)
+- **Archive types:** `research-datasets` is `datasets-hub` (downloaded) and `datasets-own`; `luntu` is `accounts` and `projects`.
+  Scripts that name the old types need the new names. [Archive types](transfer.md#select-archive-types)
+- **Import adds** research models and downloaded datasets to volumes with data, also with `--replace`. It no longer replaces them.
+- **Settings:** `[transfer] default_export` takes the place of `default_volumes_included` and `default_optional_parts`, and goes on
+  with their stored values. `[openwebui] subagents_background` is gone, because Open WebUI always offers background
+  subagents; `subagents_max_background` limits them.
+
 ## Upgrade from loaf 0.12 or 0.13
 
 Stop every running `loaf` command, and `loaf stop` the deployment, before you install the new release: the two releases
@@ -192,7 +214,7 @@ for the cutover.
    again. Create fresh accounts only for people without an existing account.
 
    [Open WebUI administrator recovery](https://docs.openwebui.com/troubleshooting/password-reset/) ·
-   [Open WebUI v0.13.4 account update source](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/users.py#L878-L950)
+   [Open WebUI v0.14.3 account update source](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/routers/users.py#L1145)
 
 Set up OpenLIT access separately through its local administration workflow. Verify that people can sign in
 and reach their own existing data before retiring the recovery deployment. Keep the old login data and credentials

@@ -77,18 +77,25 @@ required notices and follow the applicable attribution and modification terms.
 - MCPO 0.0.21 — MIT.
   https://pypi.org/project/mcpo/0.0.21/
   https://github.com/open-webui/mcpo/blob/main/LICENSE
-- SearXNG 2026.12.1 — AGPL-3.0-or-later.
+- SearXNG 2026.12.26 — AGPL-3.0-or-later.
   https://github.com/searxng/searxng/blob/master/LICENSE
+- CPython 3.14.11 in the SearXNG image, a build of python-build-standalone —
+  PSF-2.0; the libraries that it links keep their own licenses.
+  https://github.com/astral-sh/python-build-standalone/releases/tag/20261215
 - vLLM 0.34.0, the optional vLLM image with its bundled PyTorch, CUDA and
   Python packages — Apache-2.0 for vLLM; check the image for the others.
   https://github.com/vllm-project/vllm/blob/v0.34.0/LICENSE
 - OpenTelemetry Collector 0.166.0 (core distribution), copied into the
   loaf/research image for the telemetry collector — Apache-2.0.
   https://github.com/open-telemetry/opentelemetry-collector-releases/blob/main/LICENSE
-- OpenLIT 2.2.0 — Apache-2.0. The optional OpenLIT ClickHouse image also
+- OpenLIT 2.3.0 — Apache-2.0. The optional OpenLIT ClickHouse image also
   bundles the initialization script and settings from upstream at
   5edb5450efa6be8cd4270cac3efa00985bf82302.
   https://github.com/openlit/openlit/blob/5edb5450efa6be8cd4270cac3efa00985bf82302/LICENSE
+- Node.js 24.24.0 in the OpenLIT image — MIT, with the notices of its bundled
+  libraries. The receiver of OpenLIT in the same image is built from
+  its source with Go modules under their own licenses.
+  https://github.com/nodejs/node/blob/v24.24.0/LICENSE
 - ClickHouse 26.3 — Apache-2.0. Used by the optional OpenLIT stack.
   https://github.com/ClickHouse/ClickHouse/blob/master/LICENSE
 - PyNaCl 1.6.2 with libsodium, CFFI and pycparser in the Luntu image —

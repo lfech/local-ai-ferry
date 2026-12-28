@@ -65,6 +65,8 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     card.get_by_test_id("step-advanced").click()
     page.get_by_test_id("drawer-tab-yaml").click()
     yaml = page.get_by_test_id("drawer-yaml")
+    # The first plan of a deployment waits for several probe workers of the MS-SWIFT image.
+    yaml.wait_for(timeout=180000)
     # The resolved arguments come first; replace their lines of the same name and add the others.
     lines = [line for line in yaml.input_value().splitlines() if line.split(":")[0] not in arguments]
     yaml.fill("\n".join(lines + [f"{key}: {value}" for key, value in arguments.items()]) + "\n")
@@ -146,7 +148,7 @@ def chat(page, model, question, search=False, **account):
     # The copy button appears below a finished answer.
     page.locator(".copy-response-button").last.wait_for(timeout=180000)
     # A collapsed line holds the input and output of each tool call, whether or not the model repeats them.
-    for call in answer.get_by_text(re.compile(r"^(Ran |View Result from )")).locator("visible=true").all():
+    for call in answer.get_by_text(re.compile(r"^(Ran |Searched the web|View Result from )")).locator("visible=true").all():
         call.click()
     page.wait_for_timeout(1500)
     return {"answer": answer.inner_text().strip()}

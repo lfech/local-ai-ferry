@@ -10,7 +10,7 @@ import unittest
 from tests import DATA
 
 sys.path.insert(0, str(DATA / "docker" / "luntu"))
-from luntu import autobatch, metrics  # noqa: E402
+from luntu import autobatch, metrics, recipes  # noqa: E402
 
 # A 7B-class model: 32 layers of 4096 wide, 14336 intermediate, 128k vocabulary, bfloat16 weights.
 SEVEN_B = autobatch.ModelInfo(params=7_000_000_000, hidden_size=4096, layers=32, vocab_size=128256,
@@ -98,6 +98,24 @@ class PlanTests(unittest.TestCase):
         # 14270 MiB free on the card: LoRA plans batch 2, which ran; full plans batch 1.
         self.assertEqual(plan(qwen, free=(14270 / 1024,))["per_device_batch"], 2)
         self.assertEqual(plan(qwen, method="full", free=(14270 / 1024,))["per_device_batch"], 1)
+
+    def test_the_memory_of_the_recipe_picker_is_where_the_plan_starts_to_fit(self):
+        for recipe in recipes.RECIPES:
+            defaults = recipe["defaults"]
+            for size in recipes.MODEL_SIZES:
+                need = recipes.memory(recipe, size)
+                with self.subTest(recipe=recipe["id"], size=size):
+                    kind = autobatch.profile(recipe["command"], defaults)
+                    fits = [autobatch.plan(recipes.example_model(size), method=recipe["method"], dtype="bfloat16",
+                                           max_length=defaults["max_length"], checkpointing=True,
+                                           global_batch=defaults["global_batch_size"], gpus=[{"index": 0, "free_mib": free}],
+                                           lora_rank=defaults.get("lora_rank", 8),
+                                           quant_bits=autobatch.quantization_bits(defaults), **kind)["fits"]
+                            for free in (need - 2, need)]
+                    self.assertEqual(fits, [False, True])
+        for command in ("pt", "sft", "dpo"):
+            light, lora, full = (recipes.memory(recipes.get(f"{command}-{m}"), 8) for m in ("qlora", "lora", "full"))
+            self.assertTrue(light < lora < full, command)
 
     def test_short_rows_shrink_the_estimate_and_a_manual_batch_is_judged(self):
         full = plan(free=(24,), global_batch=8)

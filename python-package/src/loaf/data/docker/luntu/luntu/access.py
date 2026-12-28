@@ -41,7 +41,12 @@ class Access:
                 return api_error({"error": "Luntu is paused while an export is restored.",
                                   "restoring": {"title": self.luntu.paused.get("title"),
                                                 "progress": self.luntu.paused.get("progress")}}, 503)
+            changes = request.path.startswith("/api/") and control.changes_research(request.method, request.path)
+            if changes and self.luntu.read_only:
+                return api_error({"error": "An export is being restored to the research data. Nothing changed. Try again when "
+                                           "the restore has ended."}, 503)
             self.luntu.busy += 1
+            self.luntu.changing += changes
             try:
                 if request.path.startswith("/api/") and not control.local_permission_exempt(request.path):
                     status, me = await self.command_guard.call("GET", "/me", account=account)
@@ -78,6 +83,7 @@ class Access:
                 raise
             finally:
                 self.luntu.busy -= 1
+                self.luntu.changing -= changes
         finally:
             control.actor_token.reset(token)
         response.headers["X-Content-Type-Options"] = "nosniff"

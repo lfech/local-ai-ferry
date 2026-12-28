@@ -88,7 +88,6 @@ SECTIONS = (
         _switch("openwebui.code_execution", "Code execution", "Runs Python in the browser."),
         _switch("openwebui.subagents", "Subagents"),
         _number("openwebui.subagents_max_concurrent", "Subagents at once"),
-        _switch("openwebui.subagents_background", "Background subagents"),
         _number("openwebui.subagents_max_background", "Background subagents at once"),
         _switch("openwebui.image_generation", "Image generation", "Choose the provider in Open WebUI's admin panel."),
         _switch("openwebui.image_prompt_generation", "Improve image prompts", "The chat model rewrites the prompt first."),
@@ -149,9 +148,8 @@ SECTIONS = (
         _switch("transfer.encrypt_exports", "Encrypt exports", "With the export password of the Secrets page. Keep a copy of it "
             "elsewhere: without it nobody can open them."),
         _number("transfer.compression_level", "Compression", "gzip level, 0 to 9."),
-        Row("transfer.default_volumes_included", "Data", "The volumes of an export without types."),
-        Row("transfer.default_images_included", "Images", "The image groups of an export without types."),
-        Row("transfer.default_optional_parts", "Files", "source, config and installers."),
+        Row("transfer.default_export", "Contents", "backup, transfer, local or single types: what an export starts with."),
+        Row("transfer.default_images_included", "Images", "The image groups that an export starts with."),
         _number("transfer.archive_version_min", "Oldest archive format", "What an import accepts."),
     )),
     Section("launcher", "Launcher", "How the loaf command works. No service restarts.", (), (

@@ -22,7 +22,7 @@ from loaf import acceleration, cli, config, models, readiness, transfer
 from loaf.testing import Precondition
 from tests import ROOT
 from tests.docker_support import (
-    CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, FixtureCompose, GPU_TESTS, PROJECT_IMAGES,
+    CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, FixtureCompose, GPU_TESTS, PROJECT_IMAGES, TEST_TAG,
     command, compose_command, compose_config, gpu_settings, poll_fixture_health,
 )
 from tests.webui_chat import WebUIChat
@@ -119,6 +119,7 @@ class ModelWorkflow:
             ):
                 raise AssertionError("Model fixtures require project-local containers and named volumes.")
             service["restart"] = "no"
+            service["image"] = f"{service['image'].rpartition(':')[0]}:{TEST_TAG}"
         for name in ("open-webui", "open-webui-online"):
             port, = cls.template["services"][name]["ports"]
             if port["host_ip"] != "127.0.0.1":

@@ -112,7 +112,7 @@ class CommandTests(StockDefaultsTestCase):
             "image.delete": "s.images", "image.variant": "s.images", "image.pin": "s.images", "image.unpin": "s.images",
             "images.build": "s.images", "images.upgrade": "s.images", "images.clean": "s.images",
             "cache.clean": "s.images", "volume.delete": "x.volumes", "config.save": "s.config",
-            "config.apply": "s.config", "secret.renew": "x.secrets", "model.download": "m.download",
+            "config.apply": "s.config", "secret.renew": "x.secrets", "secret.remove": "x.secrets", "model.download": "m.download",
             "model.delete": "m.edit", "model.rename": "m.edit", "model.keep": "r.publish",
             "model.measure": "r.publish", "model.import": "m.download", "model.export": "m.download",
             "models.restore": "m.download",

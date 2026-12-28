@@ -116,6 +116,7 @@ class Guard:
         self.store = runtime.store
         self.keys = Path(keys or os.environ.get(KEYS_ENV) or KEYS_FOLDER)
         self._checks = asyncio.Semaphore(PASSWORD_CHECKS)
+        self.locks, self._locks_turn = backups.Locks(), asyncio.Lock()
         self._failures: dict[str, list[float]] = {}
         self.lock = runtime.lock
         self._queue: queue.Queue[int | None] = queue.Queue()
@@ -175,7 +176,8 @@ class Guard:
             scope = self.runtime.scope()
             if not transfer.import_note(scope.project_dir, scope.namespace).is_file():
                 return
-            with cli.project_lock(scope.project_dir), transfer.paused_services(commands.LUNTU_SERVICES):
+            with (cli.project_lock(scope.project_dir), transfer.paused_services(commands.LUNTU_SERVICES),
+                  self.runtime.pause.freeze()):
                 transfer.recover_import(scope.project_dir, scope.namespace,
                                         lambda: self.runtime.pause.hold("Undoing an interrupted restore"))
             status, result = "done", "The data is as it was before the restore. Start the services again if they are stopped."
@@ -211,7 +213,7 @@ class Guard:
         self._idle.clear()
         kind = row["type"]
         started_at = time.monotonic()
-        status, result, log_text = "failed", "The command could not run.", ""
+        status, result = "failed", "The command could not run."
         reporter: commands.Reporter | None = None
         buffer = io.StringIO()
         previous_listener = cli.command_listener
@@ -234,25 +236,22 @@ class Guard:
             elapsed = time.monotonic() - started_at
             status = "done"
             result = f"done in {round(elapsed)} s"
-            log_text = ""
         except interrupts.Interrupted:
             LOG.info("command %s (%s) was interrupted by the stop of Luntu", identifier, kind)
             result = "Luntu was stopped. What the command had replaced is back. Start the services again if they are stopped."
+        except subprocess.CalledProcessError as exc:
+            # What the command said is in the output; its text would hide that behind a line of options.
+            LOG.info("command %s (%s) failed: %s", identifier, kind, exc)
+            result = f"A Docker command failed (exit {exc.returncode}). See the output."
         except Exception as exc:
             LOG.info("command %s (%s) failed: %s", identifier, kind, exc)
-            status = "failed"
             result = str(exc) or type(exc).__name__
         finally:
             cli.command_listener = previous_listener
             docker = list(reporter.docker) if reporter is not None else list(row.get("docker") or [])
-            lines = [*(docker or ["no Docker command"])]
-            if reporter is not None and reporter.lines:
-                lines.extend(reporter.lines)
-            output = buffer.getvalue().strip()
-            if output:
-                lines.append(output)
-            lines.append("ok" if status == "done" else f"error: {result}")
-            log_text = "\n".join(lines)[:LOG_LIMIT]
+            # Only what the command printed: the entry holds its Docker commands and its result as fields of their own.
+            lines = [*(reporter.lines if reporter is not None else []), buffer.getvalue().strip()]
+            log_text = "\n".join(line for line in lines if line)[:LOG_LIMIT]
             with self.lock:
                 self.store.update_command(identifier, status=status, result=result, log=log_text, docker=docker,
                                           finished=storage.now(), progress=None)
@@ -421,7 +420,7 @@ class Guard:
         account = request["account"]
         self._require(account, "x.secrets")
         identifier = request.match_info["id"]
-        secret = luntu.SECRET.get(identifier)
+        secret = luntu.secret(identifier)
         with self.lock:
             stored, key = secret is not None and identifier in self.store.secret_times(), self.store.vault()
         if not stored:
@@ -520,6 +519,25 @@ class Guard:
         except (backups.BackupError, transfer.TransferError, luntu.LuntuError, OSError) as exc:
             raise ApiError(str(exc), 409) from None
         return web.json_response({"unlocked": opened})
+
+    async def backup_locks(self, request):
+        """The saved export password that opens each encrypted export, by its name, or null. Each try takes its turn with the
+        sign-ins, which need the same slow derivation."""
+        self._require(request["account"], "s.view")
+
+        def pending():
+            with self.lock:
+                saved = {name: day for name, day in self.store.secret_times().items() if storage.is_export_password(name)}
+            return self.locks.pending(self.runtime.scope(), saved)
+
+        async with self._locks_turn:
+            try:
+                marks, tries = await asyncio.to_thread(pending)
+            except (luntu.LuntuError, storage.StoreError, OSError) as exc:
+                raise ApiError(str(exc), 502) from None
+            for attempt in tries:
+                await self._derived(attempt)
+            return web.json_response({"locks": self.locks.answer(marks)})
 
     # --- Health and gate authentication ---
     async def health(self, request):
@@ -970,7 +988,8 @@ class Guard:
 
     async def pause_ack(self, request):
         body = await _json_body(request)
-        self.runtime.pause.acknowledge(body.get("paused") is True)
+        self.runtime.pause.acknowledge(*(value if isinstance(value, bool) else None
+                                         for value in (body.get("paused"), body.get("read_only"))))
         return web.json_response({"ok": True})
 
     async def restore_status(self, request):
@@ -1143,6 +1162,7 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_post("/auth/password", guard.change_password)
     app.router.add_post("/auth/secrets/derive", guard.derive_export_password)
     app.router.add_post("/auth/backups/{id}/unlock", guard.unlock_backup)
+    app.router.add_get("/system/backups/locks", guard.backup_locks)
     app.router.add_post("/auth/backups/password", guard.keep_export_password)
     # Answers with a password go to the gate, never through Luntu.
     app.router.add_post("/auth/accounts", guard.create_account)

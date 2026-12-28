@@ -14,7 +14,8 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
-from typing import Mapping, Sequence
+import sys
+from typing import Iterable, Mapping, Sequence
 
 from . import assets, config, models
 
@@ -56,6 +57,7 @@ UI_FOLDER = "ui"
 EXPORTS_FOLDER = "exports"
 # The records that loaf writes next to the worker's manifests.
 IMPORT_RECORD = "chat-import.json"
+OVERLAP_RECORD = "overlap.json"
 # The internal network between Ollama and the measurement worker, and the folder prefix of one measurement.
 LLM_NETWORK = "research-llm"
 MEASURE_TYPES = ("general_qa", "general_mcq")
@@ -263,6 +265,16 @@ def ensure_sources_dir(project: Path, settings: config.Settings) -> None:
         return
     folder.mkdir(parents=True)
     folder.chmod(0o755 if os.getuid() != UI_USER else 0o700)
+
+
+# An import writes files that only their owner reads. Open those of the sources folder as its creation above does.
+def open_sources(files: Iterable[Path], folders: Iterable[Path]) -> None:
+    if os.getuid() == UI_USER:
+        return
+    for path in files:
+        path.chmod(0o644)
+    for folder in folders:
+        folder.chmod(0o755)
 
 
 # The Luntu workers of this deployment that run now, by container name; the export step avoids replacing a running one.
@@ -727,6 +739,34 @@ def measure_command(namespace: str, export: str, dataset: Path, kind: str | None
     return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/measure.py", *arguments]
 
 
+# Which questions of the dataset the checkpoint has seen in training. Without network, and apart from the measurement, whose
+# worker sees no training data (EXP-8).
+def overlap_command(namespace: str, checkpoint: str, account: str, dataset: Path, limit: int | None) -> list[str]:
+    return [*base_command(), "--label", f"{NAMESPACE_LABEL}={namespace}", "-i",
+            "--mount", f"type=bind,src={dataset.resolve()},dst=/dataset/{dataset.name},readonly",
+            "--mount", f"type=volume,src={volume_name(namespace)},dst=/ui,volume-subpath={UI_FOLDER},readonly",
+            "--mount", f"type=volume,src={namespace}-research-datasets,dst=/data,readonly",
+            "--entrypoint", "python3", models.image_name(namespace), "-I", "-", f"/dataset/{dataset.name}",
+            f"/ui/{checkpoint}", "/data", account, *([str(limit)] if limit else [])]
+
+
+def training_overlap(project: Path, namespace: str, entry: dict, dataset: Path, limit: int | None, *, verbose: int = 0) -> dict | None:
+    """The questions that also occur in the training data; None when the export has no checkpoint of a Luntu account."""
+    account = export_owner(entry)
+    if account is None:
+        return None
+    checkpoint = entry["export-manifest.json"]["checkpoint"]["path"]
+    try:
+        result = run(overlap_command(namespace, checkpoint, account, dataset, limit), project, verbose=verbose,
+                     what="Comparing with the training data", input=(Path(__file__).parent / "overlap.py").read_bytes(),
+                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return json.loads(result.stdout)
+    except (TrainingError, ValueError) as exc:
+        # The checkpoint or its data may be deleted: the measurement counts without this check.
+        print(f"The dataset was not compared with the training data: {exc}", file=sys.stderr, flush=True)
+        return None
+
+
 # Check that the Ollama container is on the research-llm network that the measurement worker joins (RUI-6).
 def require_llm_network(project: Path, namespace: str, container: str | None) -> None:
     hint = f"Ollama joins the {LLM_NETWORK} network when 'loaf run ollama' or 'loaf run chat' starts it."
@@ -774,7 +814,21 @@ def measure_export(project: Path, namespace: str, settings: config.Settings, lay
         raise TrainingError(f"Ollama no longer serves the GGUF of export {export}: the model "
                             f"{entry[IMPORT_RECORD]['chat']} changed during the measurement, which is discarded. "
                             "Measure again.")
-    return latest.get("measurement")
+    measurement = latest.get("measurement")
+    overlap = training_overlap(project, namespace, entry, available[dataset], limit, verbose=verbose) if measurement else None
+    if measurement and overlap:
+        write_output(project, namespace, f"{EXPORTS_FOLDER}/{export}/{measurement['folder']}/{OVERLAP_RECORD}",
+                     (json.dumps(overlap, indent=2) + "\n").encode(), verbose=verbose)
+        measurement["overlap"] = overlap
+    return measurement
+
+
+# What the comparison with the training data found, as a sentence.
+def describe_overlap(overlap: Mapping) -> str:
+    text = (f"{overlap['found']} of {overlap['samples']} questions also occur in the training data"
+            + (f" (lines {', '.join(map(str, overlap['lines']))}{', ...' if overlap['found'] > len(overlap['lines']) else ''})"
+               if overlap["found"] else ""))
+    return text + (f"; not compared: {', '.join(map(printable, overlap['unchecked']))}" if overlap["unchecked"] else "")
 
 
 # --- Listing the exports ---
@@ -795,6 +849,9 @@ for folder in sorted(pathlib.Path("/runs/exports").iterdir()):
     if done:
         entry["measurement"] = json.loads(done[-1].read_text())
         entry["measurement"]["folder"] = done[-1].parent.name
+        overlap = done[-1].parent / "overlap.json"
+        if overlap.is_file():
+            entry["measurement"]["overlap"] = json.loads(overlap.read_text())
     found.append(entry)
 print(json.dumps(found))
 """
@@ -940,6 +997,8 @@ def describe_outputs(entries: Sequence[dict]) -> list[str]:
             lines.append(f"    measured {measurement['score']:.4f} on {measurement['dataset']['name']} "
                          f"({measurement['dataset']['type']}, {measurement['samples']} samples) at "
                          f"{measurement['measured']}")
+            if overlap := measurement.get("overlap"):
+                lines.append(f"      {describe_overlap(overlap)}")
     return lines
 
 

@@ -66,6 +66,8 @@ Tool permissions are no architectural approval. Act directly on small tasks.
 | `verification` | Risk-based checks of the integrated diff from quality assurance and testing. |
 | `auditor` | The independent audit after testing, in a fresh context, with scope and evidence, not conclusions. |
 | `documentation` | Guides and records after the results; one writer per record. |
+| `system-engineer-junior` | Very hard questions of any agent that would otherwise need the author, within the specification and the author's decisions. |
+| `system-engineer-senior` | The same with more reasoning: the hardest questions, and those that the junior could not settle. |
 
 ## Role rules
 Repository-specific rules for the generic role prompts in `.claude/agents`, `.kilo/agents` and `.codex/agents`. General rules (backward compatibility, regex patching, upstream image patches, default namespace, clean-up) are in [Passive Rules](docs/specification/development.md#passive-rules); requirement ids are in [Requirements](docs/specification/requirements.md).
@@ -77,5 +79,6 @@ The venv is `data/.venv`. Fast test: `cd python-package && RUN_DOCKER_TESTS=0 ..
 - **ui-developer**: keep the backend/CLI contract; no GPU/VRAM limit violations; use disposable namespaces or mocks only.
 - **auditor**: follow the audit prompt in [development.md](docs/specification/development.md#audit); use `docs/records/quality-assurance.md` as risk backlog; never test in the default namespace.
 - **overseer**: constraints to verify: disposable namespaces or mocks, default namespace untouched, no GPU/VRAM limit violations. Significant UI redesigns go to a proposal file (for example `luntu-changes.md`) instead of the UI.
+- **system-engineer-junior**, **system-engineer-senior**: subagents report their question to the main agent, which passes it on with the evidence. They decide only what the [Specification](#specification) and the [author decisions](docs/issues/resolutions.md) leave open, and act on their own within that. Changing the specification and patching upstream images still need the author. The main agent notes their decisions in the development record as "system engineer decision" and reports them to the author.
 - **explorer**: entry points `cli.py` (main parses, validates, plans, dispatches; plan computes service flags), `config.py` (settings and their defaults), `store.py` and `luntu.py` (settings database through Luntu), packaged files in `python-package/src/loaf/data/` (compose*.yml, docker/); tests under `python-package/tests`, groups in `testgroups.py`. Flag Docker namespace, project OS lock, install channel (checkout, standalone, wheel, Debian), offline/online, CPU/GPU; cite ids such as CFG-1, LCH-1.
 - **researcher**: read docs/architecture.md, todo.md and `docs/issues/dependencies.md` (D-numbered inventory, e.g. D21 Ollama environment). Pin versions for Docker Compose (launcher requires 2.26.1 or newer), Ollama, Open WebUI, Open Terminal, MCPO, SearXNG, MS-SWIFT, EvalScope, OpenLIT.

@@ -7,6 +7,7 @@ from pathlib import Path
 import secrets
 import socket
 import tempfile
+import time
 import unittest
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -16,12 +17,14 @@ from uuid import uuid4
 from loaf import cli, config, insight, luntu, transfer
 from loaf.testing import Precondition
 from tests import DATA
-from tests.docker_support import DOCKER_COMPOSE, DOCKER_TESTS, command, compose_command, local_image_precondition
+from tests.docker_support import (
+    DOCKER_COMPOSE, DOCKER_TESTS, TEST_TAG, command, compose_command, local_image_precondition,
+)
 from tests.webui_chat import WebUIChat
 
 
-WEBUI_TAG = os.environ.get("LOAF_TEST_WEBUI_TAG", "latest")
-OPENLIT_TAG = os.environ.get("LOAF_TEST_OPENLIT_TAG", "latest")
+WEBUI_TAG = os.environ.get("LOAF_TEST_WEBUI_TAG", TEST_TAG)
+OPENLIT_TAG = os.environ.get("LOAF_TEST_OPENLIT_TAG", TEST_TAG)
 OPENLIT = insight.COMPONENT["openlit"]
 
 
@@ -168,6 +171,35 @@ class OpenLITNativeAdministratorTests(unittest.TestCase):
         with browser.open(address + "/api/user/profile", timeout=20) as profile:
             self.assertEqual(profile.status, 200)
         self.assertTrue(self.database_answers(browser, address))
+
+        # No request reaches Next.js's image optimizer, which has critical faults, also not the administrator's.
+        with build_opener(ProxyHandler({})).open(address + "/_next/image?url=%2Fimages%2Flogo.png&w=64&q=75", timeout=20) as logo:
+            self.assertEqual((logo.status, logo.headers["Content-Type"]), (200, "image/png"))
+        for path in ("/_next/image?url=https%3A%2F%2Fraw.githubusercontent.com%2Fa.png&w=64&q=75", "/_next/image/",
+                     "/_next/%69mage?url=%2Fopenapi.yaml&w=64&q=75", "/_next/image?url=%2Fimages%2F..%2Fopenapi.yaml&w=64&q=75",
+                     "/_next/image?url=%2Fimages%2Flogo.png%3Fa&w=64&q=75"):
+            with self.subTest(path=path), self.assertRaises(HTTPError) as denied:
+                browser.open(address + path, timeout=20)
+            self.assertEqual(denied.exception.code, 404)
+
+        # The receiver that loaf builds into the image writes the traces of the collector to ClickHouse.
+        self.in_openlit(compose, """node -e '
+            const id = "0af7651916cd43dd8448eb211c80319c", now = Date.now() + "000000";
+            const body = {resourceSpans: [{resource: {attributes: [{key: "service.name", value: {stringValue: "loaf-test"}}]},
+                scopeSpans: [{spans: [{traceId: id, spanId: "b7ad6b7169203331", name: "loaf-test-span", kind: 1,
+                    startTimeUnixNano: now, endTimeUnixNano: now}]}]}]};
+            fetch("http://127.0.0.1:4318/v1/traces", {method: "POST", headers: {"content-type": "application/json"},
+                body: JSON.stringify(body)}).then(async r => { if (!r.ok) throw new Error(r.status + await r.text()); });
+        '""")
+        count = """clickhouse-client --host=insight-openlit-clickhouse --user=default \
+            --password="$(cat /run/secrets/openlit-clickhouse)" \
+            --query="SELECT count() FROM openlit.otel_traces WHERE SpanName = 'loaf-test-span'" """
+        for _ in range(30):
+            found = command(["docker", "exec", f"{compose.project_name}-insight-openlit-clickhouse-1", "sh", "-c", count])
+            if found.strip() == "1":
+                break
+            time.sleep(1)
+        self.assertEqual(found.strip(), "1")
 
         # A password changed inside OpenLIT stays, also with the marker of an earlier release; a renewal in loaf replaces it.
         own = "Own-" + secrets.token_hex(12)

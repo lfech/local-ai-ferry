@@ -49,7 +49,7 @@ def title(arguments: Sequence[str]) -> str:
 
 class Journal:
     """One command of the command line. It is written after the command ended, and only when it did something: a declined
-    question or a refused option leaves no entry."""
+    question or a refused option leaves no entry. Its output is in the terminal and is not recorded."""
 
     def __init__(self) -> None:
         self.target: tuple[Path, str] | None = None
@@ -69,15 +69,13 @@ class Journal:
         if self.target is None or (code and self.error is None):
             return
         project, namespace = self.target
-        lines = [*(self.docker or ["no Docker command"]), f"error: {self.error}" if code else "ok"]
         try:
             # The command may have removed the volume or the image; a helper container would create the volume again.
             if not luntu.volume_exists(project, namespace) or not luntu.image_exists(namespace, project):
                 return
             luntu.remote(project, namespace).add_command(
                 host_account(), KIND, {}, self.title, self.docker, "failed" if code else "done",
-                self.error if code else f"done in {round(time.monotonic() - self.clock)} s", log="\n".join(lines),
-                started=self.started)
+                self.error if code else f"done in {round(time.monotonic() - self.clock)} s", started=self.started)
         except (luntu.LuntuError, store.StoreError, OSError) as exc:
             print("Note: Luntu's activity list does not show this command." + (f" {exc}" if self.verbose else ""), file=sys.stderr)
 

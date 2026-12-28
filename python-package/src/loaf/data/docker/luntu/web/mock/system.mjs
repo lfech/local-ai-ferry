@@ -80,19 +80,21 @@ export function createSystem(getFx, later) {
 		['fetched', 'docker-images', 'Docker images', [['image:ollama', 'Ollama', 5100000000], ['image:open-webui', 'Open WebUI', 610000000], ['image:open-terminal', 'Terminal server', 770000000], ['image:mcpo', 'MCP tools', 364000000], ['image:web-search', 'Web search', 277000000], ['image:swift', 'Research worker', 9800000000], ['image:insight', 'Insight', null]]],
 		['fetched', 'setup-files', 'Installers and source', [['installers', 'Installers', 850000000], ['source', 'Source checkout', 42000000]]],
 		['fetched', 'model-store', 'Models', [['models', 'Chat models', 4100000000], ['models-research', 'Research models', 988000000]]],
-		['local', 'luntu-data', 'Luntu', [['config', 'Settings', 120000], ['luntu', 'Accounts and projects', 2000000]]],
+		['fetched', 'datasets', 'Datasets', [['datasets-hub', 'Downloaded datasets', 29000000]]],
+		['local', 'luntu-data', 'Luntu', [['config', 'Settings', 120000], ['accounts', 'Accounts', 4000], ['projects', 'Projects and run history', 2000000, ['accounts']], ['secrets', 'Passwords and secrets', null, ['accounts']]]],
 		['local', 'webui', 'Open WebUI', [['chats', 'Chats', 52000000, null, true], ['terminals', 'Terminal files', 8000000, ['chats'], true], ['tools', 'MCP tools', 1000000, null, true]]],
-		['local', 'research', 'Research', [['models-training', 'Trainings', 2300000000], ['research-datasets', 'Datasets', 31000000]]],
+		['local', 'research', 'Research', [['models-training', 'Trainings', 2300000000], ['datasets-own', 'Own datasets', 2000000], ['datasets-sources', 'Dataset sources', 640000000]]],
 		['local', 'traces', 'Traces and metrics', [['telemetry', 'Traces and metrics', null, null, true]]]];
 	const PARTS = PART_TREE.flatMap(([, , , kids]) => kids);
-	const PART_NOTES = { config: 'Configuration files and the settings of the database', installers: 'The cached installers for an offline setup', source: 'The loaf checkout', models: 'Also the trained models that were published to Chat', 'research-datasets': 'Downloaded and own ones, stored together', chats: 'With the accounts of Open WebUI', terminals: 'Needs the chats that own the accounts', 'models-training': 'Runs, trained models and evaluations', luntu: 'Account names, permissions, projects and runs, no passwords', telemetry: "Insight's traces and dashboards" };
-	const EFFECTS = { models: 'adds its models, keeps the others', source: 'replaces files of the same name', luntu: 'merges the accounts, replaces the rest' };
-	const FETCHED = ['images', 'installers', 'source', 'models', 'models-research', 'research-datasets'];
+	const PART_NOTES = { config: 'Configuration files and the settings of the database', installers: 'The cached installers for an offline setup', source: 'The loaf checkout', models: 'Also the trained models that were published to Chat', 'datasets-own': 'Uploaded or prepared by the accounts', 'datasets-sources': 'The files of the sources folder', chats: 'With the accounts of Open WebUI', terminals: 'Needs the chats that own the accounts', 'models-training': 'Runs, trained models and evaluations', accounts: 'Names and permissions, no passwords', projects: 'Needs the accounts that own them', secrets: "Of Luntu's accounts, OpenLIT and the exports. Encrypts the export", telemetry: "Insight's traces and dashboards" };
+	const EFFECTS = { models: 'adds its models, keeps the others', 'models-research': 'adds what is missing', 'datasets-hub': 'adds what is missing', 'datasets-sources': 'adds what is missing', source: 'replaces files of the same name', accounts: 'merged', secrets: 'for the accounts it adds; replaces those of OpenLIT and the exports' };
+	const KEPT = ['models', 'models-research', 'datasets-hub', 'datasets-sources', 'accounts'], OPTIONAL = ['datasets-sources', 'secrets'];
+	const FETCHED = ['images', 'installers', 'source', 'models', 'models-research', 'datasets-hub'];
 	const purposesOf = (id) => {
 		const kind = id.startsWith('image:') ? 'images' : id;
-		return [...(FETCHED.includes(kind) ? ['transfer'] : []), ...(!FETCHED.includes(kind) || kind === 'research-datasets' ? ['local'] : []), 'backup'];
+		return OPTIONAL.includes(kind) ? [] : [FETCHED.includes(kind) ? 'transfer' : 'local', 'backup'];
 	};
-	const node = ([id, label, size, requires, stops]) => ({ id, label, size, default: true, available: true, reason: null, stops: !!stops, purposes: purposesOf(id), ...(requires ? { requires } : {}), ...(PART_NOTES[id] ? { note: PART_NOTES[id] } : {}) });
+	const node = ([id, label, size, requires, stops]) => ({ id, label, size, default: !OPTIONAL.includes(id), available: true, reason: null, stops: !!stops, purposes: purposesOf(id), ...(requires ? { requires } : {}), ...(PART_NOTES[id] ? { note: PART_NOTES[id] } : {}) });
 	const without = (leaf, reason) => ({ ...leaf, available: false, default: false, size: null, reason });
 	const partLabel = (id) => (id === 'images' ? 'Docker images' : (PARTS.find((k) => k[0] === id)?.[1] ?? id));
 	const createParts = () => PART_TREE.map(([origin, id, label, kids]) => ({ id, label, origin, children: kids.map((k) => (k[0] === 'telemetry' || k[0] === 'image:insight' ? without(node(k), 'Insight is off') : node(k))) }));
@@ -102,7 +104,7 @@ export function createSystem(getFx, later) {
 		const images = ids.filter((x) => x.startsWith('image:'));
 		const rows = id === 'docker-images' ? [['images', 'Docker images', sizeOf(images)]] : kids;
 		return { id, label, origin, children: rows.map((k) => {
-			const leaf = { ...node(k), effect: EFFECTS[k[0]] ?? 'replaces', replaces: k[0] !== 'models', stops: !['images', 'installers', 'source', 'config'].includes(k[0]) };
+			const leaf = { ...node(k), default: true, purposes: [...new Set([...purposesOf(k[0]), 'backup'])], effect: EFFECTS[k[0]] ?? 'replaces', replaces: !KEPT.includes(k[0]), stops: !['images', 'installers', 'source', 'config'].includes(k[0]) };
 			return (k[0] === 'images' ? images.length : ids.includes(k[0])) ? leaf : without(leaf, 'Not in this export');
 		}) };
 	});
@@ -122,7 +124,7 @@ export function createSystem(getFx, later) {
 		const bytes = items.reduce((n, i) => n + i.bytes, 0);
 		const files = items.reduce((n, i) => n + i.files, 0);
 		return {
-			loaf: '0.10.0', client: 'luntu', format: 'loaf-archive', version: b.locked ? 6 : 5, deployment: b.namespace || 'loaf', encrypted: !!b.locked, from_luntu: !!b.locked,
+			loaf: '0.10.0', client: 'luntu', format: 'loaf-archive', version: b.locked ? 8 : 7, deployment: b.namespace || 'loaf', encrypted: !!b.locked, from_luntu: !!b.locked,
 			archive: `${b.name}.tar.gz`, archive_size: bytes + 18000000,
 			launcher: b.launcher ? { size: 17800000, sha256: 'c'.repeat(64) } : null,
 			skip_terminal_server: false, skip_mcpo: false, skip_web_search: false, files, bytes, items
@@ -130,8 +132,9 @@ export function createSystem(getFx, later) {
 	};
 	const backups = () => {
 		sys().backups ??= [
-			{ name: '20261220-1830_local-ai-ferry', created: '2026-12-20T18:30:00Z', namespace: 'loaf', launcher: true, ids: ['config', 'image:ollama', 'image:open-webui', 'image:swift', 'models', 'chats', 'luntu'] },
+			{ name: '20261220-1830_local-ai-ferry', created: '2026-12-20T18:30:00Z', namespace: 'loaf', launcher: true, ids: ['config', 'image:ollama', 'image:open-webui', 'image:swift', 'models', 'chats', 'accounts', 'projects'] },
 			{ name: '20261212-0915_local-ai-ferry', created: '2026-12-12T09:15:00Z', namespace: 'loaf', launcher: false, locked: true, ids: ['config', 'chats', 'terminals'] },
+			{ name: '20261205-0700_local-ai-ferry', created: '2026-12-05T07:00:00Z', namespace: 'loaf', launcher: true, locked: true, by: 'export-password-20261201', ids: ['config', 'datasets-own'] },
 			{ name: 'broken-copy', created: null, namespace: '', launcher: false, ids: [], error: 'loaf.json is missing' }];
 		const running = sys().commands.find((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running'));
 		return {
@@ -140,6 +143,8 @@ export function createSystem(getFx, later) {
 			running: running ? { id: running.id, type: running.type, title: running.title, progress: running.progress ?? null } : null
 		};
 	};
+	// The saved export password that opens an encrypted export.
+	const opener = (b) => (b.by && sys().secrets.some((s) => s[0] === b.by) ? b.by : null);
 	const backupBusy = () => (sys().commands.some((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running')) ? 'An export command runs already.' : null);
 	const backupOf = (b) => backups().backups.find((x) => x.name === b.name);
 	const find = (name) => accounts().find((a) => a.name === name);
@@ -351,7 +356,18 @@ export function createSystem(getFx, later) {
 			groups: Object.entries(groups).map(([title, services]) => ({ id: title.toLowerCase(), title, services }))
 		};
 	};
-	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null, ...(id === 'export-password' ? { derived: sys().derived ?? null } : {}), sealed: !!sys().sealed && !!value }));
+	const isFormer = (id) => /^export-password-\d{8}/.test(id);
+	// A new export password; the present one stays as a former one.
+	const replaceExportPassword = (value) => {
+		const rows = sys().secrets, row = rows.find((s) => s[0] === 'export-password');
+		const base = `export-password-${row[4].slice(0, 10).replaceAll('-', '')}`;
+		let id = base;
+		for (let n = 2; rows.some((s) => s[0] === id); n++) id = `${base}-${n}`;
+		rows.splice(rows.indexOf(row) + 1, 0, [id, 'Former export password', 'Opens the exports that were made with it', row[3], row[4]]);
+		for (const b of sys().backups ?? []) if (b.by === 'export-password') b.by = id;
+		[row[3], row[4]] = [value, iso()];
+	};
+	const secrets = () => sys().secrets.map(([id, name, help, value, time]) => ({ id, name, help, stored: !!value, renew: !!value && !isFormer(id), time: time ?? null, ...(isFormer(id) ? { former: true } : {}), ...(id === 'export-password' ? { derived: sys().derived ?? null } : {}), sealed: !!sys().sealed && !!value }));
 
 	// ---- Typed commands: check, preview, effect ----
 	const facts = (...rows) => rows.filter(([, value]) => value).map(([label, value]) => ({ label, value: String(value) }));
@@ -455,16 +471,23 @@ export function createSystem(getFx, later) {
 		'config.apply': { perm: 's.config', check: cfgCheck,
 			preview: (b) => { const r = checkConfig(b.changes ?? {}); return { title: 'Save and apply?', text: r.recreates.length ? `loaf recreates ${r.recreates.join(', ')}.` : 'Nothing has to restart.', docker: r.recreates.length ? ['docker compose up -d --no-build --pull never --wait (changed services)'] : [], verb: 'Save and apply' }; },
 			run: (b) => { saveConfig(b.changes); for (const s of settings()) s.applied = s.value; }, seconds: 2 },
-		'secret.renew': { perm: 'x.secrets', check: (b) => (sys().secrets.some((s) => s[0] === b.secret && s[3]) ? null : 'This secret cannot be renewed.'),
-			preview: (b) => b.secret === 'export-password' ? { title: 'Renew Export password?', text: 'loaf creates a new random password for the next encrypted exports.', warning: 'Exports that exist still need the password they were made with. Keep the current one as long as you keep them.', docker: [], verb: 'Renew', danger: true } : ({ title: `Renew ${sys().secrets.find((s) => s[0] === b.secret)[1]}?`, text: 'loaf creates a new value and recreates the services that use it. The old value stops working.', docker: ['docker compose up -d --no-build --pull never --wait (services that use it)'], verb: 'Renew', danger: true }),
-			run: (b) => { sys().secrets.find((s) => s[0] === b.secret)[3] = `mock-renewed-${randomBytes(4).toString('hex')}`; } },
+		'secret.renew': { perm: 'x.secrets', check: (b) => (sys().secrets.some((s) => s[0] === b.secret && s[3] && !isFormer(s[0])) ? null : 'This secret cannot be renewed.'),
+			preview: (b) => b.secret === 'export-password' ? { title: 'Renew Export password?', text: 'loaf creates a new random password for the next encrypted exports. The present one stays below as a former password, because the exports that it encrypted still need it.', docker: [], verb: 'Renew' } : ({ title: `Renew ${sys().secrets.find((s) => s[0] === b.secret)[1]}?`, text: 'loaf creates a new value and recreates the services that use it. The old value stops working.', docker: ['docker compose up -d --no-build --pull never --wait (services that use it)'], verb: 'Renew', danger: true }),
+			run: (b) => {
+				const value = `mock-renewed-${randomBytes(4).toString('hex')}`;
+				if (b.secret === 'export-password') { replaceExportPassword(value); sys().derived = null; }
+				else sys().secrets.find((s) => s[0] === b.secret)[3] = value;
+			} },
+		'secret.remove': { perm: 'x.secrets', check: (b) => (isFormer(b.secret ?? '') && sys().secrets.some((s) => s[0] === b.secret) ? null : 'Only a former export password can be removed.'),
+			preview: (b) => ({ title: `Remove the former export password of ${sys().secrets.find((s) => s[0] === b.secret)[4].slice(0, 10)}?`, text: 'Exports that it encrypted then open only for somebody who enters it. loaf keeps no copy.', docker: [], verb: 'Remove', danger: true }),
+			run: (b) => { sys().secrets = sys().secrets.filter((s) => s[0] !== b.secret); } },
 		'model.download': { perm: 'm.download', check: (b) => (!fx().online ? 'loaf is offline: downloads need the internet.' : /^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(b.model ?? '') ? null : 'Use OWNER/REPO:QUANT.'),
 			preview: (b) => ({ title: `Download ${b.model}?`, text: 'The download runs in the background. loaf checks every file when it arrives.', docker: [], verb: 'Download' }),
 			run: (b) => {
 				if (b.model.includes('fail')) throw new Error(`Hugging Face has no GGUF files for ${b.model}.`);
 				sys().models.chat.push([b.model.split('/').pop().toLowerCase(), 'Downloaded from Hugging Face', 400000000, iso(), false]);
 			}, seconds: 2 },
-		'backup.create': { perm: 'x.backups', check: (b) => backupBusy() ?? (Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.') ?? (b.encryption === 'entered-password' && !sys().entered?.includes(b._entered) ? 'The password for this export is not there any more. Enter it again. Nothing changed.' : null),
+		'backup.create': { perm: 'x.backups', check: (b) => backupBusy() ?? (Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.') ?? (b.parts.includes('secrets') && b.encryption === 'plain' ? 'Passwords and secrets leave only in an encrypted export.' : null) ?? (b.encryption === 'entered-password' && !sys().entered?.includes(b._entered) ? 'The password for this export is not there any more. Enter it again. Nothing changed.' : null),
 			preview: (b) => {
 				const lists = [['local', 'Made here'], ['fetched', 'Downloaded or built']].map(([origin, title]) => ({ title, items: PART_TREE.filter((g) => g[0] === origin).map(([, , label, kids]) => {
 					const names = kids.filter((k) => b.parts.includes(k[0])).map((k) => k[1]);
@@ -476,20 +499,20 @@ export function createSystem(getFx, later) {
 					['Services', b.parts.some((p) => ['chats', 'terminals', 'tools'].includes(p)) ? 'Open WebUI, Terminal server: stopped meanwhile, started again afterwards' : 'Keep running'],
 					['Launcher', 'Included, it imports the export on another host']), ...(warning ? { warning } : {}), docker: ['loaf export --yes (the chosen parts)'], verb: 'Export' };
 			},
-			run: (b) => { backups(); const name = '20261221-1200_local-ai-ferry', same = sys().backups.filter((x) => x.name.startsWith(name)).length; sys().backups.unshift({ name: same ? `${name}-${same + 1}` : name, created: iso(), namespace: 'loaf', launcher: true, locked: b.encryption !== 'plain', open: b.encryption === 'saved-password', ids: b.parts }); }, seconds: 2 },
+			run: (b) => { backups(); const name = '20261221-1200_local-ai-ferry', same = sys().backups.filter((x) => x.name.startsWith(name)).length; sys().backups.unshift({ name: same ? `${name}-${same + 1}` : name, created: iso(), namespace: 'loaf', launcher: true, locked: b.encryption !== 'plain', by: b.encryption === 'saved-password' ? 'export-password' : undefined, ids: b.parts }); }, seconds: 2 },
 		'backup.restore': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
 			preview: (b) => {
 				const leaves = backupOf(b).parts.flatMap((g) => g.children);
 				const DIRECT = ['config', 'installers', 'source', 'images'];
-				const NOTES = { luntu: 'Other accounts are merged. The administrators and secrets of this deployment stay.', source: 'Only files of the same name' };
+				const NOTES = { source: 'Only files of the same name' };
 				const item = (id) => { const size = leaves.find((l) => l.id === id)?.size; return { label: partLabel(id), ...(NOTES[id] ? { note: NOTES[id] } : {}), ...(size == null ? {} : { size: `${Math.round(size / 1e6 * 10) / 10} MB` }) }; };
-				const lists = [['Replaces your current data', 'It comes back if the restore fails.', b.parts.filter((id) => id !== 'models' && !DIRECT.includes(id))],
+				const lists = [['Replaces your current data', 'It comes back if the restore fails.', b.parts.filter((id) => !KEPT.includes(id) && !DIRECT.includes(id))],
 					['Replaces directly', 'The present version does not come back if a later step fails.', b.parts.filter((id) => DIRECT.includes(id))],
-					['Adds', 'The models that you have stay.', b.parts.filter((id) => id === 'models')]].filter(([, , ids]) => ids.length).map(([title, note, ids]) => ({ title, note, items: ids.map(item) }));
+					['Adds', 'What you have stays.', b.parts.filter((id) => KEPT.includes(id))]].filter(([, , ids]) => ids.length).map(([title, note, ids]) => ({ title, note, items: ids.map(item) }));
 				return { title: `Restore ${b.name}?`, text: '', lists, facts: facts(['Services', b.parts.some((id) => !DIRECT.includes(id)) ? 'Ollama, Open WebUI: stopped meanwhile, started again afterwards' : 'Keep running'],
-					['Luntu', b.parts.includes('luntu') ? 'Pauses for its own data, then this page reloads' : null]), docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: false };
+					['Luntu', ['accounts', 'projects', 'secrets'].some((id) => b.parts.includes(id)) ? 'Pauses for its own data, then this page reloads' : ['models-research', 'datasets-hub', 'datasets-own', 'models-training'].some((id) => b.parts.includes(id)) ? 'Takes no upload, download or training meanwhile' : null]), docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: false };
 			},
-			run: (b) => { if (b.parts.includes('luntu')) pause = { title: `Restoring ${b.name}`, until: Date.now() + 5000 }; }, seconds: 1 },
+			run: (b) => { if (['accounts', 'projects', 'secrets'].some((id) => b.parts.includes(id))) pause = { title: `Restoring ${b.name}`, until: Date.now() + 5000 }; }, seconds: 1 },
 		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : null),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'This deletes the folder with everything in it. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { sys().backups = sys().backups.filter((x) => x.name !== b.name); }, seconds: 1 },
@@ -634,11 +657,11 @@ export function createSystem(getFx, later) {
 				types[cmd.type].run(cmd.body);
 				cmd.status = 'done';
 				cmd.result = `done in ${Math.round((Date.now() - Date.parse(cmd.started)) / 1000)} s`;
-				cmd.log = [...cmd.docker, ...(cmd.body?.with_apt_repos ? ['Configured APT sources are used.'] : []), 'ok'].join('\n') || 'no Docker command\nok';
+				cmd.log = cmd.body?.with_apt_repos ? 'Configured APT sources are used.' : '';
 			} catch (e) {
 				cmd.status = 'failed';
 				cmd.result = e.message;
-				cmd.log = `${cmd.docker.join('\n')}\nerror: ${e.message}`;
+				cmd.log = '';
 			}
 			cmd.finished = iso();
 			sys().building = [];
@@ -751,7 +774,7 @@ export function createSystem(getFx, later) {
 				if (!can(me, 'x.secrets') || !can(me, 'x.users')) return deny('x.secrets');
 				const problem = passwordProblem(body.password, me.name, (x) => audit('export.password', me.id, x));
 				if (problem) return problem;
-				sys().secrets.find((x) => x[0] === 'export-password')[3] = `luntu:mock-${randomBytes(4).toString('hex')}`;
+				replaceExportPassword(`luntu:mock-${randomBytes(4).toString('hex')}`);
 				sys().derived = me.name;
 				audit('export.password', me.id, { result: 'ok' });
 				return [200, { ok: true }];
@@ -781,7 +804,7 @@ export function createSystem(getFx, later) {
 		if (b === 'backups' && d === 'unlock' && m === 'POST') {
 			const row = (backups(), sys().backups.find((x) => x.name === c));
 			if (!row) return [409, { error: 'No such export.' }];
-			if (!body.password) return [200, { unlocked: !row.locked || !!row.open }];
+			if (!body.password) return [200, { unlocked: !row.locked || !!row.open || !!opener(row) }];
 			if (!can(me, 'x.backups')) return deny('x.backups');
 			if (body.password.startsWith('wrong')) return [400, { error: 'This password does not open the export, or the export is damaged.' }];
 			row.open = true;
@@ -814,6 +837,7 @@ export function createSystem(getFx, later) {
 		}
 		if (b === 'images') return [200, images()];
 		if (b === 'volumes') return [200, volumes()];
+		if (b === 'backups' && c === 'locks') return can(me, 's.view') ? (backups(), [200, { locks: Object.fromEntries(sys().backups.filter((x) => x.locked).map((x) => [x.name, opener(x)])) }]) : deny('s.view');
 		if (b === 'backups' && c === 'parts') return can(me, 's.view') ? [200, createParts()] : deny('s.view');
 		if (b === 'backups' && c === 'inspect') {
 			if (!can(me, 's.view')) return deny('s.view');

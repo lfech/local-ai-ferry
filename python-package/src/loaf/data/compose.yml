@@ -60,8 +60,10 @@ x-webui: &webui
     LOAF_MCPO_TOOLS: "${LOAF_WEBUI_MCPO_TOOLS:-all}"
     ENABLE_SUBAGENTS: "${LOAF_WEBUI_SUBAGENTS:-true}"
     SUBAGENTS_MAX_CONCURRENT: "${LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT:-2}"
-    SUBAGENTS_BACKGROUND_ENABLED: "${LOAF_WEBUI_SUBAGENTS_BACKGROUND:-false}"
     SUBAGENTS_MAX_ASYNC: "${LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND:-1}"
+    # Neither services on the computers of accounts, nor a second model runtime beside Ollama and its GPU limits.
+    ENABLE_TETHER: "false"
+    ENABLE_RUNTIMES: "false"
     ENABLE_CODE_EXECUTION: "${LOAF_WEBUI_CODE_EXECUTION:-true}"
     CODE_EXECUTION_ENGINE: pyodide
     ENABLE_CODE_INTERPRETER: "${LOAF_WEBUI_CODE_EXECUTION:-true}"
@@ -224,7 +226,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/open-webui
       args:
-        OPEN_WEBUI_IMAGE: ${OPEN_WEBUI_IMAGE:-${LOAF_INI_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676}}
+        OPEN_WEBUI_IMAGE: ${OPEN_WEBUI_IMAGE:-${LOAF_INI_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.14.3-slim@sha256:89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47}}
     depends_on:
       ollama-offline:
         condition: service_healthy
@@ -349,7 +351,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/searxng
       args:
-        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a}
+        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.26-34c191342@sha256:65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b}
     init: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
@@ -408,7 +410,7 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
-  # [openlit]: OpenLIT 2.2.0 with its ClickHouse. Its UI answers on [openlit] port.
+  # [openlit]: OpenLIT 2.3.0 with its ClickHouse. Its UI answers on [openlit] port.
   insight-openlit-clickhouse:
     scale: 1
     profiles: [insight]
@@ -450,7 +452,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/insight-openlit-app
       args:
-        OPENLIT_IMAGE: ${LOAF_OPENLIT_BASE_IMAGE:-ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e}
+        OPENLIT_IMAGE: ${LOAF_OPENLIT_BASE_IMAGE:-ghcr.io/openlit/openlit:2.3.0@sha256:c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9}
     environment:
       TELEMETRY_ENABLED: "false"
       # The browser address: [openlit] url behind a reverse proxy, else the published port.

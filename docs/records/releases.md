@@ -1,5 +1,32 @@
 # Releases of Local AI Ferry
 
+## 2026-12-28 — Local AI Ferry v0.17.0
+
+An import now adds to a host that already has data: research models and downloaded datasets that the host lacks arrive beside
+the present ones, which stay as they are. Own datasets, dataset sources, Luntu's accounts and its projects are parts of their
+own. An encrypted export can also carry passwords and secrets, so that everyone signs in on the new host as before; the keys
+that only the services use among themselves stay out. `loaf setup` checks its cached installers against recorded hashes. The
+measurement of an export scores exact and admittedly unknown answers, and names the questions that the training data also holds.
+Open WebUI is updated to v0.14.3, with OpenLIT 2.3.0 and new SearXNG and Node images.
+The SearXNG and OpenLIT images also get fixed versions of the parts that had critical vulnerabilities.
+
+A replaced export password stays, because older exports still need it: the Secrets page and `loaf secrets` list the export
+passwords with the day of their creation, and an export with passwords takes all of them along. A padlock in the list of the
+exports shows which ones a saved password opens. While a restore replaces research data, Luntu refuses changes to it. The
+output of an entry in Activity no longer repeats its Docker commands.
+
+Luntu's recipe picker shows the training methods by phase, with the GPU memory from which a model of a chosen size fits,
+and the Evaluation page ranks the results per dataset and shows every score. Fine-tuning works offline again: the training
+worker of v0.16 tried to load a kernel from Hugging Face at the start and failed.
+
+Before the upgrade, export the chats: Open WebUI converts its database at the first start, and v0.16 cannot read it afterwards.
+
+Changed: archives have format 7, encrypted ones 8, and exports of v0.16 import only with the launcher that they carry;
+`[transfer] default_export` replaces the lists of default types; the first `loaf setup` after the upgrade downloads the
+installers again, or records the present cache with `--accept-cache`; restoring accounts in Luntu, also with projects, needs
+the permission *Manage users*.
+[Exports and imports](../transfer.md) · [Upgrade](../upgrade.md)
+
 ## 2026-12-28 — Local AI Ferry v0.16.1
 
 Fixes the system deployment of the Debian package for users without root. *Save and apply* and every other change in Luntu

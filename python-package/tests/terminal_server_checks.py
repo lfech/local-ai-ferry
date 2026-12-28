@@ -13,8 +13,8 @@ from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, FormData
 
 
 # Endpoints of the Open WebUI terminal API exercised below.
-CONNECTION = "/api/v1/configs/terminal_servers"
-TERMINALS = "/api/v1/terminals/"
+CONNECTION = "/api/v1/configs/machines"
+TERMINALS = "/api/v1/machines/"
 WORKSPACE = TERMINALS + "workspace"
 
 # Compile the C library and link the C++ client directly with GCC and G++.
@@ -150,7 +150,7 @@ async def configure(webui, key):
     verified = await webui.request("POST", CONNECTION + "/verify", admin, json=connection)
     assert verified == {"status": True, "type": "terminal"}, verified
     connection["server_type"] = verified["type"]
-    await webui.request("POST", CONNECTION, admin, json={"TERMINAL_SERVER_CONNECTIONS": [connection]})
+    await webui.request("POST", CONNECTION, admin, json={"MACHINE_CONNECTIONS": [connection]})
     return accounts
 
 
@@ -215,7 +215,7 @@ async def picker_choices(webui, account, chat=None):
     headers = {"X-Session-Id": chat} if chat else None
     response = await webui.request("GET", WORKSPACE + "/files/list", account, headers=headers,
                                    params={"directory": directory})
-    # The v0.13.4 menu reads the eight newest path-hashed files from this directory.
+    # Open WebUI's menu reads the eight newest path-hashed files from this directory.
     records = [
         entry for entry in response["entries"]
         if entry["type"] == "file" and re.fullmatch(r"[a-f0-9]{64}\.json", entry["name"])
@@ -257,7 +257,7 @@ async def check_chat_directories(webui, account, other_account):
     for title, directory in (("Delete active workspace", "/home/chat/"), ("Keep through restart", "/home/user")):
         saved = await webui.request(
             "POST", "/api/v1/chats/new", account,
-            json={"chat": {"title": title, "terminal_id": "workspace", "working_directory": directory}},
+            json={"chat": {"title": title, "machine_id": "workspace", "working_directory": directory}},
         )
         assert saved["chat"]["working_directory"] == directory, saved
         chats.append(saved)

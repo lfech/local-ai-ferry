@@ -4,6 +4,7 @@
 	import { app, can, Loader } from '../../lib/app.svelte';
 	import { checkpointName, hashQuery, num, runDetail, runTitle, usableFor } from '../../lib/util';
 	import { projectName } from '../../lib/app.svelte';
+	import { argument, grouped, signed, verdict } from '../../lib/evaluations';
 	import { List } from '../../lib/list.svelte';
 	import EvaluationList from '../../lib/EvaluationList.svelte';
 	import Info from '../../lib/Info.svelte';
@@ -59,7 +60,16 @@
 			} : null;
 		}).filter((g) => g !== null).sort((a, b) => String(b.run.created ?? '').localeCompare(String(a.run.created ?? '')));
 	});
-	const list = new List(() => groups, (g) => `${runTitle(g.run)} ${g.run.title ?? ''} ${runDetail(g.run)} ${g.run.id} ${g.run.project != null ? projectName(g.run.project) : ''} ${g.run.owner?.name ?? ''}`, 8);
+	// Of many steps, those with results or those still to be scored; or all results, ranked per dataset across the steps.
+	let only = $state<'all' | 'scored' | 'open'>('all');
+	let ranked = $state(false);
+	const stepEvals = $derived(groups.flatMap((g) => g.evals));
+	const chosen = $derived(only === 'all' ? groups : groups.filter((g) => (g.evals.length > 0) === (only === 'scored')));
+	function origin(ev: EvaluationRun) {
+		const run = groups.find((g) => String(g.run.id) === argument(ev, 'run_id'))?.run;
+		return run ? { text: [run.project != null ? projectName(run.project) : '', runTitle(run)].filter(Boolean).join(' · '), href: `#/jobs/${run.id}` } : null;
+	}
+	const list = new List(() => chosen, (g) => `${runTitle(g.run)} ${g.run.title ?? ''} ${runDetail(g.run)} ${g.run.id} ${g.run.project != null ? projectName(g.run.project) : ''} ${g.run.owner?.name ?? ''}`, 8);
 	// Results are unfolded while there are few steps, and where an evaluation was just started.
 	let turned = $state<string[]>([]);
 	const unfolded = (id: string) => (groups.length <= 4) !== turned.includes(id);
@@ -67,8 +77,12 @@
 	function summary(g: { checkpoints: Checkpoint[]; evals: EvaluationRun[] }) {
 		const text = `${g.checkpoints.length} checkpoint${g.checkpoints.length === 1 ? '' : 's'}`;
 		if (!g.evals.length) return `${text}, not evaluated yet`;
-		const last = [...g.evals].sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')).find((e) => e.result?.difference != null)?.result?.difference;
-		return `${text}, ${g.evals.length} evaluation${g.evals.length === 1 ? '' : 's'}${last != null ? `, last difference ${last > 0 ? '+' : ''}${num(last)}` : ''}`;
+		const count = `${text}, ${g.evals.length} evaluation${g.evals.length === 1 ? '' : 's'}`;
+		// The best result on the data that was used last.
+		const group = grouped(g.evals).find((x) => x.best);
+		if (!group?.best) return count;
+		const { name, score, difference } = group.best;
+		return `${count}, best ${name} with ${group.loss ? 'loss ' : ''}${num(score)} on ${group.name}${difference !== null ? ` (${signed(difference)}, ${verdict(group.best)}${group.best.better === null ? '' : ' than base'})` : ''}`;
 	}
 
 	const loader = new Loader(async () => {
@@ -162,6 +176,8 @@
 		const query = hashQuery();
 		const group = groups.find((g) => String(g.run.id) === query.get('run'));
 		if (!group || group.run.read_only || !can('r.run')) return;
+		only = 'all';
+		ranked = false;
 		list.reveal((g) => g === group);
 		openForm(group.run, group.checkpoints);
 		const path = query.get('checkpoint');
@@ -238,7 +254,21 @@
 		{#if !groups.length}
 			<p class="muted">No checkpoint yet. Checkpoints of your training steps appear here, ready to be scored.</p>
 		{:else}
-		<ListSearch {list} noun="steps" testid="evaluation-search" />
+		{#if stepEvals.length}
+			<div class="seg view" role="group" aria-label="View" data-testid="evaluation-view">
+				<button type="button" class:on={!ranked} aria-pressed={!ranked} onclick={() => (ranked = false)}>By training step</button>
+				<button type="button" class:on={ranked} aria-pressed={ranked} onclick={() => (ranked = true)}>Results by dataset ({stepEvals.length})</button>
+			</div>
+		{/if}
+		{#if ranked && stepEvals.length}
+			<div data-testid="evaluation-ranking"><EvaluationList evals={stepEvals} from={origin} ondeleted={load} /></div>
+		{:else}
+		<ListSearch {list} noun="steps" testid="evaluation-search" always={groups.length > 8}>
+			{#if stepEvals.length}<select class="only" aria-label="Which steps" data-testid="evaluation-only" bind:value={only} onchange={() => (list.wanted = 0)}>
+				<option value="all">All steps</option><option value="scored">With results</option><option value="open">Not evaluated yet</option>
+			</select>{/if}
+		</ListSearch>
+		{#if !chosen.length}<p class="muted small">{only === 'open' ? 'Every step has a result.' : 'No step has a result yet.'}</p>{/if}
 		{#each list.shown as g (g.run.id)}
 			{@const id = String(g.run.id)}
 			{#snippet results()}<EvaluationList evals={g.evals} ondeleted={load} />{/snippet}
@@ -288,6 +318,7 @@
 		{/each}
 		<Pager {list} noun="steps" testid="evaluation-pages" />
 		{/if}
+		{/if}
 		</Section>
 	{/if}
 </div>
@@ -297,6 +328,8 @@
 	.eval-form { display: grid; gap: 10px; padding: 12px; }
 	.field { flex: 1 1 180px; }
 	.limit { flex: 0 1 100px; }
+	.view { justify-self: start; max-width: 100%; flex-wrap: wrap; }
+	.only { width: auto; }
 	.check { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; }
 	.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 	.stack h3 { font-size: 13px; color: var(--muted); margin: 0; }

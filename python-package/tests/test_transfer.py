@@ -78,6 +78,12 @@ ACCOUNT = transfer.workspace_prefix("") + OWNER
 
 # End-to-end backup and restore against a real Git checkout and fake Docker (BAK-1, BAK-2, BAK-3, BAK-4, BAK-5, BAK-6, BAK-7, RST-1, RST-3, RST-4, RST-5, RST-6, RST-7).
 @unittest.skipUnless(shutil.which("git"), "Git is required for checkout backup.")
+# The export passwords of a deployment, the present one first.
+def saved_passwords(*values):
+    names = ("export-password", *(f"export-password-2026120{number}" for number in range(1, 9)))
+    return [{"name": name, "value": value, "created": "2026-12-01T00:00:00Z"} for name, value in zip(names, values) if value]
+
+
 class TransferTests(StockDefaultsTestCase):
     # Build a source project and a backup destination in a temporary folder.
     def setUp(self):
@@ -272,7 +278,9 @@ class TransferTests(StockDefaultsTestCase):
             label, payload = "check modelfiles", self.definitions
         elif transfer.CLEAN_DATABASE in command:
             label, payload = "clean " + command[-1], self.cleaned.get(command[-1]) or bytes(tarfile.RECORDSIZE)
-        elif transfer.RESTORE_VOLUMES in command:
+        elif transfer.UNPACK_ADDED in command:
+            label = "add data"
+        elif transfer.RESTORE_VOLUMES in command or transfer.RESTORE_MERGE in command:
             label = "restore " + ",".join(targets)
         else:
             label = "save " + ",".join(targets)
@@ -280,7 +288,10 @@ class TransferTests(StockDefaultsTestCase):
                 payload = self.webui
             elif any("source=" in part and part.split("source=", 1)[1].split(",", 1)[0].endswith("-luntu")
                      for part in command):
-                payload = tar_payload("data", None, **{"data/ledger": None, "data/ledger/notes.json": b"{}"})
+                payload = tar_payload("data", None, **{"data/ledger": None, "data/ledger/notes.json": b"{}"}) \
+                    if "data/ledger" in command else tar_payload("data", None, **{"data/settings": None})
+            elif "data/accounts" in command:
+                payload = tar_payload("data", None, **{"data/accounts": None, "data/accounts/notes.txt": b"files"})
             else:
                 payload = tar_payload(
                     targets[0], None, **{name: None for name in targets[1:]}, **{f"{targets[0]}/notes.txt": b"files"})
@@ -385,12 +396,14 @@ class TransferTests(StockDefaultsTestCase):
         # The archive layout and every manifest hash must match the written members.
         members = read_members(self.archive)
         self.assertEqual(list(members), [transfer.MANIFEST, "source.tar", "config.tar", "installers.tar",
-                                         "images.tar", "models.tar", "chats.tar", "models-research.tar", "luntu.tar"])
+                                         "images.tar", "models.tar", "chats.tar", "models-research.tar", "accounts.tar",
+                                         "projects.tar"])
         manifest = self.manifest()
         self.assertEqual((manifest["format"], manifest["version"], manifest["deployment"]),
                          (transfer.ARCHIVE_FORMAT, transfer.ARCHIVE_VERSION, ""))
         self.assertEqual([item["type"] for item in manifest["items"]],
-                         ["source", "config", "installers", "images", "models", "chats", "models-research", "luntu"])
+                         ["source", "config", "installers", "images", "models", "chats", "models-research", "accounts",
+                          "projects"])
         for item in manifest["items"]:
             for member in item["members"]:
                 self.assertEqual((member["size"], member["sha256"]),
@@ -442,7 +455,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(received[:3], [
             ("load", self.images), ("restore models", self.models), ("restore webui", self.webui),
         ])
-        self.assertEqual([label for label, _ in received[3:]], ["restore data", "restore data"])
+        self.assertEqual([label for label, _ in received[3:]], ["add data", "restore data", "restore data"])
         self.assertEqual((self.destination / "compose.yml").read_bytes(), b"name: edited\nservices: {}\n")
         self.assertEqual(os.readlink(self.destination / "docs/guide-link.md"), "guide.md")
         self.assertEqual((self.destination / ".git/HEAD").read_bytes(), (self.project / ".git/HEAD").read_bytes())
@@ -454,7 +467,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse((self.destination / ".venv").exists())
         self.assertFalse(list(self.destination.glob(".loaf-restore-*")))
         self.assertIn("\nImport complete\n", self.output.getvalue())
-        self.assertIn("  Contents    source, config, installers, images, models, models-research, chats, luntu",
+        self.assertIn("  Contents    source, config, installers, images, models, models-research, chats, accounts, projects",
                       self.output.getvalue())
         progress = self.progress.getvalue()
         phases = ("Check export archive\n", "\n  Unpack source.tar:", "\nImport project files\n",
@@ -467,7 +480,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_types_and_aliases_select_members_and_terminal_adds_webui(self):
         for arguments, members, docker in (
             (("project",), ["config.tar", "installers.tar"], False),
-            (("volumes",), ["models.tar", "chats.tar", "models-research.tar", "luntu.tar"], True),
+            (("volumes",), ["models.tar", "chats.tar", "models-research.tar", "accounts.tar", "projects.tar"], True),
             # Without a user volume yet, no terminal data is saved.
             (("terminals",), ["chats.tar"], True),
             (("config", "images"), ["config.tar", "images.tar"], True),
@@ -484,7 +497,7 @@ class TransferTests(StockDefaultsTestCase):
         shutil.rmtree(self.backup_dir)
         self.assertEqual(self.invoke("export", "volumes"), 0, self.progress.getvalue())
         self.assertEqual([item["type"] for item in self.manifest()["items"]],
-                         ["models", "chats", "terminals", "models-research", "luntu"])
+                         ["models", "chats", "terminals", "models-research", "accounts", "projects"])
 
         # Unknown, repeated and verify-only members are usage errors.
         for arguments in (("unknown",), ("config", "config"), ("--verify", "config")):
@@ -549,7 +562,7 @@ class TransferTests(StockDefaultsTestCase):
         for name, expected in (("data/settings/accounts.json", True), ("./data/settings/accounts.json", True),
                                ("data/ledger/luntu.db", False)):
             with self.subTest(name=name):
-                path = self.root / "luntu.tar"
+                path = self.root / "accounts.tar"
                 with tarfile.open(path, "w") as volume:
                     volume.addfile(tarfile.TarInfo(name))
                 self.assertIs(transfer.holds_accounts(path), expected)
@@ -565,6 +578,19 @@ class TransferTests(StockDefaultsTestCase):
                          0, self.progress.getvalue())
         self.assertEqual(list(self.volumes), ["loaf-chats"])
 
+    # A helper that writes a volume to loaf leaves no copy in Docker's log, and a failure of loaf ends it by its name.
+    def test_a_failed_export_ends_its_helper_which_never_logs(self):
+        self.assertIn(("--log-driver", "none"), zip(transfer.HELPER_RUN, transfer.HELPER_RUN[1:]))
+        with patch.object(transfer.subprocess, "run") as run, self.assertRaises(KeyboardInterrupt), \
+                transfer._named_helper(self.project, [*transfer.HELPER_RUN, "image"]) as command:
+            name = command[command.index("--name") + 1]
+            raise KeyboardInterrupt
+        self.assertEqual(run.call_args[0][0], ["docker", "rm", "--force", name])
+        with patch.object(transfer.subprocess, "run") as run, \
+                transfer._named_helper(self.project, ["docker", "image", "save"]) as command:
+            self.assertEqual(command, ["docker", "image", "save"])
+        run.assert_not_called()
+
     # Luntu exports take the passwordless account list only when the settings database exists; secrets stay out.
     def test_luntu_export_takes_accounts_only_with_a_store(self):
         for has_store in (False, True):
@@ -574,10 +600,11 @@ class TransferTests(StockDefaultsTestCase):
                 self.docker_calls.clear()
                 with patch.object(luntu, "has_store", return_value=has_store), \
                         patch.object(luntu, "open_store") as database:
-                    self.assertEqual(self.invoke("export", "luntu"), 0, self.progress.getvalue())
-                saved = [call for call in self.docker_calls
-                         if "tar" in call and transfer.RESTORE_VOLUMES not in call][-1]
-                self.assertIn("data/ledger", saved)
+                    self.assertEqual(self.invoke("export", "projects"), 0, self.progress.getvalue())
+                saved, projects = [call for call in self.docker_calls
+                                   if "tar" in call and transfer.RESTORE_VOLUMES not in call][-2:]
+                self.assertIn("data/ledger", projects)
+                self.assertNotIn("data/ledger", saved)
                 if has_store:
                     database.return_value.export_accounts.assert_called_once()
                     self.assertIn("data/settings/accounts.json", saved)
@@ -585,7 +612,7 @@ class TransferTests(StockDefaultsTestCase):
                     database.assert_not_called()
                     self.assertNotIn("data/settings/accounts.json", saved)
                 self.assertNotIn("data/settings/loaf.db", saved)
-                self.assertEqual([item["type"] for item in self.manifest()["items"]], ["luntu"])
+                self.assertEqual([item["type"] for item in self.manifest()["items"]], ["accounts", "projects"])
 
     # The archived database settings travel in config and restore into the project's luntu.ini seed.
     def test_config_export_and_restore_carry_database_settings(self):
@@ -721,7 +748,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn(["docker", "volume", "rm", "loaf-models-training"], self.docker_calls)
         self.assertNotIn(["docker", "volume", "rm", "loaf-models-research"], self.docker_calls)
         self.assertIn("Removed loaf-models-training", self.progress.getvalue())
-        self.assertIn("loaf-models-research existed before the import and stays", self.progress.getvalue())
+        self.assertIn("loaf-models-research was put back as it was before the import", self.progress.getvalue())
         self.assertEqual(self.volumes, {"loaf-models-research": kept})
         # The retry finds the training volume new again and completes.
         self.failing = set()
@@ -734,18 +761,18 @@ class TransferTests(StockDefaultsTestCase):
         self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         for name in ("loaf-research-datasets", "loaf-luntu"):
             self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
-        self.assertEqual(self.invoke("export", "research-datasets", "luntu"), 0, self.progress.getvalue())
-        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["research-datasets", "luntu"])
+        self.assertEqual(self.invoke("export", "datasets-own", "accounts"), 0, self.progress.getvalue())
+        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["datasets-own", "accounts"])
         self.assertEqual(self.invoke("export", "--dry-run", "volumes"), 0, self.progress.getvalue())
-        self.assertIn("research-datasets", self.output.getvalue())
-        self.assertIn("luntu", self.output.getvalue())
+        self.assertIn("datasets-own", self.output.getvalue())
+        self.assertIn("projects", self.output.getvalue())
 
         self.volumes.clear()
-        self.assertEqual(self.invoke("import", "luntu", "--archive", str(self.bundle), "--namespace", "v3", custom=False,
+        self.assertEqual(self.invoke("import", "accounts", "--archive", str(self.bundle), "--namespace", "v3", custom=False,
                                      project=self.destination), 1, self.progress.getvalue())
         self.assertIn("another namespace", self.progress.getvalue())
         self.assertEqual(self.volumes, {})
-        self.assertEqual(self.invoke("import", "research-datasets", "--archive", str(self.bundle), "--namespace", "v3",
+        self.assertEqual(self.invoke("import", "datasets-own", "--archive", str(self.bundle), "--namespace", "v3",
                                      custom=False, project=self.destination), 0, self.progress.getvalue())
         self.assertEqual(list(self.volumes), ["loaf-v3-research-datasets"])
 
@@ -754,34 +781,34 @@ class TransferTests(StockDefaultsTestCase):
         self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         for name in ("loaf-v3-luntu", "loaf-v3-research-datasets"):
             self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
-        self.assertEqual(self.invoke("export", "luntu", "research-datasets", "--namespace", "v3"), 0, self.progress.getvalue())
+        self.assertEqual(self.invoke("export", "accounts", "datasets-own", "--namespace", "v3"), 0, self.progress.getvalue())
         bundle, = self.backup_dir.iterdir()
         self.volumes.clear()
-        for types in (("luntu",), ("luntu", "research-datasets")):
+        for types in (("accounts",), ("accounts", "datasets-own")):
             self.assertEqual(self.invoke("import", *types, "--archive", str(bundle), custom=False,
                                          project=self.destination), 1, self.progress.getvalue())
             self.assertIn("this project's namespace is loaf", self.progress.getvalue())
             self.assertEqual(self.volumes, {})
         # The portable type needs no namespace match, and the matching namespace restores the rest.
-        self.assertEqual(self.invoke("import", "research-datasets", "--archive", str(bundle), custom=False,
+        self.assertEqual(self.invoke("import", "datasets-own", "--archive", str(bundle), custom=False,
                                      project=self.destination), 0, self.progress.getvalue())
         self.assertEqual(list(self.volumes), ["loaf-v3-research-datasets"])
-        self.assertEqual(self.invoke("import", "luntu", "--archive", str(bundle), "--namespace", "v3", custom=False,
+        self.assertEqual(self.invoke("import", "accounts", "--archive", str(bundle), "--namespace", "v3", custom=False,
                                      project=self.destination), 0, self.progress.getvalue())
         self.assertIn("loaf-v3-luntu", self.volumes)
 
     # Luntu is always selected; research-datasets follows the training switch, and exports stop Luntu for them.
     def test_research_datasets_and_luntu_follow_the_research_services(self):
         self.assertEqual(self.invoke("export", "--dry-run", "volumes"), 0, self.progress.getvalue())
-        self.assertIn("luntu", self.output.getvalue())
-        self.assertNotIn("research-datasets", self.output.getvalue())
+        self.assertIn("projects", self.output.getvalue())
+        self.assertNotIn("datasets-own", self.output.getvalue())
         self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
-        self.assertEqual(self.invoke("export", "research-datasets", "--dry-run"), 0)
-        self.assertIn("research-datasets", self.output.getvalue())
+        self.assertEqual(self.invoke("export", "datasets-own", "--dry-run"), 0)
+        self.assertIn("datasets-own", self.output.getvalue())
         self.assertIn("Planned service stops", self.output.getvalue())
         self.assertIn("Luntu", self.output.getvalue())
-        self.assertEqual(self.invoke("export", "luntu", "research-datasets"), 0, self.progress.getvalue())
-        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["research-datasets", "luntu"])
+        self.assertEqual(self.invoke("export", "accounts", "datasets-own"), 0, self.progress.getvalue())
+        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["datasets-own", "accounts"])
 
     # Telemetry exports keep the archived database data and leave every legacy secret out.
     def test_telemetry_export_leaves_secrets_out(self):
@@ -841,12 +868,13 @@ class TransferTests(StockDefaultsTestCase):
         self.absent_images.clear()
 
         # A volume still held by an outside container fails during the export, after the selected services stopped.
-        for kind in ("models-research", "models-training", "luntu"):
+        for kind in ("models-research", "models-training", "accounts"):
             with self.subTest(kind=kind), \
                     patch("loaf.transfer.subprocess.check_output", return_value=b"abc123\n"):
                 self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
                 self.assertEqual(self.invoke("export", kind), 1)
-            self.assertIn(f"The loaf-{kind} volume is in use", self.progress.getvalue())
+            volume = "luntu" if kind == "accounts" else kind
+            self.assertIn(f"The loaf-{volume} volume is in use", self.progress.getvalue())
         self.assertEqual(list(self.backup_dir.iterdir()) if self.backup_dir.exists() else [], [])
 
     # The review names the services that stop before the question, not only in a dry run.
@@ -927,7 +955,9 @@ class TransferTests(StockDefaultsTestCase):
             subprocess.run([sys.executable, "-c", script, "terminal"], check=True, capture_output=True)
             with closing(sqlite3.connect(database)) as db:
                 rows = dict(db.execute("SELECT key, value FROM config"))
-            self.assertEqual(json.loads(rows["terminal_server.connections"]), [{"id": "other"}])
+            # An older volume gets the current name of the row.
+            self.assertNotIn("terminal_server.connections", rows)
+            self.assertEqual(json.loads(rows["machines.connections"]), [{"id": "other"}])
             self.assertNotIn("terminalId", json.loads(rows["models.default_metadata"]))
 
     # Verify and restore accept a piped archive, require the expected SHA-256 and read a pipe once.
@@ -1249,7 +1279,7 @@ class TransferTests(StockDefaultsTestCase):
         self.addCleanup(transfer._KEYS.clear)
 
         def own(password):
-            return patch("loaf.luntu.export_password", return_value=password)
+            return patch("loaf.luntu.export_passwords", return_value=saved_passwords(password))
 
         def attempt(code, *arguments, password=None, typed=None):
             transfer._KEYS.clear()
@@ -1268,8 +1298,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("nobody can open the export", self.output.getvalue())
         self.assertNotIn("the-password", self.output.getvalue() + self.progress.getvalue())
         original = self.archive.read_bytes()
-        manifest = transfer.read_manifest(self.archive, 5)
-        self.assertEqual((manifest["version"], manifest["encryption"]["luntu"]), (6, False))
+        manifest = transfer.read_manifest(self.archive, transfer.ARCHIVE_VERSION)
+        self.assertEqual((manifest["version"], manifest["encryption"]["luntu"]), (config.ENCRYPTED_ARCHIVE_VERSION, False))
 
         # This deployment's own password opens it; without one loaf asks, at most three times.
         self.assertEqual(attempt(0, "export", "--verify", password="the-password"), 0)
@@ -1302,7 +1332,7 @@ class TransferTests(StockDefaultsTestCase):
         password = "Entered-Password-1"
 
         def export(typed, *options):
-            with patch("loaf.luntu.export_password", side_effect=AssertionError("the saved password")), \
+            with patch("loaf.luntu.export_passwords", side_effect=AssertionError("the saved password")), \
                     patch("sys.stdin", io.StringIO(typed)):
                 return self.invoke("export", "project", "--password-stdin", *options)
 
@@ -1338,12 +1368,15 @@ class TransferTests(StockDefaultsTestCase):
         everything = {"mcpo_available": True, "insight_available": True, "training_available": True}
         transferred = transfer.expand_types(["transfer"], **everything)
         local = transfer.expand_types(["local"], **everything)
-        self.assertEqual(transferred, ("source", "installers", "images", "models", "models-research", "research-datasets"))
-        self.assertEqual(local, ("config", "research-datasets", "chats", "terminals", "tools", "models-training", "luntu", "telemetry"))
-        self.assertEqual(transfer.expand_types(["backup"], **everything), transfer.TYPES)
-        self.assertEqual(set(transferred) | set(local), set(transfer.TYPES))
+        self.assertEqual(transferred, ("source", "installers", "images", "models", "models-research", "datasets-hub"))
+        self.assertEqual(local, ("config", "datasets-own", "chats", "terminals", "tools", "models-training", "accounts", "projects",
+                                 "telemetry"))
+        whole = transfer.expand_types(["backup"], **everything)
+        self.assertEqual(set(whole), set(transfer.TYPES) - {"datasets-sources", "secrets"})
+        # Each part is either fetched again or made here.
+        self.assertEqual(sorted((*transferred, *local)), sorted(whole))
         self.assertEqual(transfer.expand_types(["backup"], terminal_available=False, source_available=False),
-                         ("config", "installers", "images", "models", "models-research", "chats", "luntu"))
+                         ("config", "installers", "images", "models", "models-research", "chats", "accounts", "projects"))
         self.assertEqual(transfer.expand_types(["source"], source_available=False), ("source",))
         self.assertEqual(transfer.expand_types(["transfer", "-images"], source_available=False),
                          ("installers", "models", "models-research"))
@@ -1356,7 +1389,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_the_luntu_password_opens_exports_whose_password_comes_from_it(self):
         cheap(self)
         self.addCleanup(transfer._KEYS.clear)
-        with patch("loaf.luntu.export_password", return_value=exportcrypt.from_luntu_password("Luntu-Password-1")):
+        with patch("loaf.luntu.export_passwords", return_value=saved_passwords(exportcrypt.from_luntu_password("Luntu-Password-1"))):
             self.assertEqual(self.invoke("export", "project", "--encrypt"), 0, self.progress.getvalue())
         archive = transfer.open_archive(self.archive)
         self.assertFalse(transfer.unlock(archive, "Luntu-Password-2"))
@@ -1375,12 +1408,31 @@ class TransferTests(StockDefaultsTestCase):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                 transfer.verify_backup(piped, config.DEPLOYMENT)
 
+    # Issue 35: an export that an earlier export password encrypted opens without a question while that password is kept.
+    def test_a_former_export_password_opens_its_exports(self):
+        cheap(self)
+        self.addCleanup(transfer._KEYS.clear)
+        with patch("loaf.luntu.export_passwords", return_value=saved_passwords("Old-Password-1")):
+            self.assertEqual(self.invoke("export", "project", "--encrypt"), 0, self.progress.getvalue())
+        archive = transfer.open_archive(self.archive)
+        self.assertEqual([transfer.fits(archive, value) for value in ("New-Password-1", "Old-Password-1")], [False, True])
+        # An export password from a Luntu password is tried only on exports that came from one.
+        with patch.object(transfer, "_fitting_keys", side_effect=AssertionError("tried")):
+            self.assertFalse(transfer.fits(archive, exportcrypt.from_luntu_password("Luntu-Password-1")))
+        self.assertFalse(transfer.unlocked(archive))
+        with patch("loaf.luntu.export_passwords", return_value=saved_passwords("New-Password-1", "Old-Password-1")):
+            self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False), 0, self.progress.getvalue())
+        self.assertIn("former export password export-password-20261201", self.progress.getvalue())
+        self.assertTrue(transfer.unlocked(archive))
+        transfer.forget_keys()
+        self.assertFalse(transfer.unlocked(archive))
+
     # An export names the command that shows its saved password and never prints the password, also on a terminal.
     def test_an_export_names_the_command_for_its_password(self):
         cheap(self)
         self.addCleanup(transfer._KEYS.clear)
         password = exportcrypt.from_luntu_password("Luntu-Password-1")
-        with patch("loaf.luntu.export_password", return_value=password):
+        with patch("loaf.luntu.export_passwords", return_value=saved_passwords(password)):
             for options, named in (((), False), (("--encrypt",), True)):
                 self.assertEqual(self.invoke("export", "project", *options, terminal=True), 0, self.progress.getvalue())
                 shown = self.output.getvalue() + self.progress.getvalue()
@@ -1432,18 +1484,18 @@ class TransferTests(StockDefaultsTestCase):
         loose = self.root / "loose.tar.gz"
         for name, data, message in (
             ("old format", [("project.tar", b""), ("sha256.json", b"{}")], "does not begin with loaf.json"),
-            ("older format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 4}).encode())],
-             "uses archive format 4"),
-            ("newer format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 7}).encode())],
-             "uses archive format 7"),
-            ("unknown encryption", [(transfer.MANIFEST, json.dumps({**manifest, "version": 6, "encryption": {"cipher": "x"}}).encode())],
+            ("older format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 5}).encode())],
+             "uses archive format 5"),
+            ("newer format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 9}).encode())],
+             "uses archive format 9"),
+            ("unknown encryption", [(transfer.MANIFEST, json.dumps({**manifest, "version": 8, "encryption": {"cipher": "x"}}).encode())],
              "uses an encryption that this loaf does not read"),
             ("unknown type", [(transfer.MANIFEST, json.dumps({**manifest, "items": [
                 {"type": "notes", "members": [{"path": "notes.tar", "size": 0, "sha256": "0" * 64}]}]}).encode())],
              "unexpected item 'notes'"),
             ("terminals without chats", [(transfer.MANIFEST, json.dumps({**manifest, "items": [
                 {"type": "terminals", "members": [{"path": transfer.TERMINAL_VOLUME, "size": 0, "sha256": "0" * 64}]}]}).encode())],
-             "terminals without the chats data"),
+             "terminals without chats"),
         ):
             with self.subTest(name):
                 write_archive(loose, data)
@@ -1452,10 +1504,11 @@ class TransferTests(StockDefaultsTestCase):
                 self.assertIn(message, self.progress.getvalue())
 
         # The settings cannot lower the oldest accepted format below this release's format.
-        self.settings.write_text("[transfer]\narchive_version_min = 4\n", encoding="utf-8")
+        self.assertEqual(config.convert("transfer", "archive_version_min", "5"), ("archive_version_min", transfer.ARCHIVE_VERSION))
+        self.settings.write_text("[transfer]\narchive_version_min = 99\n", encoding="utf-8")
         with self.assertRaises(SystemExit):
             self.invoke("import", "--archive", str(self.bundle), custom=False)
-        self.assertIn("expected archive format 5", self.progress.getvalue())
+        self.assertIn("expected an archive format up to 7", self.progress.getvalue())
 
     # Copy the backup folder under another name, as transfer media often renames it.
     def copied_bundle(self, name):
@@ -1758,7 +1811,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_verify_lists_types_and_dry_runs_change_nothing(self):
         self.assertEqual(self.invoke("export", "--dry-run"), 0)
         self.assertTrue(self.output.getvalue().startswith("Export review\n"))
-        self.assertIn("  Contents    source, config, installers, images, models, models-research, chats, luntu\n",
+        self.assertIn("  Contents    source, config, installers, images, models, models-research, chats, accounts, projects\n",
                       self.output.getvalue())
         self.assertFalse(self.backup_dir.exists())
         self.assertEqual(self.invoke("export", "project", "images"), 0, self.progress.getvalue())
@@ -1807,7 +1860,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("import", "--replace", project=self.destination), 0, self.progress.getvalue())
         importer, = [call for call in self.docker_calls if transfer.IMPORT_MODELS in call]
         self.assertEqual(importer[-1], transfer.IMPORT_MODELS)
-        self.assertIn("The chat models of the archive are added; the others stay.", self.output.getvalue())
+        self.assertIn("What this deployment lacks of Chat models is added; the rest stays.", self.output.getvalue())
         self.assertNotIn("replaces the current data", self.output.getvalue())
         self.docker_calls.clear()
         self.assertEqual(self.invoke("import", "--delete", project=self.destination), 0, self.progress.getvalue())
@@ -1989,37 +2042,30 @@ class TransferTests(StockDefaultsTestCase):
         write_archive(self.archive, list(members.items()))
         self.assertEqual(self.invoke("import", "--dry-run", "--archive", str(self.bundle), custom=False, yes=False,
                                      project=self.destination), 1)
-        self.assertIn("uses archive format 3. This loaf accepts format 5", self.progress.getvalue())
+        self.assertIn("uses archive format 3. This loaf accepts format 7", self.progress.getvalue())
         self.assertFalse(self.destination.exists())
         self.assertNotIn("Import review", self.output.getvalue())
 
-    # The three [transfer] settings decide what an export takes; the shipped defaults leave out swift and the training volume.
+    # The two [transfer] settings decide what an export takes; the shipped defaults leave out swift and the training volume.
     def test_default_selection_follows_the_transfer_settings(self):
-        self.settings.write_text("[transfer]\ndefault_volumes_included = chats\ndefault_images_included = open-webui\n"
-                                 "default_optional_parts = config\n", encoding="utf-8")
+        self.settings.write_text("[transfer]\ndefault_export = chats, images, config\ndefault_images_included = open-webui\n", encoding="utf-8")
         self.assertEqual(self.invoke("export"), 0, self.progress.getvalue())
         manifest = self.manifest()
         self.assertEqual([item["type"] for item in manifest["items"]], ["config", "images", "chats"])
         self.assertEqual(manifest["items"][1]["images"], ["loaf/open-webui:latest"])
         # An empty list takes nothing of its kind; named types and +PART add what the lists leave out.
         self.clock.now.return_value = datetime(2026, 11, 20, 16, 0)
-        self.settings.write_text("[transfer]\ndefault_volumes_included =\ndefault_images_included =\n"
-                                 "default_optional_parts = config\n", encoding="utf-8")
+        self.settings.write_text("[transfer]\ndefault_export = config, images\ndefault_images_included =\n", encoding="utf-8")
         self.assertEqual(self.invoke("export", "--dry-run"), 0)
         self.assertIn("  Contents    config\n", self.output.getvalue())
         self.assertEqual(self.invoke("export", "--dry-run", "+config", "+chats"), 0)
         self.assertIn("  Contents    config, chats\n", self.output.getvalue())
-        self.assertEqual(self.invoke("export", "--dry-run", "-config"), 1) if False else None
 
     def test_shipped_defaults_take_the_swift_image_and_the_training_volume(self):
         shipped = config.Settings()
-        self.assertEqual(shipped.default_volumes_included, ("models", "models-research", "research-datasets", "chats",
-                                                            "terminals", "tools", "models-training", "luntu",
-                                                            "telemetry"))
+        self.assertEqual(shipped.default_export, ("backup",))
         self.assertEqual(shipped.default_images_included, ("ollama", "open-webui", "open-terminal", "mcpo",
                                                            "web-search", "swift", "insight"))
-        self.assertEqual(shipped.default_optional_parts, ("source", "config", "installers"))
-        self.assertEqual(sorted(config.TRANSFER_VOLUMES), sorted(transfer.VOLUME_TYPES))
         self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         worker = "loaf/swift:latest"
         self.assertEqual(self.invoke("export", "--dry-run"), 0, self.progress.getvalue())
@@ -2038,9 +2084,8 @@ class TransferTests(StockDefaultsTestCase):
 
     # A wrong value names the allowed ones; the retired keys name their replacements. Nothing is exported.
     def test_invalid_default_lists_and_retired_keys_are_configuration_errors(self):
-        for key, value, allowed in (("default_volumes_included", "models, tapes", "models-training"),
-                                    ("default_images_included", "nginx", "open-terminal"),
-                                    ("default_optional_parts", "source, docs", "installers")):
+        for key, value, allowed in (("default_export", "models, tapes", "models-training"),
+                                    ("default_images_included", "nginx", "open-terminal")):
             self.settings.write_text(f"[transfer]\n{key} = {value}\n", encoding="utf-8")
             with self.subTest(key=key), self.assertRaises(SystemExit):
                 self.invoke("export", "--dry-run")
@@ -2962,12 +3007,14 @@ class CleanDatabaseTests(unittest.TestCase):
 
     def test_open_webui_loses_only_the_key_of_loafs_terminal(self):
         entries = [{"id": "loaf-terminal", "key": self.SECRET, "enabled": False}, {"id": "own", "key": "mine"}]
-        with closing(self.clean("chats", "webui/webui.db", (
-                "CREATE TABLE config (key TEXT, value JSON)", "CREATE TABLE chat (id TEXT)", "INSERT INTO chat VALUES ('kept')",
-                ("INSERT INTO config VALUES ('terminal_server.connections', ?)", (json.dumps(entries),))))) as db:
-            self.assertEqual(json.loads(db.execute("SELECT value FROM config").fetchone()[0]),
-                             [{**entries[0], "key": ""}, entries[1]])
-            self.assertEqual(db.execute("SELECT id FROM chat").fetchall(), [("kept",)])
+        for name in ("machines.connections", "terminal_server.connections"):
+            with self.subTest(name=name), closing(self.clean("chats", "webui/webui.db", (
+                    "CREATE TABLE config (key TEXT, value JSON)", "CREATE TABLE chat (id TEXT)",
+                    "INSERT INTO chat VALUES ('kept')",
+                    ("INSERT INTO config VALUES (?, ?)", (name, json.dumps(entries)))))) as db:
+                self.assertEqual(json.loads(db.execute("SELECT value FROM config").fetchone()[0]),
+                                 [{**entries[0], "key": ""}, entries[1]])
+                self.assertEqual(db.execute("SELECT id FROM chat").fetchall(), [("kept",)])
 
     def test_a_volume_without_a_database_adds_nothing(self):
         with TemporaryDirectory() as folder:

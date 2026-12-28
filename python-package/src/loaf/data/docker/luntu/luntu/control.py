@@ -146,6 +146,13 @@ def reads_only(method: str, path: str) -> bool:
     return research_permission(method, path) == "read" or path.endswith("/export/check")
 
 
+# A changed preset, project or preference is in Luntu's own volume, which has its own pause.
+def changes_research(method: str, path: str) -> bool:
+    """Whether a request writes the volumes of models, datasets or trainings, or starts a job that does."""
+    return not (reads_only(method, path) or is_guard_proxy(path)
+                or path.startswith(("/api/settings", "/api/presets", "/api/projects")))
+
+
 def allowed(permissions, required: str) -> bool:
     held = set(permissions) if isinstance(permissions, (list, tuple, set)) else set()
     if required == "read":

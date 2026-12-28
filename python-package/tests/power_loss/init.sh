@@ -10,8 +10,12 @@ mount -o remount,rw /
 ip link set lo up
 modprobe overlay
 # A reset leaves stale process files behind; /run is new at each start, as on a real host.
-dockerd --bridge=none --iptables=false --ip6tables=false --storage-driver=overlay2 >/run/dockerd.log 2>&1 &
-for _ in $(seq 600); do docker version >/dev/null 2>&1 && break; sleep 0.5; done
+# On a busy host the emulated processor can miss dockerd's fixed limit of 15 s for its containerd; then it ends and starts again.
+for _ in $(seq 600); do
+    pidof dockerd >/dev/null || dockerd --bridge=none --iptables=false --ip6tables=false --storage-driver=overlay2 >/run/dockerd.log 2>&1 &
+    sleep 0.5
+    docker version >/dev/null 2>&1 && break
+done
 docker version >/dev/null 2>&1 || tail -n 20 /run/dockerd.log
 task=$(sed -n 's/.*power_loss=\([a-z-]*\).*/\1/p' /proc/cmdline)
 PYTHONPATH=/power-loss/src python3 /power-loss/guest.py "$task" 2>&1

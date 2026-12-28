@@ -4,6 +4,7 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import dataclasses
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -12,11 +13,12 @@ import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 from unittest.mock import patch
 
-from loaf import cli, config, insight, models, training, transfer
+from loaf import cli, config, insight, models, overlap, training, transfer
 from tests import DATA, StockDefaultsTestCase
 
 # A fake docker: it records every command, and answers `test -e` by a set of existing paths.
@@ -760,7 +762,7 @@ class MeasureTests(StockDefaultsTestCase):
 
         def kind(lines, requested=None):
             path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
-            return measure.dataset_type(path, requested)
+            return measure.dataset_type(path, requested)[0]
 
         qa, mcq = {"question": "Q?", "answer": "A."}, {"question": "Q?", "A": "x", "B": "y", "answer": "A"}
         self.assertEqual(kind([qa, qa]), "general_qa")
@@ -1345,18 +1347,18 @@ class BackupTypeTests(unittest.TestCase):
         self.assertIn("models-training", transfer.PORTABLE_TYPES)
         # Luntu's datasets and state have archive types of their own; only the datasets are portable (RST-5).
         self.assertEqual(transfer.MANAGED_VOLUMES["models-training"], {"models-training": "data"})
-        self.assertEqual(transfer.MANAGED_VOLUMES["research-datasets"], {"research-datasets": "data"})
-        self.assertEqual(transfer.MANAGED_VOLUMES["luntu"], {"luntu": "data"})
-        self.assertIn("research-datasets", transfer.PORTABLE_TYPES)
-        self.assertNotIn("luntu", transfer.PORTABLE_TYPES)
-        self.assertEqual([kind for kind in transfer.ALIASES["volumes"] if kind in ("research-datasets", "luntu")],
-                         ["research-datasets", "luntu"])
+        self.assertEqual(transfer.MANAGED_VOLUMES["datasets-own"], {"research-datasets": "data"})
+        self.assertEqual(transfer.MANAGED_VOLUMES["projects"], {"luntu": "data"})
+        self.assertIn("datasets-own", transfer.PORTABLE_TYPES)
+        self.assertNotIn("projects", transfer.PORTABLE_TYPES)
+        self.assertEqual([kind for kind in transfer.ALIASES["volumes"] if kind in ("datasets-own", "projects")],
+                         ["datasets-own", "projects"])
         self.assertIn("models-training", transfer.ALIASES["volumes"])
         with tempfile.TemporaryDirectory() as folder:
             wanted = dict(terminal=False, mcpo_enabled=False, insight_enabled=False)
             # The shipped defaults take the training volume when the worker is on; a list without it leaves it out.
             shipped = config.Settings()
-            unlisted = dataclasses.replace(shipped, default_volumes_included=("models",))
+            unlisted = dataclasses.replace(shipped, default_export=("models",))
             off = transfer.default_export_types(Path(folder), unlisted, training_enabled=True, **wanted)
             on = transfer.default_export_types(Path(folder), shipped, training_enabled=True, **wanted)
             disabled = transfer.default_export_types(Path(folder), shipped, training_enabled=False, **wanted)
@@ -1366,6 +1368,83 @@ class BackupTypeTests(unittest.TestCase):
         self.assertNotIn("models-training", transfer.expand_types(["volumes"]))
         self.assertIn("models-training", transfer.expand_types(["volumes"], training_available=True))
         self.assertEqual(transfer.expand_types(["models-training"]), ("models-training",))
+
+
+class OverlapTests(unittest.TestCase):
+    """Evaluation questions that the training data holds too (overlap.py)."""
+    LONG = "Which of the three redundant supply rails of the control board feeds the watchdog circuit after a cold start in winter"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+
+    def write(self, name, rows):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def test_equal_questions_and_long_shared_runs_are_found(self):
+        dataset = self.write("qa.jsonl", [
+            {"question": "What is loaf?", "answer": "A launcher."}, {"question": self.LONG + "?", "answer": "The second."},
+            {"question": "Is this one new?", "answer": "Yes."}, {"query": "Who asks?", "response": self.LONG.replace("Which", "The")}])
+        training_data = self.write("train.jsonl", [
+            {"messages": [{"role": "user", "content": "what IS loaf"}, {"role": "assistant", "content": "Is this one new? No."}]},
+            {"text": f"Page 7. {self.LONG.replace('Which', 'Say')}, the manual asks."}])
+        found = overlap.compare(dataset, [training_data])
+        # Line 2 and 4 share their run with each other, so it says nothing about either of them.
+        self.assertEqual(found, {"samples": 4, "found": 1, "lines": [1]})
+        dataset = self.write("qa.jsonl", [{"question": "New?", "answer": "Yes."}, {"question": self.LONG, "answer": "The second."}])
+        self.assertEqual(overlap.compare(dataset, [training_data]), {"samples": 2, "found": 1, "lines": [2]})
+        self.assertEqual(overlap.compare(dataset, [training_data], 1), {"samples": 1, "found": 0, "lines": []})
+
+    def test_the_files_come_from_the_account_of_the_checkpoint_and_unreadable_ones_are_named(self):
+        own = self.write("accounts/a1/d1/data.jsonl", [])
+        hub = self.write("hub/x/rows.jsonl", [])
+        self.write("accounts/b2/d2/data.jsonl", [])
+        self.assertEqual(overlap.training_files(
+            ["/datasets/accounts/d1/data.jsonl#500", "/datasets/hub/x", "/datasets/accounts/d2/data.jsonl", "AI-ModelScope/x",
+             "/datasets/../accounts/b2/d2/data.jsonl"], self.root, "a1"),
+            ([own, hub], ["/datasets/accounts/d2/data.jsonl", "AI-ModelScope/x", "/datasets/../accounts/b2/d2/data.jsonl"]))
+
+    def test_it_runs_outside_of_the_package_and_the_list_shows_the_result(self):
+        self.write("data/accounts/a1/d1/data.jsonl", [{"query": "What is loaf?", "response": "A launcher."}])
+        dataset = self.write("qa.jsonl", [{"question": "What is loaf?", "answer": "A launcher."}])
+        self.write("checkpoint/args.json", [{"dataset": ["/datasets/accounts/d1/data.jsonl", "gone"]}])
+        result = subprocess.run([sys.executable, "-I", "-", dataset, self.root / "checkpoint", self.root / "data", "a1"],
+                                input=Path(overlap.__file__).read_bytes(), capture_output=True, check=True)
+        found = json.loads(result.stdout)
+        self.assertEqual(found, {"samples": 1, "found": 1, "lines": [1], "files": 1, "unchecked": ["gone"]})
+        self.assertEqual(training.describe_overlap(found),
+                         "1 of 1 questions also occur in the training data (lines 1); not compared: gone")
+
+    def test_the_comparison_has_no_network_and_reads_only(self):
+        command = " ".join(map(str, training.overlap_command("loaf-v2", "luntu/a1/r1/checkpoint-2", "a1", Path("/x/qa.jsonl"), 5)))
+        self.assertIn("--network none", command)
+        self.assertEqual(command.count("--mount"), command.count(",readonly"))
+        self.assertIn("src=loaf-v2-research-datasets,dst=/data", command)
+        self.assertTrue(command.endswith("-I - /dataset/qa.jsonl /ui/luntu/a1/r1/checkpoint-2 /data a1 5"))
+
+
+class AnswerScoreTests(unittest.TestCase):
+    def test_exact_answers_and_admitted_gaps_are_shares_of_their_records(self):
+        with patch.dict(sys.modules, {"swift_common": SimpleNamespace(EXPORTS=Path("/exports"), fail=None, read_json=None,
+                                                                      sha256=None, write_json=None)}):
+            spec = importlib.util.spec_from_file_location("measure", Path(training.__file__).parent / "data/docker/swift/measure.py")
+            measure = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(measure)
+        records = [{"question": "a", "answer": "Ollama."}, {"question": "b", "response": "Port 8080"},
+                   {"question": "c", "answer": "I do not know.", "abstain": True}, {"question": "d", "answer": "I do not know.", "abstain": True}]
+        replies = {0: "ollama", 1: "Sorry, I do not know.", 2: "I DO NOT KNOW", 3: "It is 7."}
+        self.assertEqual(measure.answer_scores(records, replies), {"exact_match": 0.5, "abstention": 0.5, "false_abstention": 0.5})
+        self.assertEqual(measure.answer_scores(records[:2], {0: "Ollama"}), {"exact_match": 1.0})
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work) / "reviews" / "tuned"
+            folder.mkdir(parents=True)
+            (folder / "general_qa_default.jsonl").write_text(json.dumps(
+                {"index": 3, "sample_score": {"score": {"prediction": "x"}}}) + "\n")
+            self.assertEqual(measure.replies_of(work), {3: "x"})
 
 
 if __name__ == "__main__":

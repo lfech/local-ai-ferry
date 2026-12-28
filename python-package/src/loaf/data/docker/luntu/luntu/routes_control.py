@@ -35,6 +35,7 @@ PROXIES = (
     ("GET", "/system/exports", False),
     ("GET", "/system/backups", False),
     ("GET", "/system/backups/parts", False),
+    ("GET", "/system/backups/locks", False),
     ("GET", "/system/backups/inspect", False),
 )
 

@@ -10,17 +10,17 @@
 
 <div align="center">
 
-[![CLI baseline · 2026-12-23 15:46 — 1434/1434 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-23-154615-0100--test-badge-run)
-[![GPU/CPU inference · 2026-12-23 09:45 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
-[![Core services · 2026-12-23 09:45 — 41/41 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)<br>
-[![Optional services · 2026-12-23 09:45 — 13/13 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
-[![Research · 2026-12-23 09:45 — 12/12 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
-[![Browser Workflow · 2026-12-23 09:45 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-23-094542-0100--test-badge-run)
+[![CLI baseline · 2026-12-28 10:54 — 1044/1044 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
+[![GPU/CPU inference · 2026-12-28 10:54 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
+[![Core services · 2026-12-28 10:54 — 53/53 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)<br>
+[![Optional services · 2026-12-28 10:54 — 14/16 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
+[![Research · 2026-12-28 10:54 — 555/556 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
+[![Browser Workflow · 2026-12-28 10:54 — 1/2 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
 
 </div>
 
 <p align="center">
-  <sub><b>Stats:</b> ~97k lines of code — 77k Python (40k source, 37k tests) · 16k web · 2k shell · 2k config — and 15k lines of docs</sub>
+  <sub><b>Stats:</b> ~98k lines of code — 78k Python (40k source, 38k tests) · 16k web · 2k shell · 2k config — and 15k lines of docs</sub>
 </p>
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
@@ -278,8 +278,6 @@ Where Local AI Ferry may go next, and what became of earlier ideas. If you would
 
 | Proposal | What it is about |
 | --- | --- |
-| [Improvements](docs/proposals/improvements.md) | What is still open after the threat model, socket proxies, failure tests and type checks: a read-only project folder for the command guard, more power-loss runs |
-| [Exports by purpose](docs/proposals/export-purposes.md) | One dialog for export and import: Transfer, Local data or Full backup, with a saved or entered password |
 | [Advanced training](docs/proposals/advanced-training.md) | Teach a model your own knowledge base and show that it beats plain retrieval |
 | [Agent settings](docs/proposals/done/open-webui-agent-settings.md) | Agent-capable Open WebUI defaults for local models |
 | [Research author test](docs/proposals/done/llm-research/author-test.md) | The research path walked step by step on a GPU host, with a results table |
@@ -290,6 +288,8 @@ Where Local AI Ferry may go next, and what became of earlier ideas. If you would
 | --- | --- |
 | [Luntu and the research platform](docs/proposals/done/llm-research/README.md) | Training, evaluation and export of models in the web UI |
 | [Encrypted secrets](docs/proposals/done/secret-encryption.md) | Secrets encrypted with the administrator's password; its specification wording awaits approval |
+| [Exports by purpose](docs/proposals/done/export-purposes.md) | One dialog for export and import: Transfer, Local data or Full backup, with a saved or entered password |
+| [Improvements](docs/proposals/done/improvements.md) | Checked installer cache and power-loss runs, after the threat model, socket proxies, failure tests and type checks |
 | [Insight](docs/proposals/done/llm-insight.md) | Dashboards for chat traces, and the decisions behind them |
 | [Web search](docs/proposals/done/web-search-engine.md) | Keyless SearXNG search for Open WebUI |
 | [AMD GPUs](docs/proposals/done/amd-gpu-support.md) | ROCm on native Debian and WSL2, ⚠️ not yet tested on AMD hardware |

@@ -242,7 +242,10 @@ class GateAccountTests(unittest.TestCase):
         self.assertIn("next-auth", source)
         self.assertNotIn("request.headers.cookie;", source)
         self.assertEqual(source.count("ownCookies(request.headers.cookie)"), 2)
-        self.assertIn('target.searchParams.get("url") ?? "").startsWith("/images/")', source)
+        # No request reaches Next.js 14's image optimizer: only OpenLIT's own images are served, directly.
+        self.assertIn('if (!read || path !== "/_next/image" || !ownImage.test(image)) return response.writeHead(404).end();',
+                      source)
+        self.assertIn("target = new URL(image, backend);", source)
 
 
 # RUI-2, RUI-4

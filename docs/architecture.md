@@ -172,9 +172,10 @@ flowchart LR
 - `loaf export` writes `YYYYMMDD-HHMM_local-ai-ferry/` with one gzip tar and the standalone launcher. The first member,
   `loaf.json`, lists every member with size and SHA-256; export prints the archive's SHA-256 for comparison over
   another channel. Before it changes anything, export and import show a table of each part and ask for confirmation.
-- Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`,
-  `models-training`, `luntu`, `telemetry`; aliases `project` and `volumes`.
-- Import checks every member before any change, refuses volumes in use or holding data, and applies types in a
+- Types: `source`, `config`, `installers`, `datasets-sources`, `images`, `models`, `models-research`, `datasets-hub`, `datasets-own`,
+  `chats`, `terminals`, `tools`, `models-training`, `accounts`, `projects`, `secrets` (only encrypted), `telemetry`; aliases
+  `transfer`, `local`, `backup`, `project` and `volumes`.
+- Import checks every member before any change, adds models and downloads to what is there, refuses other volumes in use or holding data, and applies types in a
   fixed order. It reads from a pipe, so an export can come over `ssh`.
 - All Docker work runs in disposable, network-disabled containers; a prepared host imports and starts offline.
 

@@ -386,13 +386,13 @@ class McpoDefinitionTests(StockDefaultsTestCase):
     # WebUI start makes loaf-terminal the default machine.
     def test_webui_start_makes_loaf_terminal_the_default_machine(self):
         connections = webui_connections_module()
-        env = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "enabled": True}])}
+        env = {"MACHINE_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "enabled": True}])}
         with TemporaryDirectory() as folder:
             path = Path(folder) / "webui.db"
             # Without a database yet, seeding carries the default machine and capability.
             started = connections.environment(env, path)
             metadata = json.loads(started["DEFAULT_MODEL_METADATA"])
-            self.assertEqual(metadata["terminalId"], "loaf-terminal")
+            self.assertEqual(metadata["machineId"], "loaf-terminal")
             self.assertIs(metadata["capabilities"]["terminal"], True)
             with closing(sqlite3.connect(path)) as db:
                 db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
@@ -411,7 +411,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     [{"id": "loaf-terminal", "server_type": "terminal", "enabled": False}])))
                 db.commit()
                 connections.environment(env, path)
-                self.assertNotIn("terminalId", metadata())
+                self.assertNotIn("machineId", metadata())
 
                 # A stored enabled connection enables the default machine without the environment.
                 db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(
@@ -419,14 +419,14 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     connections.TERMINAL_CONNECTIONS_KEY))
                 db.commit()
                 connections.environment({}, path)
-                self.assertEqual(metadata()["terminalId"], "loaf-terminal")
+                self.assertEqual(metadata()["machineId"], "loaf-terminal")
                 self.assertEqual(metadata()["capabilities"], {"web_search": True, "terminal": True})
 
                 # Without loaf's connection the default machine is removed again.
                 db.execute("DELETE FROM config WHERE key = ?", (connections.TERMINAL_CONNECTIONS_KEY,))
                 db.commit()
                 connections.environment({}, path)
-                self.assertNotIn("terminalId", metadata())
+                self.assertNotIn("machineId", metadata())
 
     # While telemetry is on, the chat trace filter is installed global and active, kept current, then removed.
     def test_webui_start_installs_the_chat_trace_filter_while_telemetry_runs(self):
@@ -510,7 +510,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
         loaf = {"ENABLE_SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3", "SUBAGENTS_MAX_ASYNC": "",
                 "ENABLE_CODE_INTERPRETER": "false", "CODE_INTERPRETER_ENGINE": "pyodide",
                 "ENABLE_IMAGE_GENERATION": "true", "ENABLE_WEB_SEARCH": "true", "ENABLE_API_KEYS": "false",
-                "TERMINAL_SERVER_CONNECTIONS": json.dumps([{
+                "MACHINE_CONNECTIONS": json.dumps([{
                     "id": "loaf-terminal", "key": "new-key", "url": "http://terminal-server:8000",
                     "server_type": "terminal"}])}
         admin = {"subagents.enable": True, "subagents.max_concurrent": 8, "subagents.max_async": 4,
@@ -549,15 +549,15 @@ class McpoDefinitionTests(StockDefaultsTestCase):
         admin = {
             "tool_server.connections": [{"info": {"id": "loaf-mcpo-time"}, "config": {"enable": True}},
                                         {"info": {"id": "own"}}],
-            "terminal_server.connections": [{"id": "loaf-terminal"}],
-            "models.default_metadata": {"terminalId": "loaf-terminal", "toolIds": ["server:loaf-mcpo-time", "own"],
+            "machines.connections": [{"id": "loaf-terminal"}],
+            "models.default_metadata": {"machineId": "loaf-terminal", "toolIds": ["server:loaf-mcpo-time", "own"],
                                         "capabilities": {"web_search": True}},
             "web.search.enable": True, "web.search.result_count": 10, "web.search.searxng_language": "de",
             "ui.banners": [{"id": "loaf-web-search-notice"}], "subagents.enable": False,
         }
         for kinds, removed in ((("mcpo",), {"tool_server.connections", "models.default_metadata"}),
-                               (("terminal",), {"terminal_server.connections", "models.default_metadata"}),
-                               (("terminal", "mcpo"), {"tool_server.connections", "terminal_server.connections",
+                               (("terminal",), {"machines.connections", "models.default_metadata"}),
+                               (("terminal", "mcpo"), {"tool_server.connections", "machines.connections",
                                                        "models.default_metadata"})):
             with self.subTest(kinds=kinds), TemporaryDirectory() as folder:
                 path = Path(folder) / "webui.db"
@@ -587,10 +587,10 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     self.assertEqual(model["toolIds"], ["server:loaf-mcpo-time", "own"])
                 if "terminal" in kinds:
                     # An emptied list loses its row, so a later start seeds loaf's connection again.
-                    self.assertNotIn("terminal_server.connections", stored)
-                    self.assertNotIn("terminalId", defaults)
+                    self.assertNotIn("machines.connections", stored)
+                    self.assertNotIn("machineId", defaults)
                 else:
-                    self.assertEqual(defaults["terminalId"], "loaf-terminal")
+                    self.assertEqual(defaults["machineId"], "loaf-terminal")
 
     # WebUI start updates the saved terminal key from the preset.
     def test_webui_start_updates_the_saved_terminal_key(self):
@@ -606,7 +606,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     {"id": "other", "key": "other-key"},
                 ])))
                 db.commit()
-                preset = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{
+                preset = {"MACHINE_CONNECTIONS": json.dumps([{
                     "id": "loaf-terminal", "key": "new-key", "enabled": True,
                     "url": "http://terminal-server:8000", "server_type": "terminal",
                 }])}
@@ -629,7 +629,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
     # Only the former preset terminal name is renamed on start.
     def test_webui_start_renames_only_the_former_preset_terminal_name(self):
         connections = webui_connections_module()
-        preset = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "name": "Open Terminal",
+        preset = {"MACHINE_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "name": "Open Terminal",
                                                                "key": "key", "server_type": "terminal"}])}
         for saved, expected in (("Terminal", "Open Terminal"), ("Build host", "Build host")):
             with self.subTest(saved=saved), TemporaryDirectory() as folder:

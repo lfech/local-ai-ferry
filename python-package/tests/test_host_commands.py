@@ -492,6 +492,13 @@ class FormerReleaseTests(HostCase):
         with self.assertRaises(transfer.TransferError):
             transfer.read_settings(b"[unheard]\nport = 9999\n")
 
+    def test_a_setting_that_this_release_dropped_does_not_stop_an_import(self):
+        with redirect_stderr(io.StringIO()) as errors:
+            found = transfer.read_settings(transfer.current_settings(
+                b"[openwebui]\nport = 8819\nsubagents_background = true\n"))
+        self.assertEqual(found, {"openwebui.port": "8819"})
+        self.assertIn("subagents_background", errors.getvalue())
+
 
 class DockerAccessTests(unittest.TestCase):
     OLD = ('permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: '

@@ -13,7 +13,7 @@ ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7
 ARG LLAMA_CPP_COMMIT=f7c9e791ea1695e3c3ae5912e387d707d37284d3
 
 # The converter, its gguf package and llama-quantize come from one pinned llama.cpp commit.
-FROM alpine/git:2.47.2@sha256:062a01ad7a0eb17cff382bc5e26086b4d710e56dfdfdf001109a49b6d9bd378c AS llama-cpp
+FROM alpine/git:2.56.1@sha256:6b1d697616ee661cada7b2eb3e46202087ccb6aa14cdee2b316b3cf0f2930d06 AS llama-cpp
 ARG LLAMA_CPP_COMMIT
 RUN git init /llama.cpp && cd /llama.cpp \
     && git fetch --depth 1 https://github.com/ggml-org/llama.cpp "${LLAMA_CPP_COMMIT}" \
@@ -74,7 +74,7 @@ RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /op
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
-ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 USE_HUB_KERNELS=0 \
     WANDB_DISABLED=true WANDB_MODE=disabled HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOAF_SWIFT_VARIANT=cpu
 # A fresh named volume mounted at /runs inherits this owner, so the worker user can write to it.
@@ -100,7 +100,7 @@ RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /op
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
-ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 USE_HUB_KERNELS=0 \
     VLLM_NO_USAGE_STATS=1 WANDB_DISABLED=true WANDB_MODE=disabled HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOAF_SWIFT_VARIANT=cuda
 # A fresh named volume mounted at /runs inherits this owner, so the worker user can write to it.
@@ -124,7 +124,7 @@ RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-qua
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
 # Offline and untracked: everything is read from the mounts, and the caches live in a writable temporary home.
-ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
+ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 USE_HUB_KERNELS=0 \
     VLLM_NO_USAGE_STATS=1 WANDB_DISABLED=true WANDB_MODE=disabled HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOAF_SWIFT_VARIANT=cuda
 # A fresh named volume mounted at /runs inherits this owner, so the worker user can write to it.

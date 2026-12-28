@@ -16,10 +16,12 @@ from tests import DATA, ROOT
 DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
 CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
 GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
-# The downloader, serving and WebUI images of the default deployment.
-DEFAULT_IMAGES = transfer.image_names(config.DEPLOYMENT)
+# The downloader, serving and WebUI images of the default deployment. LOAF_TEST_TAG selects other ones, so that new images
+# are tested before they get the tag that a running deployment uses.
+TEST_TAG = os.environ.get("LOAF_TEST_TAG", "latest")
+DEFAULT_IMAGES = tuple(f"{image}:{TEST_TAG}" for image in transfer.IMAGES)
 # The Luntu image, which also runs the Docker socket proxies; LOAF_TEST_LUNTU_IMAGE selects another one.
-TEST_LUNTU_IMAGE = os.environ.get("LOAF_TEST_LUNTU_IMAGE", "loaf/luntu:latest")
+TEST_LUNTU_IMAGE = os.environ.get("LOAF_TEST_LUNTU_IMAGE", f"loaf/luntu:{TEST_TAG}")
 
 
 # Run a command and raise AssertionError with captured diagnostics on failure.

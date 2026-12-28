@@ -51,10 +51,14 @@ class Secret:
     help: str
     services: tuple[str, ...] = ()
 
-    # The first password belongs to an account, which changes it itself.
+    # The first password belongs to an account, which changes it itself. A former export password is only kept or removed.
     @property
     def renewable(self) -> bool:
-        return self.id != accounts.FIRST_PASSWORD
+        return self.id != accounts.FIRST_PASSWORD and not self.former
+
+    @property
+    def former(self) -> bool:
+        return self.id != store.EXPORT_PASSWORD and store.is_export_password(self.id)
 
     def new(self) -> str:
         if self.id == store.EXPORT_PASSWORD:
@@ -84,6 +88,15 @@ SECRETS = (
     Secret(store.EXPORT_PASSWORD, "Export password", "Opens the encrypted exports of this deployment"),
 )
 SECRET = {secret.id: secret for secret in SECRETS}
+
+
+# A secret by its name, also a former export password, of which a deployment has any number.
+def secret(name: str) -> Secret | None:
+    if name in SECRET:
+        return SECRET[name]
+    return Secret(name, "Former export password", "Opens the exports that were made with it") if store.is_export_password(name) else None
+
+
 EXPORT_FOLDER = "export"
 # loaf's own package for the build of Luntu's image.
 PACKAGE_CONTEXT = Path("dist/luntu-package")
@@ -363,11 +376,14 @@ def stage_file(project: Path, namespace: str, source: Path, relative: str) -> No
         raise OSError((result.stderr.strip().splitlines() or [f"the helper ended with {result.returncode}"])[-1])
 
 
-# The export password of a deployment, or None while it has no database or was last started before there was one.
+# The export passwords of a deployment: the present one, which encrypts new exports, and then the former ones. None at all
+# while it has no database or was last started before there was one.
+def export_passwords(project: Path, namespace: str) -> list[dict]:
+    return file_store(project, namespace).export_passwords(SECRET_FILES) if has_store(project, namespace) else []
+
+
 def export_password(project: Path, namespace: str) -> str | None:
-    if not has_store(project, namespace):
-        return None
-    return file_store(project, namespace).service_files(EXPORT_FOLDER).get(store.EXPORT_PASSWORD) or None
+    return next((entry["value"] for entry in export_passwords(project, namespace) if entry["name"] == store.EXPORT_PASSWORD), None)
 
 
 # An insight image from before the secret files would start without its passwords (CFG-5).
@@ -405,7 +421,7 @@ def has_store(project: Path, namespace: str) -> bool:
 # --- The first start ---
 # Merge the passwordless accounts that a restored luntu volume carries into the live settings database. Without a
 # database yet, the first start imports them through fill().
-def restore_accounts(project: Path, namespace: str, by: str | None = None) -> None:
+def restore_accounts(project: Path, namespace: str, by: str | None = None, passwords: Mapping | None = None) -> None:
     target = open_store(project, namespace)
     try:
         if not target.accounts():
@@ -418,12 +434,13 @@ def restore_accounts(project: Path, namespace: str, by: str | None = None) -> No
         close = getattr(target, "close", None)
         if callable(close):
             close()
-    merge_accounts(project, namespace, entries, by)
+    merge_accounts(project, namespace, entries, by, passwords)
 
 
 # Check a list of accounts from outside, then merge it (store.merge_accounts).
-def merge_accounts(project: Path, namespace: str, entries, by: str | None = None) -> None:
-    target = open_store(project, namespace)
+def merge_accounts(project: Path, namespace: str, entries, by: str | None = None, passwords: Mapping | None = None) -> None:
+    # The passwords also go to the services' folders, which only a helper container mounts.
+    target = file_store(project, namespace) if passwords else open_store(project, namespace)
     try:
         if not isinstance(entries, list) or not entries:
             raise LuntuError("The restored account list is empty or invalid.")
@@ -440,7 +457,8 @@ def merge_accounts(project: Path, namespace: str, entries, by: str | None = None
                 raise LuntuError(f"The restored account list is invalid: {exc}") from None
             seen.add(entry["id"])
             cleaned.append({"id": entry["id"], "name": name, "permissions": permissions})
-        report_merge(target.merge_accounts(cleaned, accounts.NO_ACCOUNT, by=by))
+        options = {"passwords": dict(passwords), "files": SECRET_FILES} if passwords else {}
+        report_merge(target.merge_accounts(cleaned, accounts.NO_ACCOUNT, by=by, **options), passwords is not None)
     finally:
         close = getattr(target, "close", None)
         if callable(close):
@@ -448,8 +466,9 @@ def merge_accounts(project: Path, namespace: str, entries, by: str | None = None
 
 
 # What an import did with the accounts, and what is left to do for the new ones.
-def report_merge(merged: Mapping[str, Sequence[str]]) -> None:
-    for names, text in ((merged["added"], "Added, blocked until they get a password with 'loaf research ui-account NAME' or in "
+def report_merge(merged: Mapping[str, Sequence[str]], passwords: bool = False) -> None:
+    for names, text in ((merged["added"], "Added with their passwords; those that were blocked stay blocked" if passwords else
+                                          "Added, blocked until they get a password with 'loaf research ui-account NAME' or in "
                                           "Luntu's account panel"),
                         (merged["renamed"], "Added under another name, because the name was taken"),
                         (merged["updated"], "Got the permissions of the export"),
@@ -459,23 +478,38 @@ def report_merge(merged: Mapping[str, Sequence[str]]) -> None:
 
 
 # Fill what the database lacks: settings from the files, new secrets, the accounts of an import, whose owners need a new
-# password, and the first account. Returns the first password when this start created it.
+# password unless the import brought theirs, and the first account. Returns the first password when this start created it.
 def fill(target, texts: Mapping[str, str]) -> str | None:
     known = target.snapshot()
     missing = {secret.id: secret.new() for secret in SECRETS
                if secret.id != accounts.FIRST_PASSWORD and secret.id not in known["secrets"]}
-    people, password = [], None
+    people, password, held = [], None, None
     if not target.accounts():
-        people = [{"id": entry["id"], "name": accounts.check_name(entry["name"]), "hash": accounts.NO_ACCOUNT, "blocked": True,
+        held = target.imported_secrets()
+        hashes = held["hashes"] if held else {}
+        # The former export passwords of the import come along with the present one.
+        missing.update({name: value for name, value in (held["secrets"] if held else {}).items()
+                        if name in missing or store.is_export_password(name)})
+        people = [{"id": entry["id"], "name": accounts.check_name(entry["name"]),
+                   "hash": hashes.get(entry["id"], accounts.NO_ACCOUNT), "blocked": entry["id"] not in hashes,
                    "permissions": [item for item in entry["permissions"] if item in accounts.ALL]}
                   for entry in target.imported_accounts()]
         first = next((entry for entry in people if entry["id"] == accounts.FIRST_ACCOUNT), None)
         if first is None:
             first = {"name": accounts.FIRST_ACCOUNT}
             people.append(first)
-        password = missing[accounts.FIRST_PASSWORD] = accounts.new_password()
-        first.update(hash=accounts.hash_password(password), permissions=list(accounts.ALL), blocked=False)
-    target.fill({name: value for name, value in texts.items() if name not in known["settings"]}, missing, people)
+        first.update(permissions=list(accounts.ALL), blocked=False)
+        if accounts.FIRST_ACCOUNT in hashes:
+            # The first password is shown until the account changes it, also after an import.
+            if held and accounts.FIRST_PASSWORD in held["secrets"]:
+                missing[accounts.FIRST_PASSWORD] = held["secrets"][accounts.FIRST_PASSWORD]
+        else:
+            password = missing[accounts.FIRST_PASSWORD] = accounts.new_password()
+            first["hash"] = accounts.hash_password(password)
+    target.fill({name: value for name, value in texts.items() if name not in known["settings"]}, missing, people,
+                held["created"] if held else {})
+    if held and store.EXPORT_PASSWORD in held["secrets"] and held["export_account"] in held["hashes"]:
+        target.set_facts({store.EXPORT_ACCOUNT: held["export_account"]})
     return password
 
 

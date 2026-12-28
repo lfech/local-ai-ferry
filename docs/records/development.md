@@ -9,6 +9,89 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-28 14:10 CET — Offline fine-tuning fixed, advanced-training decisions
+
+- Fine-tuning in Luntu failed a few seconds after the start on the default `cuda-slim` worker: MS-SWIFT 4.6.2 leaves
+  `use_kernels` unset with transformers 5.26, and transformers then loads the Hub kernel `kernels-community/rotary`, which
+  offline ends in "not available in the local cache". The `loaf/swift` image sets `USE_HUB_KERNELS=0` in all three variants
+  (an environment setting, no image patch). The packages are those of v0.16.1, which has the same fault. Found by the browser
+  workflow, whose failed step now also keeps the training logs of the run folders (`tests/test_browser_workflow.py`).
+- Tests: the OpenLIT gate test checks that no request reaches the closed Next.js image optimizer; the interrupted-import
+  tests reset SIGHUP and SIGINT in their child processes, which a run under `nohup` or in a background job inherits as
+  ignored (loaf respects that on purpose); `recipes.memory` passes a bool to the estimate (mypy).
+- [Advanced training](../proposals/advanced-training.md): the author decided the open questions (goal, hardware, knowledge
+  search on the slim image with pgvector, docling-serve and an optional llama.cpp reranker, data preparation, code policy,
+  converters, reference family Qwen3 with the 0.6B pilot, replay corpus, collaboration, RUI-12 arguments, an Open WebUI
+  account for ingestion); researchers compared Marker and MinerU with Docling (none added), the model families and the
+  knowledge search components. The implementation runs in a separate copy and is not part of v0.17.0.
+
+## 2026-12-28 13:37 CET — Evaluation results ranked per dataset
+
+- The Evaluation page (author request) lists results per dataset, the best first: score as a bar with a mark for the base
+  model, difference, and every metric on request (`EvaluationList.svelte`, `EvaluationScores.svelte`, `evaluations.ts`).
+  Metrics have no fixed list, so new ones of the worker appear by themselves.
+- For many evaluations: five lines per dataset until all are asked for, four datasets per page, *Results by dataset* across all
+  training steps, a filter for steps with or without results, and the best result in the row of each step.
+- The checkpoint table starts with the values that decide, *All values* shows the others, and a chart shows the losses over
+  the checkpoints. With more than eight checkpoints of several steps it starts with the best one of each step.
+
+## 2026-12-28 13:20 CET — Training methods by phase with their GPU memory
+
+- Luntu's recipe picker (author request) shows the three training phases in their usual order, a row per method and a button
+  each for QLoRA, LoRA and full training with the GPU memory from which a model fits (`RecipePicker.svelte`). The model size
+  starts at 1.7 billion parameters; any number can be typed, and a list holds the usual sizes.
+- The memory comes from the estimate of the batch plan (`recipes.memory`), for `MODEL_SIZES` with shapes between those of Qwen
+  models; the page interpolates other sizes. `GET /api/recipes` returns `memory` in place of the hand-written `stats`.
+- [Training steps and recipes](../research.md#training-steps-and-recipes) has the same overview and a shorter table of defaults.
+
+## 2026-12-28 11:35 CET — Transfer to filled hosts, passwords in exports, newer upstream images: v0.17.0
+
+- Transfer adds to a filled host (author request, step 2 of the [proposal](../proposals/done/export-purposes.md)): research
+  models and downloaded datasets are parts of their own, `models-research` and `datasets-hub`. An import adds what the volume
+  lacks, one model or dataset at a time, and never replaces one. Own datasets, dataset sources, Luntu's accounts and its
+  projects are parts too: `datasets-own`, `datasets-sources`, `accounts`, `projects`.
+- Passwords and secrets (author request, step 3): the part `secrets`, only in encrypted exports, and in Luntu only for accounts
+  that manage accounts. Keys that only the services use among themselves are never exported.
+  [Passwords and secrets](../transfer.md#passwords-and-secrets)
+- Archive formats 7, and 8 when encrypted. `[transfer] default_export` replaces the three `default_*` lists.
+- Fixed: an import or export that was killed left its unpacked copy in `/var/tmp` for good. The next one now removes it
+  (`locks.disk_stage`).
+- Installer cache: `loaf setup` compares each cached installer with the hash recorded at its download and refuses a changed
+  one. `loaf setup --accept-cache` records an earlier cache without a new download (`installcache.py`).
+- Upstream images: Open WebUI v0.14.3, Node 24.24.0, OpenLIT 2.3.0, SearXNG 2026.12.26, alpine/git 2.56.1. What stays open is
+  in the [dependency inventory](../issues/dependencies.md#d33-development-checks).
+- Advanced training, the parts that need no decision: the measurement scores exact answers and abstentions, and
+  `loaf research measure` reports text that training and test data share (`overlap.py`).
+- The power loss test covers one import that adds to a volume and replaces the data of another.
+- Fixed, found with a 40 GiB export: Docker's log kept a second copy of every volume that an export saved, four times its size
+  and in plain text, until the helper ended. The helpers no longer log (`HELPER_RUN`).
+- Fixed, found in the same test: the helper of an interrupted export went on reading and kept its volume in use. It now ends
+  with the export (`_named_helper`).
+- Fixed after the audit: a plain export of a deployment that had imported `secrets` and never started Luntu contained them;
+  an unrecorded Debian package became trusted by an export and import; a power failure in the last step of an import could
+  remove the volumes that it had created; `loaf import transfer` was refused while Luntu ran, and now stops and starts the
+  services; nested folders of imported dataset sources were unreadable for Luntu.
+- Former export passwords (author decision, Issue 35): a replaced export password stays as `export-password-YYYYMMDD` until
+  somebody removes it (`store.export_passwords`), and an import tries all of them. Luntu's Secrets page and `loaf secrets` list
+  them apart with the day of their creation, which travels in `secrets`. The list of the exports shows an open or a closed
+  padlock for each encrypted export (`GET /system/backups/locks`). [Export passwords](../transfer.md#export-passwords)
+- Read-only research data (Issue 36): while a restore writes research volumes, Luntu's backend answers every change with 503 and
+  goes on showing its pages (`Pause.freeze`).
+- Restoring `accounts` in Luntu, also with `projects` or `secrets`, needs the permission *Manage users* (Issue 37).
+- Fixed, found with a queued export of `secrets`: the guard checks a command again before it runs, without the account's
+  permissions, and refused it even for administrators. The permissions now stay with the command.
+- Fixed, author report: the output of an Activity entry repeated its Docker commands and its result. It now holds only what the
+  command printed. A failed Docker command names its exit status and points to the output instead of printing its options.
+- Fixed, in v0.16 too: two chats that started at the same moment could choose the same subnet, and the second one failed with
+  "403". The provisioner now takes the next subnet (`create_network`).
+- Patched upstream images (author approval): Python in SearXNG; Node.js, the OTLP receiver, GnuTLS and Perl in OpenLIT, whose
+  image optimizer the gate now closes. Critical findings with a fix: SearXNG 1 to 0, OpenLIT 15 to 3, which are in Next.js.
+  [D24](../issues/dependencies.md#d24-openlit), [D26](../issues/dependencies.md#d26-mcpo-and-searxng)
+- Issue 32 is accepted (author decision) and now part of the [threat model](../threat-model.md#what-a-taken-over-command-guard-can-still-do).
+- New agent roles (author request): `system-engineer-junior` and `system-engineer-senior` answer the hard questions of other agents.
+- Considered and rejected: one Docker socket proxy for all services with roles and tokens.
+  [Why each service has its own proxy](../threat-model.md#why-each-service-has-its-own-proxy)
+
 ## 2026-12-28 05:49 CET — Shared system deployment, lock and folders for the group: v0.16.1
 
 - Fixed, author report, in v0.15.0 and v0.16.0 too: *Save and apply* and every other command of Luntu failed in the Debian
@@ -32,7 +115,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   then follows it; Luntu and `loaf secrets derive` warn that both administrators need the same password. Off by default.
 - Default export (author request 2026-12-28): `loaf export` without types and a new export in Luntu take every part, now also
   `models-training` and the `swift` images. A deployment that stored its own lists keeps them.
-- Exports by purpose (author request 2026-12-28, step 1 of the [proposal](../proposals/export-purposes.md)): one dialog for
+- Exports by purpose (author request 2026-12-28, step 1 of the [proposal](../proposals/done/export-purposes.md)): one dialog for
   export and restore with three purposes, two columns, *Only* and a summary with the matching command; aliases `transfer`,
   `local` and `backup`. Docker images are a section apart from installers and source.
 - Password of one export: entered in the dialog or with `loaf export --password-stdin`. The guard keeps it in memory for one
@@ -70,7 +153,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Fixed: a deployment with sealed secrets could not start after an update that added a secret; the export list sorted
   exports of different time zones as text.
 - Decision: the guard keeps building `loaf/luntu`. Open: hashes for the installer cache.
-  [Improvements](../proposals/improvements.md)
+  [Improvements](../proposals/done/improvements.md)
 
 ## 2026-12-27 20:45 CET — One clear message when Docker refuses the account
 

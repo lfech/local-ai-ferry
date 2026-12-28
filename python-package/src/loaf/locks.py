@@ -1,10 +1,12 @@
 """Coordinate project changes and shared runtime cleanup."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import errno
 import os
 from pathlib import Path
+import shutil
 import stat
+from tempfile import TemporaryDirectory
 from typing import Any, Iterator
 
 from . import assets
@@ -163,3 +165,48 @@ def runtime_cleanup_lock(home: Path) -> Iterator[None]:
 
     with lock_file(path, message):
         yield
+
+
+# --- Unpacked exports in the temporary folder ---
+STAGE_LOCK = ".loaf-stage"
+
+
+@contextmanager
+def disk_stage(prefix: str) -> Iterator[Path]:
+    """A private folder for the parts of an export, on the disk for large temporary files.
+
+    A kill or a power failure leaves the folder behind, which can be as large as the export. Its process holds a lock on a
+    file in it, so the next stage of the same user removes the folders whose process is gone.
+    """
+    import fcntl
+
+    parent = assets.disk_temp_dir()
+    drop_stale_stages(parent, prefix)
+    with TemporaryDirectory(prefix=prefix, dir=parent) as folder:
+        pending = Path(folder) / f"{STAGE_LOCK}.new"
+        descriptor = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        try:
+            # The file gets its name only with the lock, so nobody takes a new folder for a stale one.
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+            os.fsync(descriptor)
+            pending.rename(pending.with_name(STAGE_LOCK))
+            stage = Path(folder) / "stage"
+            stage.mkdir()
+            yield stage
+        finally:
+            os.close(descriptor)
+
+
+def drop_stale_stages(parent: Path, prefix: str) -> None:
+    import fcntl
+
+    for folder in parent.glob(f"{prefix}*"):
+        with suppress(OSError):
+            if folder.is_symlink() or folder.stat().st_uid != os.geteuid():
+                continue
+            descriptor = os.open(folder / STAGE_LOCK, os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                shutil.rmtree(folder)
+            finally:
+                os.close(descriptor)

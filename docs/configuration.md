@@ -104,7 +104,7 @@ The first command that writes creates the folder. loaf never uses a settings fol
 command that runs in `config/` stops and asks for the project's folder.
 
 `[transfer] archive_version_min` names the oldest archive format that import
-accepts. This release writes and accepts format 5 only. Archives of an older format need the launcher in their
+accepts. This release writes and accepts format 7, and 8 for encrypted exports. Archives of an older format need the launcher in their
 export folder. [Archive contents](transfer.md#archive-contents)
 
 `[open_terminal]` configures the Open Terminal service. [Terminal server](terminal-server.md)
@@ -221,11 +221,11 @@ These versions were tested together:
 | Image | Version |
 | --- | --- |
 | Ollama | 0.40.18 |
-| Open WebUI | 0.13.4 (slim) |
+| Open WebUI | 0.14.3 (slim) |
 | Open Terminal | 0.17.20 (slim) |
-| SearXNG | 2026.12.1-6438ff578 |
-| MCPO | 0.0.21 on Python 3.12, with Node 24.16.0 and uv 0.13.10 |
-| OpenLIT | 2.2.0 |
+| SearXNG | 2026.12.26-34c191342 |
+| MCPO | 0.0.21 on Python 3.12, with Node 24.24.0 and uv 0.13.10 |
+| OpenLIT | 2.3.0 |
 | ClickHouse | 26.3.62.3 |
 | OpenTelemetry Collector | 0.166.0 |
 
@@ -348,7 +348,7 @@ not protect against anyone who controls Docker on the host.
 | Task | How |
 | --- | --- |
 | Show a value | In Luntu, show or copy it on the Secrets page; once the secrets are encrypted, the page asks for the password. On the host, `loaf secrets -v` prints the values after that password, or after a confirmation while they are not encrypted. |
-| Replace a value | Renew on the Secrets page, or `loaf secrets renew NAME`. The services that use it start again; the command names them and asks first. |
+| Replace a value | Renew on the Secrets page, or `loaf secrets renew NAME`. The services that use it start again; the command names them and asks first. A replaced export password stays as a [former one](transfer.md#export-passwords). |
 | Take the export password from the Luntu password | *Use Luntu password* on the Secrets page, or `loaf secrets derive`. [Encrypted exports](transfer.md#encrypted-exports) |
 | Script it | `--password-stdin` reads the password from standard input. [Command options](cli-help.md#secrets) |
 | Change the password | Change it in Luntu's account panel. The secrets stay encrypted, now with the new password. |
@@ -380,8 +380,8 @@ a file for you to check and save. The internal
 | `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
 | `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
 | `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in Luntu's Configuration page for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
-| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
-| `[images] webui_image_hash` | `0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | Pins the Open WebUI base by digest. |
+| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.14.3-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
+| `[images] webui_image_hash` | `89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47` | Pins the Open WebUI base by digest. |
 | `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[luntu]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
 | `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
 | `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
@@ -389,10 +389,10 @@ a file for you to check and save. The internal
 | `[images] swift_mode` | `cuda-slim` | `cuda-slim` builds on `swift_image` with pinned vLLM wheels and uses the GPUs (9.3 GB); `cuda` builds on the complete `vllm_image` (26.8 GB); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. Each built variant stays until you delete it; Luntu's Images page switches between them. [Research](research.md#export-a-checkpoint) |
 | `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
 | `[images] terminal_server_image_hash` | `e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pins the Open Terminal base by digest. |
-| `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
-| `[images] web_search_image_hash` | `dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a` | Pins the SearXNG base by digest. |
-| `[images] openlit_image` | `ghcr.io/openlit/openlit:2.2.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
-| `[images] openlit_image_hash` | `ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e` | Pins the OpenLIT base by digest. |
+| `[images] web_search_image` | `searxng/searxng:2026.12.26-34c191342` | Pinned for repeatable builds. |
+| `[images] web_search_image_hash` | `65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b` | Pins the SearXNG base by digest. |
+| `[images] openlit_image` | `ghcr.io/openlit/openlit:2.3.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
+| `[images] openlit_image_hash` | `c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9` | Pins the OpenLIT base by digest. |
 | `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.3.62.3` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
 | `[images] openlit_clickhouse_image_hash` | `de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a` | Pins the ClickHouse base by digest. |
 | `[images] telemetry_image` | `otel/opentelemetry-collector:0.166.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[openlit] telemetry_enabled`. A newer 0.x release may rename metrics that `loaf status` reads. |
@@ -417,7 +417,6 @@ a file for you to check and save. The internal
 | `[openwebui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
 | `[openwebui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
 | `[openwebui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
-| `[openwebui] subagents_background` | `false` | Subagents run only while their chat waits for them. |
 | `[openwebui] subagents_max_background` | `1` | Bounds background runs once they are allowed. |
 | `[openwebui] code_execution` | `true` | Pyodide runs Python in the browser, without a server or network. |
 | `[openwebui] image_generation` | `false` | Needs a provider that the administrator configures. |
@@ -428,12 +427,11 @@ a file for you to check and save. The internal
 | `[openwebui] disable_startup_config_sync` | `false` | The Luntu settings database stays the one source of these WebUI settings; each start replaces admin panel changes. |
 | `[online] enabled` | `true` | One switch for the deployment: online allows internet access, downloads, image builds and upgrades; offline turns them off. Web search stays runnable offline but is then local network only. `loaf run online`/`offline` and Luntu's Overview switch it. |
 | `[transfer] backup_dir` | `exports` | Folder of the exports; a relative path starts at the data folder of the deployment. |
-| `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, models-training, luntu, telemetry` | The volumes that an export without type names saves. Every volume is on; `models-training` grows with every training. [Default selection](transfer.md#default-selection) |
+| `[transfer] default_export` | `backup` | What an export without type names saves: purposes (`transfer`, `local`, `backup`) or archive types. A full backup leaves out nothing that was made here; `models-training` grows with every training. [Default selection](transfer.md#default-selection) |
 | `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, swift, insight` | The image groups of an export without type names. Every group is on; `swift`, the MS-SWIFT worker image, is the largest. |
-| `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] encrypt_exports` | `false` | Encrypts each export with the export password; see [Encrypted exports](transfer.md#encrypted-exports). |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
-| `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes and the only one it accepts. |
+| `[transfer] archive_version_min` | `7` | Format 7 is the one this release writes and the oldest one it accepts. |
 | `[open_terminal] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
 | `[open_terminal] apt_source_file` | blank | Chat containers use the image's own APT sources. |
 | `[open_terminal] apt_repository_dir` | blank | No local repository is mounted. System → Images has a “Use configured APT sources (Open Terminal)” build option for these two settings; it needs the terminal server enabled. |

@@ -3,7 +3,9 @@
 [Project overview](../../README.md) · [Implemented research platform](done/llm-research/README.md) ·
 [Research guide](../research.md) · [Requirements](../specification/requirements.md#9-research)
 
-Status: proposal, for the author's decision. Nothing here is implemented or scheduled.
+Status: in development. The parts that needed no decision are done in v0.17.0: exact-match and abstention scores, and the
+comparison of an evaluation dataset with the training data ([research guide](../research.md#tell-knowledge-from-style)). The
+author decided the open questions on 2026-12-28 ([decisions](#decisions-of-the-author)).
 
 ## Goal
 
@@ -27,6 +29,8 @@ Without it no training gain can be judged: fine-tuning on facts is only worth th
 
 - Open WebUI knowledge search on the slim image needs PostgreSQL with pgvector, an extraction service (docling-serve)
   and an embedding model in Ollama; reranking needs a server beside Ollama or the full image (old gap G5).
+- Ingestion into Open WebUI knowledge bases uses a dedicated Open WebUI account `loaf-knowledge` that loaf creates
+  with a generated password, listed with the secrets; the administrator shares its knowledge bases (author, 2026-12-28).
 - A read-only mount of source folders for tools (Open Terminal, MCPO) or ingestion of repositories into knowledge
   bases, so code can be looked up (G6).
 - Structured lookup of requirement, trace, test and BOM tables in one SQLite file offered through MCPO.
@@ -35,9 +39,9 @@ Without it no training gain can be judged: fine-tuning on facts is only worth th
 ### 2. Evaluation set and measurement
 
 - Experts write 200 to 500 questions with reference answers and source passages, frozen and split by document.
-- `loaf research measure` covers BLEU/Rouge-style scoring through EvalScope. Missing: exact-match and abstention
-  scoring, retrieval recall@k, a run through Open WebUI's retrieval API and VHDL fixtures checked with GHDL (G7).
-- Held-out and contamination checks (documents of the evaluation set never in training data).
+- `loaf research measure` covers BLEU, Rouge, exact-match and abstention scoring, and names questions that the training data
+  also holds. Missing: retrieval recall@k, a run through Open WebUI's retrieval API and VHDL fixtures checked with GHDL (G7).
+- A split by document, so that no source document of the evaluation set is in the training data. loaf compares the texts only.
 
 ### 3. Data pipeline stages beyond the pre-training corpus
 
@@ -64,9 +68,9 @@ Without it no training gain can be judged: fine-tuning on facts is only worth th
 
 ### 5. Scale-up
 
-A 7 to 8B continued pre-training needs about 80 GB of GPU memory. The author's host has 16 GB. Options are an
-on-premises server or a rented GPU that sees only data every reader may see. Worth deciding only after the 0.5 to 1.5B
-pilot shows a gain over SFT alone.
+A 7 to 8B continued pre-training needs about 80 GB of GPU memory. The author's host has 16 GB. Hardware is not rented:
+every feature is built and tested at small sizes (0.5 to 1.5B) on the 16 GB host, and the author tests the large sizes on
+their own hardware later.
 
 ### 6. Collaboration and repeated learning
 
@@ -75,20 +79,51 @@ pilot shows a gain over SFT alone.
 - Shared resources between accounts and organizational groups with access rules; learning consent per account.
 - Repeated learning from approved corrections: opt-in per account, a lineage ledger, a candidate compared with the
   base and cheaper alternatives, human approval, rollback.
-- Dynamic adapter loading and unloading in the serving runtime (not possible with Ollama today).
+- Dynamic adapter loading and unloading in the serving runtime. The pinned Ollama refuses new LoRA adapters and loads
+  each adapter model with its own copy of the base. The llama.cpp server can: it loads the base once and applies
+  adapters per request (`/lora-adapters`), so it would be a second serving runtime beside Ollama, the same image as the
+  reranker.
 - Memory preflight from measured profiles and support for more than one GPU lease per job.
 - SEAL-style experiments (self-edit and bounded learning directives), only as a research lead.
 
-## Decisions needed from the author
+## Decisions of the author
 
-1. Goal: exact fact recall, domain fluency for code and VHDL, or both. Fact recall alone does not need CPT.
-2. Is a 7 to 8B CPT on rented or bought hardware acceptable, or does everything stay on the 16 GB host?
-3. Knowledge search: slim image plus pgvector and docling-serve, or the full image; is a reranker server acceptable?
-4. Does data preparation for SFT stay in loaf (more worker stages) or does loaf accept finished datasets?
-5. Policy for third-party, contractor and copyleft code, and who decides on files with confidentiality labels.
-6. Acceptable converter licences: Docling alone, or also Marker and MinerU.
-7. Reference model family (a base and an instruct checkpoint under Apache-2.0).
-8. Which of the collaboration features (item 6) are wanted at all; they change the specification.
+Taken on 2026-12-28.
+
+1. **Goal:** both exact fact recall and domain fluency for code and VHDL. Continued pre-training on the raw documents
+   stays in either way.
+2. **Hardware:** nothing is rented. Development tests at small sizes on the 16 GB host; the author tests the large sizes
+   on their own hardware.
+3. **Knowledge search:** the slim image with pgvector and docling-serve, an embedding model in Ollama and the optional
+   llama.cpp server as reranker with bge-reranker-v2-m3. loaf may run the llama.cpp server image, also for dynamic
+   adapter loading (item 6). Research of 2026-12-28 for this path: `pgvector/pgvector` (PostgreSQL 17, about 156 MB, by
+   digest), docling-serve 1.43.0 (MIT, CPU image 4.4 GB, models mounted offline), an embedding model that Ollama serves
+   (Qwen3-Embedding-0.6B, Apache-2.0, or bge-m3, MIT, about 0.64 GB each) and, as the optional reranker, the llama.cpp
+   server image (`ghcr.io/ggml-org/llama.cpp:server`, 0.32 GB, pinned by digest) with bge-reranker-v2-m3 (Apache-2.0)
+   on its `/v1/rerank` API, which Open WebUI's external reranker speaks. The full image builds its reranker in only
+   as a build argument and downloads its CUDA models on first use, which does not work offline.
+4. **Data preparation:** both. loaf adds the SFT worker stages of item 3 and still accepts finished datasets.
+5. **Code policy:** all code may be used for training, including third-party, contractor and copyleft code. loaf keeps
+   no policy for labelled files.
+6. **Converters:** Marker and MinerU are weighed against Docling by benefit and complexity; one that is added later is
+   optional. Result of the comparison (2026-12-28): none is added now. Marker's model weights carry a revenue limit and a
+   no-compete clause, so Marker is out. MinerU (4.5.x) scores higher on tables and formulas (OmniDocBench v1.6) and its
+   VLM weights are Apache-2.0, but its code licence adds conditions, it releases several times a week and its better
+   tiers need a GPU. It would come as an optional image of its own only if Docling fails on tables or formulas of real
+   documents. The author decided not to add MinerU now.
+7. **Reference model family:** the most suitable base and instruct pair under Apache-2.0 is chosen by research. Result
+   (2026-12-28): Qwen3, Apache-2.0 at every size with one tokenizer; MS-SWIFT 4.6.2 registers it, the pinned llama.cpp
+   converts it and the pinned Ollama serves it with tools. The author chose the 0.6B as the pilot (`Qwen/Qwen3-0.6B-Base`
+   and `Qwen/Qwen3-0.6B`), with the 1.7B as the next step and later `Qwen/Qwen3-8B-Base` and `Qwen/Qwen3-8B`. The post-trained checkpoints are hybrid thinking models;
+   there is no plain instruct at these sizes. Runner-up Qwen2.5-Coder (0.5B, 1.5B, 7B; its 3B is not Apache). Granite
+   4.x has no MS-SWIFT model type, OLMo lacks the sizes. Qwen3's pre-training data is not open, so the replay corpus
+   is separate. The author chose the smaller one: the pinned Khan Academy slice of HuggingFaceTB/cosmopedia
+   (Apache-2.0, synthetic, 49 MB) rather than HuggingFaceFW/fineweb-edu (ODC-By, natural text, samples of many GB).
+8. **Collaboration:** every feature of item 6 goes in, with its specification changes.
+9. **Training arguments that Luntu sets (RUI-12):** Luntu fills in `reward_funcs` and `teacher_model` itself. An
+   account may override them: Luntu warns, and the account's value is used. Each such field has a button "Return to
+   Luntu values" that restores Luntu's value. An account may add its own `external_plugins` beside the ones Luntu
+   sets.
 
 ## Rough order
 

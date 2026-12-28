@@ -271,7 +271,8 @@ async def monitor(luntu: Luntu):
             luntu.busy += 1
             try:
                 await sync_runs(luntu)
-                if last is None or time.monotonic() - last >= REINDEX_SECONDS:
+                # A volume that a restore is writing is indexed when it is complete.
+                if not luntu.read_only and (last is None or time.monotonic() - last >= REINDEX_SECONDS):
                     last = time.monotonic()
                     reindex(luntu)
             except Exception:
@@ -284,14 +285,28 @@ async def monitor(luntu: Luntu):
 # CTL-14: the pause that the guard asks for while it replaces Luntu's own volume. Luntu answers every API request
 # with 503, waits for those in flight, closes its ledger and tells the guard; when the guard ends the pause, Luntu
 # opens the ledger again, indexes what the restored volumes hold and tells the guard. A failure to re-index still
-# ends the pause: the ledger stays open and Luntu keeps serving.
+# ends the pause: the ledger stays open and Luntu keeps serving. While a restore writes only the research volumes, Luntu
+# stays open and refuses what would change them (access.py).
+async def follow_freeze(luntu: Luntu, guard, wanted: bool, acknowledged: bool) -> bool:
+    """Refuse changes of research data while the guard asks for it. Returns whether the guard knows that none is in flight."""
+    was, luntu.read_only = luntu.read_only, wanted
+    if wanted and not acknowledged and luntu.changing == 0:
+        await guard.call("POST", "/pause/ack", body={"read_only": True})
+        return True
+    if was and not wanted:
+        await guard.call("POST", "/pause/ack", body={"read_only": False})
+        return False
+    return acknowledged
+
+
 async def watch_pause(luntu: Luntu, interval: float = 1.0):
     guard = present(luntu.guard)
-    closed = False
+    closed = frozen = False
     while True:
         try:
             status, state = await guard.call("GET", "/pause", timeout=5)
             if status == 200 and isinstance(state, dict):
+                frozen = await follow_freeze(luntu, guard, bool(state.get("read_only")), frozen)
                 if state.get("paused"):
                     luntu.paused = {**(luntu.paused or {}), "title": state.get("title"),
                                     "progress": state.get("progress")}

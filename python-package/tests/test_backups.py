@@ -30,9 +30,11 @@ if HAS_AIOHTTP:
 
 NAME = "20261220-1015_local-ai-ferry"
 SHA = "0" * 64
+# The parts of Luntu's volume that an import of the accounts and projects replaces.
+PARTS = ("ledger", "settings/accounts.json")
 
 
-def manifest(types=("config", "luntu"), **changes):
+def manifest(types=("config", "accounts"), **changes):
     items = []
     for kind in types:
         item = {"type": kind, "members": [{"path": f"{kind}.tar", "size": 100, "sha256": SHA}], "bytes": 100}
@@ -56,7 +58,7 @@ def write_backup(directory: Path, name=NAME, data=None, launcher=True) -> Path:
     return folder
 
 
-GROUP_IDS = ["docker-images", "setup-files", "model-store", "luntu-data", "webui", "research", "traces"]
+GROUP_IDS = ["docker-images", "setup-files", "model-store", "datasets", "luntu-data", "webui", "research", "traces"]
 
 
 class BackupFixture(unittest.TestCase):
@@ -75,7 +77,7 @@ class BackupFixture(unittest.TestCase):
 
 class ListingTests(BackupFixture):
     def test_a_backup_is_listed_from_its_manifest_without_hashing_the_archive(self):
-        write_backup(self.dir, data=manifest(("config", "images", "luntu", "chats", "terminals")))
+        write_backup(self.dir, data=manifest(("config", "images", "accounts", "chats", "terminals")))
         with mock.patch("loaf.transfer.file_digest") as digest:
             listing = backups.listing(self.scope, None)
         digest.assert_not_called()
@@ -87,7 +89,7 @@ class ListingTests(BackupFixture):
         self.assertEqual(entry["created"], "2026-12-20T10:15:00+00:00")
         self.assertGreater(entry["size"], 100)
         tree = {group["id"]: [leaf["id"] for leaf in group["children"] if leaf["available"]] for group in entry["parts"]}
-        self.assertEqual(tree, {"docker-images": ["images"], "setup-files": [], "model-store": [], "luntu-data": ["config", "luntu"],
+        self.assertEqual(tree, {"docker-images": ["images"], "setup-files": [], "model-store": [], "datasets": [], "luntu-data": ["config", "accounts"],
                                 "webui": ["chats", "terminals"], "research": [], "traces": []})
         leaves = backups.leaves(entry["parts"])
         # Every part is there: one that the export lacks says so and cannot be chosen.
@@ -95,14 +97,14 @@ class ListingTests(BackupFixture):
         self.assertTrue(all(leaf["default"] == leaf["available"] for leaf in leaves.values()))
         self.assertEqual((leaves["models"]["reason"], leaves["models"]["size"]), ("Not in this export", None))
         self.assertEqual(leaves["terminals"]["requires"], ["chats"])
-        self.assertEqual(leaves["luntu"]["size"], 100)
+        self.assertEqual(leaves["accounts"]["size"], 100)
         self.assertIn("loaf/ollama-offline:latest", leaves["images"]["note"])
         details = entry["details"]
         self.assertEqual((details["loaf"], details["client"], details["version"], details["archive"],
                           details["files"], details["bytes"]),
                          ("0.0.0", None, transfer.ARCHIVE_VERSION, f"{NAME}.tar.gz", 5, 500))
         self.assertEqual([item["type"] for item in details["items"]],
-                         ["config", "images", "luntu", "chats", "terminals"])
+                         ["config", "images", "accounts", "chats", "terminals"])
         images = next(item for item in details["items"] if item["type"] == "images")
         self.assertEqual([image["tag"] for image in images["images"]],
                          ["loaf/ollama-offline:latest", "loaf/open-webui:latest"])
@@ -157,7 +159,7 @@ class InspectionTests(BackupFixture):
         self.assertLess(older, newer)
 
     def test_inspect_folder_reports_parts_size_created_launcher_and_details(self):
-        folder = write_backup(self.dir, data=manifest(("config", "images", "luntu", "chats", "terminals")))
+        folder = write_backup(self.dir, data=manifest(("config", "images", "accounts", "chats", "terminals")))
         info = backups.inspect_path(folder, 5)
         self.assertEqual((info["kind"], info["name"], info["error"]), ("folder", NAME, None))
         self.assertEqual(info["path"], str(folder))
@@ -168,18 +170,18 @@ class InspectionTests(BackupFixture):
         self.assertEqual((info["namespace"], info["launcher"]), ("loaf", True))
         self.assertEqual([group["id"] for group in info["parts"]], GROUP_IDS)
         self.assertEqual([item["type"] for item in info["details"]["items"]],
-                         ["config", "images", "luntu", "chats", "terminals"])
+                         ["config", "images", "accounts", "chats", "terminals"])
         self.assertEqual(info["details"]["archive"], f"{NAME}.tar.gz")
 
     def test_inspect_archive_file_reports_the_same_parts_and_its_own_size(self):
-        folder = write_backup(self.dir, data=manifest(("config", "luntu")))
+        folder = write_backup(self.dir, data=manifest(("config", "accounts")))
         archive = sorted(folder.glob("*.tar.gz"))[0]
         info = backups.inspect_path(archive, 5)
         self.assertEqual((info["kind"], info["name"], info["path"]), ("archive", archive.name, str(archive)))
         self.assertEqual(info["size"], archive.stat().st_size)
         self.assertEqual(info["created"], "2026-12-20T10:15:00+00:00")
         self.assertFalse(info["launcher"])
-        self.assertEqual([item["type"] for item in info["details"]["items"]], ["config", "luntu"])
+        self.assertEqual([item["type"] for item in info["details"]["items"]], ["config", "accounts"])
         self.assertEqual(info["details"]["archive_size"], archive.stat().st_size)
 
     def test_inspect_refuses_missing_paths_broken_folders_and_unseen_host_paths(self):
@@ -240,7 +242,7 @@ class InspectionTests(BackupFixture):
         text = backups.report_inspection(backups.inspect_path(folder, 5))
         for expected in ("Export inspection", str(folder), "export folder", "Created", "2026-12-20T10:15:00+00:00",
                          "Archive size", "Deployment", "Loaf version", "Launcher", "present", "Parts", "Settings",
-                         "Accounts and projects", "Total"):
+                         "Accounts", "Total"):
             self.assertIn(expected, text)
 
 
@@ -248,16 +250,16 @@ class TreeTests(BackupFixture):
     def test_the_tree_of_a_new_backup_follows_the_defaults_of_the_deployment(self):
         tree = backups.create_parts(self.scope)
         self.assertEqual([group["id"] for group in tree], GROUP_IDS)
-        self.assertEqual([group["origin"] for group in tree], ["fetched"] * 3 + ["local"] * 4)
+        self.assertEqual([group["origin"] for group in tree], ["fetched"] * 4 + ["local"] * 4)
         leaves = backups.leaves(tree)
         images = [f"image:{name}" for name in config.TRANSFER_IMAGES]
         self.assertEqual([leaf["id"] for leaf in tree[0]["children"]], images)
         self.assertEqual([leaf["id"] for leaf in tree[1]["children"]], ["installers", "source"])
         self.assertEqual(sorted(leaves), sorted([*images, *(kind for kind in transfer.TYPES if kind != "images")]))
         # BAK-5: the packaged defaults take every part that the deployment has.
-        self.assertTrue(leaves["models"]["default"] and leaves["luntu"]["default"] and leaves["image:ollama"]["default"])
+        self.assertTrue(leaves["models"]["default"] and leaves["accounts"]["default"] and leaves["image:ollama"]["default"])
         for name, leaf in leaves.items():
-            self.assertEqual(leaf["default"], leaf["available"], name)
+            self.assertEqual(leaf["default"], leaf["available"] and name not in transfer.OPTIONAL_TYPES, name)
         # Not a checkout: no source. The services that are off are unavailable with their reason, and never default.
         self.assertFalse(leaves["source"]["available"])
         self.assertIn("checkout", leaves["source"]["reason"])
@@ -272,8 +274,8 @@ class TreeTests(BackupFixture):
         images = {tag: {"id": "sha256:x", "size": 1000, "layers": 2}
                   for tags in transfer.image_groups(self.scope.settings, self.scope.namespace).values() for tag in tags}
         stats = {kind: {"files": 1, "bytes": index * 100}
-                 for index, kind in enumerate(("models", "models-research", "research-datasets", "chats", "terminals",
-                                               "tools", "models-training", "luntu"), start=1)}
+                 for index, kind in enumerate(("models", "models-research", "datasets-hub", "chats", "terminals",
+                                               "tools", "models-training", "accounts"), start=1)}
         with mock.patch.object(transfer, "image_details", return_value=images), \
                 mock.patch.object(transfer, "volume_stats", return_value=stats), \
                 mock.patch.object(transfer, "entry_stats", return_value={"files": 2, "bytes": 50}), \
@@ -286,7 +288,7 @@ class TreeTests(BackupFixture):
         # ollama has two tags and every tag measures 1000 bytes.
         self.assertEqual(leaves["image:ollama"]["size"], 2000)
         self.assertEqual(leaves["chats"]["size"], 400)
-        self.assertEqual(leaves["luntu"]["size"], 800)
+        self.assertEqual(leaves["accounts"]["size"], 800)
         self.assertIsNone(backups.leaves(backups.create_parts(self.scope))["chats"]["size"])
 
     def test_a_part_takes_the_part_that_it_needs(self):
@@ -302,32 +304,34 @@ class TreeTests(BackupFixture):
         for parts in ([], ["nope"], "config", [3], ["source"]):
             with self.assertRaises(backups.BackupError, msg=str(parts)):
                 backups.create_selection(self.scope, parts)
-        kinds, groups = backups.create_selection(self.scope, ["luntu", "config", "image:ollama", "image:open-webui"])
-        self.assertEqual((kinds, groups), (("config", "images", "luntu"), ("ollama", "open-webui")))
+        kinds, groups = backups.create_selection(self.scope, ["accounts", "config", "image:ollama", "image:open-webui"])
+        self.assertEqual((kinds, groups), (("config", "images", "accounts"), ("ollama", "open-webui")))
         self.assertEqual(backups.create_selection(self.scope, ["config", "config"])[0], ("config",))
 
     def test_every_part_serves_the_purposes_of_its_type(self):
         leaves = backups.leaves(backups.create_parts(self.scope))
         for name, leaf in leaves.items():
+            if name in transfer.OPTIONAL_TYPES:
+                self.assertEqual(leaf["purposes"], [], name)
+                continue
+            # Every other part is either fetched again or made here.
+            self.assertEqual(len(leaf["purposes"]), 2, name)
             self.assertIn("backup", leaf["purposes"], name)
-            self.assertTrue({"transfer", "local"} & set(leaf["purposes"]), name)
-        both = [name for name, leaf in leaves.items() if {"transfer", "local"} <= set(leaf["purposes"])]
-        self.assertEqual(both, ["research-datasets"])
         self.assertEqual(leaves["image:ollama"]["purposes"], ["transfer", "backup"])
-        self.assertEqual(leaves["luntu"]["purposes"], ["local", "backup"])
+        self.assertEqual(leaves["accounts"]["purposes"], ["local", "backup"])
 
     def test_a_restore_says_what_it_does_with_each_part(self):
-        data = manifest(("config", "models", "luntu", "images"), deployment="other")
+        data = manifest(("config", "models", "accounts", "images"), deployment="other")
         leaves = backups.leaves(backups.restore_parts(data))
         self.assertEqual({name: leaf["effect"] for name, leaf in leaves.items() if leaf["available"]},
                          {"images": "replaces", "models": "adds its models, keeps the others", "config": "replaces",
-                          "luntu": "merges the accounts, replaces the rest"})
-        self.assertEqual([name for name, leaf in leaves.items() if leaf["available"] and not leaf["replaces"]], ["models"])
-        self.assertEqual([name for name, leaf in leaves.items() if leaf["available"] and leaf["stops"]], ["models", "luntu"])
+                          "accounts": "merged"})
+        self.assertEqual([name for name, leaf in leaves.items() if leaf["available"] and not leaf["replaces"]], ["models", "accounts"])
+        self.assertEqual([name for name, leaf in leaves.items() if leaf["available"] and leaf["stops"]], ["models", "accounts"])
         # Into another deployment only the types without a deployment go.
         leaves = backups.leaves(backups.restore_parts(data, "loaf"))
         self.assertEqual([name for name, leaf in leaves.items() if leaf["available"]], ["models"])
-        self.assertIn("deployment that exported it", leaves["luntu"]["reason"])
+        self.assertIn("deployment that exported it", leaves["accounts"]["reason"])
         self.assertEqual(leaves["chats"]["reason"], "Not in this export")
 
     # The guard sees the code of the project read-only (RUI-10).
@@ -358,16 +362,16 @@ class TreeTests(BackupFixture):
         data = manifest(("config", "chats", "terminals", "images"))
         self.assertEqual(backups.restore_selection(data, ["terminals", "config"]), ("config", "chats", "terminals"))
         self.assertEqual(backups.restore_selection(data, ["images"]), ("images",))
-        for parts in (["luntu"], ["image:ollama"], [], None):
+        for parts in (["accounts"], ["image:ollama"], [], None):
             with self.assertRaises(backups.BackupError, msg=str(parts)):
                 backups.restore_selection(data, parts)
 
     def test_the_plan_of_a_transfer_follows_its_types(self):
-        self.assertFalse(backups.stops_services(["config", "luntu"], restore=False))
+        self.assertFalse(backups.stops_services(["config", "accounts"], restore=False))
         self.assertTrue(backups.stops_services(["chats"], restore=False))
         self.assertFalse(backups.stops_services(["models"], restore=False))
         self.assertTrue(backups.stops_services(["models"], restore=True))
-        self.assertTrue(backups.stops_services(["luntu"], restore=True))
+        self.assertTrue(backups.stops_services(["accounts"], restore=True))
         self.assertFalse(backups.stops_services(["config", "images"], restore=True))
         # What is asked before a restore promises only what happens to these types.
         self.assertIn("Chats is moved aside", backups.replacement_text(["chats"]))
@@ -375,11 +379,13 @@ class TreeTests(BackupFixture):
             text = backups.replacement_text(kinds)
             self.assertNotIn("moved aside", text)
             self.assertIn("not put back", text)
-        self.assertEqual(backups.replacement_text(["models"]), "The chat models of the archive are added; the others stay.")
-        text = backups.replacement_text(["luntu", "config"])
-        self.assertTrue("moved aside" in text and "not put back" in text and text.endswith("The secrets and administrators of this deployment stay; the other accounts are merged."))
-        self.assertTrue(backups.pauses_luntu(["luntu"]))
-        self.assertFalse(backups.pauses_luntu(["models-research"]) or backups.pauses_luntu(["luntu"], restore=False))
+        self.assertEqual(backups.replacement_text(["models"]), "What this deployment lacks of Chat models is added; the rest stays.")
+        text = backups.replacement_text(["accounts", "config"])
+        self.assertTrue("moved aside" not in text and "not put back" in text
+                        and text.endswith("The passwords and administrators of this deployment stay; the other accounts are merged."))
+        self.assertIn("Projects and run history is moved aside", backups.replacement_text(["accounts", "projects"]))
+        self.assertTrue(backups.pauses_luntu(["accounts"]))
+        self.assertFalse(backups.pauses_luntu(["models-research"]) or backups.pauses_luntu(["accounts"], restore=False))
         self.assertFalse(backups.pauses_luntu(["chats", "models"]))
 
 
@@ -426,21 +432,29 @@ class CommandTests(BackupFixture):
         self.view = system.View(self.scope, self.store, self.engine)
 
     def test_creating_validates_the_parts_and_previews_the_plan(self):
-        body = {"type": "backup.create", "parts": ["luntu", "config", "image:ollama"]}
+        body = {"type": "backup.create", "parts": ["accounts", "config", "image:ollama"]}
         normalized = commands.normalize("backup.create", body, self.view)
-        self.assertEqual(normalized, {"parts": ["config", "luntu", "image:ollama"], "encryption": "plain"})
+        self.assertEqual(normalized, {"parts": ["config", "accounts", "image:ollama"], "encryption": "plain"})
         with mock.patch("loaf.transfer.release_executable", side_effect=transfer.TransferError("none")):
             preview = commands.preview_result("backup.create", normalized, self.view)
         self.assertEqual(preview["title"], "Create this export?")
         self.assertEqual(preview["verb"], "Export")
         self.assertFalse(preview["danger"])
         self.assertEqual(preview["lists"], [
-            {"title": "Made here", "items": [{"label": "Luntu", "note": "Settings, Accounts and projects"}]},
+            {"title": "Made here", "items": [{"label": "Luntu", "note": "Settings, Accounts"}]},
             {"title": "Downloaded or built", "items": [{"label": "Docker images", "note": "Ollama"}]}])
         self.assertEqual({fact["label"]: fact["value"] for fact in preview["facts"]}, {
             "Saved in": f"a new folder of {self.dir}", "Password": "None: whoever has the folder can read it",
             "Services": "Keep running", "Launcher": "Not included, so the other host needs loaf installed"})
         self.assertNotIn("warning", preview)
+        # Passwords only leave encrypted, and only by an account that manages accounts.
+        secrets = {**body, "parts": ["secrets"]}
+        manager = {**secrets, "_permissions": ["x.users"]}
+        self.assertEqual(commands.normalize("backup.create", manager, self.view),
+                         {"parts": ["accounts", "secrets"], "encryption": "saved-password", "_permissions": ["x.users"]})
+        for refused, message in ((secrets, "manages accounts"), ({**manager, "encryption": "plain"}, "only in an encrypted export")):
+            with self.assertRaisesRegex(commands.CommandError, message):
+                commands.normalize("backup.create", refused, self.view)
         for parts in ([], ["nope"], ["source"], None, "config"):
             with self.assertRaises(commands.CommandError, msg=str(parts)):
                 commands.normalize("backup.create", {"parts": parts}, self.view)
@@ -496,7 +510,7 @@ class CommandTests(BackupFixture):
         self.assertEqual([name for name, leaf in leaves.items() if leaf["stops"]], ["chats", "terminals", "tools", "telemetry"])
 
     def test_restoring_validates_the_folder_and_the_parts_against_the_archive(self):
-        write_backup(self.dir, data=manifest(("config", "chats", "terminals", "luntu")))
+        write_backup(self.dir, data=manifest(("config", "chats", "terminals", "accounts")))
         body = {"type": "backup.restore", "name": NAME, "parts": ["terminals"]}
         normalized = commands.normalize("backup.restore", body, self.view)
         self.assertEqual(normalized, {"name": NAME, "parts": ["chats", "terminals"]})
@@ -507,15 +521,18 @@ class CommandTests(BackupFixture):
             "title": "Replaces your current data", "note": "It comes back if the restore fails.",
             "items": [{"label": "Chats", "size": "100 B"}, {"label": "Terminal files", "size": "100 B"}]}])
         luntu_preview = commands.preview_result(
-            "backup.restore", commands.normalize("backup.restore", {**body, "parts": ["luntu"]}, self.view), self.view)
+            "backup.restore", commands.normalize("backup.restore", {**body, "parts": ["accounts"], "_permissions": ["x.users"]},
+                                                 self.view), self.view)
         self.assertEqual(luntu_preview["lists"][0]["items"], [{
-            "label": "Accounts and projects", "size": "100 B",
-            "note": "Other accounts are merged. The administrators and secrets of this deployment stay."}])
+            "label": "Accounts", "size": "100 B", "note": "The administrators and passwords of this deployment stay"}])
         self.assertIn("Luntu", [fact["label"] for fact in luntu_preview["facts"]])
         # Settings are replaced in place, so a later failure does not bring them back.
         config_preview = commands.preview_result("backup.restore", {"name": NAME, "parts": ["config"]}, self.view)
         self.assertEqual([(entry["title"], [item["label"] for item in entry["items"]]) for entry in config_preview["lists"]],
                          [("Replaces directly", ["Settings"])])
+        # The accounts of an export can get their permissions back by a restore.
+        with self.assertRaisesRegex(commands.CommandError, "manages accounts can restore accounts"):
+            commands.normalize("backup.restore", {**body, "parts": ["accounts"], "_permissions": ["x.backups"]}, self.view)
         for change in ({"name": "../x"}, {"name": None}, {"name": "20250101-0000_local-ai-ferry"},
                        {"parts": ["models"]}, {"parts": []}, {"parts": ["image:ollama"]}):
             with self.assertRaises(commands.CommandError, msg=str(change)):
@@ -528,7 +545,7 @@ class CommandTests(BackupFixture):
         normalized = commands.normalize("backup.restore", {"name": NAME, "parts": ["models"]}, self.view)
         self.assertEqual(normalized["parts"], ["models"])
         preview = commands.preview_result("backup.restore", normalized, self.view)
-        self.assertEqual([(entry["title"], entry["note"]) for entry in preview["lists"]], [("Adds", "The models that you have stay.")])
+        self.assertEqual([(entry["title"], entry["note"]) for entry in preview["lists"]], [("Adds", "What you have stays.")])
 
     def test_an_unreadable_backup_cannot_be_restored(self):
         folder = self.dir / NAME
@@ -564,9 +581,9 @@ class CommandTests(BackupFixture):
         with (mock.patch.object(cli, "export_command", side_effect=export),
               mock.patch.object(cli, "running_services", return_value={"ollama", "webui", "luntu"}),
               mock.patch.object(cli, "stop_command") as stop, mock.patch.object(cli, "start_command") as start):
-            commands.run("backup.create", {"parts": ["chats", "luntu", "image:ollama"]}, self.runtime, Recorder())
+            commands.run("backup.create", {"parts": ["chats", "accounts", "image:ollama"]}, self.runtime, Recorder())
         backup_dir, selected, groups, paused, tolerated, has_progress, client = calls[0]
-        self.assertEqual((backup_dir, selected, groups), (self.dir, ("images", "chats", "luntu"), ("ollama",)))
+        self.assertEqual((backup_dir, selected, groups), (self.dir, ("images", "chats", "accounts"), ("ollama",)))
         self.assertFalse(paused)
         self.assertTrue(has_progress)
         self.assertEqual(client, "luntu")
@@ -582,7 +599,7 @@ class CommandTests(BackupFixture):
               mock.patch.object(cli, "running_services", return_value={"webui"}),
               mock.patch.object(cli, "stop_command"), mock.patch.object(cli, "start_command") as start):
             with self.assertRaises(transfer.TransferError):
-                commands.run("backup.create", {"parts": ["chats", "luntu"]}, self.runtime, Recorder())
+                commands.run("backup.create", {"parts": ["chats", "accounts"]}, self.runtime, Recorder())
         start.assert_called_once()
         status = self.runtime.pause.status()
         self.assertEqual((status["restoring"], status["result"], status["error"]), (False, None, None))
@@ -598,7 +615,7 @@ class CommandTests(BackupFixture):
         stop.assert_not_called()
 
     def test_restoring_luntu_passes_a_lock_that_pauses_only_around_its_database_and_holds_the_store_lock(self):
-        write_backup(self.dir, data=manifest(("config", "luntu", "chats")))
+        write_backup(self.dir, data=manifest(("config", "accounts", "chats")))
         seen = []
 
         def restore(project, archive, kinds, **options):
@@ -611,8 +628,8 @@ class CommandTests(BackupFixture):
         with (mock.patch.object(transfer, "restore", side_effect=restore),
               mock.patch.object(cli, "running_services", return_value={"ollama", "runner", "luntu"}),
               mock.patch.object(cli, "stop_command") as stop, mock.patch.object(cli, "start_command") as start):
-            commands.run("backup.restore", {"name": NAME, "parts": ["luntu", "chats"]}, self.runtime, Recorder())
-        self.assertEqual(seen, [(self.project, ("chats", "luntu"), True, True, True, True)])
+            commands.run("backup.restore", {"name": NAME, "parts": ["accounts", "chats"]}, self.runtime, Recorder())
+        self.assertEqual(seen, [(self.project, ("chats", "accounts"), True, True, True, True)])
         self.assertEqual(stop.call_args.args[3], ["ollama", "runner"])
         self.assertEqual(start.call_args.args[3], ["ollama", "runner"])
         self.assertFalse(self.runtime.pause.status()["restoring"])
@@ -634,7 +651,7 @@ class CommandTests(BackupFixture):
         self.assertIsNone(self.runtime.pause.status()["result"])
 
     def test_a_restore_that_fails_in_its_luntu_lock_ends_the_pause_with_the_error_and_starts_the_services(self):
-        write_backup(self.dir, data=manifest(("config", "luntu")))
+        write_backup(self.dir, data=manifest(("config", "accounts")))
 
         def restore(project, archive, kinds, **options):
             with options["luntu_lock"]():
@@ -644,7 +661,7 @@ class CommandTests(BackupFixture):
               mock.patch.object(cli, "running_services", return_value={"webui"}),
               mock.patch.object(cli, "stop_command"), mock.patch.object(cli, "start_command") as start):
             with self.assertRaises(transfer.TransferError):
-                commands.run("backup.restore", {"name": NAME, "parts": ["luntu"]}, self.runtime, Recorder())
+                commands.run("backup.restore", {"name": NAME, "parts": ["accounts"]}, self.runtime, Recorder())
         start.assert_called_once()
         status = self.runtime.pause.status()
         self.assertEqual((status["result"], status["error"]), ("failed", "volume in use"))
@@ -712,6 +729,92 @@ class PauseTests(unittest.TestCase):
             self.assertEqual((pause.status()["result"], pause.status()["error"]), (None, None))
 
 
+    # Issue 36: a restore of research data keeps Luntu from changing it, and a pause can run inside.
+    def test_a_freeze_waits_for_the_changes_in_flight_and_shows_no_restore(self):
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+            state = pause.poll()
+            if state["read_only"] and now[0] > 1:
+                pause.acknowledge(read_only=True)
+            if state["paused"]:
+                pause.acknowledge(True)
+            if not state["paused"]:
+                pause.acknowledge(False)
+            if not state["read_only"]:
+                pause.acknowledge(read_only=False)
+
+        pause = backups.Pause(clock=lambda: now[0], sleep=sleep)
+        pause.poll()
+        with pause.freeze():
+            self.assertGreater(now[0], 1)
+            self.assertEqual((pause.poll()["read_only"], pause.poll()["paused"], pause.status()["restoring"]), (True, False, False))
+            with pause.hold("Restoring x"):
+                self.assertEqual((pause.poll()["read_only"], pause.poll()["paused"]), (True, True))
+            self.assertTrue(pause.poll()["read_only"])
+        self.assertFalse(pause.poll()["read_only"])
+        pause = backups.Pause(clock=lambda: now[0], sleep=lambda seconds: (now.__setitem__(0, now[0] + seconds), pause.poll()))
+        pause.poll()
+        with self.assertRaisesRegex(backups.BackupError, "still receiving or changing"):
+            with pause.freeze(limit=3):
+                self.fail("the restore started")
+        self.assertFalse(pause.poll()["read_only"])
+
+
+class LockTests(unittest.TestCase):
+    """The padlocks of the Exports page: which saved export password opens which encrypted export (Issue 35)."""
+
+    def test_only_new_exports_and_new_passwords_are_tried(self):
+        opens = {"a": "new", "b": "old", "c": "elsewhere"}
+        tried, reads = [], []
+        saved = [{"name": "export-password", "value": "new"}, {"name": "export-password-20261201", "value": "old"}]
+
+        def passwords(*_):
+            reads.append(1)
+            return list(saved)
+
+        def fits(archive, password):
+            tried.append((archive.name, password))
+            return opens[archive.name] == password
+
+        with tempfile.TemporaryDirectory() as temporary, \
+                mock.patch.object(backups, "backup_dir", return_value=Path(temporary)), \
+                mock.patch.object(backups, "folder_of", side_effect=lambda scope, name: Path(temporary) / name), \
+                mock.patch.object(backups, "archive_of", side_effect=lambda folder, minimum: self.archive(folder.name)), \
+                mock.patch.object(transfer, "fingerprint", side_effect=lambda archive: archive.name), \
+                mock.patch.object(transfer, "fits", side_effect=fits), \
+                mock.patch.object(luntu, "export_passwords", side_effect=passwords):
+            for name in ("a", "b", "c", "plain"):
+                (Path(temporary) / name).mkdir()
+            locks = backups.Locks()
+
+            def answer(days):
+                marks, tries = locks.pending(mock.Mock(), days)
+                for attempt in tries:
+                    attempt()
+                return locks.answer(marks)
+
+            days = {"export-password": "2", "export-password-20261201": "1"}
+            expected = {"a": "export-password", "b": "export-password-20261201", "c": None}
+            self.assertEqual(answer(days), expected)
+            # The second password is not tried on what the first one opened.
+            self.assertEqual(tried, [("a", "new"), ("b", "new"), ("b", "old"), ("c", "new"), ("c", "old")])
+            self.assertEqual((answer(days), len(tried), len(reads)), (expected, 5, 1))
+            self.assertNotIn("new", repr(vars(locks)))
+            # A removed password opens nothing any more, and a new one is tried only where none fits.
+            saved[1:] = [{"name": "export-password-20261202", "value": "elsewhere"}]
+            days = {"export-password": "2", "export-password-20261202": "1"}
+            self.assertEqual(answer(days), {"a": "export-password", "b": None, "c": "export-password-20261202"})
+            self.assertEqual(tried[5:], [("b", "elsewhere"), ("c", "elsewhere")])
+
+    @staticmethod
+    def archive(name):
+        found = mock.Mock(encrypted=name != "plain")
+        found.name = name
+        return found
+
+
 class TransferReplaceTests(unittest.TestCase):
     def test_a_service_container_of_luntu_does_not_block_a_paused_transfer(self):
         listing = b"luntu-ui\nluntu-guard\n"
@@ -730,7 +833,7 @@ class TransferReplaceTests(unittest.TestCase):
 
     def test_replacing_stashes_only_the_luntu_folders_keeps_subpath_folders_and_merges_its_archive(self):
         with mock.patch("subprocess.run") as run:
-            transfer.stash_volume(Path("."), "loaf", "loaf-luntu", "stash", transfer.LUNTU_FOLDERS)
+            transfer.stash_volume(Path("."), "loaf", "loaf-luntu", "stash", PARTS)
             transfer.stash_volume(Path("."), "loaf", "loaf-chats", "stash")
             transfer.stash_volume(Path("."), "loaf", "loaf-models-training", "stash")
             transfer.rollback_volume(Path("."), "loaf", "loaf-chats", "stash")
@@ -738,7 +841,7 @@ class TransferReplaceTests(unittest.TestCase):
         luntu_call, chats_call, training_call, rollback_call, commit_call = (
             call.args[0] for call in run.call_args_list)
         self.assertIn(transfer.STASH_VOLUME, luntu_call)
-        self.assertEqual(luntu_call[-4:], ["stash", "paths", *transfer.LUNTU_FOLDERS])
+        self.assertEqual(luntu_call[-4:], ["stash", "paths", *PARTS])
         self.assertIn(transfer.STASH_VOLUME, chats_call)
         self.assertEqual(chats_call[-2:], ["stash", "all"])
         # Luntu mounts the ui folder of the training volume as a subpath: the folder stays, its contents go.
@@ -786,13 +889,13 @@ class TransferReplaceTests(unittest.TestCase):
             (root / "secrets").mkdir()
             (root / "secrets" / "key").write_text("s")
             inode = (root / "ledger").stat().st_ino
-            subprocess.run(["/bin/sh", "-c", script, "x", stash, "paths", *transfer.LUNTU_FOLDERS], check=True)
+            subprocess.run(["/bin/sh", "-c", script, "x", stash, "paths", *PARTS], check=True)
             self.assertEqual(list((root / "ledger").iterdir()), [])
             self.assertEqual((root / "ledger").stat().st_ino, inode)
             self.assertEqual(sorted(path.name for path in (root / "settings").iterdir()), ["loaf.db"])
             (root / "ledger" / "new").write_text("new")
             (root / "settings" / "accounts.json").write_text('["new"]')
-            subprocess.run(["/bin/sh", "-c", rollback, "x", stash, "paths", *transfer.LUNTU_FOLDERS], check=True)
+            subprocess.run(["/bin/sh", "-c", rollback, "x", stash, "paths", *PARTS], check=True)
             self.assertEqual(sorted(path.name for path in (root / "ledger").iterdir()), ["luntu.db"])
             self.assertEqual((root / "settings" / "accounts.json").read_text(), "[]")
             self.assertEqual((root / "settings" / "loaf.db").read_text(), "keep")
@@ -809,12 +912,13 @@ class TransferReplaceTests(unittest.TestCase):
             self.assertEqual((root / "ui" / "restored").read_text(), "r")
 
     def test_a_failed_luntu_restore_stashes_and_rolls_back_inside_the_luntu_lock(self):
-        archive = mock.Mock(items={"luntu": {"members": [{"path": transfer.LUNTU_ACCOUNTS}]}},
+        archive = mock.Mock(items={"accounts": {"members": [{"path": transfer.LUNTU_ACCOUNTS}]}},
                             skip_terminal_server=False, skip_mcpo=False, skip_web_search=False,
                             location="bundle")
         targets = transfer.ImportTargets("loaf-chats", "loaf-terminals", None,
-                                         {"luntu": {"loaf-luntu": "data"}}, [],
-                                         "loaf-tools", False, False, False, [], ["loaf-luntu"])
+                                         {"accounts": {"loaf-luntu": "data"}}, [],
+                                         "loaf-tools", False, False, False, [], ["loaf-luntu"],
+                                         parts={"loaf-luntu": ["settings/accounts.json"]})
         events = []
 
         @contextmanager
@@ -833,7 +937,7 @@ class TransferReplaceTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as folder, ExitStack() as stack:
             for patcher in (
-                mock.patch.object(transfer, "requested_types", return_value=("luntu",)),
+                mock.patch.object(transfer, "requested_types", return_value=("accounts",)),
                 mock.patch.object(transfer, "import_targets", return_value=targets),
                 mock.patch.object(transfer, "unpack", return_value=({}, "0" * 64)),
                 mock.patch.object(transfer, "check_mcpo_members", return_value=set()),
@@ -848,10 +952,10 @@ class TransferReplaceTests(unittest.TestCase):
             ):
                 stack.enter_context(patcher)
             with self.assertRaises(transfer.TransferError):
-                transfer.restore(Path(folder), archive, ("luntu",), namespace="loaf", replace=True,
+                transfer.restore(Path(folder), archive, ("accounts",), namespace="loaf", replace=True,
                                  luntu_lock=lock, database_lock=ExitStack())
-        self.assertEqual(events, ["enter", ("stash", "loaf-luntu", transfer.LUNTU_FOLDERS),
-                                  ("rollback", "loaf-luntu", transfer.LUNTU_FOLDERS), "exit"])
+        self.assertEqual(events, ["enter", ("stash", "loaf-luntu", ("settings/accounts.json",)),
+                                  ("rollback", "loaf-luntu", ("settings/accounts.json",)), "exit"])
 
     def test_a_failed_replacing_restore_rolls_back_the_volumes_and_a_successful_one_commits(self):
         archive = mock.Mock(items={"chats": {"members": []}}, skip_terminal_server=False, skip_mcpo=False,
@@ -996,6 +1100,234 @@ class SettingsFolderTests(unittest.TestCase):
             with mock.patch.object(assets, "system_directories", return_value=(system, root / "var")):
                 self.assertIsNone(cli.settings_folder_problem(project, project / "config"))
                 self.assertIsNone(cli.settings_folder_problem(root / "new", system))
+
+
+class ImportStopTests(unittest.TestCase):
+    def test_an_import_stops_the_services_to_replace_or_to_add_to_what_luntu_keeps_open(self):
+        for kinds, replace, expected in (
+                (("models-research",), False, True), (("accounts",), False, True), (("chats",), False, False),
+                (("chats",), True, True), (("config", "images"), True, False), (("models",), False, False)):
+            with self.subTest(kinds=kinds, replace=replace):
+                self.assertEqual(backups.import_stops(kinds, replace=replace), expected)
+
+
+class AddedDataTests(unittest.TestCase):
+    """What an import adds to a volume with data: every entry as a whole, and nothing that is there changes."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name) / "volume"
+        self.write(self.root, {"hub/kept/model": "mine", "hub/partial/part": "p", "own/file": "o"})
+        source = Path(folder.name) / "source"
+        self.write(source, {"data/hub/kept/model": "theirs", "data/hub/kept/extra": "x", "data/hub/new/model": "n",
+                            "data/top/model": "t", "data/own/file": "theirs"})
+        self.archive = Path(folder.name) / "data.tar"
+        subprocess.run(["tar", "-cf", str(self.archive), "-C", str(source), "data"], check=True)
+        self.before = self.files()
+
+    @staticmethod
+    def write(root, files):
+        for name, text in files.items():
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(text)
+
+    def files(self):
+        return {path.relative_to(self.root).as_posix(): path.read_text() for path in self.root.rglob("*") if path.is_file()}
+
+    def run_script(self, script, archive=None):
+        for place in ("cd /volume", "cd /transfer/data"):
+            script = script.replace(place, f"cd {self.root}")
+        with open(archive or os.devnull, "rb") as stream:
+            return subprocess.run(["/bin/sh", "-c", script, "x", ".loaf-restore-a"], stdin=stream, capture_output=True)
+
+    def test_only_what_is_missing_takes_its_place_and_only_after_the_mark(self):
+        self.assertEqual(self.run_script(transfer.UNPACK_ADDED, self.archive).returncode, 0)
+        # Nothing is visible yet, and what the volume has was not unpacked a second time.
+        hidden = {name: text for name, text in self.files().items() if name not in self.before}
+        self.assertEqual(hidden, {".loaf-restore-a.add/hub/new/model": "n", ".loaf-restore-a.add/top/model": "t"})
+        self.assertEqual(self.run_script(transfer.MARK_ADDED).returncode, 0)
+        for _ in range(2):
+            # A second run, as after an interruption, changes nothing.
+            self.assertEqual(self.run_script(transfer.PLACE_ADDED).returncode, 0)
+            self.assertEqual(self.files(), {**self.before, "hub/new/model": "n", "top/model": "t"})
+        self.assertEqual(list(self.root.glob(".loaf-*")), [])
+
+    def test_an_export_without_a_database_leaves_the_waiting_passwords_of_an_import_out(self):
+        self.write(self.root.with_name("volumes"), {"data/settings/accounts.json": "[]", "data/settings/secrets.json": "secret"})
+        for paths, names in ((("data/settings/",), ["data/", "data/settings/"]),
+                             (("data/settings/accounts.json",), ["data/", "data/settings/", "data/settings/accounts.json"])):
+            command = transfer.volume_command(namespace="loaf-t", volumes={"loaf-t-luntu": "data"}, paths=paths)
+            start = command.index("--ignore-failed-read")
+            made = subprocess.run(["tar", *[word.replace("/transfer", str(self.root.with_name("volumes"))) for word in command[start:]]],
+                                  capture_output=True, check=True)
+            listed = subprocess.run(["tar", "-tf", "-"], input=made.stdout, capture_output=True, check=True).stdout.decode()
+            self.assertEqual(listed.splitlines(), names)
+
+    def test_a_cut_archive_and_a_dropped_import_leave_the_volume_as_it_was(self):
+        cut = self.archive.with_name("cut.tar")
+        source = self.root.with_name("long")
+        self.write(source, {"data/hub/long/model": "x" * 200_000})
+        subprocess.run(["tar", "-cf", str(cut), "-C", str(source), "data"], check=True)
+        cut.write_bytes(cut.read_bytes()[:100_000])
+        self.assertNotEqual(self.run_script(transfer.UNPACK_ADDED, cut).returncode, 0)
+        self.assertEqual(self.files(), self.before)
+        self.assertEqual(self.run_script(transfer.UNPACK_ADDED, self.archive).returncode, 0)
+        self.assertEqual(self.run_script(transfer.DROP_ADDED).returncode, 0)
+        self.assertEqual(self.files(), self.before)
+        self.assertEqual(list(self.root.glob(".loaf-*")), [])
+
+
+class PortableSecretTests(unittest.TestCase):
+    """Passwords in an encrypted export (CFG-5)."""
+
+    def database(self, name):
+        folder = Path(self.folder) / name / "settings"
+        folder.mkdir(parents=True)
+        db = store.Store(str(folder / "loaf.db"))
+        self.addCleanup(db.close)
+        return db
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
+        self.source = self.database("source")
+        self.source.set_secrets({"openlit-password": "openlit-old", "export-password": "export-old", "luntu-guard-key": "guard-old"})
+        self.source.write_files(luntu.SECRET_FILES)
+        self.source.add_account("admin", accounts.hash_password("Admin-Pass-123"), list(accounts.ALL))
+        self.source.add_account("alice", accounts.hash_password("Alice-Pass-123", n=1024), ["r.view"])
+        self.source.add_account("gone", accounts.hash_password("Gone-Pass-1234", n=1024), ["r.view"])
+        self.source.change_account("gone", {"blocked": True})
+
+    @unittest.skipUnless(importlib.util.find_spec("nacl"), "Needs PyNaCl, which Luntu's image has.")
+    def test_only_passwords_that_people_enter_leave_also_when_they_are_encrypted(self):
+        plain = self.source.portable_secrets(luntu.SECRET_FILES)
+        self.assertEqual(sorted(plain["hashes"]), ["admin", "alice"])
+        self.assertEqual(plain["secrets"], {"openlit-password": "openlit-old", "export-password": "export-old"})
+        self.source.seal("admin", "Admin-Pass-123")
+        self.assertEqual(self.source.portable_secrets(luntu.SECRET_FILES)["secrets"], plain["secrets"])
+        self.assertEqual(store.check_portable(json.dumps(plain)), plain)
+        self.assertEqual(list(plain["created"]), ["export-password"])
+        for broken in ({}, {**plain, "more": 1}, {**plain, "created": {}}, {**plain, "created": {"export-password": "today"}},
+                       {**plain, "secrets": {**plain["secrets"], "export-password-x": "y"}}, {**plain, "hashes": {"alice": "plain text"}},
+                       {**plain, "secrets": {"luntu-guard-key": "x"}}, {**plain, "secrets": {"export-password": "a\nb"}}):
+            with self.assertRaises(store.StoreError, msg=str(broken)):
+                store.check_portable(json.dumps(broken))
+
+    def test_a_live_database_gives_new_accounts_their_password_and_keeps_every_present_one(self):
+        target = self.database("live")
+        target.set_secrets({"openlit-password": "openlit-new", "export-password": "export-new", "luntu-guard-key": "guard-new"})
+        target.write_files(luntu.SECRET_FILES)
+        target.add_account("admin", accounts.hash_password("Other-Pass-123", n=1024), list(accounts.ALL))
+        held = self.source.portable_secrets(luntu.SECRET_FILES)
+        entries = [{key: account[key] for key in ("id", "name", "permissions")} for account in self.source.accounts()]
+        target.merge_accounts(entries, accounts.NO_ACCOUNT, passwords=held, files=luntu.SECRET_FILES)
+        people = {row["name"]: row["blocked"] for row in target.accounts()}
+        self.assertEqual(people, {"admin": False, "alice": False, "gone": True})
+        self.assertTrue(accounts.verify_password("Other-Pass-123", target.sign_in("admin")[1]))
+        self.assertTrue(accounts.verify_password("Alice-Pass-123", target.sign_in("alice")[1]))
+        former = next(name for name in target.secrets() if store.FORMER_PASSWORD.fullmatch(name))
+        self.assertEqual(target.secrets(), {"openlit-password": "openlit-old", "export-password": "export-old",
+                                            "luntu-guard-key": "guard-new", former: "export-new"})
+        self.assertEqual(target.service_files("openlit")["openlit-password"], "openlit-old")
+        self.assertEqual(target.service_files("export")["export-password"], "export-old")
+        self.assertEqual(target.service_files("guard")["luntu-guard-key"], "guard-new")
+
+    # Issue 35: every export password that another one replaces stays with its day, and an import brings its own ones along.
+    def test_replaced_export_passwords_stay_with_the_day_of_their_creation(self):
+        files = luntu.SECRET_FILES
+        days = {"export-password": "2026-12-20T10:00:00Z"}
+        self.source.set_secrets({"export-password": "source-1"}, days)
+        self.source.renew_secret("export-password", "source-2", files)
+        self.assertEqual([(entry["name"], entry["value"]) for entry in self.source.export_passwords(files)],
+                         [("export-password", "source-2"), ("export-password-20261220", "source-1")])
+        self.assertEqual(self.source.export_passwords(files)[1]["created"], days["export-password"])
+        # The same password again is no new one.
+        self.source.renew_secret("export-password", "source-2", files)
+        self.assertEqual(len(self.source.export_passwords(files)), 2)
+
+        target = self.database("former")
+        target.add_account("admin", accounts.hash_password("Other-Pass-123", n=1024), list(accounts.ALL))
+        target.set_secrets({"export-password": "target-1"}, days)
+        held = store.check_portable(json.dumps(self.source.portable_secrets(files)))
+        self.assertEqual(held["created"]["export-password-20261220"], days["export-password"])
+        entries = [{key: account[key] for key in ("id", "name", "permissions")} for account in self.source.accounts()]
+        for _ in range(2):
+            target.merge_accounts(entries, accounts.NO_ACCOUNT, passwords=held, files=files)
+            found = {entry["value"]: entry for entry in target.export_passwords(files)}
+            self.assertEqual(sorted(found), ["source-1", "source-2", "target-1"])
+        self.assertEqual(target.export_passwords(files)[0]["value"], "source-2")
+        # Two passwords of one day have names of their own.
+        self.assertEqual({found["source-1"]["name"], found["target-1"]["name"]},
+                         {"export-password-20261220", "export-password-20261220-2"})
+        self.assertEqual(found["target-1"]["created"], days["export-password"])
+        self.assertEqual(set(target.service_files("export").values()), {"source-1", "source-2", "target-1"})
+
+        # A former password that becomes the present one again is listed once.
+        target.renew_secret("export-password", "target-1", files)
+        self.assertEqual(sorted(entry["value"] for entry in target.export_passwords(files)), ["source-1", "source-2", "target-1"])
+        name = next(entry["name"] for entry in target.export_passwords(files) if entry["value"] == "source-1")
+        target.remove_export_password(name, files)
+        self.assertNotIn("source-1", target.service_files("export").values())
+        for refused in ("export-password", "openlit-password", name):
+            with self.assertRaises(store.StoreError):
+                target.remove_export_password(refused, files)
+
+    @unittest.skipUnless(importlib.util.find_spec("nacl"), "Needs PyNaCl, which Luntu's image has.")
+    def test_former_export_passwords_work_while_the_secrets_are_encrypted(self):
+        files = luntu.SECRET_FILES
+        self.source.seal("admin", "Admin-Pass-123")
+        self.source.renew_secret("export-password", "sealed-new", files)
+        self.assertEqual([entry["value"] for entry in self.source.export_passwords(files)], ["sealed-new", "export-old"])
+        self.assertEqual(self.source.secrets(), {})
+        self.assertEqual(sorted(value for name, value in self.source.portable_secrets(files)["secrets"].items()
+                                if store.is_export_password(name)), ["export-old", "sealed-new"])
+        # Without its copy the present one cannot be kept, so it is not replaced either.
+        (Path(self.source.path()).parents[1] / "secrets/export/export-password").unlink()
+        with self.assertRaisesRegex(store.StoreError, "cannot be kept"):
+            self.source.renew_secret("export-password", "lost", files)
+        self.source.restore_files(files, "Admin-Pass-123")
+        self.source.replace_password("admin", accounts.hash_password("Reset-Pass-123", n=1024), files)
+        self.assertEqual([entry["value"] for entry in self.source.export_passwords(files)], ["sealed-new", "export-old"])
+        self.assertEqual(len([name for name in self.source.secrets() if store.is_export_password(name)]), 2)
+
+    def test_the_export_password_names_only_an_account_whose_password_makes_it(self):
+        held = {**self.source.portable_secrets(luntu.SECRET_FILES), "export_account": "admin"}
+        entries = [{key: account[key] for key in ("id", "name", "permissions")} for account in self.source.accounts()]
+        for present, expected in ((False, "admin"), (True, None)):
+            target = self.database(f"names-{present}")
+            if present:
+                target.add_account("admin", accounts.hash_password("Other-Pass-123", n=1024), list(accounts.ALL))
+            target.merge_accounts(entries, accounts.NO_ACCOUNT, passwords=held, files=luntu.SECRET_FILES)
+            self.assertEqual(target.facts().get(store.EXPORT_ACCOUNT), expected)
+
+    def test_the_first_start_takes_the_passwords_and_removes_their_file(self):
+        self.source.set_secrets({"export-password": "export-first"}, {"export-password": "2026-11-01T00:00:00Z"})
+        self.source.renew_secret("export-password", "export-old", luntu.SECRET_FILES)
+        target = self.database("new")
+        beside = Path(target.path()).parent
+        self.source.export_accounts()
+        (beside / "accounts.json").write_bytes((Path(self.source.path()).parent / "accounts.json").read_bytes())
+        (beside / "secrets.json").write_text(json.dumps(self.source.portable_secrets(luntu.SECRET_FILES)))
+        # No first password is made: the administrator signs in as before.
+        self.assertIsNone(luntu.fill(target, {}))
+        target.write_files(luntu.SECRET_FILES)
+        self.assertEqual(target.export_passwords(luntu.SECRET_FILES), self.source.export_passwords(luntu.SECRET_FILES))
+        self.assertTrue(accounts.verify_password("Admin-Pass-123", target.sign_in("admin")[1]))
+        self.assertEqual({row["name"]: row["blocked"] for row in target.accounts()}, {"admin": False, "alice": False, "gone": True})
+        self.assertEqual(target.secrets()["openlit-password"], "openlit-old")
+        self.assertNotIn(accounts.FIRST_PASSWORD, target.secrets())
+        self.assertNotEqual(target.secrets()["luntu-guard-key"], "guard-old")
+        self.assertEqual(sorted(path.name for path in beside.glob("*.json")), [])
+
+    def test_passwords_never_leave_unencrypted(self):
+        with self.assertRaisesRegex(transfer.TransferError, "only in an encrypted export"), \
+                mock.patch.object(transfer, "check_export"):
+            transfer.backup(Path(self.folder), Path(self.folder) / "x.tar.gz", lambda: None, types=("accounts", "secrets"))
+        data = manifest(("accounts", "secrets"))
+        with self.assertRaisesRegex(transfer.TransferError, "not encrypted"):
+            transfer.validate_manifest(data, transfer.ARCHIVE_VERSION, "x.tar.gz")
 
 
 class SettingsDatabaseRestoreTests(unittest.TestCase):
@@ -1268,7 +1600,7 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer.status, 200)
         data = await answer.json()
         self.assertEqual((data["kind"], data["name"], data["namespace"]), ("folder", folder.name, "loaf"))
-        self.assertEqual([item["type"] for item in data["details"]["items"]], ["config", "luntu"])
+        self.assertEqual([item["type"] for item in data["details"]["items"]], ["config", "accounts"])
         self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={folder}", account="viewer")).status, 200)
         self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={folder}", account="nobody")).status, 403)
         outside = Path(self.temp.name) / "outside"
@@ -1297,6 +1629,25 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status, list(data)), (200, ["entered"]))
         self.assertEqual(backups.ENTERED.take(data["entered"]), "Entered-Password-1")
         self.assertNotIn("Entered-Password-1", str(self.store.audit_events(100)) + str(self.store.commands(100, None)))
+
+    async def test_the_locks_view_names_the_saved_password_of_each_encrypted_export(self):
+        marks = ({NAME: "mark"}, [])
+        with mock.patch.object(self.guard.locks, "pending", return_value=marks) as pending, \
+                mock.patch.object(self.guard.locks, "answer", return_value={NAME: "export-password"}):
+            self.store.set_secrets({"export-password": "x", "openlit-password": "y"})
+            answer = await self.call("GET", "/system/backups/locks", account="viewer")
+            self.assertEqual((answer.status, await answer.json()), (200, {"locks": {NAME: "export-password"}}))
+            self.assertEqual(list(pending.call_args.args[1]), ["export-password"])
+            self.assertEqual((await self.call("GET", "/system/backups/locks", account="nobody")).status, 403)
+
+    async def test_a_queued_restore_keeps_the_permissions_of_its_account(self):
+        body = {"type": "backup.restore", "name": NAME, "parts": ["accounts"]}
+        answer = await self.call("POST", "/system/commands", body=body)
+        self.assertEqual(answer.status, 202, await answer.text())
+        row = self.store.command(int((await answer.json())["id"]))
+        # The guard checks the stored command again before it runs.
+        self.assertIn("x.users", row["arguments"]["_permissions"])
+        self.assertNotIn("_permissions", commands.command_text(row["type"], row["arguments"]))
 
     async def test_the_view_reports_the_running_backup_command(self):
         self.store.add_command("admin", "backup.create", {"parts": ["config"]}, "Create a backup", [], "running")

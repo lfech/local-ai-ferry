@@ -29,7 +29,7 @@ Check these settings in Luntu's Configuration page. Its `[open_terminal]`
 settings apply while it is enabled. The default base image is
 `ghcr.io/open-webui/open-terminal:0.17.20-slim`, configured as
 `[images] terminal_server_image`. The connection and model
-settings below were verified with Open WebUI v0.13.4. Set `[images] webui_image`
+settings below were verified with Open WebUI v0.14.3. Set `[images] webui_image`
 to a fixed release or digest to reproduce the setup.
 
 ```ini
@@ -154,7 +154,7 @@ Terminal's own `execute_timeout` setting does, and its description of
 `loaf restart`. `command_wait_seconds = 0` returns at once with the command's
 ID, Open Terminal's default.
 
-Open WebUI v0.13.4 builds the **Ran command** entry from the finished tool
+Open WebUI (checked with v0.13.4) builds the **Ran command** entry from the finished tool
 result, so the entry shows a spinner and its output appears when the command
 ends. To follow a command while it runs, open the chat's **Files** tab: once
 the model has run a command, a **Sessions** strip appears below the file
@@ -394,8 +394,8 @@ closes its container's streams.
 
 [Docker volume lifecycle](https://docs.docker.com/engine/storage/volumes/) ·
 [Docker resource constraints](https://docs.docker.com/engine/containers/resource_constraints/) ·
-[HTTP proxy](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/terminals.py#L284) ·
-[WebSocket proxy](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/terminals.py#L603)
+[HTTP proxy](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/routers/machines.py#L523) ·
+[WebSocket proxy](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/routers/machines.py#L851)
 
 ### Network access
 

@@ -439,13 +439,15 @@ TYPED = {"bool": True, "int": 1, "float": 1.5, "str": "x", "list": ["x"], "json"
 class SchemaClassificationTests(unittest.TestCase):
     """Every argument of the pinned MS-SWIFT `pt` and `sft` is classified; a new one must be classified here first.
 
-    The fixture lists the 484 fields of ms-swift 4.6.2 (pt, sft and rlhf) with their type and class: `refused` (never accepted), `managed`
+    The fixture lists the 486 fields of ms-swift 4.6.2 (pt, sft and rlhf) with their type and class: `refused` (never accepted), `managed`
     (set by Luntu), `path` (a path below the job's mounts), `restricted` (a fixed form) or `safe` (a value that cannot
     reach outside the worker or load code: sizes, rates, switches, names of built-in choices)."""
     CLASSES = {"refused", "managed", "path", "restricted", "safe"}
+    # New names of the gradient_checkpointing fields; the variant on the vLLM image has an older transformers without them.
+    NEWER = {"activation_checkpointing", "activation_checkpointing_kwargs"}
 
     def test_every_field_has_a_class_that_matches_the_code(self):
-        self.assertEqual(len(SCHEMA_FIXTURE["fields"]), 484)
+        self.assertEqual(len(SCHEMA_FIXTURE["fields"]), 486)
         for name, kind, cls in SCHEMA_FIXTURE["fields"]:
             self.assertIn(cls, self.CLASSES, name)
             self.assertEqual(jobs.is_refused(name), cls == "refused", name)
@@ -469,7 +471,7 @@ class SchemaClassificationTests(unittest.TestCase):
         live = {f["name"]: f["type"] for part in dump["commands"].values() for g in part["groups"] for f in g["fields"]}
         known = {name: kind for name, kind, _ in SCHEMA_FIXTURE["fields"]}
         self.assertEqual(sorted(set(live) - set(known)), [], "classify the new fields in tests/fixtures/luntu_schema_fields.json")
-        self.assertEqual(sorted(set(known) - set(live)), [])
+        self.assertLessEqual(set(known) - set(live), self.NEWER)
         self.assertEqual(dump["swift_version"], SCHEMA_FIXTURE["swift_version"])
 
     def test_the_schema_script_prints_a_baked_dump_without_importing_swift(self):
@@ -494,7 +496,7 @@ class SchemaClassificationTests(unittest.TestCase):
             self.assertTrue(names <= known, (command, sorted(names - known)))
             seen |= names
             self.assertEqual(schema["swift_version"], SCHEMA_FIXTURE["swift_version"])
-        self.assertEqual(seen, known)
+        self.assertLessEqual(known - seen, self.NEWER)
 
     def test_no_text_value_can_become_an_option(self):
         """F1: a list item or text that starts with - and is no number would be read as an option by `swift`."""
@@ -1552,7 +1554,7 @@ class LineSeparatorTests(unittest.TestCase):
 
     def test_the_measurement_reads_whole_rows(self):
         path = self.write({"question": self.TEXT, "answer": "A"})
-        self.assertEqual(self.load(DATA / "docker/swift/measure.py").dataset_type(path, None), "general_qa")
+        self.assertEqual(self.load(DATA / "docker/swift/measure.py").dataset_type(path, None)[0], "general_qa")
 
     def test_the_generation_worker_reads_whole_responses(self):
         generate = self.load(LUNTU / "luntu" / "workers" / "generate.py")
@@ -3319,6 +3321,8 @@ class LuntuEndToEndCase:
         self.assertEqual(self.request("GET", "/api/me", account=None)[0], 401)
         me = self.api("GET", "me")
         self.assertEqual((me["account"], me["role"]), ("alice", "Researcher"))
+        # The class shares its deployment, and another test of it may have trained before.
+        earlier = len(self.api("GET", "runs"))
         project = self.api("POST", "projects", body={"name": "pcb", "description": "test"}, expect=201)
         rows = [{"messages": [{"role": "user", "content": f"Question {i}?"}, {"role": "assistant", "content": f"Answer {i}."}]}
                 for i in range(12)]
@@ -3381,7 +3385,7 @@ class LuntuEndToEndCase:
         bad = self.api("POST", "runs", body={**body, "overrides": {**overrides, "use_hf": True}}, expect=400)
         self.assertIn("use_hf", bad["error"])
         self.api("POST", "downloads", body={"kind": "model", "repository": "Qwen/Qwen3-0.6B"}, expect=403)
-        self.assertEqual(len(self.api("GET", "runs")), 1)
+        self.assertEqual(len(self.api("GET", "runs")), earlier + 1)
         # Nothing of the job is left behind: no worker container, and Luntu runs unprivileged.
         left = self.docker("ps", "-a", "--filter", f"label=loaf.luntu.namespace={self.namespace}", "--format", "{{.Names}}")
         self.assertEqual([name for name in left.split() if "-luntu-" in name], [])

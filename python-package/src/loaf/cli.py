@@ -24,7 +24,7 @@ import time
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
-from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight,
+from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight, installcache,
                integrations, interrupts, inventory, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
                statusline, store, testdeps, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
@@ -751,7 +751,8 @@ COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--models-file",)
 TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive", "--password-stdin")
-SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--password-stdin", "--force", "--repository-dir")
+SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--password-stdin", "--force", "--repository-dir",
+                 "--accept-cache")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
                "apt-repository", "signature-key")
@@ -905,11 +906,12 @@ COMMAND_HELP = {
          "--encrypt", "--yes"),
         "Name what the export is for: transfer takes everything downloaded or built, to supply another host; local takes\n"
         "everything that was made on this deployment; backup takes both. Or name types: source, config, installers, images,\n"
-        "models, models-research, research-datasets, chats, terminals, tools, models-training, luntu and telemetry.\n"
-        "project means config and installers; volumes groups the deployment's data volumes. terminals adds chats.\n"
-        "Without types, export takes what [transfer] default_volumes_included, default_images_included and\n"
-        "default_optional_parts list, as far as the deployment has it; named types take exactly those, and images then\n"
-        "saves every image group.\n"
+        "models, models-research, datasets-hub, datasets-own, datasets-sources, chats, terminals, tools, models-training,\n"
+        "accounts, projects, secrets and telemetry. project means config and installers; volumes groups the deployment's data\n"
+        "volumes. terminals adds chats; projects and secrets add accounts. Only their names take datasets-sources, the files of\n"
+        "[luntu] sources_dir, and secrets, the passwords of the accounts, of OpenLIT and of the exports, which encrypts.\n"
+        "Without types, export takes what [transfer] default_export and default_images_included name, as far as the\n"
+        "deployment has it; named types take exactly those, and images then saves every image group.\n"
         "Export compares its parts with the newest export of the namespace, prints the table and asks\n"
         "'Proceed? [y/N]' before it changes anything. Without a terminal it refuses unless you add --yes.\n"
         "--dry-run prints the table and stops. --verify checks an existing archive instead; use --archive.\n"
@@ -920,9 +922,10 @@ COMMAND_HELP = {
         "Import selected types from an export. Alias: loaf restore. Local model files use 'loaf model import'.",
         (*TRANSFER_OPTIONS, "--sha256", "--with-project", "--delete", "--replace", "--yes"),
         "Types and purposes are those of export. Omit them to import everything in the archive.\n"
-        "models are added to the model store; add --delete to remove those that the archive lacks. Other volumes must be new\n"
-        "or empty; --replace replaces their data instead, puts it back if the import fails, but not files and images, and\n"
-        "restarts the services that run. source replaces the archived files in the project.\n"
+        "models are added to the model store; add --delete to remove those that the archive lacks. models-research, datasets-hub\n"
+        "and datasets-sources add what is missing, and accounts are merged. Other data must be new or empty here; --replace\n"
+        "replaces it instead, puts it back if the import fails, but not files and images, and restarts the services that run.\n"
+        "source replaces the archived files in the project.\n"
         "Import prints each part as this host holds it and as the archive records it, and asks 'Proceed? [y/N]'\n"
         "before it changes anything. Without a terminal it refuses unless you add --yes. It warns when neither\n"
         "the archive nor this host has the Ollama or Open WebUI image. It starts no service; 'loaf run' starts\n"
@@ -944,14 +947,16 @@ COMMAND_HELP = {
     "model": CommandHelp("List, download, import, export, rename or remove one model."),
     "integration": CommandHelp("Print a host integration."),
     "secrets": CommandHelp(
-        "List the secrets of the deployment, with -v their values, encrypt them, renew one or derive the export password.",
+        "List the secrets of the deployment, with -v their values, encrypt them, renew one or manage the export passwords.",
         ("--config-dir", "--namespace", "--dry-run", "--yes", "--allow-secrets-printing", "--password-stdin"),
         "'encrypt' asks for the password of the Luntu account admin and encrypts every secret in the settings database\n"
         "with it. From then on -v asks for that password too. The services keep their own copies and need none.\n"
         "'derive' makes the export password from the password of the Luntu account admin, so that a deployment with the same\n"
         "password imports the exports without being asked. Both administrators then need the same password.\n"
         "'renew NAME' creates a new value and starts the services that use it again, after a confirmation.\n"
-        "--dry-run shows these services."),
+        "--dry-run shows these services.\n"
+        "An export password that is renewed, derived or replaced by an import stays as a former one, for the exports that\n"
+        "need it. 'remove NAME' forgets such a former export password."),
     "test": CommandHelp(
         "Run the verification suite from the checkout or Debian package.",
         ("--config-dir", "--cpu", "--badges", "--check-deps"),
@@ -1222,6 +1227,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--reset-version-counter", action="store_true", help="Reset the local package build counter.")
     add("--repository-dir", type=Path, metavar="DIR",
         help="Create the APT test repository in DIR (default: the installer cache, which exports carry).")
+    add("--accept-cache", action="store_true",
+        help="Print the hashes of cached installers that loaf on this host did not record, and use them from now on.")
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
@@ -1297,7 +1304,7 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
     if command in ("build", "upgrade"):
         return "[OPTIONS] [IMAGE ...]"
     if command == "secrets":
-        return "[OPTIONS] [encrypt|renew NAME]"
+        return "[OPTIONS] [encrypt|derive|renew NAME|remove NAME]"
     if command == "docs":
         return "[NAME]"
     if command == "integration" and subcommand is None:
@@ -1854,6 +1861,10 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         print(f"The Debian package prepared the system deployment: settings in {config_dir}, data in {project}.")
 
     if dry_run:
+        if args.accept_cache:
+            found = installcache.problems(project)
+            print(f"Accept {len(found)} file(s) of the installer cache without a matching recorded hash:\n{installcache.describe(found)}"
+                  if found else "Every cached installer matches its recorded hash.")
         preview_setup(parts, scope, archive=archive if offline else None, venv=venv, checkout=checkout, force=force,
                       terminal_image=terminal_image, repository_dir=repository_dir)
         return 0
@@ -1892,6 +1903,9 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                                               verbose=args.verbose) as runner:
         if checkout and set(parts) & set(HOST_PARTS):
             setup.check_checkout(project)
+
+        if args.accept_cache:
+            runner.run("Accept the installer cache", lambda: installcache.accept(project))
 
         if archive is not None and offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
             runner.run("Recover the installers",
@@ -2223,7 +2237,8 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                                     skip_web_search=skip_web_search) if "images" in selected else ()
     previous = transfer.previous_export(backup_dir, scope.namespace, scope.settings.archive_version_min)
     print(transfer.export_review(scope.project_dir, scope.namespace, selected, images, previous=previous,
-                                 config_dir=scope.config_dir, mcpo_definition=mcpo_path, backup_dir=backup_dir), flush=True)
+                                 config_dir=scope.config_dir, mcpo_definition=mcpo_path, backup_dir=backup_dir,
+                                 settings=scope.settings), flush=True)
 
     guarded = luntu.in_guard()
     steps += export_stops(selected, stops_services=stops_services, stops_luntu=stops_luntu, guarded=guarded)
@@ -2246,7 +2261,9 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     followup_name = None if scope.namespace_name == scope.settings.namespace_name else scope.namespace_name
 
     entered = password is not None or args.password_stdin
-    encrypt = entered or (scope.settings.encrypt_exports if args.encrypt is None else args.encrypt)
+    if "secrets" in selected and args.encrypt is False:
+        raise transfer.TransferError("Passwords leave this deployment only in an encrypted export. Omit --no-encrypt or secrets.")
+    encrypt = entered or "secrets" in selected or (scope.settings.encrypt_exports if args.encrypt is None else args.encrypt)
     print("\nEncryption\n  " + (f"{'The entered password' if entered else 'The saved export password'} encrypts everything but "
                                "loaf.json, which lists the contents." if encrypt else "None"), flush=True)
     if args.dry_run:
@@ -2290,7 +2307,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
             skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
             skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images, mcpo_definition=mcpo_path,
             mcpo_registry=scope.settings.mcpo_npm_registry, system=scope.system_mode,
-            on_progress=on_progress, client=client, password=password,
+            on_progress=on_progress, client=client, password=password, settings=scope.settings,
         )
 
         print("\n" + transfer.report("Export complete", ("Folder", destination),
@@ -2594,11 +2611,13 @@ def used_secrets(settings: config.Settings) -> list[luntu.Secret]:
 # Show the secrets by name, and values only after explicit consent.
 def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str]) -> int:
     """List the deployment's secrets; with -v, print their values after confirmation. encrypt protects them with the
-    Luntu password, and renew NAME makes a new one."""
+    Luntu password, renew NAME makes a new one, and derive and remove NAME are for the export passwords."""
     if operands and operands[0] == "encrypt":
         return encrypt_secrets(args, scope)
     if operands and operands[0] == "derive":
         return derive_export_password(args, scope)
+    if operands and operands[0] == "remove":
+        return remove_export_password(args, scope, operands[1])
     if operands:
         return renew_secret(args, scope, compose, operands[1])
     show_values = args.verbose >= 1
@@ -2645,12 +2664,19 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
     rows: list[tuple[str, ...]] = [("Secret", "Value", "Use"), ("Open WebUI administrator", "-", "Chosen at the first sign-up"),
             *((secret.id, values.get(secret.id, "-"), f"{secret.name}. {secret.help}")
               for secret in used_secrets(scope.settings)
-              if secret.id in stored or secret.id != accounts.FIRST_PASSWORD)]
-    if not show_values:
-        rows = [(row[0], row[2]) for row in rows]
-    widths = [max(map(len, column)) for column in zip(*rows)]
-    for row in rows:
-        print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)).rstrip(), flush=True)
+              if secret.id != store.EXPORT_PASSWORD and (secret.id in stored or secret.id != accounts.FIRST_PASSWORD))]
+    # The present export password first, then the former ones, the newest first.
+    names = sorted((name for name in stored if store.is_export_password(name)), key=lambda name: stored[name], reverse=True)
+    exports = [("Export password", "Value", "Created", "Use"),
+               *((name, values.get(name, "-"), stored[name][:10], present(luntu.secret(name)).help)
+                 for name in sorted(names, key=lambda name: name != store.EXPORT_PASSWORD))]
+    for table in (rows, exports) if names else (rows,):
+        if table is exports:
+            print(flush=True)
+        shown = table if show_values else [(row[0], *row[2:]) for row in table]
+        widths = [max(map(len, column)) for column in zip(*shown)]
+        for row in shown:
+            print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)).rstrip(), flush=True)
     # The vault's name is the Luntu account name; no password or secret value is logged here.
     print(f"\nEncrypted with the password of the Luntu account {key['name']}." if key else
           "\nNot encrypted in the settings database. Encrypt them with: " + scope_command(scope, "secrets", "encrypt"),
@@ -2742,7 +2768,27 @@ Make the export password from the password of the Luntu administrator?
   Warning: another deployment opens these exports without asking only when the administrators of both deployments have the
   same Luntu password. Otherwise the import asks for the administrator's password of this deployment.
   Whoever guesses that password can open the exports, so it must be a strong one.
-  Exports that exist still need the export password that they were made with."""
+  The present export password stays as a former one, because the exports that it encrypted need it."""
+
+
+def remove_export_password(args, scope: Scope, name: str) -> int:
+    """loaf secrets remove: forget a former export password (CFG-5)."""
+    require_luntu(scope)
+    target = luntu.file_store(scope.project_dir, scope.namespace)
+    former = {known: day for known, day in target.secret_times().items() if store.FORMER_PASSWORD.fullmatch(known)}
+    if name not in former:
+        raise config.ConfigError("Only a former export password can be removed. "
+                                 + (f"This deployment has: {', '.join(sorted(former))}." if former else "This deployment has none."))
+    print(f"Remove the former export password of {former[name][:10]}. Exports that it encrypted then open only for somebody "
+          "who enters it, and loaf keeps no copy.", flush=True)
+    if args.dry_run:
+        return 0
+    if not confirm_transfer(args.yes):
+        return 1
+    with project_lock(scope.project_dir):
+        target.remove_export_password(name, luntu.SECRET_FILES)
+    print(f"Removed {name}.", flush=True)
+    return 0
 
 
 def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
@@ -2759,7 +2805,7 @@ def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
     if args.dry_run or not args.yes:
         names = ", ".join(services.SERVICE[service].name for service in using())
         print(f"Renew the {secret.name}. "
-              + ("Exports that exist still need the old one, so keep a copy of it. "
+              + ("The present one stays as a former one, because the exports that it encrypted need it. "
                  if name == store.EXPORT_PASSWORD else "The old value stops working. ")
               + (f"These services start again: {names}." if names else "No running service uses it."), flush=True)
         if args.dry_run:
@@ -3557,6 +3603,11 @@ def measure_export(args, scope: Scope, compose: Compose, export: str) -> int:
         print(f"Measured {export} on {args.dataset}: score {measurement['score']:.4f} "
               f"({measurement['samples']} samples, {measurement['folder']}). Compare it with the checkpoint's "
               "evaluation, which loaf research list shows beside it, before the administrator grants access.", flush=True)
+        for name in ("exact_match", "abstention", "false_abstention"):
+            if name in (scores := measurement.get("scores") or {}):
+                print(f"  {name}: {scores[name]:.4f}")
+        if overlap := measurement.get("overlap"):
+            print(f"  {training.describe_overlap(overlap)}.")
     return 0
 
 
@@ -3933,8 +3984,8 @@ def parse_operands(parser, args, requested_mode: str | None) -> Operands:
                          f"See 'loaf config {action} --help'.")
     elif args.mode == "secrets" and words:
         operands.secret_operands = words
-        if words not in (["encrypt"], ["derive"]) and (len(words) != 2 or words[0] != "renew"):
-            parser.error("secrets takes no arguments, derive, encrypt, or renew NAME. See 'loaf secrets --help'.")
+        if words not in (["encrypt"], ["derive"]) and (len(words) != 2 or words[0] not in ("renew", "remove")):
+            parser.error("secrets takes no arguments, derive, encrypt, renew NAME or remove NAME. See 'loaf secrets --help'.")
     elif args.mode == "research" and words:
         parse_research_operands(parser, args, operands, words)
     elif args.mode == "package":
@@ -4068,10 +4119,10 @@ def check_subcommands(parser, args, operands: Operands) -> None:
         parser.error("--research is only supported by model rename and model rm.")
     if args.no_cache and args.mode not in ("build", "upgrade"):
         parser.error("--no-cache is only supported by build and upgrade.")
-    if args.mode == "secrets" and (args.dry_run or args.yes) and secret_operands[:1] not in (["renew"], ["derive"]):
-        parser.error("--dry-run and --yes are only supported by secrets renew and secrets derive.")
-    if args.password_stdin and args.mode == "secrets" and secret_operands[:1] == ["renew"]:
-        parser.error("secrets renew needs no password. Omit --password-stdin.")
+    if args.mode == "secrets" and (args.dry_run or args.yes) and secret_operands[:1] not in (["renew"], ["remove"], ["derive"]):
+        parser.error("--dry-run and --yes are only supported by secrets renew, remove and derive.")
+    if args.password_stdin and args.mode == "secrets" and secret_operands[:1] in (["renew"], ["remove"]):
+        parser.error(f"secrets {secret_operands[0]} needs no password. Omit --password-stdin.")
     if args.password_stdin and args.mode == "secrets" and secret_operands == ["derive"] and not args.yes:
         parser.error("secrets derive with --password-stdin cannot ask. Add --yes.")
     if args.password_stdin and operands.removes_export:
@@ -4399,7 +4450,7 @@ def open_selected_archive(parser, args, target: Target, loaded: Loaded) -> None:
             unlock_archive(args, project_dir, loaded.namespace, loaded.archive)
 
 
-# Open an encrypted export before anything changes: with this deployment's own export password, else by asking (BAK-1).
+# Open an encrypted export before anything changes: with this deployment's own export passwords, else by asking (BAK-1).
 def unlock_archive(args, project_dir: Path, namespace: str, archive: transfer.Archive) -> None:
     if transfer.unlocked(archive):
         if args.password_stdin:
@@ -4415,12 +4466,14 @@ def unlock_archive(args, project_dir: Path, namespace: str, archive: transfer.Ar
             raise transfer.TransferError("This password does not open the export, or the export is damaged. Nothing changed.")
         return
     try:
-        own = luntu.export_password(project_dir, namespace)
+        saved = luntu.export_passwords(project_dir, namespace)
     except (luntu.LuntuError, store.StoreError, OSError):
         # A host without a running Docker or without Luntu's image can still ask.
-        own = None
-    if own is not None and transfer.unlock(archive, own):
-        print("The export is encrypted. The export password of this deployment opens it.", file=sys.stderr, flush=True)
+        saved = []
+    if (own := transfer.unlock_saved(archive, saved)) is not None:
+        print("The export is encrypted. " + ("The export password of this deployment opens it."
+              if own == store.EXPORT_PASSWORD else f"The former export password {own} of this deployment opens it."),
+              file=sys.stderr, flush=True)
         return
     prompt = ("Export password, or the Luntu administrator's password of the deployment that made the export: "
               if archive.manifest["encryption"]["luntu"] else "Export password of the deployment that made the export: ")
@@ -4676,8 +4729,9 @@ def prepare_inputs(parser, args, operands: Operands, scope: Scope, download_part
 def review_import(args, scope: Scope, operands: Operands, loaded: Loaded) -> int | None:
     project_dir, namespace, archive, selected = scope.project_dir, scope.namespace, present(loaded.archive), loaded.selected
     try:
-        # A replacing import stops the services that run, so only other containers can hold the volumes.
-        ours = [name for service in services.SERVICES for name in service.names] if args.replace else ()
+        # When the import stops the services that run, only other containers can hold the volumes.
+        stops = backups.import_stops(selected, replace=args.replace)
+        ours = [name for service in services.SERVICES for name in service.names] if stops else ()
         if transfer.import_note(project_dir, namespace).is_file():
             if args.dry_run:
                 print("An earlier import was interrupted. A real run first puts back the data that it was replacing.\n")
@@ -4688,16 +4742,17 @@ def review_import(args, scope: Scope, operands: Operands, loaded: Loaded) -> int
             with transfer.paused_services(ours):
                 transfer.check_import(project_dir, archive, operands.components, namespace=namespace, replace=args.replace)
         print(transfer.import_review(
-            project_dir, namespace, archive, selected, config_dir=scope.config_dir), flush=True)
+            project_dir, namespace, archive, selected, config_dir=scope.config_dir, settings=scope.settings), flush=True)
         if missing := transfer.missing_core_images(project_dir, namespace, archive, selected):
             print(f"\nWarning: neither the archive nor this host has {', '.join(missing)}. The deployment cannot "
                   "serve before you build them with loaf build or import an export that holds them.", flush=True)
         if args.replace:
-            replaced = ", ".join(kind for kind in selected if kind != "models")
+            replaced = ", ".join(kind for kind in selected if kind not in backups.KEPT)
             print("\n" + (f"The import replaces the current data of {replaced}. " if replaced else "")
-                  + backups.replacement_text(selected) + "\n"
-                  + ("Services that run stop for the import, Luntu too, and start again afterwards."
-                     if backups.stops_services(selected, restore=True) else "No service stops."), flush=True)
+                  + backups.replacement_text(selected), flush=True)
+        if args.replace or stops:
+            print("Services that run stop for the import, Luntu too, and start again afterwards." if stops
+                  else "No service stops.", flush=True)
     except (OSError, transfer.TransferError, AlreadyRunningError) as exc:
         print(f"Error: {failure_text(exc)}", file=sys.stderr)
         return 1
@@ -4921,7 +4976,7 @@ def run_transfer_command(args, scope: Scope, compose: Compose, operands: Operand
                               mcpo_path=inputs.mcpo_path, groups=loaded.groups)
     if args.dry_run:
         return import_preview(args, scope, archive=present(archive), selected=loaded.selected, adopt_backup=adopt_backup)
-    stops = args.replace and backups.stops_services(loaded.selected, restore=True)
+    stops = backups.import_stops(loaded.selected, replace=args.replace)
     with interrupts.handled(), services_stopped(args, scope, compose, stops, timeout=inputs.timeout):
         return import_command(args, scope, archive=present(archive), components=operands.components, adopted=adopted)
 

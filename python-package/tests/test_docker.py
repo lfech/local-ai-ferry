@@ -265,7 +265,7 @@ class ComposeContractTests(unittest.TestCase):
                 "[ollama]\ncontext_length = 8192\nstartup_timeout = 75\ncuda_visible_devices = 0\n"
                 "[openwebui]\nbind_address = ::1\nport = 3101\nauth = false\n"
                 "api_keys_enable = false\nmcpo_tools = none\n"
-                "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
+                "subagents = false\nsubagents_max_concurrent = 3\n"
                 "subagents_max_background = 2\ncode_execution = false\n"
                 "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
                 "video_timeout = 600\nvideo_poll_interval = 2.5\n",
@@ -312,7 +312,7 @@ class ComposeContractTests(unittest.TestCase):
             expected = {
                 "ENABLE_API_KEYS": "false", "LOAF_MCPO_TOOLS": "none",
                 "WEBUI_AUTH": "false", "ENABLE_SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
-                "SUBAGENTS_BACKGROUND_ENABLED": "true", "SUBAGENTS_MAX_ASYNC": "2", "ENABLE_CODE_EXECUTION": "false",
+                "SUBAGENTS_MAX_ASYNC": "2", "ENABLE_CODE_EXECUTION": "false",
                 "CODE_EXECUTION_ENGINE": "pyodide", "ENABLE_CODE_INTERPRETER": "false",
                 "CODE_INTERPRETER_ENGINE": "pyodide", "ENABLE_IMAGE_GENERATION": "true",
                 "ENABLE_IMAGE_PROMPT_GENERATION": "false", "IMAGES_OPENAI_API_BASE_URL": "",

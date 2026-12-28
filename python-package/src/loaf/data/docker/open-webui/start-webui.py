@@ -1,6 +1,6 @@
 """Start Open WebUI with loaf's terminal connection preset from the bearer key secret.
 
-Open WebUI stores TERMINAL_SERVER_CONNECTIONS only while its database holds no terminal connections,
+Open WebUI stores MACHINE_CONNECTIONS only while its database holds no terminal connections,
 so a connection saved in its admin settings takes precedence over this preset. The startup sync still
 updates that saved connection's bearer key from this preset on every start.
 
@@ -31,13 +31,13 @@ def terminal_connections(key: str, access: str) -> str:
 # Add the preset only when Compose supplied the key and the caller set no connections.
 def environment(environ: dict[str, str], key_file: Path = KEY_FILE) -> dict[str, str]:
     """Add the preset when Compose supplied the key and the caller set no connections of its own."""
-    if "TERMINAL_SERVER_CONNECTIONS" in environ or not key_file.is_file():
+    if "MACHINE_CONNECTIONS" in environ or not key_file.is_file():
         return environ
 
     key = key_file.read_bytes().rstrip(b"\r\n").decode("ascii")
     access = environ.get("LOAF_TERMINAL_WEBUI_ACCESS", "admins")
 
-    return {**environ, "TERMINAL_SERVER_CONNECTIONS": terminal_connections(key, access)}
+    return {**environ, "MACHINE_CONNECTIONS": terminal_connections(key, access)}
 
 
 # Replace this process with Open WebUI after syncing MCPO and terminal settings.

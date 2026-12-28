@@ -938,7 +938,8 @@ trap - EXIT
 # The docker run prefix of a disposable export container: no network, a read-only system, one volume.
 def export_container(namespace: str, volume: str, target: str, *, writable: bool = False) -> list[str]:
     mount = f"type=volume,source={namespace}-{volume},target={target},volume-nocopy" + ("" if writable else ",readonly")
-    return ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+    # Docker's log would keep a copy of everything that the container prints, such as a whole model.
+    return ["docker", "run", "--rm", "--pull", "never", "--log-driver", "none", "--network", "none", "--read-only", "--tmpfs", "/tmp",
             *(("-i",) if writable else ()), "--mount", mount]
 
 

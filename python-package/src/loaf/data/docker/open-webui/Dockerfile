@@ -2,7 +2,7 @@
 # Application data persists at /app/backend/data through the Compose volume.
 
 # --- Upstream application and local-backend defaults ---
-ARG OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676
+ARG OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.14.3-slim@sha256:89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47
 FROM ${OPEN_WEBUI_IMAGE}
 
 # Disable the unused API backend, automatic online fetches and telemetry.

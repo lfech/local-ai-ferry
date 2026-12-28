@@ -16,9 +16,11 @@ export function scale(fx, sys) {
 			const run = `rs${i}x${s}`;
 			const failed = i % 7 === 3 && s === 2;
 			const model = i % 2 ? '/models/Qwen3-4B' : '/models/qwen2.5-0.5b-instruct';
-			const checkpoints = failed ? [] : [1, 2, 3, 4].map((n) => ({
-				path: `/runs/luntu/anna/${name}/${run}/checkpoint-${n * 100}`, run_id: run, step: n * 100, epoch: n / 2, train_loss: 2.2 - n * 0.2 - s * 0.05,
-				lr: 5e-5, grad_norm: 1.4, token_acc: 0.6 + n * 0.05, eval: { loss: 2.3 - n * 0.18, token_acc: 0.58 + n * 0.05 }, eval_step: n * 100, best: n === 4, resumable: true
+			// One step was scored again and again: 24 checkpoints, 40 evaluations.
+			const busy = i === 2 && s === 2;
+			const checkpoints = failed ? [] : Array.from({ length: busy ? 24 : 4 }, (_, k) => k + 1).map((n) => ({
+				path: `/runs/luntu/anna/${name}/${run}/checkpoint-${n * 100}`, run_id: run, step: n * 100, epoch: n / 2, train_loss: busy ? 0.7 + 1.5 * Math.exp(-n / 7) : 2.2 - n * 0.2 - s * 0.05,
+				lr: 5e-5, grad_norm: 1.4, token_acc: 0.6 + n * 0.05, eval: busy ? { loss: 1.2 + 0.004 * (n - 17) ** 2, token_acc: 0.8 - 0.001 * (n - 17) ** 2 } : { loss: 2.3 - n * 0.18, token_acc: 0.58 + n * 0.05 }, eval_step: n * 100, best: n === (busy ? 17 : 4), resumable: true
 			}));
 			fx.runs.push({ id: run, project: id, type: s ? 'sft' : 'pt', recipe: s ? 'sft-lora' : 'pt-lora', title: s ? 'Fine-tuning (SFT, LoRA)' : 'Continued pre-training (LoRA)',
 				model, datasets: [{ id: `ds${i}`, name: `${name}-qa` }], status: failed ? 'failed' : 'succeeded', last_loss: 1.4 + s / 10, attempts: 1, created: day(i, 8 + s), autobatch: null,
@@ -31,7 +33,21 @@ export function scale(fx, sys) {
 			evaluations.push({ id: `re${i}x${s}`, project: id, type: 'evaluate', model: cp, datasets: [{ id: `ds${i}`, name: `${name}-qa` }], status: 'succeeded', created: day(i, 17 + s), finished: day(i, 18 + s),
 				arguments: { run_id: run, checkpoint: cp, dataset_name: `${name}-qa`, models: ['checkpoint', 'base'] },
 				result: { evaluated: day(i, 18), dataset: { name: `${name}-qa`, type: 'general_qa', limit: 20 }, difference: i % 5 ? 0.12 : -0.04,
-					models: { checkpoint: { ok: true, score: 0.52, scores: { 'Rouge-L-F': 0.52, 'bleu-1': 0.4 }, samples: 20 }, base: { ok: true, score: 0.4, scores: { 'Rouge-L-F': 0.4, 'bleu-1': 0.31 }, samples: 20 } } } });
+					models: { checkpoint: { ok: true, score: 0.52, scores: { 'Rouge-L-F': 0.52, 'bleu-1': 0.4 }, samples: 20 }, base: { ok: true, score: i % 5 ? 0.4 : 0.56, scores: { 'Rouge-L-F': i % 5 ? 0.4 : 0.56, 'bleu-1': 0.31 }, samples: 20 } } } });
+			for (let k = 0; busy && k < 39; k++) {
+				const [data, type, limit] = [[`${name}-qa`, 'general_qa', 20], ['vhdl-tasks', 'general_qa', 50], ['handbook-text', 'text', 100]][k % 3];
+				const text = type === 'text';
+				const n = 24 - Math.floor(k / 3) * 2 + (k % 2);
+				const at = checkpoints[Math.max(0, Math.min(23, n - 1))];
+				const score = +(text ? 1.5 + 0.004 * (n - 17) ** 2 : 0.61 - 0.002 * (n - 17) ** 2).toFixed(4);
+				const base = text ? 1.92 : 0.4;
+				const scores = (v) => (text ? { loss: v, perplexity: Math.exp(v) } : data === 'vhdl-tasks' ? { 'Rouge-L-F': v, vhdl_pass: v * 0.8, vhdl_samples: 50 } : { 'Rouge-L-F': v, 'bleu-1': v * 0.8 });
+				const broken = k === 7;
+				evaluations.push({ id: `rb${k}`, project: id, type: 'evaluate', model: at.path, datasets: [], status: broken ? 'failed' : 'succeeded', error: broken ? 'the evaluation worker ran out of memory' : null, created: day(i, 1 + (k % 20)), finished: day(i, 2 + (k % 20)),
+					arguments: { run_id: run, checkpoint: at.path, dataset_name: data, limit, models: ['checkpoint', 'base'] },
+					result: broken ? null : { evaluated: day(i, 18), dataset: { name: data, type, limit, sha256: digest(k % 3) }, difference: +(score - base).toFixed(4), base_model: model,
+						models: { checkpoint: { ok: true, score, scores: scores(score), samples: limit }, base: { ok: true, score: base, scores: scores(base), samples: limit } } } });
+			}
 		}
 		if (i % 2 === 0) {
 			const model = `${name}:latest`;
@@ -47,5 +63,5 @@ export function scale(fx, sys) {
 			docker: ['docker compose up -d --force-recreate open-webui'], status: i % 13 === 6 ? 'failed' : 'done', result: i % 13 === 6 ? 'exit code 1' : 'done', progress: null, log: '', started: day(i, 7) });
 	}
 	sys.backups = Array.from({ length: 48 }, (_, i) => ({ name: `${day(i).slice(0, 10).replaceAll('-', '')}-1830_local-ai-ferry`, created: day(i, 18), namespace: 'loaf', launcher: i % 5 !== 2,
-		ids: i % 4 ? ['config', 'chats', 'luntu'] : ['config', 'image:ollama', 'image:open-webui', 'image:luntu', 'models', 'chats', 'luntu'] }));
+		ids: i % 4 ? ['config', 'chats', 'accounts', 'projects'] : ['config', 'image:ollama', 'image:open-webui', 'image:luntu', 'models', 'chats', 'accounts', 'projects'] }));
 }

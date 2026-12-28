@@ -630,7 +630,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.path.write_text(
             "[openwebui]\nbind_address = ::1\nport = 3100\nauth = false\n"
             "api_keys_enable = false\nmcpo_tools = none\n"
-            "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
+            "subagents = false\nsubagents_max_concurrent = 3\n"
             "subagents_max_background = 2\ncode_execution = false\n"
             "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
             "video_timeout = 600\nvideo_poll_interval = 2.5\ndisable_startup_config_sync = true\n",
@@ -645,7 +645,7 @@ class ConfigTests(StockDefaultsTestCase):
         for key, value in {
             "API_KEYS_ENABLE": "false", "MCPO_TOOLS": "none",
             "SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
-            "SUBAGENTS_BACKGROUND": "true", "SUBAGENTS_MAX_BACKGROUND": "2", "CODE_EXECUTION": "false",
+            "SUBAGENTS_MAX_BACKGROUND": "2", "CODE_EXECUTION": "false",
             "IMAGE_GENERATION": "true", "IMAGE_PROMPT_GENERATION": "false", "VIDEO_GENERATION": "true",
             "VIDEO_TIMEOUT": "600", "VIDEO_POLL_INTERVAL": "2.5", "DISABLE_STARTUP_CONFIG_SYNC": "true",
         }.items():
@@ -946,3 +946,20 @@ class StoreBackendReadTests(unittest.TestCase):
             self.assertEqual(luntu.stored_settings(project, "probe"), {"openwebui.port": "3210"})
             remote.assert_called_once_with(project, "probe", readonly=True)
             self.assertTrue(luntu.has_store(project, "probe"))
+
+
+class FormerExportListTests(unittest.TestCase):
+    """The export lists of a settings database from before v0.17 go on as [transfer] default_export."""
+
+    LISTS = {"transfer.default_volumes_included": "models, models-research, research-datasets, chats, terminals, tools, "
+                                                  "models-training, luntu, telemetry",
+             "transfer.default_optional_parts": "source, config, installers",
+             "transfer.default_images_included": "ollama, open-webui"}
+
+    def test_the_lists_become_the_types_that_they_named(self):
+        self.assertEqual(config.load(stored=self.LISTS).default_export, ("backup",))
+        chosen = {**self.LISTS, "transfer.default_volumes_included": "luntu, research-datasets",
+                  "transfer.default_optional_parts": "", "transfer.default_images_included": ""}
+        self.assertEqual(config.load(stored=chosen).default_export, ("datasets-hub", "datasets-own", "accounts", "projects"))
+        self.assertEqual(config.load(stored={**chosen, "transfer.default_export": "local"}).default_export, ("local",))
+        self.assertEqual(config.load(stored={"transfer.archive_version_min": "5"}).archive_version_min, config.ARCHIVE_VERSION)

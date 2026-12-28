@@ -91,7 +91,7 @@ Manage model access in Open WebUI, and use `loaf` commands to download, import o
 ### Select the WebUI image
 
 The default `[images] webui_image` is
-`ghcr.io/open-webui/open-webui:v0.13.4-slim`. It supports accounts, Ollama
+`ghcr.io/open-webui/open-webui:v0.14.3-slim`. It supports accounts, Ollama
 chat and local file storage with the default SQLite database. Slim omits
 the bundled runtimes for embeddings, speech and document extraction. Knowledge
 search on slim needs external embeddings and a PostgreSQL server with
@@ -99,14 +99,14 @@ pgvector for vector storage. Document extraction and voice likewise need
 compatible services for the features you use.
 
 For local processing inside the WebUI container, set `webui_image` to a
-standard image such as `ghcr.io/open-webui/open-webui:v0.13.4` and run
+standard image such as `ghcr.io/open-webui/open-webui:v0.14.3` and run
 `loaf build` on the connected preparation host. The upstream `:main` tag
 tracks builds from the main branch. Use a version tag or digest when you
 need to reproduce the deployment.
 
 [Image variants and feature providers](https://docs.openwebui.com/getting-started/quick-start/#image-variants) ·
 [Image build](cli-help.md#build) ·
-[Open WebUI branding terms](https://github.com/open-webui/open-webui/blob/v0.13.4/LICENSE)
+[Open WebUI branding terms](https://github.com/open-webui/open-webui/blob/v0.14.3/LICENSE)
 
 ### Prepare optional features offline
 
@@ -125,8 +125,7 @@ These `[openwebui]` settings apply to both serving profiles.
 | --- | --- | --- |
 | `subagents` | `true` | Enables Open WebUI subagents for models that use native tool calling in saved chats. |
 | `subagents_max_concurrent` | `2` | Maximum simultaneous foreground subagents per WebUI worker. |
-| `subagents_background` | `false` | Allows the parent chat to continue while a subagent runs. |
-| `subagents_max_background` | `1` | Maximum simultaneous background subagents per WebUI worker. |
+| `subagents_max_background` | `1` | Maximum simultaneous background subagents per WebUI worker. Since Open WebUI 0.14 the parent chat can always continue while a subagent runs. |
 | `code_execution` | `true` | Enables browser-based Python code execution and the code interpreter with Pyodide. |
 | `image_generation` | `false` | Enables image generation. |
 | `image_prompt_generation` | `true` | Lets Open WebUI generate an image prompt from the conversation. |
@@ -172,9 +171,9 @@ and loads its runtime from WebUI. With the slim image, the browser can
 fetch extra Pyodide packages from jsDelivr. Use the standard Open WebUI
 image if you need its bundled Pyodide packages offline.
 
-[Open WebUI configuration in v0.13.4](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/config.py) ·
+[Open WebUI configuration in v0.14.3](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/config.py) ·
 [Subagents](https://github.com/open-webui/docs/blob/main/docs/features/chat-conversations/chat-features/subagents.mdx) ·
-[Image connections](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/utils/images/connections.py) ·
+[Image connections](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/utils/images/connections.py) ·
 [Open WebUI slim images](https://github.com/open-webui/docs/blob/main/docs/getting-started/quick-start/tab-docker/ManualDocker.md) ·
 [Video connections](https://docs.openwebui.com/features/chat-conversations/image-generation-and-editing/video-generation/)
 
@@ -242,7 +241,7 @@ to move them with the WebUI data. If a function installs extra Python
 dependencies into the running container, prepare those separately for
 the destination so they remain available after container replacement.
 
-[Open WebUI function storage](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/models/functions.py)
+[Open WebUI function storage](https://github.com/open-webui/open-webui/blob/v0.14.3/backend/open_webui/models/functions.py)
 
 ## Remote access
 
@@ -318,7 +317,8 @@ responses. The nginx template sets a 100 MiB upload limit.
 
 ### Open WebUI Tether
 
-Tether is a desktop app that connects to a running Open WebUI deployment.
+Tether is a desktop app that connects to a running Open WebUI deployment. Open WebUI's own page for it and the runtimes that it
+offers in chats are switched off in this deployment; the app still connects as a browser does.
 Install it on the computer where you want to use it. For example, if `loaf`
 runs in Debian under WSL2, install Tether on Windows.
 
@@ -474,6 +474,6 @@ with the ID `ollama_tool_history`. Assign it to the affected Ollama model
 and leave **Global** off. After reloading the chat, enable the filter in
 the chat input's **+** menu before retrying. To start new chats with it
 enabled for that model, turn on **Start enabled in new chats** in the
-model's filter settings. This example uses the v0.13.4 request hook.
+model's filter settings. This example uses Open WebUI's `inlet` request hook.
 
 [Open WebUI message queue](https://docs.openwebui.com/features/chat-conversations/chat-features/message-queue/)

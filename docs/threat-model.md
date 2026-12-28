@@ -126,14 +126,34 @@ Likelihood and impact are for the two situations above, after the listed protect
 | T15 | A failure, a full disk or a stopped daemon loses data during export or import | A, B | Medium | High | Staging, rollback and a recovery note; tests of each failure ([Transfer](transfer.md#what-a-failure-leaves)) | Mitigated |
 | T16 | One device or chat uses up memory, disk or the GPU | A, B | Medium | Low | Limits on containers and processes; no disk quota without a volume driver that has one | **Accepted** |
 
+### Why each service has its own proxy
+
+The three proxies are one program with three policies. A proxy knows its client without a password: its socket lies in a volume
+that only this client mounts. One shared proxy would have to tell its clients apart by tokens. A token can be stolen, logged or
+copied, and a mistake in the one process would give the weakest client, the terminal server, the rights of the command guard.
+It would also hold the folders of all three, and its failure would stop all three.
+
 ### What a taken-over command guard can still do
+
+**Accepted** (author decision, 2026-12-28, formerly Issue 32). The command guard runs typed Compose, export and restore
+commands. It needs Docker for them and writable settings and backup folders. So a taken-over guard process, or a fault in one of
+its privileged helpers, can still end as root on the host. What reduces this risk:
+
+- Only the three proxies mount the Docker socket, and they have no network. The runner's helpers mount subfolders; its proxy
+  accepts the whole models volume writable only for the image's own rename and promote scripts.
+- The guard's helpers cannot mount any host folder, and file and inspection paths stay in the configured folders.
+- The gate signs the account of each call to the guard and the runner, and an audit trail records it.
+- The guard sees the project's code read-only, and `loaf setup` compares the installer cache with hashes that the guard cannot
+  change.
 
 The proxy takes away the direct ways to root. The guard's work leaves indirect ones, and a proxy cannot close them:
 
 1. **It builds, pulls and loads images.** It pulls base images only by digest, but it builds every image of the deployment, also `loaf/luntu`, which the proxies run. A changed image takes
    effect when the host next starts those services. **Accepted** (author decision, 2026-12-27).
-2. **It writes the installer cache** (`data/install-cache`), because it restores the *Installers* part of an export. A later
-   `loaf setup` on the host installs from that folder, and does not compare the packages with recorded hashes.
+2. **It writes the installer cache** (`data/install-cache`), because it restores the *Installers* part of an export.
+   **Mitigated** since v0.17.0: `loaf setup` installs only packages whose SHA-256 the host recorded, and the guard sees that
+   record read-only ([Checked installers](installation.md#checked-installers)). An owner who runs `loaf setup --accept-cache`
+   without comparing the hashes gives this protection up.
 3. **It writes the settings and the secret folders**, and reads every volume of the deployment. A changed folder setting, such
    as `[transfer] backup_dir`, decides what the guard may write after the next `loaf run luntu` on the host.
 4. **It can exchange a folder for a link** between the proxy's check and Docker's start of the container.

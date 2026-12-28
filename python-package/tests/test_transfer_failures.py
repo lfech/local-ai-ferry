@@ -457,7 +457,7 @@ class FailedCleanupTests(unittest.TestCase):
         removal = mock.Mock(returncode=1, stderr="Cannot connect to the Docker daemon\n")
         with redirect_stderr(output), redirect_stdout(output), mock.patch.object(transfer, "existing_volume", existing), \
                 mock.patch.object(transfer.subprocess, "run", return_value=removal) as run, self.assertRaises(KeyError):
-            with transfer.remove_volumes_on_failure(Path("."), ["t-new"], ["t-new", "t-old", "t-kept"], replaced=True,
+            with transfer.remove_volumes_on_failure(Path("."), ["t-new"], ["t-new", "t-old", "t-kept"], replaced=["t-old", "t-kept"],
                                                     **options):
                 raise KeyError("the import's failure")
         return output.getvalue(), run
@@ -597,7 +597,7 @@ class DockerImportFailureTests(unittest.TestCase):
         cls.name = f"xft{os.getpid()}{secrets.token_hex(3)}"
         cls.namespace = config.namespace(cls.name)
         cls.helper, cls.image = transfer.image_names(cls.namespace)[:2]
-        cls.research, cls.datasets = f"{cls.namespace}-models-research", f"{cls.namespace}-research-datasets"
+        cls.research, cls.datasets = f"{cls.namespace}-models-research", f"{cls.namespace}-models-training"
         folder = TemporaryDirectory(prefix="xft-")
         cls.addClassCleanup(folder.cleanup)
         cls.root = Path(folder.name)
@@ -618,7 +618,7 @@ class DockerImportFailureTests(unittest.TestCase):
         project.mkdir()
         out, err = quietly()
         with out, err:
-            transfer.backup(project, cls.archive, lambda: None, types=("images", "models-research", "research-datasets"),
+            transfer.backup(project, cls.archive, lambda: None, types=("images", "models-research", "models-training"),
                             namespace=cls.namespace, namespace_name=cls.name, images=(cls.image,))
         cls.remove_volumes()
         docker("image", "rm", cls.image)
@@ -688,7 +688,7 @@ class DockerImportFailureTests(unittest.TestCase):
 
     def test_a_full_volume_gets_its_data_back_and_new_volumes_go(self):
         old = self.prepare(full=True)
-        problem, output = self.restore(("models-research", "research-datasets"))
+        problem, output = self.restore(("models-research", "models-training"))
         self.assertIsInstance(problem, subprocess.CalledProcessError, output)
         self.assertIn(f"Put {self.datasets} back", output)
         self.assertEqual(self.volume_files(self.datasets), old)
@@ -699,7 +699,7 @@ class DockerImportFailureTests(unittest.TestCase):
     def test_a_full_staging_disk_changes_no_volume(self):
         old = self.prepare()
         disk = self.root / f"{self.project.name}-disk"
-        options = {"types": ["models-research", "research-datasets"], "namespace": self.namespace, "replace": True}
+        options = {"types": ["models-research", "models-training"], "namespace": self.namespace, "replace": True}
         outcome = run_sandboxed(disk, "256k", IMPORT_SCRIPT, str(self.project), str(self.archive), "staging",
                                 json.dumps(options), temp=disk / "tmp")
         self.assertEqual(outcome["result"]["errno"], errno.ENOSPC, outcome["result"])
@@ -713,7 +713,7 @@ class DockerImportFailureTests(unittest.TestCase):
         old = self.prepare()
         self.project.chmod(0o555)
         self.addCleanup(self.project.chmod, 0o755)
-        problem, output = self.restore(("models-research", "research-datasets"))
+        problem, output = self.restore(("models-research", "models-training"))
         # The note cannot be written, so nothing is moved aside.
         self.assertIsInstance(problem, PermissionError, output)
         self.assertEqual(self.volume_files(self.datasets), old)
@@ -733,7 +733,7 @@ class DockerImportFailureTests(unittest.TestCase):
         old = self.prepare()
         cut, host = self.cut()
         cut.armed = True
-        problem, output = self.restore(("images", "research-datasets"), DOCKER_HOST=host)
+        problem, output = self.restore(("images", "models-training"), DOCKER_HOST=host)
         self.assertTrue(cut.happened.is_set())
         self.assertIsInstance(problem, subprocess.CalledProcessError, output)
         self.assertIn("image", problem.cmd)
@@ -745,7 +745,7 @@ class DockerImportFailureTests(unittest.TestCase):
         # The daemon is back: there is nothing to recover, and the import runs again.
         cut.start()
         self.assertFalse(self.recover(DOCKER_HOST=host))
-        problem, output = self.restore(("images", "research-datasets"), DOCKER_HOST=host)
+        problem, output = self.restore(("images", "models-training"), DOCKER_HOST=host)
         self.assertIsNone(problem, output)
         self.assertTrue(docker("image", "ls", "--quiet", self.image).strip())
         self.assertEqual(self.volume_files(self.datasets), self.exported[self.datasets])
@@ -754,7 +754,7 @@ class DockerImportFailureTests(unittest.TestCase):
         old = self.prepare()
         cut, host = self.cut()
         cut.armed = True
-        problem, output = self.restore(("models-research", "research-datasets"), DOCKER_HOST=host)
+        problem, output = self.restore(("models-research", "models-training"), DOCKER_HOST=host)
         self.assertTrue(cut.happened.is_set())
         # The failure of the import is reported, not that of its clean-up, and nothing claims the data is back.
         self.assertIsInstance(problem, subprocess.CalledProcessError, output)
@@ -779,6 +779,75 @@ class DockerImportFailureTests(unittest.TestCase):
         self.assertFalse(self.exists(self.research))
         self.assertFalse(self.note.exists())
 
+    # The research models go to a volume with data: only what it lacks is added, and a failure adds nothing.
+    def test_models_are_added_to_a_filled_volume_or_not_at_all(self):
+        self.prepare()
+        self.fill(self.research, {"hub/mine/model.bin": b"mine", "README": b"kept"})
+        mine = self.volume_files(self.research)
+        cut, host = self.cut()
+        cut.armed = True
+        problem, output = self.restore(("models-research", "models-training"), DOCKER_HOST=host)
+        self.assertIsInstance(problem, subprocess.CalledProcessError, output)
+        self.assertEqual({path: value for path, value in self.volume_files(self.research).items()
+                          if not path.startswith(transfer.STASH_PREFIX)}, mine)
+        self.assertEqual(json.loads(self.note.read_text(encoding="utf-8"))["added"], [self.research])
+        cut.start()
+        self.assertTrue(self.recover(DOCKER_HOST=host))
+        self.assertEqual(self.volume_files(self.research), mine)
+
+        problem, output = self.restore(("models-research", "models-training"))
+        self.assertIsNone(problem, output)
+        exported = self.exported[self.research]
+        self.assertEqual(self.volume_files(self.research), {**mine, "hub/model.bin": exported["hub/model.bin"]})
+        self.assertEqual(self.volume_files(self.datasets), self.exported[self.datasets])
+        self.assertFalse(self.note.exists())
+
+    # An interruption after the mark: the next start finishes the import instead of undoing it.
+    def test_an_import_that_was_interrupted_while_adding_is_finished(self):
+        self.fill(self.research, {"README": b"kept"})
+        with mock.patch.object(transfer, "place_added", side_effect=OSError("power")):
+            problem, output = self.restore(("models-research",))
+        self.assertIsNone(problem, output)
+        self.assertTrue(self.note.exists())
+        self.assertTrue(self.recover())
+        files = self.volume_files(self.research)
+        self.assertEqual(files["hub/model.bin"], self.exported[self.research]["hub/model.bin"])
+        self.assertNotEqual(files["README"], self.exported[self.research]["README"])
+        self.assertFalse(self.note.exists() or [path for path in files if path.startswith(transfer.STASH_PREFIX)])
+
+    # Downloaded and own datasets share a volume; an import of one never touches the other.
+    def test_the_parts_of_a_shared_volume_go_their_own_ways(self):
+        volume = f"{self.namespace}-research-datasets"
+        self.addCleanup(docker, "volume", "rm", "--force", volume, check=False)
+        source, archive = {"hub/new/a": b"a", "hub/both/b": b"theirs", "accounts/al/d1/data": b"d"}, self.project / "sets.tar.gz"
+        self.fill(volume, source)
+        exported = self.volume_files(volume)
+        out, err = quietly()
+        with out, err:
+            transfer.backup(self.project, archive, lambda: None, types=("datasets-hub", "datasets-own"),
+                            namespace=self.namespace, namespace_name=self.name)
+        docker("volume", "rm", volume)
+        self.fill(volume, {"hub/both/b": b"mine", "accounts/bo/d2/data": b"old", "other": b"o"})
+        before = self.volume_files(volume)
+
+        def run(types, replace):
+            out, err = quietly()
+            with out, err:
+                transfer.restore(self.project, transfer.open_archive(archive, verify_launcher=False), types,
+                                 namespace=self.namespace, replace=replace)
+
+        with self.assertRaisesRegex(transfer.TransferError, "already holds data in accounts"):
+            run(("datasets-hub", "datasets-own"), False)
+        self.assertEqual(self.volume_files(volume), before)
+        run(("datasets-hub",), False)
+        added = {path: value for path, value in exported.items() if path.startswith("hub/new")}
+        self.assertEqual(self.volume_files(volume), {**before, **added})
+        run(("datasets-own",), True)
+        after = self.volume_files(volume)
+        self.assertIn("accounts/al/d1/data", after)
+        self.assertNotIn("accounts/bo/d2/data", after)
+        self.assertEqual((after["hub/both/b"], after["other"]), (before["hub/both/b"], before["other"]))
+
     def test_a_failed_rollback_keeps_the_note_for_the_next_recovery(self):
         old = self.prepare(full=True)
         rollback = transfer.rollback_volume
@@ -792,7 +861,7 @@ class DockerImportFailureTests(unittest.TestCase):
                 docker("tag", DEFAULT_IMAGES[0], self.helper)
 
         with mock.patch.object(transfer, "rollback_volume", side_effect=without_helper) as failing:
-            problem, output = self.restore(("models-research", "research-datasets"))
+            problem, output = self.restore(("models-research", "models-training"))
         failing.assert_called_once()
         self.assertIsInstance(problem, subprocess.CalledProcessError, output)
         files = self.volume_files(self.datasets)

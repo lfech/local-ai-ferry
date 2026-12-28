@@ -129,6 +129,24 @@ A recovered checkout or deployment with the same Python version and
 platform can install them offline. Some wheels are platform-specific.
 `loaf clean --full` asks before it removes them with the rest of the install cache.
 
+### Checked installers
+
+Setup installs a cached package only when its SHA-256 matches the one in `install-cache.json` beside the cache. loaf on the
+host writes that record when it downloads, builds or imports an installer. It installs from a private copy, so a file that is
+exchanged afterwards has no effect. The host's own copy of loaf keeps the record; Luntu can read it, not change it.
+
+A package without a matching record is not used: setup names it and, while online, fetches it again. These have no record at first:
+
+- The cache of a release before v0.17.0. The first `loaf setup` online fetches it again.
+- Installers that Luntu restored from an export. `loaf import installers` on the host records them right away.
+- Debian packages that already had no record on the host that made the export. The import names their number.
+
+On a host without internet, compare the packages with a trusted copy and accept them:
+
+```bash
+loaf setup --accept-cache
+```
+
 [pip local install reference](https://pip.pypa.io/en/stable/cli/pip_install/#examples)
 
 ## Standalone executable

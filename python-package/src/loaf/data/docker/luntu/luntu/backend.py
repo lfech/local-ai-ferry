@@ -45,6 +45,9 @@ class Luntu:
     paused: dict | None = None
     # The requests and monitor rounds in flight, which a pause waits for.
     busy: int = 0
+    # While a restore writes the research volumes, nothing changes research data; the changes in flight finish first.
+    read_only: bool = False
+    changing: int = 0
 
     # --- Paths ---
     def run_folder(self, account: str, project: str, run: str) -> Path:

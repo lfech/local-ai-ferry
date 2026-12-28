@@ -28,8 +28,34 @@
 	let inspectError = $state('');
 	let inspectSeq = 0;
 	let createLoad = 0;
-	const loader = new Loader(() => system.backups().then((d) => (data = d)), () => data !== null);
+	const loader = new Loader(() => system.backups().then((d) => {
+		data = d;
+		void loadLocks();
+	}), () => data !== null);
 	reloadOnCommand(loader.run, 5000);
+
+	// The saved export password that opens each encrypted export; null when none does, and missing while loaf still tries them.
+	let locks = $state<Record<string, string | null>>({});
+	let locking = false;
+	const anyEncrypted = $derived(!!data?.backups.some((b) => b.details?.encrypted));
+	async function loadLocks() {
+		if (locking || !anyEncrypted) return;
+		locking = true;
+		try {
+			locks = (await system.backupLocks()).locks;
+		} catch {
+			// The padlocks are a hint. The next load of the list tries again.
+		} finally {
+			locking = false;
+		}
+	}
+	const FORMER = /^export-password-(\d{4})(\d\d)(\d\d)/;
+	function lockText(by: string | null | undefined) {
+		if (by === undefined) return 'Encrypted. Checking whether a saved export password opens it...';
+		if (by === null) return 'Encrypted. No saved export password opens it, so Restore and Verify ask for its password';
+		const day = FORMER.exec(by);
+		return day ? `Encrypted. The former export password of ${day.slice(1, 4).join('-')} opens it` : 'Encrypted. The saved export password opens it';
+	}
 
 	const defaults = (nodes: BackupNode[]) => nodes.flatMap((g) => g.children ?? []).filter((l) => l.available !== false && l.default !== false).map((l) => l.id);
 	// The parts that an export holds, whether they can be restored here or not.
@@ -78,7 +104,7 @@
 		});
 	}
 	function openCreate() {
-		createTree = data?.parts ?? [];
+		createTree = allowed(data?.parts ?? []);
 		createParts = defaults(createTree);
 		encrypt = data?.encrypt ?? false;
 		own = false;
@@ -88,7 +114,7 @@
 		creating = true;
 		const ticket = ++createLoad;
 		system.backupParts().then((parts) => {
-			if (creating && ticket === createLoad) createTree = parts;
+			if (creating && ticket === createLoad) createTree = allowed(parts);
 		}).catch(() => {});
 	}
 	// The password of an export: the saved one, or one that is entered in the dialog, goes to the guard and is kept nowhere here.
@@ -104,10 +130,16 @@
 	// The rule of a Luntu password (accounts.check_password).
 	const strong = $derived([...password].length >= 12 && [...password].length <= 256
 		&& [/\p{Ll}/u, /\p{Lu}/u, /\p{Nd}/u, /[^\p{L}\p{N}]/u].filter((kind) => kind.test(password)).length >= 3);
-	const passwordReady = $derived(!encrypt || !own || (strong && password === repeated));
+	// Passwords leave only encrypted, and only by an account that manages accounts.
+	const secret = $derived(createParts.includes('secrets'));
+	const encrypting = $derived(encrypt || secret);
+	// A restore of the accounts can give accounts permissions back, and projects bring the accounts.
+	const allowed = (nodes: BackupNode[], restore = false) => (can('x.users') ? nodes : nodes.map((g) => ({ ...g, children: g.children?.map((l) => ((l.id === 'secrets' || (restore && ['accounts', 'projects'].includes(l.id))) && l.available !== false
+		? { ...l, available: false, default: false, reason: 'Needs the permission to manage users' } : l)) })));
+	const passwordReady = $derived(!encrypting || !own || (strong && password === repeated));
 	async function create() {
-		const body: Record<string, unknown> = { parts: createParts, encryption: encrypt ? (own ? 'entered-password' : 'saved-password') : 'plain' };
-		if (encrypt && own) {
+		const body: Record<string, unknown> = { parts: createParts, encryption: encrypting ? (own ? 'entered-password' : 'saved-password') : 'plain' };
+		if (encrypting && own) {
 			sending = true;
 			passwordError = '';
 			try {
@@ -128,20 +160,20 @@
 		creating = false;
 		forget();
 	}
-	// An encrypted export opens with the export password of this deployment, or with the one that is entered in the dialog.
+	// An encrypted export opens with an export password of this deployment, or with the one that is entered in the dialog.
 	type Lock = 'open' | 'checking' | 'locked';
 	let lock = $state<Lock>('open');
 	// The export whose password the restore dialog or the info popup asks for.
 	let opening = $state<string | null>(null);
 	const openingOf = $derived(data?.backups.find((b) => b.name === opening) ?? null);
 	function openRestore(b: Backup) {
-		restoreParts = defaults(b.parts);
+		restoreParts = defaults(allowed(b.parts, true));
 		creating = false;
 		closeInfo();
 		restoring = b.name;
 		void trySaved(b);
 	}
-	/** Tries the saved export password; the page asks for another one if it does not open the export. */
+	/** Tries the saved export passwords; the page asks for another one if none opens the export. */
 	async function trySaved(b: Backup) {
 		forget();
 		opening = b.name;
@@ -185,7 +217,7 @@
 		else if (lock === 'locked' && password) await checkPassword();
 		if (info === b.name && opening === b.name && lock === 'open') await runCommand({ type: 'backup.verify', name: b.name });
 	}
-	const exportCommand = (names: string[]) => `loaf export ${names.join(' ')}${encrypt ? (own ? ' --password-stdin' : ' --encrypt') : data?.encrypt ? ' --no-encrypt' : ''}`;
+	const exportCommand = (names: string[]) => `loaf export ${names.join(' ')}${encrypting ? (own ? ' --password-stdin' : ' --encrypt') : data?.encrypt ? ' --no-encrypt' : ''}`;
 	const importCommand = (names: string[]) => `loaf import ${names[0] === 'backup' ? '' : `${names.join(' ')} `}--archive ${data?.dir}/${restoring} --replace`;
 	const remove = (b: Backup) => runCommand({ type: 'backup.delete', name: b.name });
 </script>
@@ -215,8 +247,8 @@
 				disabled={!mayChange || !data.writable || !passwordReady || sending} command={exportCommand} onconfirm={create} onclose={closeCreate}>
 				{#snippet facts()}A new folder in <span class="mono">{dir}</span>{launcher ? ', with the launcher that imports it' : ', without a launcher: import it with an installed loaf'}{/snippet}
 				{#snippet encryption()}
-					<label class="choice strong"><input type="checkbox" data-testid="backup-encrypt" bind:checked={encrypt} /><span>Encrypt this export</span></label>
-					{#if encrypt}
+					<label class="choice strong"><input type="checkbox" data-testid="backup-encrypt" checked={encrypting} disabled={secret} onchange={(e) => (encrypt = e.currentTarget.checked)} /><span>Encrypt this export{#if secret}<span class="small muted">Passwords and secrets leave this deployment only encrypted.</span>{/if}</span></label>
+					{#if encrypting}
 						<fieldset class="sources">
 							<legend class="small muted">Which password opens it?</legend>
 							<label class="choice"><input type="radio" name="export-password" data-testid="backup-password-saved" checked={!own} onchange={() => { own = false; forget(); }} />
@@ -239,23 +271,23 @@
 
 		{#if restoreOf}
 			{@const b = restoreOf}
-			<TransferDialog title="Restore {b.name}" testid="backup-restore" partid="restore-part" restore nodes={b.parts} bind:selected={restoreParts} verb={sending ? 'Opening...' : 'Restore'}
+			<TransferDialog title="Restore {b.name}" testid="backup-restore" partid="restore-part" restore nodes={allowed(b.parts, true)} bind:selected={restoreParts} verb={sending ? 'Opening...' : 'Restore'}
 				disabled={!mayChange || sending || lock === 'checking' || (lock === 'locked' && !password)} command={importCommand} onconfirm={restore} onclose={() => { restoring = null; forget(); }}
 				encryption={b.details?.encrypted ? opens : undefined}>
 				{#snippet facts()}Made {when(b.created ?? undefined)} by the deployment {b.namespace || 'unknown'}{#if b.details}{' · '}{origin(b.details)}{' · '}loaf {b.details.loaf ?? 'unknown'}{/if}{b.details?.encrypted ? ' · encrypted' : ''}{b.launcher ? '' : ' · no launcher'}{/snippet}
 			</TransferDialog>
 		{/if}
 		{#snippet opens()}
-			{#if lock === 'checking'}<div class="small muted" role="status">Checking whether the saved export password opens it...</div>
+			{#if lock === 'checking'}<div class="small muted" role="status">Checking whether a saved export password opens it...</div>
 			{:else if lock === 'open'}<div class="small" role="status" data-testid="backup-opened"><span class="opened"><Icon name="check" size={16} /></span> The password opens this export.</div>
-			{:else if !can('x.backups')}<div class="small error" role="alert" data-testid="backup-unlock-denied">The saved export password does not open this export. Entering another one needs the permission Back up and restore.</div>
+			{:else if !can('x.backups')}<div class="small error" role="alert" data-testid="backup-unlock-denied">No saved export password opens this export. Entering another one needs the permission Back up and restore.</div>
 			{:else}
 				<div class="unlock">
 					<label class="field entry"><span>Which password opens this export?</span>
 						<input type="password" autocomplete="off" data-testid="backup-unlock-password" bind:value={password} disabled={sending} aria-invalid={!!passwordError} /></label>
 					<button class="btn" type="button" data-testid="backup-unlock-check" disabled={sending || !password} onclick={checkPassword}>{sending ? 'Checking...' : 'Check password'}</button>
 				</div>
-				<div class="small muted entry-note">The saved export password does not open it. Enter the one that it was made with{openingOf?.details?.from_luntu ? ', or the Luntu password of the administrator who made it' : ''}.</div>
+				<div class="small muted entry-note">No saved export password opens it. Enter the one that it was made with{openingOf?.details?.from_luntu ? ', or the Luntu password of the administrator who made it' : ''}.</div>
 				{#if passwordError}<div class="small error" role="alert" data-testid="backup-unlock-error">{passwordError}</div>{/if}
 			{/if}
 		{/snippet}
@@ -268,7 +300,8 @@
 					<tbody>
 						{#each list.shown as b (b.name)}
 							<tr data-testid="backup-row" data-backup={b.name}>
-								<th scope="row"><div class="nowrap"><span class="mono">{b.name}</span>{#if b.verified}{' '}<span class="pill verified" title="Complete and undamaged, checked {when(b.verified)}" data-testid="backup-verified">verified</span>{/if}</div><div class="small muted">
+								<th scope="row" class:indent={anyEncrypted}><div class="nowrap">{#if b.details?.encrypted}{@const by = locks[b.name]}<span class="padlock" class:opens-it={!!by} class:shut={by === null}
+									role="img" title={lockText(by)} aria-label={lockText(by)} data-testid="backup-lock" data-lock={by === undefined ? 'checking' : by === null ? 'locked' : 'open'}><Icon name={by ? 'unlock' : 'lock'} size={16} /></span>{/if}<span class="mono">{b.name}</span>{#if b.verified}{' '}<span class="pill verified" title="Complete and undamaged, checked {when(b.verified)}" data-testid="backup-verified">verified</span>{/if}</div><div class="small muted">
 									{#if b.details}{origin(b.details)}{' · '}loaf {b.details.loaf ?? 'unknown'}{#if b.details.version != null}{' · '}format {b.details.version}{/if}{:else if b.namespace}{b.namespace}{/if}
 								</div></th>
 								<td class="muted small nowrap">{dateText(b.created)}</td>
@@ -308,7 +341,7 @@
 							<div><dt>Data size</dt><dd>{sizeText(infoDetails.bytes)} in {infoDetails.files} files</dd></div>
 							<div><dt>Created by</dt><dd>{origin(infoDetails)}{' · '}loaf {infoDetails.loaf ?? 'unknown'}{' · '}archive format {infoDetails.version ?? '?'}{#if infoDetails.format}{' '}({infoDetails.format}){/if}</dd></div>
 							<div><dt>Launcher</dt><dd>{#if infoShown.launcher}included{#if infoDetails.launcher}{' '}· {sizeText(infoDetails.launcher.size)} · <span class="mono">{infoDetails.launcher.sha256.slice(0, 12)}…</span>{/if}{:else}not included — import with an installed loaf{/if}</dd></div>
-							<div><dt>Encrypted</dt><dd>{infoDetails.encrypted ? 'yes, except this list of its contents' : 'no'}</dd></div>
+							<div><dt>Encrypted</dt><dd data-testid="backup-info-lock">{infoDetails.encrypted ? 'yes, except this list of its contents' : 'no'}{#if infoDetails.encrypted && locks[infoShown.name] !== undefined}<div class="small muted">{lockText(locks[infoShown.name]).replace('Encrypted. ', '')}</div>{/if}</dd></div>
 							<div><dt>Verified</dt><dd data-testid="backup-info-verified">{#if infoOf?.verified}<span class="pill verified">verified</span>{' '}complete and undamaged, {when(infoOf.verified)}{:else}<span class="muted">not yet</span>{/if}</dd></div>
 							{#if skipped(infoDetails)}<div><dt>Left out</dt><dd>{skipped(infoDetails)}</dd></div>{/if}
 						</dl>
@@ -355,6 +388,11 @@
 	.bar i.wait { width: 35%; animation: wait 1.2s ease-in-out infinite alternate; }
 	@keyframes wait { from { margin-left: 0; } to { margin-left: 65%; } }
 	th[scope='row'] .mono { white-space: nowrap; }
+	/* The padlocks have a column of their own before the names, so that the names stay aligned. */
+	th.indent { position: relative; padding-left: 36px; }
+	.padlock { position: absolute; left: 12px; display: inline-flex; margin-top: 1px; color: var(--muted); }
+	.padlock.opens-it { color: var(--ok); }
+	.padlock.shut { color: var(--warn); }
 	.clamp { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
 	.choice { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
 	.choice input { margin: 3px 0 0; flex: none; }

@@ -54,7 +54,8 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 not reach WebUI, and a restore without the terminal server keeps its connection. In June 2026 the whole `config` table
 changed to one row per setting. [Open WebUI 0.13.5](https://github.com/open-webui/open-webui/releases/tag/v0.13.5)
 
-**Checked:** the rename is in 0.13.5's `config.py`. The other ten setting names that were looked up are unchanged.
+**Checked:** loaf uses `machines.connections` since v0.17.0, with Open WebUI 0.14.3; an import removes the terminal key from both
+names. Ten other setting names are unchanged.
 
 ### D6 Internal networks
 
@@ -86,7 +87,10 @@ Open WebUI ignores a setting whose name it no longer knows. For `ENABLE_ADMIN_CH
 settings and still accepts the old names.
 [Open WebUI 0.13.4](https://github.com/open-webui/open-webui/releases/tag/v0.13.4)
 
-**Checked:** nine privacy, sign-in and feature settings still exist in 0.13.5.
+0.14 removed the switch for background subagents and added Tether and Runtimes, which loaf turns off with `ENABLE_TETHER` and
+`ENABLE_RUNTIMES`.
+
+**Checked:** the privacy, sign-in and feature settings still exist in 0.14.3.
 
 ### D16 Open WebUI tables
 
@@ -163,8 +167,15 @@ empty volume, so an upgrade that adds tables does not create them. The ClickHous
 `/etc/clickhouse-server/config.d/` and its init script in `/docker-entrypoint-initdb.d/`, and the script needs
 `clickhouse-client` and `CLICKHOUSE_DATABASE`. Base keys: `[images] openlit_image` and `openlit_clickhouse_image`.
 
-**Checked:** 2.2.0 is pinned and still the latest. Its seed keeps an existing password; `clickhouse-init.sh` matches
+**Checked:** 2.3.0 is pinned. Its seed keeps an existing password; `clickhouse-init.sh` matches
 upstream's schema. [OpenLIT releases](https://github.com/openlit/openlit/releases)
+
+**Patched** (author approval, 2026-12-28): the recipe replaces what has critical findings with a fix. Node.js 20 becomes 24.24.0
+from the pinned Node image, and OpenLIT's OTLP receiver is built from the source of the release (commit `572d2371`) with brotli
+1.2.7 and x/net 0.60.0 on the pinned Go image. Both apply only to OpenLIT 2.3.0; another `openlit_image` keeps its own. Debian's
+`libgnutls30` and `perl-base` are upgraded, and npm, corepack and yarn, which nothing uses, are removed. Next.js 14 has no fixed
+release, so the gate serves OpenLIT's own images directly and refuses every request to the image optimizer, where two of its three
+findings are; the third concerns Windows servers. An update of OpenLIT needs a new commit in the recipe, or no patch at all.
 
 ### D25 Telemetry collector
 
@@ -183,6 +194,10 @@ warns and leaves the API open; the hash pins prevent that downgrade. SearXNG rea
 `server.limiter`, `server.image_proxy` and `search.formats`, refuses the default secret key, and starts through
 `/usr/local/searxng/entrypoint.sh` with granian on port 8080. Its rolling date tags replaced uWSGI and the Debian
 layout within the last two years.
+
+**Patched** (author approval, 2026-12-28): the pinned SearXNG image has Python 3.14.8. `patch_python.py` replaces it with 3.14.11 of
+[python-build-standalone](https://github.com/astral-sh/python-build-standalone), checked against a pinned SHA-256. An image with
+Python 3.14.10 or later, or with another release line, keeps its own. Remove the patch when the pinned image has a fixed Python.
 
 `[images] mcpo_version` selects the MCPO release (shipped 0.0.21, built from the hash lock in [requirements.txt](../../python-package/src/loaf/data/docker/mcpo/requirements.txt)). Another version is locked online by the `relock` stage of the [MCPO Dockerfile](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) (`uv pip compile --generate-hashes` on the pinned Python and uv images) into `mcpo.lock` in the settings folder, and builds with `--require-hashes`. Versions before 0.0.21 lack `MCPO_API_KEY` and `cwd`, so `runtime.py` may refuse or run them open; loaf does not check this for a chosen version.
 
@@ -211,12 +226,12 @@ The cpu stage of the [Ollama Dockerfile](../../python-package/src/loaf/data/dock
 
 The [Open WebUI Dockerfile](../../python-package/src/loaf/data/docker/open-webui/Dockerfile) sets `ENTRYPOINT` to `python3 /usr/local/lib/loaf/start-webui.py` with `CMD ["bash", "start.sh"]`. The start script replaces its own process with those arguments, so `start.sh` must resolve in the image's working directory, which the Dockerfile does not set. [mcpo_connections.py](../../python-package/src/loaf/data/docker/open-webui/mcpo_connections.py) opens `/app/backend/data/webui.db` by absolute path. The bytecode step compiles `/app/backend` and the purelib of the image's `python3`, so Open WebUI's packages must sit in that interpreter. The keys are `[images] webui_image` and `webui_image_hash`; the shipped tag is the `-slim` variant of 0.13.4.
 
-**History:** the shipped tag is 0.13.4. D5 and D16 record the 0.13.5 changes to settings and tables; the layout of later releases was not checked for this entry.
+**Checked:** the layout is unchanged in the shipped 0.14.3: the image builds, starts and passes the account, terminal and MCPO tests.
 
 ### D31 Luntu frontend build
 
 Luntu's static frontend is built in the `web` stage of [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) with `npm ci` and `npm run build`, on the
-`node:24.16.0-trixie-slim` image pinned by digest that [docker/mcpo](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) also uses. npm fetches the packages
+`node:24.24.0-trixie-slim` image pinned by digest that [docker/mcpo](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) also uses. npm fetches the packages
 from the registry at build time on a connected host; the Dockerfile says nothing is downloaded at run time. The versions are in
 [package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json): SvelteKit 3.5.3 (`@sveltejs/kit`, with `@sveltejs/adapter-static` 4.0.1), Svelte 5.61.1,
 Vite 8.4.4 (with `@sveltejs/vite-plugin-svelte` 7.3.3) and TypeScript 6.0.3. A release that breaks `npm ci` or the build, such as a
@@ -258,6 +273,21 @@ fix are in these upstream images:
 | `open-webui:v0.13.4-slim` | Chat | authlib (1.9.0), PyJWT (2.14.0) |
 | `openlit:2.2.0` | Insight | Next.js, Node.js, GnuTLS, Perl, tar, cross-spawn, Go libraries |
 | `searxng:2026.12.1-6438ff578` | Web search | Python (3.14.10) |
+
+For v0.17.0 the images were updated and scanned again with Grype on 2026-12-28:
+
+| Image | Critical, with a fix | Before |
+| --- | --- | --- |
+| `alpine/git:2.56.1` | 0 | yes |
+| `node:24.24.0-trixie-slim` | 0 | 13 |
+| `open-webui:v0.14.3-slim` | 0 | 2 |
+| `openlit:2.3.0` | 15 | 16 |
+| `searxng:2026.12.26-34c191342` | 1: Python 3.14.8 (CVE-2026-115557) | 1 |
+
+OpenLIT and SearXNG have no release without them, so loaf patches both images ([D24](#d24-openlit), [D26](#d26-mcpo-and-searxng)).
+The built images, scanned on 2026-12-28: `loaf/searxng` has 0, and `loaf/insight-openlit` has 3, all in Next.js 14.2.35: two in the
+image optimizer, which the gate closes, and one that concerns only Windows servers. The workflow scans the upstream images, so it
+still reports the findings above.
 
 A finding says that the image has the package, not that loaf reaches the faulty code; that was not examined.
 

@@ -76,8 +76,11 @@
 				<pre class="mono" data-testid="command-request">{fromHost(open) ? open.title : open.command}</pre>
 				<div class="small muted">Docker {open.docker.length === 1 ? 'command' : 'commands'}</div>
 				<pre class="mono" data-testid="command-docker">{open.docker.length ? open.docker.join('\n') : 'none'}</pre>
-				<div class="small muted">Output</div>
-				<pre class="mono log">{open.log || 'No output yet.'}</pre>
+				<!-- The output of the host's command line is in its terminal and is not recorded. -->
+				{#if !fromHost(open)}
+					<div class="small muted">Output</div>
+					<pre class="mono log" data-testid="command-output">{open.log || (open.finished ? 'none' : 'No output yet.')}</pre>
+				{/if}
 			</div>
 		</Modal>
 	{/if}

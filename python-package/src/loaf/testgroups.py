@@ -22,7 +22,7 @@ FUNCTIONAL_GROUPS = (
     Group("Configuration and credentials", "cli", 0.03, (
         "test_acceleration.AccelerationTests", "test_secrets", "test_vault", "test_exportcrypt", "test_config")),
     Group("Setup, deployment and cleanup", "cli", 0.05, (
-        "test_testdeps", "test_deployment", "test_cleanup", "test_cleanup_dist", "test_locks", "test_setup", "test_readiness")),
+        "test_testdeps", "test_installcache", "test_deployment", "test_cleanup", "test_cleanup_dist", "test_locks", "test_setup", "test_readiness")),
     Group("Command line", "cli", 0.03, (
         "test_launcher", "test_cli_dispatch", "test_integrations", "test_completion", "test_docker.CommandRunnerTests")),
     Group("Models", "cli", 0.03, ("test_models", "test_docker.ModelScratchTests")),

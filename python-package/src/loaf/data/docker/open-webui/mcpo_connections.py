@@ -23,7 +23,9 @@ DATABASE = Path("/app/backend/data/webui.db")
 CONFIG_KEY = "tool_server.connections"
 MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
-TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
+# Open WebUI calls terminals machines since 0.13.5 and moves a row with the former name when it starts.
+TERMINAL_CONNECTIONS_KEY = "machines.connections"
+FORMER_TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
 BANNER_ID = "loaf-web-search-notice"
 BANNER_CONTENT = "Your query will be sent to the configured web search provider."
@@ -37,7 +39,6 @@ CHAT_TRACES_SOURCE = Path("/usr/local/lib/loaf/otel_chat_traces.py")
 # Open WebUI's stored setting for each feature variable that loaf sets in Compose, with the value type.
 FEATURE_SETTINGS = {
     "subagents.enable": ("ENABLE_SUBAGENTS", "bool"),
-    "subagents.background_enabled": ("SUBAGENTS_BACKGROUND_ENABLED", "bool"),
     "subagents.max_concurrent": ("SUBAGENTS_MAX_CONCURRENT", "int"),
     "subagents.max_async": ("SUBAGENTS_MAX_ASYNC", "int"),
     "code_execution.enable": ("ENABLE_CODE_EXECUTION", "bool"),
@@ -149,14 +150,18 @@ def select_tools(metadata, tool_ids):
 def select_terminal(metadata, enabled):
     """Make loaf's terminal the default machine and enable the terminal capability for every model."""
 
+    # The name of the default machine before Open WebUI 0.13.5.
+    if metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
+        metadata = {key: value for key, value in metadata.items() if key != "terminalId"}
+
     if enabled:
         current = metadata.get("capabilities")
         capabilities = dict(current) if isinstance(current, dict) else {}
         capabilities["terminal"] = True
-        return {**metadata, "capabilities": capabilities, "terminalId": TERMINAL_CONNECTION_ID}
+        return {**metadata, "capabilities": capabilities, "machineId": TERMINAL_CONNECTION_ID}
 
-    if metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
-        return {key: value for key, value in metadata.items() if key != "terminalId"}
+    if metadata.get("machineId") == TERMINAL_CONNECTION_ID:
+        return {key: value for key, value in metadata.items() if key != "machineId"}
 
     return metadata
 
@@ -222,7 +227,7 @@ def sync_terminal_connection(environ, db):
     if db is None:
         return
 
-    preset = next((item for item in environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", [])
+    preset = next((item for item in environment_json(environ, "MACHINE_CONNECTIONS", [])
                    if isinstance(item, dict) and item.get("id") == TERMINAL_CONNECTION_ID
                    and isinstance(item.get("key"), str)), None)
     if preset is None:
@@ -336,7 +341,7 @@ def apply_settings(environ, desired, db=None):
     if environ.get("LOAF_MCPO_TOOLS", "all") == "all":
         tool_ids = [f"server:{connection_id(item)}" for item in servers
                     if managed(item) and (item.get("config") or {}).get("enable")]
-    terminal = terminal_enabled(environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", []))
+    terminal = terminal_enabled(environment_json(environ, "MACHINE_CONNECTIONS", []))
     stored = stored_connections(db)
 
     # Open WebUI keeps its stored connections; an administrator may disable loaf's entry.
@@ -413,6 +418,10 @@ def open_settings(database):
         return None
 
     db.execute("BEGIN IMMEDIATE")
+    # The sync runs before Open WebUI starts, so it moves the row of an older volume or export itself. Otherwise the
+    # connection would keep an outdated key until the second start.
+    if db.execute("SELECT 1 FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,)).fetchone() is None:
+        db.execute("UPDATE config SET key = ? WHERE key = ?", (TERMINAL_CONNECTIONS_KEY, FORMER_TERMINAL_CONNECTIONS_KEY))
 
     return db
 
@@ -452,7 +461,7 @@ def drop_imported(kinds, database=DATABASE):
                 return metadata
             if "mcpo" in kinds:
                 metadata = select_tools(metadata, [])
-            if "terminal" in kinds and metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
+            if "terminal" in kinds and TERMINAL_CONNECTION_ID in (metadata.get("machineId"), metadata.get("terminalId")):
                 metadata = select_terminal(metadata, False)
                 print("Removed loaf's default terminal machine from the imported Open WebUI data.")
             return metadata

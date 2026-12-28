@@ -12,6 +12,7 @@
 	import { Reorder } from '../../../lib/reorder.svelte';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
+	import RecipePicker from '../../../lib/RecipePicker.svelte';
 	import RunCard from '../../../lib/RunCard.svelte';
 	import Owner from '../../../lib/Owner.svelte';
 	import RunDetail from '../../../lib/RunDetail.svelte';
@@ -769,16 +770,7 @@
 					</div>
 				{/if}
 				{#if picking}
-					<div class="card pick" data-testid="recipe-picker" data-help="step.kind">
-						<div class="row"><span class="muted small">{editingKey === null ? 'Choose the kind of step' : 'Change the kind of step'}</span><Info topic="step.kind" /><span class="spacer"></span>
-							<button class="btn ghost" data-testid="picker-close" aria-label="Close" onclick={closePicker}><Icon name="close" /></button></div>
-						{#each recipes as r (r.id)}
-							<button class="opt" data-testid="recipe-{r.id}" disabled={r.available === false} onclick={() => chooseRecipe(r.id)}>
-								<span class="opt-text"><strong>{r.title}</strong><span class="muted small">{r.description ?? ''}</span>{#if r.available === false}<span class="small warn" data-testid="recipe-reason">Not available: {r.reason ?? 'the worker image cannot run it'}</span>{/if}</span>
-								{#if r.stats?.length}<span class="opt-stats" aria-label="Example relative stats">{#each r.stats as stat}<span class="pill stat">{stat}</span>{/each}</span>{/if}
-							</button>
-						{/each}
-					</div>
+					<RecipePicker {recipes} change={editingKey !== null} onchoose={chooseRecipe} onclose={closePicker} />
 				{:else if canRun}
 					<div class="row wrap">
 						<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>
@@ -913,14 +905,6 @@
 	.fold { justify-self: start; color: var(--muted); }
 	.template { flex: 0 1 190px; min-width: 150px; }
 	.add { justify-self: start; border-style: dashed; }
-	.pick { display: grid; gap: 6px; }
-	.opt { display: flex; align-items: center; gap: 12px; text-align: left; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
-	.opt-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
-	.opt-stats { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 42%; }
-	.opt-stats .stat { white-space: nowrap; }
-	.opt:disabled { cursor: not-allowed; background: var(--bg-sunk); }
-	.opt .warn { color: var(--warn); }
-	.opt:hover:not(:disabled) { background: var(--bg-hover); }
 	.export { display: grid; gap: 10px; }
 	.check { min-height: 18px; }
 	.job { display: grid; gap: 4px; }

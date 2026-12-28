@@ -29,7 +29,7 @@ class Selection:
         aliases = aliases or {}
         requires = requires or {}
 
-        # With no operations, all defaults stay; a leading removal starts from nothing.
+        # With no operations, all defaults stay; a leading removal starts from them; a leading addition starts from nothing.
         selected = set(defaults) if not self.operations or not self.operations[0][0] else set()
         for add, name in self.operations:
             affected = set(aliases[name] if name in aliases else (name,))

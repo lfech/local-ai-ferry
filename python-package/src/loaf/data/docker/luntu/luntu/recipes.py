@@ -1,11 +1,14 @@
 """The Luntu recipes: SFT and pre-training (LoRA, QLoRA, full), preference tuning (DPO, ORPO, SimPO, CPO and KTO), a few essential settings and defaults."""
 
-# RUI-12
+import math
+
+from . import autobatch
+
+# RUI-12: in the order of the usual training cycle (pre-training, fine-tuning, preference tuning).
 RECIPES = [
     {"version": 2, "id": "pt-lora", "command": "pt", "title": "Continued pre-training (LoRA)",
      "description": "Let a model read your documents (plain text rows) with small adapter layers.",
      "method": "lora", "global_batch": 32,
-     "stats": ["first in cycle", "long · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "lora_rank"],
      "defaults": {"tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 1e-4, "max_length": 2048,
                   "global_batch_size": 32, "lora_rank": 16, "lora_alpha": 32, "target_modules": ["all-linear"],
@@ -14,7 +17,6 @@ RECIPES = [
     {"version": 2, "id": "pt-qlora", "command": "pt", "title": "Continued pre-training (QLoRA)",
      "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
      "method": "lora", "global_batch": 32,
-     "stats": ["first in cycle", "long · lightest"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "lora_rank"],
      "defaults": {"tuner_type": "lora", "quant_method": "bnb", "quant_bits": "4", "bnb_4bit_quant_type": "nf4",
                   "bnb_4bit_use_double_quant": True, "num_train_epochs": 1, "learning_rate": 1e-4,
@@ -24,7 +26,6 @@ RECIPES = [
     {"version": 2, "id": "pt-full", "command": "pt", "title": "Continued pre-training (full)",
      "description": "Continue training every weight on your documents. Needs the most memory.",
      "method": "full", "global_batch": 32,
-     "stats": ["first in cycle", "long · heavy"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "save_steps"],
      "defaults": {"tuner_type": "full", "num_train_epochs": 1, "learning_rate": 1e-5, "max_length": 2048,
                   "global_batch_size": 32, "save_steps": 100, "warmup_ratio": 0.03, "split_dataset_ratio": 0.02,
@@ -32,7 +33,6 @@ RECIPES = [
     {"version": 1, "id": "sft-lora", "command": "sft", "title": "Fine-tuning (SFT, LoRA)",
      "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
      "method": "lora", "global_batch": 16,
-     "stats": ["after PT", "quick · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "lora_rank"],
      "defaults": {"tuner_type": "lora", "num_train_epochs": 3, "learning_rate": 1e-4, "max_length": 2048,
                   "global_batch_size": 16, "lora_rank": 8, "lora_alpha": 32, "target_modules": ["all-linear"],
@@ -40,7 +40,6 @@ RECIPES = [
     {"version": 1, "id": "sft-qlora", "command": "sft", "title": "Fine-tuning (SFT, QLoRA)",
      "description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
      "method": "lora", "global_batch": 16,
-     "stats": ["after PT", "quick · lightest"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "lora_rank"],
      "defaults": {"tuner_type": "lora", "quant_method": "bnb", "quant_bits": "4", "bnb_4bit_quant_type": "nf4",
                   "bnb_4bit_use_double_quant": True, "num_train_epochs": 3, "learning_rate": 1e-4,
@@ -49,14 +48,12 @@ RECIPES = [
     {"version": 1, "id": "sft-full", "command": "sft", "title": "Fine-tuning (SFT, full)",
      "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
      "method": "full", "global_batch": 16,
-     "stats": ["after PT", "quick · heavy"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "save_steps"],
      "defaults": {"tuner_type": "full", "num_train_epochs": 2, "learning_rate": 1e-5, "max_length": 2048,
                   "global_batch_size": 16, "save_steps": 100, "warmup_ratio": 0.05, "split_dataset_ratio": 0.05}},
     {"version": 1, "id": "dpo-lora", "command": "rlhf", "title": "Preference tuning (DPO, LoRA)",
      "description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
      "method": "lora", "global_batch": 8,
-     "stats": ["last in cycle", "slow · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "dpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "lora_rank": 8, "lora_alpha": 32,
@@ -64,7 +61,6 @@ RECIPES = [
     {"version": 1, "id": "dpo-qlora", "command": "rlhf", "title": "Preference tuning (DPO, QLoRA)",
      "description": "DPO with LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
      "method": "lora", "global_batch": 8,
-     "stats": ["last in cycle", "slow · lightest"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "dpo", "tuner_type": "lora", "quant_method": "bnb", "quant_bits": "4",
                   "bnb_4bit_quant_type": "nf4", "bnb_4bit_use_double_quant": True, "num_train_epochs": 1,
@@ -73,7 +69,6 @@ RECIPES = [
     {"version": 1, "id": "dpo-full", "command": "rlhf", "title": "Preference tuning (DPO, full)",
      "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
      "method": "full", "global_batch": 8,
-     "stats": ["last in cycle", "slow · heavy"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "dpo", "tuner_type": "full", "num_train_epochs": 1, "learning_rate": 5e-6,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "warmup_ratio": 0.05,
@@ -81,7 +76,6 @@ RECIPES = [
     {"version": 1, "id": "orpo-lora", "command": "rlhf", "title": "Preference tuning (ORPO, LoRA)",
      "description": "Teach a chat model to prefer chosen answers over rejected ones without a reference model.",
      "method": "lora", "global_batch": 8,
-     "stats": ["last in cycle", "slow · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "orpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "lora_rank": 8, "lora_alpha": 32,
@@ -89,7 +83,6 @@ RECIPES = [
     {"version": 2, "id": "simpo-lora", "command": "rlhf", "title": "Preference tuning (SimPO, LoRA)",
      "description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
      "method": "lora", "global_batch": 8,
-     "stats": ["last in cycle", "slow · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "simpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 2.0, "simpo_gamma": 0.5, "cpo_alpha": 0.0,
@@ -98,7 +91,6 @@ RECIPES = [
     {"version": 1, "id": "cpo-lora", "command": "rlhf", "title": "Preference tuning (CPO, LoRA)",
      "description": "Contrastive preference optimization: preference loss plus a likelihood term on the chosen answers, no reference model.",
      "method": "lora", "global_batch": 8,
-     "stats": ["last in cycle", "slow · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "cpo", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "cpo_alpha": 1.0, "lora_rank": 8,
@@ -106,7 +98,6 @@ RECIPES = [
     {"version": 1, "id": "kto-lora", "command": "rlhf", "title": "Preference tuning (KTO, LoRA)",
      "description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
      "method": "lora", "global_batch": 8,
-     "stats": ["last in cycle", "slow · light"],
      "essentials": ["num_train_epochs", "learning_rate", "max_length", "global_batch_size", "beta"],
      "defaults": {"rlhf_type": "kto", "tuner_type": "lora", "num_train_epochs": 1, "learning_rate": 5e-5,
                   "max_length": 1024, "global_batch_size": 8, "beta": 0.1, "lora_rank": 8, "lora_alpha": 32,
@@ -157,12 +148,38 @@ def availability(recipe: dict, packages: dict | None) -> tuple[bool, str | None]
     return True, None
 
 
+# The usual model sizes in billions of parameters, which the recipe picker offers; it interpolates any other size.
+MODEL_SIZES = (0.3, 0.5, 0.6, 1, 1.5, 1.7, 2, 3, 4, 7, 8, 9, 12, 14, 20, 24, 27, 32, 70, 120)
+# Hidden size, layers and intermediate size of Qwen3 0.6B to 32B and Qwen2.5 72B, by billions of parameters.
+SHAPES = ((0.6, 1024, 28, 3072), (1.7, 2048, 28, 6144), (4, 2560, 36, 9728), (8, 4096, 36, 12288),
+          (14, 5120, 40, 17408), (32, 5120, 64, 25600), (72, 8192, 80, 29568))
+
+
+def example_model(size: float) -> autobatch.ModelInfo:
+    """A typical dense model of `size` billion parameters; its shape lies between the two nearest of SHAPES."""
+    low, high = next(((a, b) for a, b in zip(SHAPES, SHAPES[1:]) if size <= b[0]), SHAPES[-2:])
+    share = math.log(size / low[0]) / math.log(high[0] / low[0])
+    hidden, layers, intermediate = (round(a * (b / a) ** share) for a, b in zip(low[1:], high[1:]))
+    return autobatch.ModelInfo(int(size * 1e9), hidden, layers, 151936, intermediate, "bfloat16")
+
+
+def memory(recipe: dict, size: float) -> int:
+    """The free GPU memory in MiB from which the batch plan (RUI-11) says that the recipe fits a model of `size` billion
+    parameters: batch 1, the recipe's own max length and LoRA rank. An estimate, no measurement."""
+    defaults, info = recipe["defaults"], example_model(size)
+    kind = autobatch.profile(recipe["command"], defaults)
+    return math.ceil((autobatch.estimate_mib(
+        info, recipe["method"], info.dtype, defaults["max_length"], bool(FIXED["gradient_checkpointing"]), 1,
+        defaults.get("lora_rank", 8), quant_bits=autobatch.quantization_bits(defaults), pairs=kind["pairs"],
+        reference=kind["reference"])) / autobatch.BUDGET)
+
+
 def public(recipe: dict, packages: dict | None = None) -> dict:
     """The recipe as GET /api/recipes shows it."""
     from . import datasets
     available, reason = availability(recipe, packages)
     return {"id": recipe["id"], "command": recipe["command"], "title": recipe["title"],
-            "description": recipe["description"], "stats": recipe.get("stats", []),
+            "description": recipe["description"], "memory": [[size, memory(recipe, size)] for size in MODEL_SIZES],
             "essentials": [{"name": name, "label": LABELS[name]} for name in recipe["essentials"]],
             "defaults": recipe["defaults"], "version": recipe.get("version", 1),
             "formats": list(datasets.accepted_formats(recipe["command"], recipe["defaults"].get("rlhf_type"))),

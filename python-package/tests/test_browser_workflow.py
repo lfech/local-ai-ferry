@@ -18,7 +18,7 @@ import tempfile
 import time
 import unittest
 
-from tests import TESTS_DIR
+from tests import KEPT, TESTS_DIR
 from tests.docker_support import DOCKER_COMPOSE, command
 from tests.test_docker_gpu import MODEL_GPU, MODEL_SCRATCH, model_scratch_directory
 from tests.test_docker_native_accounts import free_port
@@ -75,13 +75,19 @@ def step(test):
             test(self)
         except BaseException:
             type(self).failed = True
-            kept = tempfile.mkdtemp(prefix="loaf-browser-workflow-")
+            kept = tempfile.mkdtemp(prefix="loaf-browser-workflow-", dir=KEPT)
             shutil.copytree(self.shots, kept, dirs_exist_ok=True)
             names = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}", "--filter", f"name=loaf-{self.namespace}-"],
                                    text=True, capture_output=True).stdout.split()
             for name in names:
                 with open(Path(kept) / f"{name}.log", "wb") as log:
                     subprocess.run(["docker", "logs", "--timestamps", name], stdout=log, stderr=subprocess.STDOUT)
+            # The training logs are in the volume of the run folders, which the cleanup removes.
+            with open(Path(kept) / "train-logs.txt", "wb") as log:
+                subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "sh",
+                                "-v", f"loaf-{self.namespace}-models-training:/t:ro", f"loaf/luntu:{self.namespace}",
+                                "-c", "find /t -name train.log -exec tail -n 120 {} +"],
+                               stdout=log, stderr=subprocess.STDOUT)
             print(f"Browser screenshots and container logs: {kept}")
             raise
     return run
@@ -173,9 +179,9 @@ class BrowserWorkflowTests(unittest.TestCase):
                      **dict(item.split(None, 1) for item in other.split("--")[1:])}
         result = self.browser("train", ui=self.ui, account="tester", password=password, model=f"/models/{RESEARCH}",
                               dataset=dataset, arguments=arguments, project="ferry")
-        self.assertEqual(result["errors"], [])
         if result["status"] != "succeeded":
-            self.fail(f"The training step ended {result['status']}: {result['text'][-2000:]}")
+            self.fail(f"The training step ended {result['status']}: {result['errors']} {result['text'][-2000:]}")
+        self.assertEqual(result["errors"], [])
         for _ in range(60):
             if self.loaf("research", "list").count("/checkpoint-") > before:
                 return
@@ -219,7 +225,7 @@ class BrowserWorkflowTests(unittest.TestCase):
     def test_2_chat_uses_terminal_and_web_search(self):
         self.assertTrue(self.chat(BASE, "Say hello."))
         self.assert_uses(["Ran uname -s", "Linux"], "Run the shell command `uname -s` in the terminal.")
-        self.assert_uses(["search_web", "github.com"], "Call search_web with the query: open webui github", search=True)
+        self.assert_uses(["Searched the web", "github.com"], "Call search_web with the query: open webui github", search=True)
 
     # A model trained in Luntu answers in Open WebUI after one export command.
     @step

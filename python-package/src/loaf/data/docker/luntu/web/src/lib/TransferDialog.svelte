@@ -69,19 +69,21 @@
 	const images = $derived(usable.filter((l) => l.id.startsWith('image:')));
 	const someImages = $derived(images.some(has) && !images.every(has));
 	const names = $derived(purpose ? [purpose as string] : [...(images.some(has) ? ['images'] : []), ...chosen.filter((l) => !images.includes(l)).map((l) => l.id)]);
-	const left = $derived(usable.filter((l) => local.has(l.id) && !has(l)));
+	// What no purpose takes is asked for on its own: an export without it is still a full backup.
+	const left = $derived(usable.filter((l) => local.has(l.id) && l.purposes?.length && !has(l)));
+	const optional = $derived(usable.filter((l) => !l.purposes?.length && !has(l)));
 	const replaced = $derived(chosen.filter((l) => l.replaces));
 	const list = (parts: BackupNode[]) => (parts.length > 3 ? `${parts.slice(0, 2).map((l) => l.label).join(', ')} and ${parts.length - 2} more` : parts.map((l) => l.label).join(', '));
 	const warning = $derived.by(() => {
 		if (!chosen.length) return { bad: true, text: 'Choose a purpose or check a part.' };
 		if (restore) return replaced.length ? { bad: true, text: `Replaces ${count(replaced.length)} of this deployment.` } : { bad: false, text: 'Replaces nothing on this deployment.' };
 		if (left.length) return { bad: true, text: `Not a backup. It leaves out what exists only here: ${list(left)}${size(left) ? ` (${size(left)})` : ''}.` };
-		return { bad: false, text: 'Holds everything that was made here.' };
+		return { bad: false, text: `Holds everything that was made here${optional.length ? `, except: ${list(optional)}` : ''}.` };
 	});
 	const effect = $derived.by(() => {
 		if (!chosen.length) return '';
 		const stops = chosen.some((l) => l.stops);
-		if (restore) return `${stops ? 'Chat and research stop meanwhile and start again afterwards.' : 'No service stops.'}${replaced.length ? ' If the restore fails, loaf puts the present data of the volumes back, but not settings, images and files.' : ''} This deployment keeps its passwords.`;
+		if (restore) return `${stops ? 'Chat and research stop meanwhile and start again afterwards.' : 'No service stops.'}${replaced.length ? ' If the restore fails, loaf puts the present data of the volumes back, but not settings, images and files.' : ''} ${selected.includes('secrets') ? 'Accounts of this deployment keep their passwords; OpenLIT and the exports get those of the export.' : 'This deployment keeps its passwords.'}`;
 		const publish = !left.length && usable.some((l) => l.id === 'models' && !has(l)) && usable.some((l) => l.id === 'models-training');
 		return `${stops ? 'Chat stops during the export and starts again afterwards.' : 'Chat keeps running during the export.'}${publish ? ' Trained models that were published to Chat are among the chat models: publish them again after the import.' : ''}`;
 	});

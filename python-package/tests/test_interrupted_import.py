@@ -93,6 +93,13 @@ with (mock.patch.multiple(transfer, requested_types=mock.Mock(return_value=("cha
 """
 
 
+# A run under nohup or in a background job of a shell passes ignored SIGHUP and SIGINT on, which loaf respects on purpose;
+# the imports of these tests must see the signals as a terminal sends them.
+def default_signals() -> None:
+    for number in (signal.SIGHUP, signal.SIGINT):
+        signal.signal(number, signal.SIG_DFL)
+
+
 class VolumeCase(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-interrupted-")
@@ -115,6 +122,22 @@ class VolumeScriptTests(VolumeCase):
     def run_script(self, script: str, *arguments: str) -> int:
         return subprocess.run(["/bin/sh", "-c", script.replace("/volume", str(self.volume)), "x", *arguments],
                               capture_output=True).returncode
+
+    def test_a_finished_import_keeps_its_new_volumes_when_only_the_note_was_left(self):
+        for complete in (True, False):
+            with self.subTest(complete=complete), \
+                    transfer.noted_import(self.project, "t", ".loaf-restore-x", [], ["t-new"], ["t-chats"]) as note:
+                note["keep"] = True
+                if complete:
+                    transfer._write_note(transfer.import_note(self.project, "t"), {**note["note"], "complete": True})
+            with mock.patch.multiple(transfer, existing_volume=mock.Mock(return_value={}), require_helper_image=mock.Mock(),
+                                     _wait_for_helpers=mock.Mock(), require_inactive_volume=mock.Mock(),
+                                     _stashes=mock.Mock(return_value=[]), place_added=mock.DEFAULT, drop_added=mock.DEFAULT) as docker, \
+                    mock.patch.object(transfer.subprocess, "run") as run, redirect_stderr(io.StringIO()):
+                self.assertTrue(transfer.recover_import(self.project, "t"))
+            self.assertEqual((docker["place_added"].called, docker["drop_added"].called, run.called),
+                             (complete, not complete, not complete))
+            self.assertFalse(transfer.import_note(self.project, "t").exists())
 
     def test_an_interrupted_move_loses_nothing(self):
         # Half of the old data is moved, or half of it is back: what lies beside the folder is old data in both cases.
@@ -174,7 +197,7 @@ class InterruptedImportTests(VolumeCase):
             (self.root / name).unlink(missing_ok=True)
         process = subprocess.Popen([sys.executable, "-c", IMPORT, str(self.project), str(self.root / "chats.tar"), *mode],
                                    env=self.environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                   start_new_session=True)
+                                   start_new_session=True, preexec_fn=default_signals)
         self.addCleanup(process.stdout.close)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)
@@ -215,7 +238,8 @@ class InterruptedImportTests(VolumeCase):
     def test_a_closed_terminal_puts_the_old_data_back(self):
         terminal, inner = os.openpty()
         process = subprocess.Popen([sys.executable, "-c", IMPORT, str(self.project), str(self.root / "chats.tar")],
-                                   env=self.environment, stdin=inner, stdout=inner, stderr=inner, start_new_session=True)
+                                   env=self.environment, stdin=inner, stdout=inner, stderr=inner, start_new_session=True,
+                                   preexec_fn=default_signals)
         os.close(inner)
         self.addCleanup(process.wait)
         self.addCleanup(process.kill)

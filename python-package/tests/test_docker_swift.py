@@ -24,13 +24,14 @@ from uuid import uuid4
 
 from loaf import training
 from tests import DATA
+from tests.docker_support import TEST_TAG
 
 DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
 CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
 # A prebuilt worker image per variant, such as a disposable build's; by default the test builds its own tagged copy.
 IMAGE_OVERRIDES = {"loaf-swift-cpu": os.environ.get("LOAF_TEST_SWIFT_CPU_IMAGE"),
                    "loaf-swift-cuda": os.environ.get("LOAF_TEST_SWIFT_CUDA_IMAGE")}
-OLLAMA_IMAGE = os.environ.get("LOAF_TEST_OLLAMA_IMAGE", "loaf/ollama-offline:latest")
+OLLAMA_IMAGE = os.environ.get("LOAF_TEST_OLLAMA_IMAGE", f"loaf/ollama-offline:{TEST_TAG}")
 # Qwen3 states its attention head size, which the llama.cpp runner of Ollama loads; the Qwen2 variant it cannot.
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 REVISION = "92ee0a3c801d3ffbec16626c3b9f5fe60e778253"
@@ -78,6 +79,9 @@ class SwiftWorkspace:
         # The two EvalScope custom formats: question and answer (BLEU, Rouge), and choices A to J with an answer (accuracy).
         (self.datasets / "qa.jsonl").write_text("".join(
             json.dumps({"question": q, "answer": a}) + "\n" for q, a in QUESTIONS), encoding="utf-8")
+        (self.datasets / "gaps.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+            {"question": QUESTIONS[0][0], "answer": QUESTIONS[0][1]},
+            {"question": "What is the ferry's tonnage?", "answer": "I do not know.", "abstain": True})), encoding="utf-8")
         (self.datasets / "mcq.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
             {"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"},
             {"id": "2", "question": "Which tool trains models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "B"})),
@@ -209,15 +213,15 @@ class SwiftCpuEndToEndTests(SwiftWorkerCase):
         docker("network", "create", "--internal", network)
         self.addCleanup(subprocess.run, ["docker", "network", "rm", network], capture_output=True)
         self.serve_in_ollama(workspace.exports / "measured/model.gguf", network)
-        for dataset, extra, key in (("qa.jsonl", ["--limit", "2"], "mean_bleu-1"), ("mcq.jsonl", [], "mean_acc")):
+        for dataset, extra, key in (("qa.jsonl", ["--limit", "2"], "mean_bleu-1"), ("mcq.jsonl", [], "mean_acc"), ("gaps.jsonl", [], "exact_match")):
             docker("run", "--rm", "--network", network, "--read-only", "--cap-drop", "ALL", "--user",
                    f"{os.getuid()}:{os.getgid()}", "--security-opt", "no-new-privileges:true", "-e", "HOME=/tmp",
                    "--tmpfs", "/tmp:rw,exec,size=2g", "-v", f"{workspace.datasets / dataset}:/dataset/{dataset}:ro",
                    "-v", f"{workspace.exports / 'measured'}:/exports", "--workdir", "/tmp", "--entrypoint", "python3",
                    self.image, "/opt/loaf-swift/measure.py", f"/dataset/{dataset}", *extra, timeout=900)
         measurements = sorted((workspace.exports / "measured").glob("measure-*/measurement.json"))
-        self.assertEqual(len(measurements), 2)
-        for path, dataset, key in zip(measurements, ("qa.jsonl", "mcq.jsonl"), ("mean_bleu-1", "mean_acc")):
+        self.assertEqual(len(measurements), 3)
+        for path, dataset, key in zip(measurements, ("qa.jsonl", "mcq.jsonl", "gaps.jsonl"), ("mean_bleu-1", "mean_acc", "exact_match")):
             found = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual((found["chat"], found["gguf_sha256"]), ("exported:latest", manifest["gguf"]["sha256"]))
             self.assertEqual((found["dataset"]["name"], found["dataset"]["sha256"]), (dataset, sha256(workspace.datasets / dataset)))
@@ -226,6 +230,9 @@ class SwiftCpuEndToEndTests(SwiftWorkerCase):
             self.assertIn(found["score"], found["scores"].values())
             self.assertTrue((path.parent / "reports").is_dir())
         self.assertEqual(json.loads(measurements[0].read_text(encoding="utf-8"))["limit"], 2)
+        # The tiny model answers nonsense: no answer is exact, and it admits no gap.
+        self.assertEqual({name: value for name, value in found["scores"].items() if name in ("exact_match", "abstention", "false_abstention")},
+                         {"exact_match": 0.0, "abstention": 0.0, "false_abstention": 0.0})
         # The worker could write nothing but its own measurement folders.
         self.assertEqual(sorted(path.name for path in (workspace.exports / "measured").iterdir() if path.name.startswith("measure-")),
                          [path.parent.name for path in measurements])

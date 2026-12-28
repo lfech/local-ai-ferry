@@ -46,7 +46,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         "docs": [*docs.guides(), docs.MANUAL],
         "run": [cli.RUN_LAST, *cli.SERVING, *services.NAMES], "stop": list(services.NAMES), "restart": list(services.NAMES),
         **{command: list(services.IMAGE) for command in ("build", "upgrade")},
-        "secrets": ["derive", "encrypt", "renew"],
+        "secrets": ["derive", "encrypt", "remove", "renew"],
         "docker rm": list(resources.SELECTABLE),
     }
     arguments["download mcpo"] = arguments["download"]

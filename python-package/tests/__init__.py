@@ -2,9 +2,11 @@
 # Test groups and opt-in environment flags are documented in docs/specification/testing.md.
 """Unit and explicitly enabled Docker integration tests."""
 
+import atexit
 from contextlib import contextmanager
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,14 @@ from loaf import assets
 os.environ["LOAF_SYSTEM_CONFIG_DIR"] = ""
 # An activated virtualenv shortens follow-up commands to loaf; the tests of that form set it themselves.
 os.environ.pop("VIRTUAL_ENV", None)
+
+# What a failed test keeps for the developer stays after the run.
+KEPT = assets.disk_temp_dir()
+# Exports and imports stage in a folder of this run, so that no test clears the leftovers of the host's own transfers.
+if "TMPDIR" not in os.environ:
+    _scratch = TemporaryDirectory(prefix="loaf-tests-", dir=assets.disk_temp_dir(), ignore_cleanup_errors=True)
+    atexit.register(_scratch.cleanup)
+    os.environ["TMPDIR"] = _scratch.name
 
 # --- Fixture paths belong to the checkout, independently of the CLI's cwd ---
 TESTS_DIR = Path(__file__).resolve().parent

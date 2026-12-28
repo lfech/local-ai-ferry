@@ -1,3 +1,4 @@
 *
 !Dockerfile
 !settings.yml
+!patch_python.py

@@ -881,10 +881,9 @@ def _preview_secret_renew(body: dict, view) -> dict:
     secret = luntu.SECRET[body["secret"]]
     if secret.id == storage.EXPORT_PASSWORD:
         return {"title": f"Renew {secret.name}?",
-                "text": "loaf creates a new random password for the next encrypted exports.",
-                "warning": "Exports that exist still need the password they were made with. Keep the current one as long "
-                           "as you keep them.",
-                "docker": [], "verb": "Renew", "danger": True}
+                "text": "loaf creates a new random password for the next encrypted exports. The present one stays below as a "
+                        "former password, because the exports that it encrypted still need it.",
+                "docker": [], "verb": "Renew"}
     return {"title": f"Renew {secret.name}?",
             "text": "loaf creates a new value and recreates the services that use it. The old value stops working.",
             "docker": ["docker compose up -d --no-build --pull never --wait (services that use it)"],
@@ -896,6 +895,27 @@ def _run_secret_renew(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     secret = luntu.SECRET[body["secret"]]
     reporter.set_progress(f"Renewing {secret.name}")
     cli.renew_secret(_args(mode="secrets"), scope, runtime.compose(scope), secret.id)
+
+
+def _check_secret_remove(body: Mapping, view) -> dict:
+    row = next((entry for entry in view.secrets() if entry["id"] == body.get("secret") and entry.get("former")), None)
+    if row is None:
+        raise CommandError("Only a former export password can be removed.")
+    return {"secret": row["id"]}
+
+
+def _preview_secret_remove(body: dict, view) -> dict:
+    row = next(entry for entry in view.secrets() if entry["id"] == body["secret"])
+    return {"title": f"Remove the former export password of {row['time'][:10]}?",
+            "text": "Exports that it encrypted then open only for somebody who enters it. loaf keeps no copy.",
+            "docker": [], "verb": "Remove", "danger": True}
+
+
+def _run_secret_remove(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    reporter.set_progress("Removing the former export password")
+    luntu.file_store(scope.project_dir, scope.namespace).remove_export_password(body["secret"], luntu.SECRET_FILES)
+    transfer.forget_keys()
 
 
 # --- Models ---
@@ -1129,6 +1149,8 @@ def _run_model_measure(body: dict, runtime: Runtime, reporter: Reporter) -> None
     if measurement:
         reporter.log(f"Measured {body['export']} on {body['dataset']}: score {measurement['score']:.4f} "
                      f"({measurement['samples']} samples).")
+        if overlap := measurement.get("overlap"):
+            reporter.log(f"{training.describe_overlap(overlap)}.")
 
 
 def _model_choices_file(view) -> Path:
@@ -1249,6 +1271,17 @@ def _scope_of(view):
     return view.scope
 
 
+# An export of the passwords holds what every account signs in with, and an import of them can bring administrators. A restore
+# of the accounts can give accounts the permissions of the export back.
+def _require_manager(body: Mapping, kinds: Sequence[str], *, restore: bool = False) -> None:
+    if backups.MANAGES_ACCOUNTS in (body.get("_permissions") or ()):
+        return
+    if "secrets" in kinds:
+        raise CommandError("Only an account that manages accounts can export or restore passwords and secrets.")
+    if restore and "accounts" in kinds:
+        raise CommandError("Only an account that manages accounts can restore accounts, and projects with them.")
+
+
 def _check_backup_create(body: Mapping, view) -> dict:
     scope = _scope_of(view)
     try:
@@ -1260,14 +1293,17 @@ def _check_backup_create(body: Mapping, view) -> dict:
     except backups.BackupError as exc:
         raise CommandError(str(exc)) from None
     names = [*(name for name in kinds if name != "images"), *(backups.IMAGE_PREFIX + name for name in groups)]
-    encryption = body.get("encryption", SAVED if scope.settings.encrypt_exports else PLAIN)
+    encryption = body.get("encryption", SAVED if scope.settings.encrypt_exports or "secrets" in kinds else PLAIN)
+    _require_manager(body, kinds)
     if encryption not in (PLAIN, SAVED, ENTERED):
         raise CommandError(f"encryption must be {PLAIN}, {SAVED} or {ENTERED}.")
+    if encryption == PLAIN and "secrets" in kinds:
+        raise CommandError("Passwords leave this deployment only in an encrypted export.")
     if encryption != ENTERED:
-        return {"parts": names, "encryption": encryption}
+        return _with_requester({"parts": names, "encryption": encryption}, body)
     if not backups.ENTERED.holds(body.get("_entered")):
         raise CommandError(NOT_ENTERED)
-    return {"parts": names, "encryption": encryption, "_entered": body["_entered"]}
+    return _with_requester({"parts": names, "encryption": encryption, "_entered": body["_entered"]}, body)
 
 
 # Luntu's page sends the password of an encrypted export to the guard before the command, so that no command holds it.
@@ -1286,6 +1322,7 @@ def _check_backup_restore(body: Mapping, view) -> dict:
         folder = backups.folder_of(scope, body.get("name"))
         archive = backups.archive_of(folder, scope.settings.archive_version_min)
         kinds = backups.restore_selection(archive.manifest, body.get("parts"))
+        _require_manager(body, kinds, restore=True)
         transfer.check_settings_release(archive, kinds)
         _require_open(scope, archive)
     except (backups.BackupError, transfer.TransferError, OSError) as exc:
@@ -1293,7 +1330,8 @@ def _check_backup_restore(body: Mapping, view) -> dict:
     if archive.namespace_name != scope.namespace_name and not set(kinds) <= set(transfer.PORTABLE_TYPES):
         raise CommandError(f"The export is of namespace {config.namespace(archive.namespace_name)}, this deployment is "
                            f"{scope.namespace}. Restore only {', '.join(transfer.PORTABLE_TYPES)} from it.")
-    return {"name": folder.name, "parts": list(kinds)}
+    # The guard checks a queued command again, and then needs the permissions of its account too.
+    return _with_requester({"name": folder.name, "parts": list(kinds)}, body)
 
 
 def _check_backup_delete(body: Mapping, view) -> dict:
@@ -1350,7 +1388,8 @@ def _preview_backup_restore(body: dict, view) -> dict:
     return {"title": f"Restore {body['name']}?", "text": "",
             "lists": backups.replacements(kinds, backups.leaves(backups.restore_parts(archive.manifest))),
             "facts": _facts(("Services", plan),
-                            ("Luntu", "Pauses for its own data, then this page reloads" if pauses else None)),
+                            ("Luntu", "Pauses for its own data, then this page reloads" if pauses else
+                             "Takes no upload, download or training meanwhile" if backups.freezes_research(kinds) else None)),
             "docker": [*docker, "docker run --rm (replace each restored volume)"], "verb": "Restore"}
 
 
@@ -1441,6 +1480,8 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     luntu_lock = (lambda: runtime.pause.hold(f"Restoring {folder.name}")) if backups.pauses_luntu(kinds) else None
     with ExitStack() as stack:
         stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
+        if backups.freezes_research(kinds):
+            stack.enter_context(runtime.pause.freeze())
         stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
                                               backups.stops_services(kinds, restore=True)))
         _note(runtime, reporter, "Restoring " + backups.labels(kinds))
@@ -1488,6 +1529,7 @@ _COMMANDS: tuple[Command, ...] = (
     Command("config.save", "s.config", _check_settings, _preview_config_save, _run_config_save),
     Command("config.apply", "s.config", _check_settings, _preview_config_apply, _run_config_apply),
     Command("secret.renew", "x.secrets", _check_secret, _preview_secret_renew, _run_secret_renew),
+    Command("secret.remove", "x.secrets", _check_secret_remove, _preview_secret_remove, _run_secret_remove),
     Command("model.download", "m.download", _check_model_download, _preview_model_download, _run_model_download),
     Command("model.delete", "m.edit", _check_model_delete, _preview_model_delete, _run_model_delete),
     Command("model.rename", "m.edit", _check_model_rename, _preview_model_rename, _run_model_rename),

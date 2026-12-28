@@ -1094,6 +1094,36 @@ class BackupPauseTests(ApiTestCase):
         self.assertEqual(await self.get("projects"), [])
 
 
+class ReadOnlyTests(ApiTestCase):
+    """Issue 36: while a restore writes the research volumes, Luntu shows its pages and changes no research data."""
+
+    until = BackupPauseTests.until
+
+    async def test_changes_of_research_data_are_refused_and_the_rest_works(self):
+        watcher = asyncio.ensure_future(background.watch_pause(self.luntu, interval=0.02))
+        self.addCleanup(watcher.cancel)
+        # A change in flight, such as an upload, ends before the guard is told.
+        self.luntu.changing += 1
+        self.fake_guard.pause = {"paused": False, "read_only": True}
+        await self.until(lambda: self.luntu.read_only)
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.fake_guard.acks, [])
+        self.luntu.changing -= 1
+        await self.until(lambda: {"read_only": True} in self.fake_guard.acks)
+        for method, path in (("POST", "datasets"), ("POST", "downloads"), ("POST", "runs"), ("DELETE", "datasets/d1")):
+            response = await self.api(method, path)
+            answer = await response.json()
+            self.assertEqual((response.status, "restoring" in answer), (503, False), path)
+            self.assertIn("Nothing changed", answer["error"])
+        self.assertEqual(await self.get("projects"), [])
+        self.assertEqual((await self.api("POST", "projects", json_body={"name": "meanwhile"})).status, 201)
+        self.assertEqual((await self.api("POST", "system/commands", json_body={"type": "x"})).status, 202)
+        self.fake_guard.pause = {"paused": False, "read_only": False}
+        await self.until(lambda: {"read_only": False} in self.fake_guard.acks)
+        self.assertEqual((self.luntu.read_only, self.luntu.changing), (False, 0))
+        self.assertNotEqual((await self.api("DELETE", "datasets/d1")).status, 503)
+
+
 class ControlCenterTests(ApiTestCase):
     """RUI-3, RUI-8, CTL-10: accounts, permissions and the System API of luntu-guard are proxied, not reimplemented."""
 
@@ -2096,9 +2126,10 @@ class SchemaApiTests(ApiTestCase):
                           "dpo-full", "orpo-lora", "simpo-lora", "cpo-lora", "kto-lora"])
         for recipe in listed:
             self.assertLessEqual(len(recipe["essentials"]), 5)
-            self.assertEqual(set(recipe), {"id", "command", "title", "description", "stats", "essentials", "defaults",
+            self.assertEqual(set(recipe), {"id", "command", "title", "description", "memory", "essentials", "defaults",
                                            "version", "formats", "artifact", "method", "available", "reason"})
-            self.assertEqual(len(recipe["stats"]), 2, recipe["id"])
+            self.assertIn(1.7, [size for size, _ in recipe["memory"]], recipe["id"])
+            self.assertEqual(recipe["memory"], sorted(recipe["memory"]), recipe["id"])
         schema = await self.get("schema/sft")
         self.assertEqual(set(schema), {"swift_version", "groups", "refused"})
         self.assertEqual(schema["swift_version"], "4.6.2")

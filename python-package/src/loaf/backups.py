@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+from functools import partial
+import hmac
 import json
 import os
 from pathlib import Path
@@ -25,27 +27,38 @@ IMAGE_PREFIX = "image:"
 GROUP_LABELS = {"ollama": "Ollama", "open-webui": "Open WebUI", "open-terminal": "Terminal server", "mcpo": "MCP tools",
                 "web-search": "Web search", "swift": "Research worker", "insight": "Insight"}
 LABELS = {"config": "Settings", "installers": "Installers", "source": "Source checkout", "models": "Chat models",
-          "models-research": "Research models", "research-datasets": "Datasets", "chats": "Chats",
-          "terminals": "Terminal files", "tools": "MCP tools", "models-training": "Trainings",
-          "luntu": "Accounts and projects", "telemetry": "Traces and metrics"}
+          "models-research": "Research models", "datasets-hub": "Downloaded datasets", "datasets-own": "Own datasets",
+          "datasets-sources": "Dataset sources", "chats": "Chats", "terminals": "Terminal files", "tools": "MCP tools",
+          "models-training": "Trainings", "accounts": "Accounts", "projects": "Projects and run history",
+          "secrets": "Passwords and secrets", "telemetry": "Traces and metrics"}
 NOTES = {"config": "Configuration files and the settings of the database",
          "installers": "The cached installers for an offline setup", "source": "The loaf checkout",
          "models": "Also the trained models that were published to Chat",
-         "research-datasets": "Downloaded and own ones, stored together", "chats": "With the accounts of Open WebUI",
-         "terminals": "Needs the chats that own the accounts", "models-training": "Runs, trained models and evaluations",
-         "luntu": "Account names, permissions, projects and runs, no passwords", "telemetry": "Insight's traces and dashboards"}
+         "datasets-own": "Uploaded or prepared by the accounts", "datasets-sources": "The files of the sources folder",
+         "chats": "With the accounts of Open WebUI", "terminals": "Needs the chats that own the accounts",
+         "models-training": "Runs, trained models and evaluations. Models published to Chat are in Chat models; without those, "
+                            "publish them again after the import",
+         "accounts": "Names and permissions, no passwords", "projects": "Needs the accounts that own them",
+         "secrets": "Of Luntu's accounts, OpenLIT and the exports. Encrypts the export",
+         "telemetry": "Insight's traces and dashboards"}
 # The parts by the question that decides what an export needs: can a part be fetched again, or does it exist only here?
 FETCHED, LOCAL = "fetched", "local"
 GROUPS = ((FETCHED, "docker-images", "Docker images", (IMAGES,)),
           (FETCHED, "setup-files", "Installers and source", ("installers", "source")),
           (FETCHED, "model-store", "Models", ("models", "models-research")),
-          (LOCAL, "luntu-data", "Luntu", ("config", "luntu")),
+          (FETCHED, "datasets", "Datasets", ("datasets-hub",)),
+          (LOCAL, "luntu-data", "Luntu", ("config", "accounts", "projects", "secrets")),
           (LOCAL, "webui", "Open WebUI", ("chats", "terminals", "tools")),
-          (LOCAL, "research", "Research", ("models-training", "research-datasets")),
+          (LOCAL, "research", "Research", ("models-training", "datasets-own", "datasets-sources")),
           (LOCAL, "traces", "Traces and metrics", ("telemetry",)))
-# What a restore does with a part that is not simply replaced.
-EFFECTS = {"models": "adds its models, keeps the others", "source": "replaces files of the same name",
-           "luntu": "merges the accounts, replaces the rest"}
+# What a restore does with a part that is not simply replaced, and the parts whose present data stays.
+EFFECTS = {"models": "adds its models, keeps the others", "models-research": "adds what is missing",
+           "datasets-hub": "adds what is missing", "datasets-sources": "adds what is missing",
+           "source": "replaces files of the same name", "accounts": "merged",
+           "secrets": "for the accounts it adds; replaces those of OpenLIT and the exports"}
+KEPT = ("models", *transfer.ADDED_TYPES, "datasets-sources", "accounts")
+# Passwords leave and enter a deployment only by an account that manages accounts: an import can bring administrators.
+MANAGES_ACCOUNTS = "x.users"
 MISSING = "Not in this export"
 # The seconds that Luntu has to pause or reopen, and that it counts as absent after.
 PAUSE_WAIT = 30.0
@@ -101,6 +114,9 @@ def create_part_sizes(scope) -> dict[str, int | None]:
         transfer.installer_entries(scope.project_dir, prepare_wheels=False, warn=False))["bytes"])
     sizes["source"] = measured(lambda: transfer.entry_stats(transfer.source_entries(scope.project_dir, backup_dir(scope)))["bytes"])
 
+    sizes["datasets-sources"] = measured(lambda: transfer.entry_stats(
+        transfer.sources_entries(training.ui_sources_dir(scope.project_dir, scope.settings)))["bytes"])
+
     try:
         tags = transfer.image_groups(scope.settings, scope.namespace)
         all_tags = tuple(dict.fromkeys(tag for group_tags in tags.values() for tag in group_tags))
@@ -113,7 +129,8 @@ def create_part_sizes(scope) -> dict[str, int | None]:
         pass
 
     try:
-        stats = transfer.volume_stats(scope.project_dir, scope.namespace, transfer.VOLUME_TYPES)
+        stats = transfer.volume_stats(scope.project_dir, scope.namespace,
+                                      [kind for kind in transfer.VOLUME_TYPES if kind != "secrets"])
         for kind, stat in stats.items():
             if isinstance(stat, Mapping) and isinstance(stat.get("bytes"), int):
                 sizes[kind] = stat["bytes"]
@@ -126,12 +143,15 @@ def create_part_sizes(scope) -> dict[str, int | None]:
 def create_parts(scope, *, sizes: bool = False) -> list[dict]:
     settings, has = scope.settings, services_of(scope.settings)
     checkout = (scope.project_dir / ".git").is_dir() and shutil.which("git") is not None
-    # BAK-5: the volumes and parts that the [transfer] defaults list; a leaf that the deployment lacks never defaults.
-    defaults = {*settings.default_volumes_included, *settings.default_optional_parts}
+    # BAK-5: what [transfer] default_export names; a leaf that the deployment lacks never defaults.
+    defaults = transfer.default_types(settings)
+    sources = training.ui_sources_dir(scope.project_dir, settings)
     off = {"terminals": (has["terminal"], "The terminal server is off"), "tools": (has["mcpo"], "The MCP tools are off"),
            "telemetry": (has["insight"], "Insight is off"),
            "source": (checkout, "Only a source checkout has a source"),
            **{kind: (has["training"], "Research is off") for kind in transfer.TRAINING_TYPES}}
+    if has["training"]:
+        off["datasets-sources"] = (sources is not None and sources.is_dir(), "There is no sources folder")
     tags = transfer.image_groups(settings, scope.namespace)
     gone = {"open-terminal": (has["terminal"], "The terminal server is off"),
             "mcpo": (has["mcpo"], "The MCP tools are off"), "web-search": (has["web-search"], "Web search is off"),
@@ -140,7 +160,7 @@ def create_parts(scope, *, sizes: bool = False) -> list[dict]:
     def parts(kind: str) -> list[dict]:
         if kind == IMAGES:
             return [_leaf(IMAGE_PREFIX + name, GROUP_LABELS[name], available=gone.get(name, (True, None))[0],
-                          reason=gone.get(name, (True, None))[1], default=name in settings.default_images_included,
+                          reason=gone.get(name, (True, None))[1], default=IMAGES in defaults and name in settings.default_images_included,
                           note=", ".join(tags[name])) for name in config.TRANSFER_IMAGES]
         available, reason = off.get(kind, (True, None))
         return [_leaf(kind, LABELS[kind], available=available, reason=reason, default=kind in defaults,
@@ -171,14 +191,16 @@ def restore_parts(manifest: Mapping, namespace: str | None = None) -> list[dict]
         item = items[kind]
         belongs = foreign and kind not in transfer.PORTABLE_TYPES
         # The command guard sees the project's code read-only (RUI-10).
-        on_host = kind == "source" and luntu.in_guard()
+        on_host = kind in ("source", "datasets-sources") and luntu.in_guard()
         leaf = _leaf(kind, label, default=True, available=not (belongs or on_host),
-                     reason="Restore it on the host: loaf import source" if on_host else "Belongs to the deployment that exported it",
+                     reason=f"Restore it on the host: loaf import {kind}" if on_host else "Belongs to the deployment that exported it",
                      size=int(item.get("bytes", sum(member["size"] for member in item["members"]))),
                      note=", ".join(item.get("images", ())) or None if images else note,
                      requires=[need for need in transfer.REQUIRED_TYPES.get(kind, ()) if need in items])
-        return {**leaf, "stops": stops_services([kind], restore=True), "effect": EFFECTS.get(kind, "replaces"),
-                "replaces": kind != "models"}
+        # A restore takes everything that the export holds, also what a new export leaves out at first.
+        purposes = list(dict.fromkeys((*leaf["purposes"], "backup")))
+        return {**leaf, "purposes": purposes, "stops": stops_services([kind], restore=True), "effect": EFFECTS.get(kind, "replaces"),
+                "replaces": kind not in KEPT}
 
     return [_group(origin, identifier, label, [part(kind) for kind in kinds]) for origin, identifier, label, kinds in GROUPS]
 
@@ -234,9 +256,20 @@ def stops_services(kinds: Iterable[str], *, restore: bool) -> bool:
     return bool(kinds & {*transfer.SERVICE_TYPES, *(("models", *transfer.RESEARCH_TYPES) if restore else ())})
 
 
+def import_stops(kinds: Iterable[str], *, replace: bool) -> bool:
+    """Whether loaf import stops the services: to replace data, or to add to volumes that Luntu keeps open."""
+    kinds = set(kinds)
+    return stops_services(kinds, restore=True) and (replace or bool(kinds & {*transfer.ADDED_TYPES, "accounts"}))
+
+
+def freezes_research(kinds: Iterable[str]) -> bool:
+    """Whether a restore writes the volumes of research data, which Luntu must not change meanwhile."""
+    return bool((set(transfer.RESEARCH_TYPES) - set(transfer.LUNTU_TYPES)) & set(kinds))
+
+
 def pauses_luntu(kinds: Iterable[str], *, restore: bool = True) -> bool:
     """Only restoring Luntu's own database needs Luntu to close it; saving and other volumes do not."""
-    return restore and "luntu" in set(kinds)
+    return restore and bool(set(transfer.LUNTU_TYPES) & set(kinds))
 
 
 # --- The folders ---
@@ -531,11 +564,60 @@ def archive_of(folder: Path, minimum: int) -> transfer.Archive:
 
 
 def unlock_own(scope, archive: transfer.Archive) -> bool:
-    """Open an encrypted export with this deployment's own export password. Returns whether it is open."""
-    if transfer.unlocked(archive):
-        return True
-    password = luntu.export_password(scope.project_dir, scope.namespace)
-    return password is not None and transfer.unlock(archive, password)
+    """Open an encrypted export with one of this deployment's own export passwords. Returns whether it is open."""
+    return transfer.unlocked(archive) or \
+        transfer.unlock_saved(archive, luntu.export_passwords(scope.project_dir, scope.namespace)) is not None
+
+
+class Locks:
+    """Which saved export password opens each encrypted export, for the padlocks of the Exports page.
+
+    Trying a password takes a moment and 128 MiB of memory. So this process remembers the answers, by a hash with a random
+    key instead of the password, and tries only new exports and new passwords."""
+
+    def __init__(self) -> None:
+        self._key = secrets.token_bytes(32)
+        # Whether a password opens an export, by the export's fingerprint and the hash of the password.
+        self._tried: dict[tuple[str, bytes], bool] = {}
+        self._saved: Mapping[str, str] | None = None
+        self._passwords: list[tuple[str, bytes]] = []
+
+    def pending(self, scope, saved: Mapping[str, str]) -> tuple[dict[str, str], list[Callable[[], None]]]:
+        """The fingerprint of each encrypted export by the name of its folder, and the tries that are missing. saved names
+        the export passwords with their days: only when they changed, or an export is new, are the passwords read."""
+        found: dict[str, tuple[str, transfer.Archive]] = {}
+        directory = backup_dir(scope)
+        for folder in sorted(directory.iterdir()) if directory.is_dir() else ():
+            # The list names what is wrong with an export that cannot be read.
+            with suppress(BackupError, transfer.TransferError, OSError):
+                archive = archive_of(folder_of(scope, folder.name), scope.settings.archive_version_min)
+                if archive.encrypted:
+                    found[folder.name] = (transfer.fingerprint(archive), archive)
+        known = {mark for mark, _ in self._tried}
+        if saved != self._saved or any(mark not in known for mark, _ in found.values()):
+            passwords = luntu.export_passwords(scope.project_dir, scope.namespace)
+            self._passwords = [(entry["name"], self._hash(entry["value"])) for entry in passwords]
+            self._saved = dict(saved)
+        else:
+            passwords = []
+        return {name: mark for name, (mark, _) in found.items()}, [
+            partial(self._try, mark, archive, entry["value"]) for mark, archive in found.values() for entry in passwords]
+
+    def _hash(self, password: str) -> bytes:
+        return hmac.digest(self._key, password.encode(), "sha256")
+
+    def _try(self, mark: str, archive: transfer.Archive, password: str) -> None:
+        tried = (mark, self._hash(password))
+        if tried not in self._tried and not any(self._tried.get((mark, hashed)) for _, hashed in self._passwords):
+            try:
+                self._tried[tried] = transfer.fits(archive, password)
+            except (transfer.TransferError, OSError):
+                self._tried[tried] = False
+
+    def answer(self, marks: Mapping[str, str]) -> dict[str, str | None]:
+        """The name of the saved password that opens each export, or None."""
+        return {name: next((password for password, hashed in self._passwords if self._tried.get((mark, hashed))), None)
+                for name, mark in marks.items()}
 
 
 # What a restore that replaces data tells before it is confirmed, on Luntu's page and for loaf import --replace.
@@ -559,11 +641,14 @@ def _replaced(kinds: Iterable[str]) -> tuple[list[str], list[str]]:
     """The types whose data comes back when a restore fails, and those that it replaces directly."""
     kinds = [kind for kind in transfer.TYPES if kind in set(kinds)]
     aside = [kind for kind in kinds if kind in transfer.MANAGED_VOLUMES or kind in transfer.SERVICE_TYPES]
-    return [kind for kind in aside if kind != "models"], [kind for kind in kinds if kind not in aside and kind != "models"]
+    return ([kind for kind in aside if kind not in (*KEPT, "secrets")],
+            [kind for kind in kinds if kind == "secrets" or kind not in (*aside, *KEPT)])
 
 
 # What a restore does to the present data, for its confirmation: the parts by what happens to them.
-RESTORE_NOTES = {"luntu": "Other accounts are merged. The administrators and secrets of this deployment stay.",
+RESTORE_NOTES = {"accounts": "The administrators and passwords of this deployment stay",
+                 "secrets": "Of OpenLIT and the exports. The accounts that you have keep theirs. The present export password "
+                            "stays as a former one on the Secrets page",
                  "source": "Only files of the same name"}
 
 
@@ -579,7 +664,7 @@ def replacements(kinds: Iterable[str], tree: Mapping[str, Mapping]) -> list[dict
     return [{"title": title, "note": note, "items": [item(kind) for kind in chosen]} for title, note, chosen in (
         ("Replaces your current data", "It comes back if the restore fails.", aside),
         ("Replaces directly", "The present version does not come back if a later step fails.", direct),
-        ("Adds", "The models that you have stay.", [kind for kind in kinds if kind == "models"])) if chosen]
+        ("Adds", "What you have stays.", [kind for kind in kinds if kind in KEPT])) if chosen]
 
 
 def replacement_text(kinds: Iterable[str]) -> str:
@@ -590,8 +675,9 @@ def replacement_text(kinds: Iterable[str]) -> str:
            "restore fails.",) if aside else ()),
         *((f"What the archive holds of {labels(direct)} replaces the present version directly. It is not put back if a "
            "later step fails.",) if direct else ()),
-        *(("The chat models of the archive are added; the others stay.",) if "models" in kinds else ()),
-        *(("The secrets and administrators of this deployment stay; the other accounts are merged.",) if "luntu" in kinds else ())))
+        *((f"What this deployment lacks of {labels(kind for kind in transfer.TYPES if kind in kinds & set(KEPT) - {'accounts'})} "
+           "is added; the rest stays.",) if kinds & set(KEPT) - {"accounts"} else ()),
+        *(("The passwords and administrators of this deployment stay; the other accounts are merged.",) if "accounts" in kinds else ())))
 
 
 def delete_folder(scope, name: str) -> None:
@@ -649,6 +735,9 @@ class Pause:
 
     Luntu polls `poll()`, closes its databases and acknowledges. The transfer starts only when Luntu has acknowledged,
     or when Luntu has not asked for the state recently, which means it does not run.
+
+    `freeze()` is the lighter form for the research volumes: Luntu goes on showing its pages and refuses every change of
+    research data. A pause can run inside of it.
     """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep):
@@ -656,6 +745,8 @@ class Pause:
         self._clock, self._sleep = clock, sleep
         self._requested = False
         self._acknowledged = False
+        self._frozen = False
+        self._freeze_acknowledged = False
         self._seen: float | None = None
         self._title: str | None = None
         self._progress: str | None = None
@@ -672,13 +763,16 @@ class Pause:
     def poll(self) -> dict:
         with self._lock:
             self._seen = self._clock()
-            requested = self._requested
-        return {"paused": requested, **self.status()}
+            requested, frozen = self._requested, self._frozen
+        return {"paused": requested, "read_only": frozen, **self.status()}
 
-    def acknowledge(self, paused: bool) -> None:
+    def acknowledge(self, paused: bool | None = None, read_only: bool | None = None) -> None:
         with self._lock:
             self._seen = self._clock()
-            self._acknowledged = bool(paused)
+            if paused is not None:
+                self._acknowledged = paused
+            if read_only is not None:
+                self._freeze_acknowledged = read_only
 
     def progress(self, text: str | None) -> None:
         with self._lock:
@@ -688,11 +782,11 @@ class Pause:
         with self._lock:
             return self._seen is not None and self._clock() - self._seen < PAUSE_SEEN
 
-    def _wait(self, paused: bool, limit: float) -> bool:
+    def _wait(self, paused: bool, limit: float, *, freeze: bool = False) -> bool:
         deadline = self._clock() + limit
         while self._present():
             with self._lock:
-                if self._acknowledged == paused:
+                if (self._freeze_acknowledged if freeze else self._acknowledged) == paused:
                     return True
             if self._clock() >= deadline:
                 return False
@@ -719,3 +813,17 @@ class Pause:
                 self._result = "failed" if failure else "done"
                 self._error = failure
             self._wait(False, limit)
+
+    @contextmanager
+    def freeze(self, *, limit: float = PAUSE_WAIT):
+        """Keep Luntu from changing research data: uploads, downloads, trainings and deletions."""
+        with self._lock:
+            self._frozen = True
+        try:
+            if not self._wait(True, limit, freeze=True):
+                raise BackupError("Luntu is still receiving or changing research data. Nothing changed. Try again when it is done.")
+            yield
+        finally:
+            with self._lock:
+                self._frozen = False
+            self._wait(False, limit, freeze=True)

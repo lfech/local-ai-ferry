@@ -12,6 +12,7 @@ from contextlib import closing, contextmanager
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import sys
@@ -27,6 +28,7 @@ ENVIRONMENT = "LOAF_STORE"
 FOLDER = "settings"
 DATABASE = f"/luntu/{FOLDER}/loaf.db"
 ACCOUNTS_FILE = "accounts.json"
+SECRETS_FILE = "secrets.json"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS settings (
@@ -61,10 +63,41 @@ MISSING_COPY = "has no copy in the secrets folder of Luntu's volume"
 WAITING_FILES = "waiting_files"
 # The secret that encrypts exports, and the fact that names the account whose password it was made from.
 EXPORT_PASSWORD, EXPORT_ACCOUNT = "export-password", "export_password_account"
+# The secrets that an encrypted export can carry: those that a person enters somewhere. The keys between the services stay,
+# because every deployment makes its own.
+PORTABLE_SECRETS = (rules.FIRST_PASSWORD, "openlit-password", EXPORT_PASSWORD)
+# An export password that another one replaced stays, because the exports that it encrypted need it. Its name holds the day on
+# which it was created.
+FORMER_PASSWORD = re.compile(EXPORT_PASSWORD + r"-[0-9]{8}(-[0-9]{1,4})?")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 
 def now() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def is_export_password(name: str) -> bool:
+    return name == EXPORT_PASSWORD or FORMER_PASSWORD.fullmatch(name) is not None
+
+
+# Check the passwords of an export: the hash of each account that can sign in, the secrets that a person enters, when each
+# export password was created, and the account whose password the export password comes from.
+def check_portable(data: bytes | str) -> dict:
+    try:
+        held = json.loads(data)
+        hashes, values, account, created = held["hashes"], held["secrets"], held["export_account"], held["created"]
+        valid = (set(held) == {"hashes", "secrets", "export_account", "created"}
+                 and all(rules.NAME.fullmatch(name) and rules.HASH.fullmatch(value) for name, value in hashes.items())
+                 and all(name in PORTABLE_SECRETS or is_export_password(name) for name in values)
+                 and set(created) == {name for name in values if is_export_password(name)}
+                 and all(TIME.fullmatch(value) for value in created.values())
+                 and all(isinstance(value, str) and 0 < len(value) <= 1024 and value.isprintable() for value in values.values())
+                 and (account is None or rules.NAME.fullmatch(account)))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        valid = False
+    if not valid:
+        raise StoreError("The passwords in the export are invalid.")
+    return held
 
 
 # One setting by its INI address, such as ollama.context_length or luntu.port.
@@ -84,7 +117,8 @@ class Store:
     REMOTE = ("exists", "stored", "snapshot", "fill", "save", "mark_applied", "settings", "pending", "applied",
               "secret_times", "facts", "accounts", "add_account", "set_facts", "export_accounts", "imported_accounts",
               "merge_accounts", "write_files", "vault", "seal", "show_secrets", "renew_secret", "replace_password",
-              "delete_account", "derive_export_password", "connect", "service_files", "change_account", "commands",
+              "delete_account", "derive_export_password", "connect", "service_files", "export_passwords", "remove_export_password",
+              "portable_secrets", "imported_secrets", "change_account", "commands",
               "add_command", "audit_events", "restore_files")
 
     def __init__(self, path: str | os.PathLike):
@@ -181,20 +215,23 @@ class Store:
         """What loaf needs for one command, read at once: of the secrets only the names."""
         return {"settings": self.settings(), "secrets": sorted(self.secret_times()), "facts": self.facts()}
 
-    def fill(self, settings: Mapping[str, str], secrets: Mapping[str, str], accounts: Iterable[Mapping] = ()) -> dict:
+    def fill(self, settings: Mapping[str, str], secrets: Mapping[str, str], accounts: Iterable[Mapping] = (),
+             created: Mapping[str, str] | None = None) -> dict:
         """Add what the database does not hold yet: everything on the first start, later only new settings. Stored
-        values always stay. Accounts are added only while there are none."""
+        values always stay. Accounts are added only while there are none. created says since when a secret exists that an
+        import brought."""
         with self._transaction():
             first = not self.db.execute("SELECT 1 FROM settings LIMIT 1").fetchone()
             for name, value in settings.items():
                 self.db.execute("INSERT OR IGNORE INTO settings VALUES (?, ?, ?, ?)", (*split_name(name), value, value))
             present = self.secret_times()
-            self.set_secrets({name: value for name, value in secrets.items() if name not in present})
+            self.set_secrets({name: value for name, value in secrets.items() if name not in present}, created)
             if not self.db.execute("SELECT 1 FROM accounts LIMIT 1").fetchone():
                 for account in accounts:
                     self._insert_account(account["name"], account["hash"], account["permissions"], account.get("id"),
                                          blocked=account.get("blocked", False))
         self._exported_accounts().unlink(missing_ok=True)
+        self._exported_accounts().with_name(SECRETS_FILE).unlink(missing_ok=True)
         return {"first": first}
 
     def save(self, changes: Mapping[str, str], applied: bool = False) -> None:
@@ -209,8 +246,9 @@ class Store:
     def mark_applied(self) -> None:
         self.db.execute("UPDATE settings SET applied = value")
 
-    def set_secrets(self, values: Mapping[str, str | None]) -> None:
-        """Store new values, or remove those that are None. Once there is a vault, every value is encrypted for it."""
+    def set_secrets(self, values: Mapping[str, str | None], created: Mapping[str, str] | None = None) -> None:
+        """Store new values, or remove those that are None. Once there is a vault, every value is encrypted for it. created
+        says when a value was made that is not new."""
         with self._transaction():
             key = self._vault()
             for name, value in values.items():
@@ -218,7 +256,8 @@ class Store:
                     self.db.execute("DELETE FROM secrets WHERE name = ?", (name,))
                 else:
                     self.db.execute("INSERT OR REPLACE INTO secrets (name, value, changed, sealed) VALUES (?, ?, ?, ?)",
-                                    (name, vault.seal(key, name, value) if key else value, now(), int(bool(key))))
+                                    (name, vault.seal(key, name, value) if key else value, (created or {}).get(name) or now(),
+                                     int(bool(key))))
 
     def set_facts(self, values: Mapping[str, str]) -> None:
         """Facts about the host that only loaf outside the containers can see."""
@@ -305,13 +344,77 @@ class Store:
     def renew_secret(self, name: str, value: str, files: Mapping[str, Mapping[str, str]], *,
                      account: str | None = None) -> None:
         """Replace one secret in the database and in the folders of its services, or nowhere. account is the one whose
-        password the new export password comes from."""
+        password the new export password comes from. The export password that it replaces stays as a former one."""
         with self._transaction():
-            self.set_secrets({name: value})
             if name == EXPORT_PASSWORD:
+                values = self._replace_export_password(value, now(), files)
                 self._export_password_of(account)
-            self._write_files({service: {file: secret for file, secret in names.items() if secret == name}
-                               for service, names in files.items()}, {name: value})
+            else:
+                values = {name: value}
+                self.set_secrets(values)
+            self._write_changed(files, values)
+
+    # --- Export passwords ---
+    # The services' folders with the former export passwords beside the present one.
+    def _with_former(self, files: Mapping[str, Mapping[str, str]]) -> dict[str, dict[str, str]]:
+        former = {name: name for name in self.secret_times() if FORMER_PASSWORD.fullmatch(name)}
+        return {service: {**names, **(former if EXPORT_PASSWORD in names.values() else {})} for service, names in files.items()}
+
+    def export_passwords(self, files: Mapping[str, Mapping[str, str]]) -> list[dict]:
+        """The export passwords, the present one first and then the newest, each with its name, value and day of creation.
+        Encrypted ones come from their copies, so that no password is needed."""
+        files, times = self._with_former(files), self.secret_times()
+        values = {**self._copies(files), **self.secrets()}
+        names = sorted((name for name in times if is_export_password(name)), key=lambda name: times[name], reverse=True)
+        return [{"name": name, "value": values[name], "created": times[name]}
+                for name in sorted(names, key=lambda name: name != EXPORT_PASSWORD) if values.get(name)]
+
+    # Make value the export password. The one that it replaces stays as a former one, and those of an import are added. Returns
+    # the new values, which the caller writes to the folders.
+    def _replace_export_password(self, value: str, created: str, files: Mapping[str, Mapping[str, str]],
+                                 former: Iterable[tuple[str, str]] = ()) -> dict[str, str]:
+        held = {entry["name"]: entry for entry in self.export_passwords(files)}
+        times = self.secret_times()
+        if EXPORT_PASSWORD in times and EXPORT_PASSWORD not in held:
+            raise StoreError(f"The present export password {MISSING_COPY}, so it cannot be kept for the exports that need it. "
+                             "Nothing was changed. Write the copy back with 'loaf secrets encrypt' first.")
+        present = held.pop(EXPORT_PASSWORD, None)
+        changed: dict[str, str | None] = {}
+        since: dict[str, str] = {}
+        if present is None or present["value"] != value:
+            changed[EXPORT_PASSWORD], since[EXPORT_PASSWORD] = value, created
+        # One that is the present password again is no former one any more.
+        changed.update({name: None for name, entry in held.items() if entry["value"] == value})
+        known = {value, *(entry["value"] for entry in held.values())}
+        for old, day in (*(((present["value"], present["created"]),) if present else ()), *former):
+            if old in known:
+                continue
+            known.add(old)
+            name = base = f"{EXPORT_PASSWORD}-{day[:10].replace('-', '')}"
+            number = 1
+            while name in times or name in changed:
+                number += 1
+                name = f"{base}-{number}"
+            changed[name], since[name] = old, day
+        self.set_secrets(changed, since)
+        return {name: text for name, text in changed.items() if text is not None}
+
+    def remove_export_password(self, name: str, files: Mapping[str, Mapping[str, str]]) -> None:
+        """Forget a former export password, in the database and in its folder."""
+        if FORMER_PASSWORD.fullmatch(name) is None or name not in self.secret_times():
+            raise StoreError("Only a former export password can be removed. Nothing was changed.")
+        with self._transaction():
+            self.set_secrets({name: None})
+        self._drop_removed(files)
+
+    # Delete the copies of export passwords that the database does not hold any more.
+    def _drop_removed(self, files: Mapping[str, Mapping[str, str]]) -> None:
+        kept = self.secret_times()
+        for service, names in files.items():
+            if EXPORT_PASSWORD in names.values():
+                for path in (self._secret_folder() / service).glob(f"{EXPORT_PASSWORD}-*"):
+                    if FORMER_PASSWORD.fullmatch(path.name) and path.name not in kept:
+                        path.unlink(missing_ok=True)
 
     def _export_password_of(self, identifier: str | None) -> None:
         self.db.execute("DELETE FROM facts WHERE name = ?", (EXPORT_ACCOUNT,))
@@ -377,6 +480,7 @@ class Store:
         if files is None:
             raise self._host_only(identifier)
         self._place_files()
+        files = self._with_former(files)
         self._refuse_missing(files)
         copies, values = self._copies(files), {}
         for row in self.db.execute("SELECT name FROM secrets WHERE sealed = 1").fetchall():
@@ -473,14 +577,13 @@ class Store:
         return {**dict(row), "arguments": json.loads(row["arguments"]), "docker": json.loads(row["docker"])}
 
     def add_command(self, account: str, kind: str, arguments: Mapping, title: str, docker: list[str], status: str,
-                    result: str | None = None, *, log: str = "", progress: str | None = None,
-                    started: str | None = None) -> dict:
+                    result: str | None = None, *, progress: str | None = None, started: str | None = None) -> dict:
         time_ = now()
         cursor = self.db.execute(
             "INSERT INTO commands (time, account, type, arguments, title, docker, status, result, started, finished, "
-            "log, progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (time_, account, kind, json.dumps(arguments), title, json.dumps(docker), status, result, started,
-             None if status in ACTIVE else time_, log, progress))
+             None if status in ACTIVE else time_, progress))
         self.db.execute("DELETE FROM commands WHERE id <= ?", (present(cursor.lastrowid) - COMMANDS_KEPT,))
         return present(self.command(present(cursor.lastrowid)))
 
@@ -543,14 +646,40 @@ class Store:
         path = self._exported_accounts()
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
 
-    def merge_accounts(self, entries: Iterable[Mapping], blocked_hash: str, *, by: str | None = None) -> dict:
+    def portable_secrets(self, files: Mapping[str, Mapping[str, str]]) -> dict:
+        """The passwords for an encrypted export. Encrypted secrets come from the copies in the services' folders, so that no
+        password is needed. A blocked account has none to take along."""
+        carried = {service: {file: secret for file, secret in names.items()
+                             if secret in PORTABLE_SECRETS or is_export_password(secret)}
+                   for service, names in self._with_former(files).items()}
+        self._refuse_missing(carried)
+        values = {**self._copies(carried), **self.secrets()}
+        hashes = {row["id"]: row["hash"] for row in self.db.execute("SELECT id, hash FROM accounts WHERE blocked = 0")}
+        times = self.secret_times()
+        names = [*PORTABLE_SECRETS, *sorted(name for name in times if FORMER_PASSWORD.fullmatch(name))]
+        held = {name: values[name] for name in names if values.get(name)}
+        return {"hashes": hashes, "secrets": held, "export_account": self.facts().get(EXPORT_ACCOUNT),
+                "created": {name: times[name] for name in held if is_export_password(name)}}
+
+    def imported_secrets(self) -> dict | None:
+        """The passwords that an import brought, until fill adds them."""
+        path = self._exported_accounts().with_name(SECRETS_FILE)
+        return check_portable(path.read_bytes()) if path.is_file() else None
+
+    def merge_accounts(self, entries: Iterable[Mapping], blocked_hash: str, *, by: str | None = None,
+                       passwords: Mapping | None = None, files: Mapping[str, Mapping[str, str]] | None = None) -> dict:
         """Add the accounts of an export to the ones that exist. Returns the names `{"added", "updated", "kept", "renamed"}`.
 
         No account is removed, and every account keeps its name, password and blocked state. An administrator that exists,
         and the account whose password encrypts the secrets, stay exactly as they are. Another account that exists gets
         the permissions of the export, but never becomes an administrator by it. A new account is blocked with a hash
         that matches no password; when its name is taken it is added as NAME.imported. IDs decide who is who, because
-        they own the research data."""
+        they own the research data.
+
+        With the passwords of an encrypted export, a new account keeps its password and is not blocked, and the OpenLIT and
+        the export password are replaced, also in files, the services' folders. The export password that was here stays as a
+        former one, and the former ones of the export join it."""
+        hashes = passwords["hashes"] if passwords else {}
         merged: dict[str, list[str]] = {"added": [], "updated": [], "kept": [], "renamed": []}
         with self._transaction():
             current = {row["id"]: row for row in self.db.execute("SELECT * FROM accounts")}
@@ -568,7 +697,8 @@ class Store:
                     back.add(entry["id"])
                     self.db.execute("INSERT INTO accounts (id, name, hash, permissions, blocked, created) "
                                     "VALUES (?, ?, ?, ?, ?, ?)",
-                                    (entry["id"], name, blocked_hash, json.dumps(permissions), 1, now()))
+                                    (entry["id"], name, hashes.get(entry["id"], blocked_hash), json.dumps(permissions),
+                                     int(entry["id"] not in hashes), now()))
                     merged["added"].append(name)
                     if name != entry["name"]:
                         merged["renamed"].append(name)
@@ -585,6 +715,21 @@ class Store:
             # A deleted account that comes back is the same person again: its ID is in use.
             retired = json.loads(self.facts().get("retired_accounts", "[]"))
             self.set_facts({"retired_accounts": json.dumps(sorted(set(retired) - back))})
+            if passwords:
+                brought, created = passwords["secrets"], passwords["created"]
+                files = present(files)
+                values = {name: value for name, value in brought.items()
+                          if name != rules.FIRST_PASSWORD and not is_export_password(name)}
+                self.set_secrets(values)
+                if EXPORT_PASSWORD in brought:
+                    values.update(self._replace_export_password(
+                        brought[EXPORT_PASSWORD], created[EXPORT_PASSWORD], files,
+                        [(value, created[name]) for name, value in brought.items() if FORMER_PASSWORD.fullmatch(name)]))
+                    # An account that was here keeps its own password, which does not make the imported export password.
+                    source = passwords["export_account"]
+                    self._export_password_of(source if source in back and source in hashes else None)
+                self._write_changed(files, values)
+                self.add_audit("secrets.imported", by or "host", {"names": sorted(values), "result": "ok"})
             if any(merged.values()):
                 self.add_audit("accounts.merged", by or "host", {**merged, "result": "ok"})
         return merged
@@ -595,8 +740,10 @@ class Store:
         secret stays as the folders have it; one that no folder has is replaced by a new value."""
         with self._transaction():
             self._place_files()
+            files = self._with_former(files)
             self._refuse_missing(files)
             self._write_files(files, {**self._copies(files), **self.secrets()})
+        self._drop_removed(files)
 
     # An encrypted secret is never replaced silently: OpenLIT and ClickHouse also keep their passwords in their own data.
     def _missing(self, files: Mapping[str, Mapping[str, str]]) -> list[str]:
@@ -617,6 +764,7 @@ class Store:
         """Write the missing copies of encrypted secrets from the vault, opened with the password. Returns their names."""
         with self._transaction():
             self._place_files()
+            files = self._with_former(files)
             if not (missing := self._missing(files)):
                 return []
             values = self.show_secrets(password, missing)
@@ -644,6 +792,11 @@ class Store:
                 if path.is_file() and (value := path.read_text(encoding="utf-8")):
                     found[secret] = max(found.get(secret, (0, "")), (path.stat().st_mtime_ns, value))
         return {secret: value for secret, (_, value) in found.items()}
+
+    # Write only the files of the secrets that values holds.
+    def _write_changed(self, files: Mapping[str, Mapping[str, str]], values: Mapping[str, str]) -> None:
+        self._write_files({service: {file: secret for file, secret in names.items() if secret in values}
+                           for service, names in self._with_former(files).items()}, values)
 
     # Write every file that differs beside its target. They take their places only after the commit, which also stores
     # their mark: a failed commit leaves the old files, and after an interruption the next call places the new ones.

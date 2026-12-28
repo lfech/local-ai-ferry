@@ -15,6 +15,7 @@ from typing import Any, Sequence
 from . import accounts, assets, config, controls, insight, inventory, luntu, models, packagelocks, services, store, training, transfer
 from .engine import Engine, EngineError
 from .store import RemoteStore, Store
+from .typed import present
 
 PROJECT_LABEL, SERVICE_LABEL, VOLUME_LABEL = (f"com.docker.compose.{name}" for name in ("project", "service", "volume"))
 GROUP_TITLES = {services.CHAT: "Chat (OpenWebUI)", services.RESEARCH: "Research (MS-SWIFT)",
@@ -404,11 +405,14 @@ class View:
         times, sealed = self.store.secret_times(), self.store.vault() is not None
         source = self.store.facts().get(store.EXPORT_ACCOUNT)
         account = self.store.account(source) if source else None
+        former = sorted((name for name in times if store.FORMER_PASSWORD.fullmatch(name)), key=lambda name: times[name], reverse=True)
+        listed = [*used_secrets(self.settings), *(present(luntu.secret(name)) for name in former)]
         return [{"id": secret.id, "name": secret.name, "help": secret.help, "stored": secret.id in times,
                  "renew": secret.renewable,
                  **({"derived": account["name"] if account else None} if secret.id == store.EXPORT_PASSWORD else {}),
+                 **({"former": True} if secret.former else {}),
                  "time": times.get(secret.id), "sealed": sealed and secret.id in times}
-                for secret in used_secrets(self.settings) if secret.id in times or secret.id != accounts.FIRST_PASSWORD]
+                for secret in listed if secret.id in times or secret.id != accounts.FIRST_PASSWORD]
 
     # --- Models ---
     # The model list of the settings folder, with the models that loaf ships or the administrator listed.

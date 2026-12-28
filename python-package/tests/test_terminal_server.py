@@ -26,11 +26,11 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from loaf import assets, cli, config, luntu, transfer
+from loaf import assets, cli, config, luntu, training, transfer
 from loaf.testing import Precondition
 from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
-    DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, FixtureCompose, PROJECT_IMAGES,
+    DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, FixtureCompose, PROJECT_IMAGES, TEST_TAG,
     command, compose_command, docker_server_version, local_image_precondition, poll_fixture_health,
     TEST_LUNTU_IMAGE, provide_terminal_key,
 )
@@ -151,7 +151,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             # for this temp directory, not a real credential.
             key.write_bytes(secret.encode() + b"\r\n")
             environment = module.environment({"PATH": "/bin"}, key)
-            connection, = json.loads(environment["TERMINAL_SERVER_CONNECTIONS"])
+            connection, = json.loads(environment["MACHINE_CONNECTIONS"])
             self.assertEqual(environment["PATH"], "/bin")
             self.assertEqual(connection, {
                 "id": "loaf-terminal", "name": "Open Terminal", "enabled": True, "url": "http://terminal-server:8000",
@@ -161,11 +161,11 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
 
             # The users setting grants read access to every account.
             every, = json.loads(module.environment({"LOAF_TERMINAL_WEBUI_ACCESS": "users"}, key)
-                                ["TERMINAL_SERVER_CONNECTIONS"])
+                                ["MACHINE_CONNECTIONS"])
             self.assertEqual(every["config"]["access_grants"],
                              [{"principal_type": "user", "principal_id": "*", "permission": "read"}])
             # Connections that the caller configured stay untouched.
-            own = {"TERMINAL_SERVER_CONNECTIONS": "[]"}
+            own = {"MACHINE_CONNECTIONS": "[]"}
             self.assertEqual(module.environment(own, key), own)
 
     # Terminal secrets live in the settings database; only an unusable legacy key file and disabled WebUI auth fail.
@@ -988,7 +988,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("DELETE", "/containers/folder-helper", None), docker.calls)
         self.assertEqual(manager.user_folders, {owner_key})
 
-    # Every workspace bridge takes the first free part of one range, and only a lost race is retried.
+    # Every workspace bridge takes the first free part of one range, and a lost race takes the next one.
     async def test_workspace_bridges_share_one_range(self):
         module = self.module
         policy = module.Policy("test-project", 1, 256, 2, 5, 1, "local", {}, "isolated",
@@ -1023,11 +1023,24 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "No free subnet"):
             await create()
 
-        # A failure that no overlap explains is reported.
+        # A failure that no overlap explains is reported when no other part is left.
         subnets.pop()
         refuse = [[]]
         with self.assertRaises(module.DockerError):
             await create()
+
+        # Docker refuses a part that another network has reserved but that no list shows yet: the next one is taken.
+        subnets.clear()
+        refuse = [[]]
+        await create()
+        self.assertEqual(subnets, ["198.19.0.8/29"])
+
+        # A failure that every part repeats ends after a few attempts.
+        subnets.clear()
+        refuse = [[] for _ in range(100)]
+        with self.assertRaises(module.DockerError):
+            await manager.create_network(ipaddress.IPv4Network("198.19.0.0/20").subnets(new_prefix=29), {"Name": "bridge"})
+        self.assertEqual(len(refuse), 100 - module.SUBNET_ATTEMPTS)
 
     # Startup recovers running containers, stops saved ones and removes temporary or outdated ones.
     async def test_initialize_recovers_running_stops_saved_and_removes_temporary_containers(self):
@@ -1186,7 +1199,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
 
 
 # Image selected for Docker-backed terminal tests, overridable for a local build.
-TEST_TERMINAL_IMAGE = os.environ.get("LOAF_TEST_TERMINAL_IMAGE", "loaf/open-terminal:latest")
+TEST_TERMINAL_IMAGE = os.environ.get("LOAF_TEST_TERMINAL_IMAGE", f"loaf/open-terminal:{TEST_TAG}")
 TERMINAL_IMAGE_CHECK = local_image_precondition(
     TEST_TERMINAL_IMAGE,
     "Enable the terminal server and run `loaf build --namespace ''`, or select an image with LOAF_TEST_TERMINAL_IMAGE.",
@@ -1519,6 +1532,8 @@ with urlopen(request, timeout=45) as response:
                               (TEST_LUNTU_IMAGE, f"loaf/luntu:{config.namespace_name(namespace)}")):
             command(["docker", "image", "tag", original, tag])
             self.addCleanup(command, ["docker", "image", "rm", tag])
+        # loaf creates the network of the download workers itself, so no Compose command removes it.
+        self.addCleanup(command, ["docker", "network", "rm", f"{namespace}_{training.ONLINE_NETWORK}"])
         self.addCleanup(self.remove_terminal_assets, namespace)
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -1778,6 +1793,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             services = {name: original["services"][name] for name in (
                 webui, "terminal-server", "terminal-server-proxy")}
             poll_fixture_health(services)
+            services[webui]["image"] = DEFAULT_IMAGES[2]
             services["terminal-server"]["image"] = self.image
             services["terminal-server-proxy"]["image"] = TEST_LUNTU_IMAGE
             services["terminal-server-proxy"]["environment"].update(LOAF_NAMESPACE=project, LOAF_TERMINAL_IMAGE=self.image)

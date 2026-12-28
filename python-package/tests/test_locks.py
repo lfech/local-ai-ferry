@@ -4,6 +4,8 @@ import errno
 import fcntl
 import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -142,6 +144,35 @@ class RuntimeCleanupLockTests(unittest.TestCase):
                         pass
                 opened.assert_called_once()
 
+
+class DiskStageTests(unittest.TestCase):
+    """A killed import leaves its unpacked export behind; the next stage removes it."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        patcher = patch.dict(os.environ, TMPDIR=str(self.root))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_only_the_folder_of_a_process_that_is_gone_is_removed(self):
+        code = ("import os, sys\nfrom loaf import locks\nwith locks.disk_stage('loaf-restore-') as stage:\n"
+                "    (stage / 'images.tar').write_text('x')\n    os.kill(os.getpid(), 9)\n")
+        subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": str(Path(locks.__file__).parents[1])})
+        killed, = self.root.iterdir()
+        self.assertTrue((killed / "stage/images.tar").is_file())
+        # Of an earlier release, or made by somebody else: without the file nothing says that it is stale.
+        unknown = self.root / "loaf-restore-unknown"
+        unknown.mkdir()
+        with locks.disk_stage("loaf-restore-") as first:
+            self.assertFalse(killed.exists())
+            (first / "models.tar").write_text("y")
+            with locks.disk_stage("loaf-restore-") as second:
+                self.assertTrue((first / "models.tar").is_file())
+                self.assertNotEqual(first, second)
+            self.assertEqual(list(first.iterdir()), [first / "models.tar"])
+        self.assertEqual(list(self.root.iterdir()), [unknown])
 
 if __name__ == "__main__":
     unittest.main()

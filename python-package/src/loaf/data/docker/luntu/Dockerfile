@@ -4,7 +4,7 @@
 # (`python3 /opt/luntu/gate.py`). Nothing is downloaded at run time; npm and pip fetch only while building.
 
 # The frontend: a static SvelteKit build (Apache-2.0, MIT and ISC packages pinned by web/package-lock.json).
-FROM node:24.16.0-trixie-slim@sha256:45fbb3ca3b6c7e6646cd2889d0ac7bf314bb180036da792221fc2f48fe4d43fb AS web
+FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS web
 WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund

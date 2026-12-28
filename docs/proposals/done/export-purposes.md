@@ -1,9 +1,9 @@
 # Exports and imports by purpose
 
-[Project overview](../../README.md) · [Export and import](../transfer.md)
+[Project overview](../../../README.md) · [Export and import](../../transfer.md)
 
-The author approved the dialog and step 1 on 2026-12-28. Step 1 is built and part of v0.16.0; steps 2 and 3 are open.
-[How it works](../transfer.md#backups-in-luntu)
+**Done.** The author approved the dialog and step 1 on 2026-12-28 (v0.16.0), and steps 2 and 3 the same day (v0.17.0).
+[How it works](../../transfer.md#backups-in-luntu)
 
 *New export* used to start with an empty list of parts grouped by storage: project files, images, volumes. The user had to
 know what each volume holds. The proposal asks one question first, *What is it for?*, and sorts the parts by the one
@@ -94,16 +94,15 @@ v0.16.0 does all of this. It needed no archive format beyond that of the encrypt
   [asked for profiles](https://community.home-assistant.io/t/allow-hass-os-backup-tool-to-create-profiles-for-backups/621075),
   because a partial backup has to be ticked together again every time.
 
-## What stands in the way
+## What stood in the way
 
-1. **Datasets are one archive type.** The volume already separates `hub/` (downloads) from `accounts/` (own), so it can
-   become two types. Until then *Datasets* is one row that both Transfer and Local data tick.
-2. **The `luntu` type is one part.** Accounts and projects need types of their own.
-3. **Transfer does not add to a filled host.** Import merges only chat models. Research models and datasets need an empty
-   volume, or `--replace`, which replaces what is there. Transfer needs an import that adds what is missing.
+1. **Datasets were one archive type.** `hub/` (downloads) and `accounts/` (own) of the volume are two types now.
+2. **The `luntu` type was one part.** `accounts`, `projects` and `secrets` replace it.
+3. **Transfer did not add to a filled host.** Research models and downloaded datasets are added like the chat models. What has
+   the same name stays; an interrupted import adds nothing or everything.
 4. **Trained models that were published to Chat are in the chat model store**, next to the downloaded ones. Local data holds
-   their training and export files, so they have to be published again after the import. The dialog must say so.
-5. **Exports hold no passwords or secrets today.** The row would be off in every purpose, and ticking it turns encryption on.
+   their training and export files, so they have to be published again after the import. The dialog says so.
+5. **Exports held no passwords.** The row is off in every purpose, and ticking it turns encryption on.
 
 ## Steps
 
@@ -113,11 +112,13 @@ v0.16.0 does all of this. It needed no archive format beyond that of the encrypt
 | 2 | Datasets and Luntu split into parts; Transfer adds to a filled host | New |
 | 3 | Passwords and secrets in encrypted exports | New |
 
-## Decisions needed from the author
+## Decisions
 
-- Whether an export should also carry the dataset sources (`[luntu] sources_dir`). No type holds them today.
-- Step 2: new archive types, and an import that adds to a filled volume (BAK-4, RST-3).
-- Step 3: whether passwords and secrets may leave the deployment in an encrypted export.
-- Whether the three `[transfer] default_*` lists stay, or one setting names the default purpose.
+| Question | Result |
+| --- | --- |
+| Dataset sources (`[luntu] sources_dir`) | A type of their own, `datasets-sources`, off by default because they can be large |
+| New types, and an import that adds to a filled volume | Yes: BAK-4, BAK-5 and RST-3 changed |
+| Passwords in an encrypted export | Yes: account hashes, first password, OpenLIT and export password. The keys between the services stay ([Passwords and secrets](../../transfer.md#passwords-and-secrets)) |
+| The `[transfer] default_*` lists | One setting, `default_export`, names purposes or types; stored lists go on. `default_images_included` stays |
 
-Approved with step 1: the changes of BAK-4 and BAK-5 (aliases, default) and CTL-14 (the dialog).
+Steps 2 and 3 share one new archive format: 7, and 8 when encrypted.

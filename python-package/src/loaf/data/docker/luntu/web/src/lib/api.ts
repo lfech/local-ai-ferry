@@ -226,7 +226,7 @@ export interface Recipe {
 	command: 'pt' | 'sft' | 'rlhf';
 	title: string;
 	description?: string;
-	stats?: string[];
+	memory?: [number, number][]; // [billion parameters, free GPU memory in MiB from which it fits (estimate)], ascending
 	essentials: (string | { name: string; label?: string })[];
 	defaults: Record<string, unknown>;
 	version: number;

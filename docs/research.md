@@ -159,9 +159,9 @@ Volume names carry the deployment prefix `loaf[-NAME]-`.
 | --- | --- | --- |
 | Host folder `[luntu] sources_dir` | Your dataset sources, one subfolder each, in any format; Luntu reads them at `/sources`, read-only. Training workers never mount it; a prepare worker mounts one subfolder, read-only. | None: it is your data |
 | `models-research` | The research models of `loaf model`, and `hub/` of the model downloads | `models-research` |
-| `research-datasets` | The processed datasets, each a folder with `dataset.json`: `accounts/ACCOUNT/ID/` (uploads, imports and prepared sources) and `hub/` (dataset downloads). Luntu mounts it at `/datasets`. | `research-datasets` |
+| `research-datasets` | The processed datasets, each a folder with `dataset.json`: `accounts/ACCOUNT/ID/` (uploads, imports and prepared sources) and `hub/` (dataset downloads). Luntu mounts it at `/datasets`. | `datasets-own`, `datasets-hub` |
 | `models-training` | Training outputs only: `ui/luntu/ACCOUNT/PROJECT/RUN/` (checkpoints, `train.log`, `manifest.json`) and the exports | `models-training` |
-| `luntu` | Luntu's ledger of projects, dataset and run records, and its preferences | `luntu` |
+| `luntu` | Luntu's ledger of projects, dataset and run records, and its preferences | `projects`, `accounts` |
 
 A training job reads datasets only from `research-datasets`: a source chosen in `/sources` is first imported or prepared, with its
 SHA-256, so every run trains on a frozen copy. Deleting a project never deletes datasets or runs that other projects
@@ -326,10 +326,18 @@ checkpoint into its base model or copies a full-parameter checkpoint into a hidd
 `/models/NAME` with a verified `loaf-model.json`; existing models are never overwritten, and the promoted model can be
 used as a training base or exported.
 
-Checkpoints has a row per training run with its date, model and datasets and a summary; it unfolds a table of every
-checkpoint's training and evaluation statistics and the evaluation data source. Evaluation is its own page: a form for
+Checkpoints has a row per training run with its date, model and datasets and a summary; it unfolds a chart of the train and
+eval loss over the checkpoints and a table of them. The table shows epoch, losses and scores; *All values* adds the learning
+rate, the evaluation data source and the other statistics. The Evaluate stage of a training shows the same for all its steps:
+with more than eight checkpoints it starts with the best one of each step, and *All* lists every one.
+
+Evaluation is its own page: a form for
 evaluating a research/generated model against a selectable base research model comes first, and below it a row per training
-run offers the evaluation form of its checkpoints and unfolds the results. Each evaluation can use a PT (`text`) or SFT (`messages` or
+run names its best result, offers the evaluation form of its checkpoints and unfolds the results. Results are ranked per
+dataset, because only scores on the same data with the same limit compare. Each line has the score as a bar, a mark for the
+base model and the difference; it unfolds every metric of the evaluation, and *Show all* lists more than the first five.
+*Results by dataset* ranks the checkpoints of all training runs together, and a filter lists the runs with results or those
+not evaluated yet. Each evaluation can use a PT (`text`) or SFT (`messages` or
 `query-response`) JSONL dataset or pasted `question | reference answer` prompts; SFT rows are normalized to
 question/answer and scored with EvalScope (BLEU/Rouge), while PT rows are scored by mean token loss and perplexity in
 the worker. The evaluation worker converts and registers temporary Ollama models on `research-llm` for EvalScope,
@@ -441,24 +449,40 @@ A training step starts from a base model, a research model or one of the account
 training)"), and a dataset of the project or another source. The step's recipe sets the method and a few essential
 settings; everything else has a default that is one click away in the Advanced drawer.
 
-| Recipe | Method | Essential settings | Defaults |
-| --- | --- | --- | --- |
-| Continued pre-training (LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, global batch 32, LoRA rank 16 |
-| Continued pre-training (QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, max length 2048, global batch 32, LoRA rank 16, NF4 4-bit |
-| Continued pre-training (full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 1 epoch, learning rate 1e-5, global batch 32 |
-| Fine-tuning (SFT, LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, alpha 32 |
-| Fine-tuning (SFT, QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, NF4 4-bit |
-| Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
-| Preference tuning (DPO, LoRA) | DPO adapters | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
-| Preference tuning (DPO, QLoRA) | DPO adapters on a 4-bit base | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1, NF4 4-bit |
-| Preference tuning (DPO, full) | DPO all weights | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-6, max length 1024, global batch 8, beta 0.1 |
-| Preference tuning (ORPO, LoRA) | ORPO adapters without a reference model | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
-| Preference tuning (SimPO, LoRA) | Pure SimPO adapters with a preference margin (gamma 0.5, CPO alpha 0) | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 2.0 |
-| Preference tuning (CPO, LoRA) | CPO adapters without a reference model | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1, CPO alpha 1 |
-| Preference tuning (KTO, LoRA) | KTO adapters on unpaired desirable/undesirable rows | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
+The phases stand in their usual order; each can be used alone, and a chat model can start with fine-tuning. The last three
+columns give the free GPU memory in GiB from which a model of 0.6 / 1.7 / 8 billion parameters fits:
 
-The picker lists recipes in their usual training-cycle order (continued pre-training, then supervised fine-tuning, then
-preference tuning) and shows illustrative relative example stats, not measurements. Each planned or started run
+| Phase and method | What it does | Data | QLoRA | LoRA | Full |
+| --- | --- | --- | --- | --- | --- |
+| 1. Continued pre-training, optional | reads your documents, to learn a subject | `text` or `messages` | 7.3 / 8.7 / 15 | 8 / 11 / 27 | 15 / 30 / 117 |
+| 2. Fine-tuning (SFT), the core step | learns from examples how to answer | `messages` or query and response | 7.2 / 8.5 / 14 | 8 / 11 / 26 | 15 / 30 / 117 |
+| 3. Preference tuning (DPO), optional | prefers the better of two answers and stays close to the start model | preference pairs | 7.2 / 8.5 / 14 | 8 / 11 / 26 | 17 / 34 / 135 |
+| 3. ORPO | like DPO without a reference model; also learns the better answers | preference pairs | – | 8 / 11 / 26 | – |
+| 3. SimPO | without a reference model; asks for a clear margin (gamma 0.5, CPO alpha 0) | preference pairs | – | 8 / 11 / 26 | – |
+| 3. CPO | SimPO without the margin; also learns the better answers (CPO alpha 1) | preference pairs | – | 8 / 11 / 26 | – |
+| 3. KTO | single answers marked good or bad, no pairs | `label` rows | – | 8 / 11 / 26 | – |
+
+These are Luntu's own estimates for one GPU with batch 1 and the default max length, not measurements. QLoRA trains an
+adapter on a 4-bit base, LoRA an adapter, and Full every weight; full training also saves the whole model in each
+checkpoint. An example of preference tuning holds two texts and takes about twice the memory and work, so its default max
+length is half as long. Full DPO also holds a frozen copy of the start model.
+
+*Add training step* shows the same overview. Its size field starts at 1.7 billion parameters: type any number or choose a
+usual size from its list. The memory on the buttons follows, and *over your GPU* marks what exceeds your largest GPU. The plan
+of the step then calculates with your model and data. A recipe that the worker image cannot run is switched off, with the
+reason below.
+
+| Recipes | Epochs | Learning rate | Max length | Global batch | Other settings |
+| --- | --- | --- | --- | --- | --- |
+| Continued pre-training (LoRA, QLoRA) | 1 | 1e-4 | 2048 | 32 | LoRA rank 16 |
+| Continued pre-training (full) | 1 | 1e-5 | 2048 | 32 | save every 100 steps |
+| Fine-tuning (LoRA, QLoRA) | 3 | 1e-4 | 2048 | 16 | LoRA rank 8 |
+| Fine-tuning (full) | 2 | 1e-5 | 2048 | 16 | save every 100 steps |
+| DPO, ORPO, CPO, KTO (LoRA) and DPO (QLoRA) | 1 | 5e-5 | 1024 | 8 | beta 0.1 |
+| SimPO (LoRA) | 1 | 5e-5 | 1024 | 8 | beta 2.0 |
+| DPO (full) | 1 | 5e-6 | 1024 | 8 | beta 0.1 |
+
+The step card shows these settings. LoRA alpha is 32, and the QLoRA recipes quantize to NF4 4-bit. Each planned or started run
 records its recipe ID and recipe version in the job specification and the worker's `manifest.json`, so a run can be
 reproduced after recipes change. A draft step can be reordered with
 its grip handle; click the training type name beside the step number to choose another type without deleting the step.
@@ -626,11 +650,41 @@ questions and answers, accuracy for multiple choice; the worker image carries NL
 | `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `query`, or `messages`, with the target in `answer` or `response`) | BLEU, Rouge |
 | `general_mcq` | `{"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"}` (choices A to J) | accuracy |
 
+### Tell knowledge from style
+
+BLEU and Rouge say how similar a text is, not whether it is right. For `general_qa`, a measurement also stores three shares from
+0 to 1, which `loaf research measure` prints and Luntu shows:
+
+| Score | Share of |
+| --- | --- |
+| `exact_match` | Questions whose reply is the answer, apart from case and punctuation. Ask for short answers |
+| `abstention` | Questions without an answer in your data for which the model says so |
+| `false_abstention` | Questions with an answer for which the model says that it does not know |
+
+Mark a question that the model should not answer with `"abstain": true`, and give the sentence that says so as its answer. Any
+such sentence of the dataset counts, wherever it stands in the reply:
+
+```json
+{"question": "Which torque does the 2031 model need?", "answer": "I do not know.", "abstain": true}
+```
+
+The train step has to teach the same sentence, or the question has to name it.
+
+### Questions that were in the training data
+
+A model that has seen a question shows its memory, not its knowledge. After a measurement, loaf compares the dataset with the
+training data of the checkpoint's training step, on this host and without network. A question counts when a training text
+equals it, or when it or its answer shares 13 words in a row with one. The result names the first 20 lines; leave them out
+for a fair score. loaf does not see:
+
+- the same question in other words,
+- data of earlier training steps that the step continued from, and datasets that are not JSON lines, which it names as not compared.
+
 ## Export and import
 
 Transfer settings and images with the research data for disconnected use. The `models-research`,
-`research-datasets` and `models-training` types carry the safetensors models, the datasets, and Luntu's runs with the
-exports; the `luntu` type carries its ledger and belongs to its deployment ([Storage](#storage)). Luntu's System → Backups page creates, restores and deletes such exports and pauses Luntu while its own data is restored ([Backups in Luntu](transfer.md#backups-in-luntu)). The worker image is in the `swift`
+`datasets-hub`, `datasets-own` and `models-training` types carry the safetensors models, the datasets, and Luntu's runs with the
+exports; the `accounts` and `projects` types carry its accounts and ledger and belong to their deployment ([Storage](#storage)). Luntu's System → Backups page creates, restores and deletes such exports and pauses Luntu while its own data is restored ([Backups in Luntu](transfer.md#backups-in-luntu)). The worker image is in the `swift`
 group of `images`. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
 
 Archives of the removed live research controller, with its `research` and `research-runs` types, are imported with the

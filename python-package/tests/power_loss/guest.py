@@ -9,11 +9,13 @@ import sys
 from loaf import transfer
 
 NAMESPACE = "loaf-pl"
-VOLUME = f"{NAMESPACE}-models-research"
+# One import adds to the research models and replaces the own datasets.
+TYPES = ("models-research", "datasets-own")
+MODELS, DATASETS = f"{NAMESPACE}-models-research", f"{NAMESPACE}-research-datasets"
 PROJECT = Path("/power-loss/project")
 STATE = Path("/power-loss/state.json")
 EXPORTS = PROJECT / "data/exports"
-FILES, SIZE = 24, 4 << 20
+FILES, SIZE = 12, 4 << 20
 HELPER = transfer.image_names(NAMESPACE)[0]
 
 
@@ -34,20 +36,21 @@ def loaf(*arguments, check=True):
 
 def helper(script, *, readonly=False):
     return subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/sh", "--mount",
-                           f"type=volume,source={VOLUME},target=/volume" + (",readonly" if readonly else ""), HELPER, "-c", script],
+                           f"type=volume,source={MODELS},target=/volume/models" + (",readonly" if readonly else ""), "--mount",
+                           f"type=volume,source={DATASETS},target=/volume/datasets" + (",readonly" if readonly else ""),
+                           HELPER, "-c", script],
                           check=True, capture_output=True, text=True).stdout
 
 
 def content():
-    """A hash over the names and the data of every file of the volume, the hidden folders included."""
+    """A hash over the names and the data of every file of both volumes, the hidden folders included."""
     return hashlib.sha256(helper("cd /volume && find . -type f -print0 | sort -z | xargs -0 -r sha256sum", readonly=True)
                           .encode()).hexdigest()
 
 
-def fill(name):
-    helper(f"find /volume -mindepth 1 -delete; mkdir -p /volume/{name}; for n in $(seq {FILES}); do "
-           f"head -c {SIZE} /dev/urandom > /volume/{name}/$n.safetensors; done; echo {name} > /volume/{name}/config.json; sync")
-    return content()
+def fill(folder, name):
+    helper(f"mkdir -p /volume/{folder}/{name}; for n in $(seq {FILES}); do "
+           f"head -c {SIZE} /dev/urandom > /volume/{folder}/{name}/$n.safetensors; done; echo {name} > /volume/{folder}/{name}/config.json; sync")
 
 
 def archives():
@@ -64,10 +67,17 @@ def prepare():
     (PROJECT / "data/dist").mkdir(parents=True)
     (PROJECT / "data/dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + transfer.PAYLOAD_MARKER)
     (PROJECT / "data/dist/loaf").chmod(0o755)
-    transfer.ensure_compose_volume(PROJECT, NAMESPACE, "models-research")
-    new = fill("new")
-    loaf("export", "models-research", "--yes")
-    old = fill("old")
+    for volume in ("models-research", "research-datasets"):
+        transfer.ensure_compose_volume(PROJECT, NAMESPACE, volume)
+    fill("models", "new")
+    fill("datasets/accounts", "new")
+    loaf("export", *TYPES, "--yes")
+    # After the import, the earlier model is beside the new one, and the earlier dataset is gone.
+    fill("models", "old")
+    new = content()
+    helper("rm -rf /volume/models/new /volume/datasets/accounts/new; sync")
+    fill("datasets/accounts", "old")
+    old = content()
     archive, = archives()
     STATE.write_text(json.dumps({"old": old, "new": new, "archive": str(archive)}))
     say("prepared")
@@ -75,13 +85,13 @@ def prepare():
 
 def run_import():
     say("begin")
-    code = loaf("import", "models-research", "--archive", json.loads(STATE.read_text())["archive"], "--replace", "--yes", check=False)
+    code = loaf("import", *TYPES, "--archive", json.loads(STATE.read_text())["archive"], "--replace", "--yes", check=False)
     say(f"end {code}")
 
 
 def run_export():
     say("begin")
-    code = loaf("export", "models-research", "--yes", check=False)
+    code = loaf("export", *TYPES, "--yes", check=False)
     say(f"end {code}")
 
 
@@ -106,7 +116,7 @@ def check_export():
         code = loaf("export", "--verify", "--archive", str(archive), check=False)
         say(f"archive {'earlier' if str(archive) == state['archive'] else 'later'} {'ok' if code == 0 else 'BROKEN'}")
     say("volume " + ("ok" if content() == state["old"] else "BROKEN"))
-    code = loaf("export", "models-research", "--yes", check=False)
+    code = loaf("export", *TYPES, "--yes", check=False)
     say("again " + ("ok" if code == 0 else "BROKEN"))
 
 

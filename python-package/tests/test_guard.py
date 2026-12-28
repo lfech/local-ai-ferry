@@ -7,6 +7,7 @@ import asyncio
 import json
 import importlib.util
 import sqlite3
+import subprocess
 import tempfile
 import threading
 import time
@@ -659,6 +660,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             release.wait(5)
             if commands.cli.command_listener is not None:
                 commands.cli.command_listener("docker compose rm --stop --force insight-telemetry")
+            print("Stop the Telemetry collector")
             return 0
 
         try:
@@ -691,8 +693,8 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(entry["type"], "service.stop")
                 self.assertEqual(entry["docker"], ["docker compose rm --stop --force insight-telemetry"])
                 self.assertTrue(entry["result"].startswith("done in "))
-                self.assertIn("docker compose rm --stop --force insight-telemetry", entry["log"])
-                self.assertTrue(entry["log"].rstrip().endswith("ok"))
+                # The output repeats neither the Docker commands nor the result, which the entry holds on their own.
+                self.assertEqual(entry["log"], "Stop the Telemetry collector")
                 self.assertIsNone(entry["progress"])
                 self.assertIsNotNone(entry["finished"])
                 self.assertEqual(calls, [(["telemetry"], True)])
@@ -707,8 +709,20 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["status"], "done")
         self.assertEqual(entry["command"], "config.save")
         self.assertEqual(entry["docker"], [])
-        self.assertIn("no Docker command", entry["log"])
+        self.assertEqual(entry["log"], "")
         self.assertEqual(self.store.settings()["openwebui.port"], "3001")
+
+    async def test_a_failed_docker_command_points_to_its_output(self):
+        def fail(*_):
+            print("no space left on device")
+            raise subprocess.CalledProcessError(1, ["docker", "run", "--rm", "helper"])
+
+        with mock.patch.object(commands, "run", fail):
+            started = await self.call("POST", "/system/commands", account="operator",
+                                      body={"type": "service.stop", "service": "telemetry"}, expect=202)
+            entry = await self.wait_command(started["id"], account="operator")
+        self.assertEqual((entry["status"], entry["result"], entry["log"]),
+                         ("failed", "A Docker command failed (exit 1). See the output.", "no space left on device"))
 
     # RST-6: the stop of the guard's container interrupts a restore, waits for its way back and starts nothing again.
     async def test_the_stop_of_the_guard_ends_a_command_after_its_way_back(self):
@@ -776,9 +790,9 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_activity_list_before_detail_and_ownership(self):
         older = self.store.add_command("admin", "service.stop", {"service": "telemetry"},
                                        "Stop Telemetry collector", ["docker compose stop insight-telemetry"], "done",
-                                       "done in 1 s", log="ok")
+                                       "done in 1 s")
         newer = self.store.add_command("nobody", "service.stop", {"service": "webui"}, "Stop Open WebUI",
-                                       ["docker compose stop open-webui"], "done", "done in 1 s", log="ok")
+                                       ["docker compose stop open-webui"], "done", "done in 1 s")
 
         page = await self.call("GET", "/system/commands?limit=1", account="viewer")
         self.assertEqual([entry["id"] for entry in page], [str(newer["id"])])

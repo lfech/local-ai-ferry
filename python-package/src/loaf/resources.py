@@ -196,7 +196,7 @@ def volumes(namespace: str) -> list[Resource]:
             expected[f"{namespace}-{key}"] = {
                 "models-research": "Research models", "research-datasets": "Research datasets",
                 "models-training": "Research training outputs", "luntu": "Luntu state"}.get(
-                kind, f"Insight data ({kind})")
+                key, f"Insight data ({kind})")
     expected[f"{namespace}-{GATE_VOLUME}"] = "Luntu sign-ins"
     expected.update({f"{namespace}-{key}": content for key, content in SOCKET_VOLUMES.items()})
     listed = {}
@@ -264,7 +264,7 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "networks": "Remove its Compose networks and terminal workspace networks",
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-tools",
-             *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys),
+             *dict.fromkeys(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys),
              f"{namespace}-{GATE_VOLUME}", *(f"{namespace}-{key}" for key in SOCKET_VOLUMES)]),
         "images": "Remove the images " + ", ".join(image_names(namespace)),
     }

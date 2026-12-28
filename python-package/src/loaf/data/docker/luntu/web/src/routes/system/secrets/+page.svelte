@@ -6,9 +6,9 @@
 	import Loading from '../../../lib/Loading.svelte';
 	import Modal from '../../../lib/Modal.svelte';
 	import PasswordDialog from '../../../lib/PasswordDialog.svelte';
-	import { copyLater } from '../../../lib/util';
+	import { copyLater, when } from '../../../lib/util';
 	import SystemPage from '../../../lib/SystemPage.svelte';
-	import { system, type SecretRow } from '../../../lib/system';
+	import { dayText, system, type SecretRow } from '../../../lib/system';
 
 	let rows = $state<SecretRow[] | null>(null);
 	let copied = $state<Record<string, boolean>>({});
@@ -18,6 +18,8 @@
 	const copyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const may = $derived(can('x.secrets'));
 
+	// The export passwords have a table of their own, with the day on which each was created.
+	const forExports = (r: SecretRow) => r.former === true || r.id === 'export-password';
 	const loader = new Loader(() => system.secrets().then((r) => (rows = r)), () => rows !== null);
 	reloadOnCommand(loader.run);
 	function hide(id: string) {
@@ -145,32 +147,37 @@
 			username={app.account ?? ''} autocomplete="current-password" onsend={derive} onclose={() => (deriving = false)}>
 			<p>loaf makes the export password from it, and changes it whenever this Luntu password changes.</p>
 			<p class="warn-text" data-testid="export-derive-warning"><strong>Both administrators need the same password.</strong> Another deployment opens these exports without asking only when its administrator has the same Luntu password and uses it for exports, too.</p>
-			<p class="small muted">Whoever guesses this password can open the exports, so it must be a strong one. Exports that exist still need the password they were made with.</p>
+			<p class="small muted">Whoever guesses this password can open the exports, so it must be a strong one. The current export password stays as a former one, for the exports that it encrypted.</p>
 		</PasswordDialog>
 	{/if}
 	{#if rows}
+		{#snippet value(r: SecretRow)}
+			<td>
+				<div class="value">
+					<span class="mono grow" data-testid="secret-value">{!r.stored ? 'Not stored by loaf' : r.id in shown ? shown[r.id] : '••••••••••••••••'}</span>
+				</div>
+				{#if rowError?.id === r.id}<div class="error small" role="alert" data-testid="secret-error">{rowError.text}</div>{/if}
+			</td>
+		{/snippet}
+		{#snippet look(r: SecretRow, name: string)}
+			<button class="btn icon-btn" data-testid="secret-eye" aria-label="{r.id in shown ? 'Hide' : 'Show'} {name}" title="{r.id in shown ? 'Hide' : 'Show'} {name}"
+				disabled={!may} onclick={() => act(r, 'show')}><Icon name={r.id in shown ? 'eye-off' : 'eye'} size={18} /></button>
+			<button class="btn icon-btn" data-testid="secret-copy" aria-label="{copied[r.id] ? 'Copied' : 'Copy'} {name}" title="{copied[r.id] ? 'Copied' : 'Copy'} {name}"
+				disabled={!may} onclick={() => act(r, 'copy')}><Icon name={copied[r.id] ? 'check' : 'copy'} size={18} /></button>
+		{/snippet}
 		<div class="card flush">
 			<table class="mid" data-testid="secrets-table">
 				<thead><tr><th scope="col">Secret</th><th scope="col">Value</th><th scope="col"></th></tr></thead>
 				<tbody>
-					{#each rows as r (r.id)}
+					{#each rows.filter((r) => !forExports(r)) as r (r.id)}
 						<tr data-testid="secret-row" data-secret={r.id}>
-							<th scope="row">{r.name}<div class="muted small help">{r.help}{#if r.derived}. Comes from the Luntu password of {r.derived}{/if}</div></th>
-							<td>
-								<div class="value">
-									<span class="mono grow" data-testid="secret-value">{!r.stored ? 'Not stored by loaf' : r.id in shown ? shown[r.id] : '••••••••••••••••'}</span>
-								</div>
-								{#if rowError?.id === r.id}<div class="error small" role="alert" data-testid="secret-error">{rowError.text}</div>{/if}
-							</td>
+							<th scope="row">{r.name}<div class="muted small help">{r.help}</div></th>
+							{@render value(r)}
 							<td>
 								{#if r.stored}
 									<div class="btns">
-										<button class="btn icon-btn" data-testid="secret-eye" aria-label="{r.id in shown ? 'Hide' : 'Show'} {r.name}" title="{r.id in shown ? 'Hide' : 'Show'} {r.name}"
-											disabled={!may} onclick={() => act(r, 'show')}><Icon name={r.id in shown ? 'eye-off' : 'eye'} size={18} /></button>
-										<button class="btn icon-btn" data-testid="secret-copy" aria-label="{copied[r.id] ? 'Copied' : 'Copy'} {r.name}" title="{copied[r.id] ? 'Copied' : 'Copy'} {r.name}"
-											disabled={!may} onclick={() => act(r, 'copy')}><Icon name={copied[r.id] ? 'check' : 'copy'} size={18} /></button>
+										{@render look(r, r.name)}
 										<button class="btn" data-testid="secret-renew" disabled={!may || !r.renew} onclick={() => runCommand({ type: 'secret.renew', secret: r.id })}>Renew</button>
-										{#if r.id === 'export-password' && administrator}<button class="btn" data-testid="export-derive-open" onclick={() => (deriving = true)}>Use Luntu password</button>{/if}
 									</div>
 								{/if}
 							</td>
@@ -179,12 +186,48 @@
 				</tbody>
 			</table>
 		</div>
+		<section aria-labelledby="export-passwords">
+			<h2 id="export-passwords">Export passwords</h2>
+			<p class="muted">The current one encrypts new exports. A replaced one stays, because the exports that it encrypted still need it. An export with passwords and secrets takes all of them along.</p>
+			<div class="card flush">
+				<table class="mid exports" data-testid="export-passwords-table">
+					<thead><tr><th scope="col">Password</th><th scope="col">Created</th><th scope="col">Value</th><th scope="col"></th></tr></thead>
+					<tbody>
+						{#each rows.filter(forExports) as r (r.id)}
+							{@const name = r.former ? `former export password of ${dayText(r.time)}` : r.name}
+							<tr data-testid="export-password-row" data-secret={r.id}>
+								<th scope="row">{r.former ? 'Former' : 'Current'}<div class="muted small help">{r.help}{#if r.derived}. Comes from the Luntu password of {r.derived}{/if}</div></th>
+								<td class="nowrap" data-testid="export-password-day" title={r.time ? when(r.time) : undefined}>{r.stored ? dayText(r.time) : ''}</td>
+								{@render value(r)}
+								<td>
+									{#if r.stored}
+										<div class="btns">
+											{@render look(r, name)}
+											{#if r.former}<button class="btn ghost icon-btn danger" title="Remove the {name}" aria-label="Remove the {name}" data-testid="secret-remove" disabled={!may} onclick={() => runCommand({ type: 'secret.remove', secret: r.id })}><Icon name="trash" /></button>
+											{:else}
+												<button class="btn" data-testid="secret-renew" disabled={!may || !r.renew} onclick={() => runCommand({ type: 'secret.renew', secret: r.id })}>Renew</button>
+												{#if administrator}<button class="btn" data-testid="export-derive-open" onclick={() => (deriving = true)}>Use Luntu password</button>{/if}
+											{/if}
+										</div>
+									{/if}
+								</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		</section>
 	{:else}<Loading {loader} />{/if}
 </SystemPage>
 
 <style>
 	table { min-width: 640px; }
 	th { width: 27%; } td:nth-child(2) { width: 45%; }
+	.exports { min-width: 720px; }
+	.exports td:nth-child(2) { width: 11%; } .exports td:nth-child(3) { width: 34%; }
+	section { margin-top: 24px; }
+	section h2 { margin: 0 0 4px; }
+	section p { margin: 0 0 12px; }
 	.btns { flex-wrap: wrap; }
 	.warn-text { color: var(--warn); }
 	.state :global(svg) { flex: none; color: var(--muted); }

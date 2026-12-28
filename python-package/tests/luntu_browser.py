@@ -238,6 +238,8 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     # The other stages: evaluation scores, release export form, dataset upload with validation
     page.get_by_role("button", name="Evaluate", exact=True).click()
     page.wait_for_selector("text=eval loss")
+    check(page, "Learning rate" not in page.get_by_test_id("checkpoint-table").inner_text(), "the checkpoint table starts with the values that decide", failures)
+    page.get_by_test_id("checkpoint-all-values").check()
     eval_text = page.locator("section.stack").inner_text()
     check(page, all(label in eval_text for label in ("Epoch", "Train token acc", "Learning rate", "Grad norm",
                                                     "Evaluation data", "holdout 5% of training data"))
@@ -325,10 +327,31 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     card.get_by_test_id("step-retype").click()
     picker = page.get_by_test_id("recipe-picker")
     check(page, picker.count() == 1 and picker.get_by_test_id("recipe-pt-lora").count() == 1
-          and picker.locator(".opt").first.get_attribute("data-testid") == "recipe-pt-lora"
-          and picker.locator(".opt").count() == 13 and picker.locator(".stat").count() == 26
+          and picker.locator(".opt").first.get_attribute("data-testid") == "recipe-pt-qlora"
+          and picker.locator(".opt").count() == 13
+          and picker.get_by_test_id("recipe-phase").evaluate_all("(all) => all.map((p) => p.dataset.command)") == ["pt", "sft", "rlhf"]
           and all(picker.get_by_test_id(f"recipe-{rid}").count() == 1 for rid in ("kto-lora", "orpo-lora", "simpo-lora")),
-          "the step type name reopens the picker with cycle order, thirteen recipes and 26 example stats", failures)
+          "the step type name reopens the picker with three phases in cycle order and thirteen recipes", failures)
+    size = picker.get_by_test_id("picker-size")
+    need = lambda recipe="sft-full": picker.get_by_test_id(f"recipe-{recipe}").inner_text()
+    amount = lambda: float(need("sft-lora").split()[1])
+    check(page, size.input_value() == "1.7", "the picker starts with a model of 1.7 billion parameters", failures)
+    check(page, {"0.6", "1.7", "8", "70"} <= set(picker.get_by_test_id("picker-sizes").locator("option").evaluate_all("(all) => all.map((o) => o.value)")),
+          "the list offers the usual model sizes", failures)
+    picker.get_by_test_id("picker-sizes").select_option("0.6")
+    small, low = need(), amount()
+    picker.get_by_test_id("picker-sizes").select_option("8")
+    large, high = need(), amount()
+    check(page, size.input_value() == "8" and "over" not in small and "over" in large,
+          f"the memory follows the model size and marks what exceeds the GPU (got {small!r}, {large!r})", failures)
+    size.fill("3,35")
+    check(page, low < amount() < high, f"any size can be typed (got {low}, {amount()}, {high})", failures)
+    size.fill("abc")
+    check(page, picker.get_by_test_id("picker-size-error").count() == 1 and "GiB" not in need(), "a size that is no number is refused with a hint", failures)
+    size.fill("1.7")
+    digits = picker.locator(".opt").evaluate_all("(all) => all.flatMap((o) => o.innerText.match(/[0-9.]+(?= GiB)/g) ?? [])")
+    check(page, len(digits) == 13 - picker.locator(".opt:disabled").count() and all(len(d.replace(".", "").strip("0")) <= 3 for d in digits),
+          f"the memory has at most three significant digits (got {digits})", failures)
     page.get_by_test_id("picker-close").click()
     card.locator("select").nth(0).select_option(index=1)
     # Several datasets: the project's own seeds the step, a second one is added as a chip, the validation choice excludes both
@@ -824,6 +847,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     page.wait_for_selector("dialog[open] [data-testid=command-detail]")
     check(page, "docker compose rm --stop --force insight-telemetry" in page.get_by_test_id("command-docker").inner_text()
           and "service.stop telemetry" in page.get_by_test_id("command-request").inner_text(), "the full command opens in a popup", failures)
+    check(page, page.get_by_test_id("command-output").inner_text() == "none", "the output does not repeat the Docker command", failures)
     page.screenshot(path=str(out / f"{theme}-activity.png"))
     page.get_by_role("button", name="Close details").click()
     page.wait_for_timeout(200)
@@ -840,7 +864,8 @@ def audit_events(page, url: str, theme: str, out: pathlib.Path, failures: list[s
     host.get_by_test_id("activity-title").click()
     page.get_by_test_id("command-detail").wait_for()
     check(page, "Command line on the host" in page.get_by_test_id("command-detail").inner_text()
-          and page.get_by_test_id("command-request").inner_text() == "loaf build open-webui", "its popup shows the command line", failures)
+          and page.get_by_test_id("command-request").inner_text() == "loaf build open-webui"
+          and page.get_by_test_id("command-output").count() == 0, "its popup shows the command line once and no output", failures)
     page.get_by_role("button", name="Close details").click()
     page.get_by_test_id("activity-view").get_by_role("button", name="Accounts and sign-ins").click()
     page.get_by_test_id("audit-row").first.wait_for()
@@ -1403,6 +1428,8 @@ def notes_and_compare(page, url: str, theme: str, out: pathlib.Path, failures: l
     page.get_by_test_id("model-evaluation-start").click()
     page.get_by_test_id("model-evaluations").get_by_test_id("evaluation-difference").first.wait_for()
     check(page, "better" in page.get_by_test_id("model-evaluations").inner_text(), "the difference of an evaluation says which one is better", failures)
+    page.get_by_test_id("model-evaluations").get_by_test_id("evaluation-more").first.click()
+    check(page, "BLEU-1" in page.get_by_test_id("model-evaluations").get_by_test_id("evaluation-scores").first.inner_text(), "an evaluation unfolds all its metrics", failures)
     page.screenshot(path=str(out / f"{theme}-evaluation.png"))
 
 
@@ -1708,6 +1735,27 @@ def secrets(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.get_by_test_id("export-derive-go").click()
     page.wait_for_function("() => document.querySelector('[data-secret=export-password]')?.innerText.includes('Comes from the Luntu password of')")
     check(page, page.get_by_test_id("export-derive").count() == 0, "the page names the account that the export password comes from", failures)
+    # The export passwords have a section of their own with the day of their creation, the present one first (Issue 35).
+    table = page.get_by_test_id("export-passwords-table")
+    lines = table.get_by_test_id("export-password-row")
+    former = table.locator("[data-secret=export-password-20261201]")
+    days = table.get_by_test_id("export-password-day").all_inner_texts()
+    check(page, lines.count() == 3 and "Current" in lines.nth(0).inner_text() and all("Former" in lines.nth(n).inner_text() for n in (1, 2))
+          and days[1:] == ["2026-12-18", "2026-12-01"] and len(days[0]) == 10
+          and page.get_by_test_id("secrets-table").locator("[data-secret^=export-password]").count() == 0,
+          f"a replaced export password stays in the section of the export passwords: {days}", failures)
+    former.get_by_test_id("secret-eye").click()
+    page.wait_for_function("() => document.querySelector('[data-secret=export-password-20261201]')?.innerText.includes('Loaf-q4rnd')")
+    check(page, former.get_by_test_id("secret-renew").count() == 0, "a former export password can be shown but not renewed", failures)
+    page.get_by_role("heading", name="Export passwords").scroll_into_view_if_needed()
+    page.screenshot(path=str(out / f"{theme}-export-passwords.png"))
+    newer = table.locator("[data-secret=export-password-20261218]")
+    newer.get_by_test_id("secret-remove").click()
+    page.wait_for_selector("[data-testid=confirm]")
+    check(page, "former export password of 2026-12-18" in page.get_by_test_id("confirm").inner_text()
+          and "loaf keeps no copy" in page.get_by_test_id("confirm").inner_text(), "removing a former export password says what is lost", failures)
+    page.get_by_test_id("confirm-yes").click()
+    newer.wait_for(state="detached")
     row = page.locator("[data-secret=openlit-password]")
     check(page, "•" in row.get_by_test_id("secret-value").inner_text() and "mock" not in row.inner_text(), "a secret is listed redacted", failures)
     check(page, "Not stored" in page.locator("[data-secret=owui-admin]").inner_text() and page.locator("[data-secret=owui-admin]").get_by_test_id("secret-eye").count() == 0,
@@ -1993,7 +2041,8 @@ def limited(browser, url: str, out: pathlib.Path, failures: list[str]) -> None:
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         check(page, changing_buttons(page) == [], f"a Viewer has no changing button on {name}: {changing_buttons(page)}", failures)
     open_page(page, url, "secrets")
-    check(page, page.locator("[data-testid=secret-eye]:not(:disabled)").count() == 0, "a Viewer cannot show a secret", failures)
+    check(page, page.locator("[data-testid=secret-eye]:not(:disabled)").count() == 0
+          and page.locator("[data-testid=secret-remove]:not(:disabled)").count() == 0, "a Viewer cannot show or remove a secret", failures)
     check(page, page.get_by_test_id("project-link").count() == 3 and page.get_by_test_id("training-menu").count() == 0
           and "mira" in names(page, "[data-testid=project-link] [data-testid=owner]"), "a Viewer sees the trainings of every account with their owner, and no menu", failures)
     page.goto(url + "#/trainings/p3")
@@ -2157,9 +2206,9 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     open_page(page, url, "backups")
     page.get_by_test_id("backups-table").wait_for()
     rows = page.get_by_test_id("backup-row")
-    check(page, rows.count() == 3 and "Unreadable" in rows.nth(2).inner_text() and rows.nth(2).get_by_test_id("backup-restore-open").is_disabled()
+    check(page, rows.count() == 4 and "Unreadable" in rows.nth(3).inner_text() and rows.nth(3).get_by_test_id("backup-restore-open").is_disabled()
           and "no launcher" in rows.nth(1).inner_text() and "files" in rows.nth(0).inner_text()
-          and "data" in rows.nth(0).inner_text() and "Luntu · loaf 0.10.0 · format 5" in rows.nth(0).inner_text(),
+          and "data" in rows.nth(0).inner_text() and "Luntu · loaf 0.10.0 · format 7" in rows.nth(0).inner_text(),
           "Backups lists the export folders, an unreadable one and one without launcher", failures)
     rows.nth(0).get_by_test_id("backup-info-open").click()
     info = page.get_by_test_id("backup-info")
@@ -2172,9 +2221,9 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     info.get_by_test_id("backup-info-restore").click()
     restore = page.get_by_test_id("backup-restore")
     restore.wait_for()
-    check(page, "by the deployment loaf" in restore.inner_text() and restore.get_by_test_id("restore-part-luntu").is_checked()
+    check(page, "by the deployment loaf" in restore.inner_text() and restore.get_by_test_id("restore-part-accounts").is_checked()
           and restore.get_by_test_id("backup-restore-purpose-backup").is_checked() and restore.get_by_test_id("backup-restore-encryption").count() == 0
-          and "Everything · 5 parts" in restore.get_by_test_id("backup-restore-summary").inner_text(),
+          and "Everything · 6 parts" in restore.get_by_test_id("backup-restore-summary").inner_text(),
           "the info popup's restore button opens the restore with everything that the export holds", failures)
     check(page, restore.get_by_test_id("restore-part-chats").is_checked() and restore.get_by_test_id("restore-part-tools").is_disabled()
           and "Not in this export" in restore.inner_text() and "adds its models, keeps the others" in restore.inner_text()
@@ -2183,7 +2232,7 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     restore.get_by_test_id("backup-restore-purpose-transfer").check()
     summary = restore.get_by_test_id("backup-restore-summary").inner_text()
     check(page, "Transfer · 2 parts" in summary and "loaf import transfer --archive /srv/ferry/exports/20261220-1830_local-ai-ferry --replace" in summary
-          and not restore.get_by_test_id("restore-part-luntu").is_checked(), "a purpose chooses the parts of a restore and names its command", failures)
+          and not restore.get_by_test_id("restore-part-accounts").is_checked(), "a purpose chooses the parts of a restore and names its command", failures)
     restore.get_by_test_id("restore-part-only-models").click()
     check(page, "Replaces nothing on this deployment." in restore.get_by_test_id("backup-restore-summary").inner_text(),
           "restoring only chat models replaces nothing", failures)
@@ -2193,8 +2242,20 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
 
     # An encrypted export that the saved password does not open asks for its password in the same dialog.
     row = page.locator("[data-backup='20261212-0915_local-ai-ferry']")
-    check(page, row.get_by_test_id("backup-encrypted").count() == 1 and page.get_by_test_id("backup-encrypted").count() == 1,
-          "the list marks the encrypted export", failures)
+    check(page, row.get_by_test_id("backup-encrypted").count() == 1 and page.get_by_test_id("backup-encrypted").count() == 2,
+          "the list marks the encrypted exports", failures)
+    # A padlock before the name tells whether a saved export password opens it (Issue 35).
+    page.locator("[data-testid=backup-lock][data-lock=locked]").wait_for()
+    shut, opened = row.get_by_test_id("backup-lock"), page.locator("[data-backup='20261205-0700_local-ai-ferry']").get_by_test_id("backup-lock")
+    check(page, page.get_by_test_id("backup-lock").count() == 2 and shut.get_attribute("data-lock") == "locked"
+          and shut.locator("[data-icon=lock]").count() == 1 and "No saved export password opens it" in shut.get_attribute("aria-label")
+          and opened.get_attribute("data-lock") == "open" and opened.locator("[data-icon=unlock]").count() == 1
+          and "former export password of 2026-12-01 opens it" in opened.get_attribute("title"),
+          "a closed or an open padlock tells whether a saved export password opens the export", failures)
+    lefts = page.locator("[data-testid=backup-row] th .mono").evaluate_all("nodes => nodes.map((n) => Math.round(n.getBoundingClientRect().left))")
+    check(page, len(set(lefts)) == 1 and shut.bounding_box()["x"] + shut.bounding_box()["width"] <= lefts[0],
+          f"the padlocks stand before the names, which stay aligned: {lefts}", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-padlocks.png"))
     # Its info popup asks for the password, too, when Verify needs it.
     row.get_by_test_id("backup-info-open").click()
     info = page.get_by_test_id("backup-info")
@@ -2214,7 +2275,7 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     secret = restore.get_by_test_id("backup-unlock-password")
     secret.wait_for()
     check(page, restore.get_by_test_id("backup-restore-go").is_disabled() and restore.get_by_test_id("restore-part-chats").is_enabled()
-          and "The saved export password does not open it" in restore.inner_text(),
+          and "No saved export password opens it" in restore.inner_text(),
           "the parts of an encrypted export can be chosen before its password is entered", failures)
     secret.fill("wrong-one")
     secret.press("Enter")
@@ -2256,20 +2317,22 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     purpose = lambda key: form.get_by_test_id(f"backup-create-purpose-{key}")
     summary = lambda: form.get_by_test_id("backup-create-summary").inner_text()
     check(page, "/srv/ferry/exports" in form.inner_text() and "with the launcher" in form.inner_text()
-          and purpose("backup").is_checked() and "Full backup · 17 parts" in summary() and "loaf export backup" in summary()
-          and "Holds everything that was made here" in summary() and part("telemetry").is_disabled(),
+          and purpose("backup").is_checked() and "Full backup · 19 parts" in summary() and "loaf export backup" in summary()
+          and "Holds everything that was made here, except: " in summary() and not part("secrets").is_checked()
+          and not part("datasets-sources").is_checked() and part("telemetry").is_disabled(),
           "a new export starts as a full backup of every available part", failures)
     page.screenshot(path=str(out / f"{theme}-backup-create.png"))
     only("docker-images").click()
     check(page, part("image:swift").is_checked() and not part("installers").is_checked() and "loaf export images" in summary(),
           "the Docker images are a section of their own, apart from installers and source", failures)
     purpose("transfer").check()
-    check(page, part("models").is_checked() and part("image:swift").is_checked() and part("research-datasets").is_checked()
+    check(page, part("models").is_checked() and part("image:swift").is_checked() and part("datasets-hub").is_checked()
+          and not part("datasets-own").is_checked()
           and not part("chats").is_checked() and not part("config").is_checked() and "Not a backup" in summary()
           and "Chat keeps running" in summary(), "Transfer takes what was downloaded or built and says what it leaves out", failures)
     purpose("local").check()
-    check(page, part("chats").is_checked() and part("luntu").is_checked() and part("models-training").is_checked()
-          and part("research-datasets").is_checked() and not part("models").is_checked()
+    check(page, part("chats").is_checked() and part("accounts").is_checked() and part("projects").is_checked() and not part("secrets").is_checked() and part("models-training").is_checked()
+          and part("datasets-own").is_checked() and not part("datasets-hub").is_checked() and not part("models").is_checked()
           and "publish them again" in summary() and "Chat stops" in summary(), "Local data takes what was made here", failures)
     part("terminals").uncheck()
     check(page, not purpose("local").is_checked() and "Own selection" in summary() and part("webui").evaluate("b => b.indeterminate"),
@@ -2292,6 +2355,15 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, form.get_by_test_id("backup-create-go").is_disabled() and "Nothing selected" in summary(), "an export needs at least one part", failures)
     only("webui").click()
 
+    # Passwords leave only encrypted.
+    part("secrets").check()
+    encrypts = form.get_by_test_id("backup-encrypt")
+    check(page, encrypts.is_checked() and encrypts.is_disabled() and part("accounts").is_checked() and "--encrypt" in summary(),
+          "passwords and secrets encrypt the export", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-secrets.png"))
+    only("webui").click()
+    check(page, not encrypts.is_checked() and encrypts.is_enabled(), "without them the choice is free again", failures)
+
     # The password is on the same page: the saved one, or one for this export only.
     form.get_by_test_id("backup-encrypt").check()
     check(page, form.get_by_test_id("backup-password-saved").is_checked() and "--encrypt" in summary()
@@ -2313,7 +2385,7 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, len(value.inner_text()) > 8 and "only once" in note.inner_text(), "the saved export password is shown once, to be written down", failures)
     note.get_by_test_id("export-password-done").click()
     check(page, value.count() == 0, "the export password leaves the page with its dialog", failures)
-    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 4", timeout=15000)
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 5", timeout=15000)
     page.get_by_test_id("backup-new").click()
     form.wait_for()
     only("webui").click()
@@ -2338,7 +2410,7 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, "loaf does not keep" in page.get_by_test_id("confirm-warning").inner_text() and "Entered-Password-1" not in page.get_by_test_id("confirm").inner_text(),
           "the confirmation says that the entered password encrypts the export", failures)
     page.get_by_test_id("confirm-yes").click()
-    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 5", timeout=15000)
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 6", timeout=15000)
     check(page, page.get_by_test_id("backup-create").count() == 0, "a created backup appears first and the form closes", failures)
     page.get_by_test_id("backup-row").first.get_by_test_id("backup-info-open").click()
     info.get_by_test_id("backup-info-verify").click()
@@ -2351,21 +2423,21 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     info.get_by_test_id("backup-info-done").click()
     page.locator("[data-backup='20261212-0915_local-ai-ferry']").get_by_test_id("backup-delete").click()
     page.get_by_test_id("confirm-yes").click()
-    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 4", timeout=15000)
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 5", timeout=15000)
     check(page, page.locator("[data-backup='20261212-0915_local-ai-ferry']").count() == 0 and is_red_trash(page, "backup-delete"),
           "a backup is deleted with its red trash can", failures)
     page.locator("[data-backup='20261220-1830_local-ai-ferry']").get_by_test_id("backup-restore-open").click()
     restore = page.get_by_test_id("backup-restore")
     restore.wait_for()
-    check(page, restore.get_by_test_id("restore-part-luntu").is_checked() and restore.get_by_test_id("restore-part-installers").is_disabled(),
+    check(page, restore.get_by_test_id("restore-part-accounts").is_checked() and restore.get_by_test_id("restore-part-installers").is_disabled(),
           "restoring offers every part that the backup holds, checked", failures)
     page.get_by_test_id("backup-restore-go").click()
     page.get_by_test_id("confirm").wait_for()
     lists = page.get_by_test_id("confirm-list")
     replaces, adds = lists.filter(has_text="Replaces your current data").inner_text(), lists.filter(has_text="Adds").inner_text()
     page.screenshot(path=str(out / f"{theme}-backup-restore-confirm.png"))
-    check(page, "Accounts and projects" in replaces and "Chat models" not in replaces and "comes back" in replaces
-          and "Chat models" in adds and "stay" in adds
+    check(page, "Projects and run history" in replaces and "Chat models" not in replaces and "comes back" in replaces
+          and "Chat models" in adds and "Accounts" in adds and "stays" in adds
           and not page.get_by_test_id("confirm-yes").evaluate("b => b.classList.contains('danger')"),
           "the restore confirmation lists what it replaces apart from what it adds and uses the normal blue button", failures)
     page.get_by_test_id("confirm-yes").click()
@@ -2635,6 +2707,42 @@ def large_deployment(browser, url: str, theme: str, out: pathlib.Path, failures:
     if toggle.get_attribute("aria-expanded") != "true":
         toggle.click()
     check(page, blocks.last.locator("tbody tr").count() == 4, "a step unfolds its checkpoints", failures)
+
+    # Evaluations: a step that was scored forty times is still an overview, ranked per dataset.
+    visit(page, url, "evaluation")
+    page.get_by_test_id("evaluation-search").get_by_role("searchbox").fill("datasheet-assistant-03")
+    settle(page, 200)
+    busy = page.locator("[data-testid=run-block][data-run-id=rs2x2]")
+    check(page, "24 checkpoints, 40 evaluations, best checkpoint-1700" in busy.inner_text(), "a step names its best result", failures)
+    busy.get_by_test_id("run-block-toggle").click()
+    group = busy.get_by_test_id("evaluation-group").filter(has_text="vhdl-tasks")
+    lines = group.get_by_test_id("evaluation-result")
+    scores = lambda box: [float(t) for t in box.locator(".value").all_inner_texts()]
+    few = lines.count()
+    check(page, few == 5 and "best" in lines.first.inner_text() and scores(group) == sorted(scores(group), reverse=True), "each dataset shows its best five results first", failures)
+    text = busy.get_by_test_id("evaluation-group").filter(has_text="handbook-text")
+    check(page, scores(text) == sorted(scores(text)) and "lower is better" in text.inner_text(), "a loss is ranked from the lowest", failures)
+    group.get_by_test_id("evaluation-more").first.click()
+    check(page, "vhdl_pass" in group.get_by_test_id("evaluation-scores").inner_text(), "a metric that Luntu does not know is shown too", failures)
+    group.get_by_test_id("evaluation-rest").click()
+    check(page, lines.count() == 13, f"and all of them on request (got {lines.count()})", failures)
+    page.get_by_test_id("evaluation-search").get_by_role("searchbox").fill("")
+    page.get_by_test_id("evaluation-only").select_option("open")
+    settle(page, 200)
+    check(page, all("not evaluated yet" in t for t in names(page, "[data-testid=run-block]")), "the steps without a result can be listed alone", failures)
+    page.get_by_role("button", name="Results by dataset").click()
+    ranking = page.get_by_test_id("evaluation-ranking")
+    ranking.get_by_role("searchbox").fill("vhdl-tasks")
+    settle(page, 200)
+    check(page, ranking.get_by_test_id("evaluation-group").count() == 1 and "datasheet-assistant-03" in ranking.inner_text(), "results of all steps are ranked per dataset and name their training", failures)
+    visit(page, url, "trainings/ps2")
+    page.get_by_test_id("stage-evaluate").click()
+    cps = page.get_by_test_id("checkpoint-row")
+    cps.first.wait_for()
+    check(page, cps.count() == 3 and page.get_by_test_id("checkpoint-best").count() == 3 and page.get_by_test_id("checkpoint-course").count() == 1,
+          f"of many checkpoints the best one of each step is listed, with the course of the losses (got {cps.count()})", failures)
+    page.get_by_test_id("checkpoint-rows").get_by_role("button", name="All 32").click()
+    check(page, cps.count() == 12 and "of 32 checkpoints" in page.locator("main").inner_text(), "and all of them in pages on request", failures)
 
     # Publish: a checkpoint of the list goes into the form below with one click.
     visit(page, url, "models")

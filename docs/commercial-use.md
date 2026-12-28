@@ -30,13 +30,13 @@ against the redistribution section. [Project license](../LICENSE.txt) ·
 [Mozilla MPL FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/) ·
 [GNU LGPL 3.0](https://www.gnu.org/licenses/lgpl-3.0.html)
 
-Open WebUI v0.13.4 allows internal business use with its branding visible.
+Open WebUI v0.14.3 allows internal business use with its branding visible.
 The default Loaf recipe adds connections and startup configuration and
 preserves the upstream branding. A branding change needs a license
 exception or permission. For example, the license has an exception for
 deployments of at most 50 individuals with direct access in any rolling
 30-day period. Confirm the conditions before changing the name, logo, or
-other branding. [Open WebUI v0.13.4 license](https://github.com/open-webui/open-webui/blob/v0.13.4/LICENSE)
+other branding. [Open WebUI v0.14.3 license](https://github.com/open-webui/open-webui/blob/v0.14.3/LICENSE)
 
 **Optional Tether integration.** `loaf integration tether` prints
 instructions and an upstream download link. A customer can connect a
@@ -146,7 +146,7 @@ representing it as cleared for customer delivery.
    can connect using the optional instructions.
    [Default model](https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF) ·
    [Apache 2.0 license](https://www.apache.org/licenses/LICENSE-2.0) ·
-   [Open WebUI v0.13.4 license](https://github.com/open-webui/open-webui/blob/v0.13.4/LICENSE) ·
+   [Open WebUI v0.14.3 license](https://github.com/open-webui/open-webui/blob/v0.14.3/LICENSE) ·
    [Tether upstream license](https://github.com/open-webui/tether/blob/main/LICENSE)
 5. **Verify from the recipient's copy.** Extract the actual package or
    export and compare it with the component inventory. Verify that the

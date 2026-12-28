@@ -28,23 +28,24 @@ SYSTEM_CONFIG_DIR = assets.SYSTEM_CONFIG_DIR
 DEFAULT_WAIT_TIMEOUT = 300
 DEFAULT_COMPRESSION_LEVEL = 4
 # The archive format this release writes; [transfer] archive_version_min can raise the oldest accepted one.
-# Format 5 carries the settings of the settings database, and no secrets.
-ARCHIVE_VERSION = 5
-ARCHIVE_VERSION_MIN = 5
+# Format 7 has a type for each part that an export can hold by itself: downloaded and own datasets, accounts, projects.
+ARCHIVE_VERSION = 7
+ARCHIVE_VERSION_MIN = 7
 # An export whose members are encrypted has a format of its own, so that an earlier loaf says what is wrong.
-ENCRYPTED_ARCHIVE_VERSION = 6
-# What an export without types takes: [transfer] default_volumes_included, default_images_included and
-# default_optional_parts. Each value is explained in config/luntu.ini.
-TRANSFER_VOLUMES = ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
-                    "luntu", "telemetry")
+ENCRYPTED_ARCHIVE_VERSION = 8
+# The archive types in export and import order (BAK-4), and what an export is for. [transfer] default_export names what an
+# export without types takes. Each value is explained in config/luntu.ini.
+TRANSFER_TYPES = ("source", "config", "installers", "datasets-sources", "images", "models", "models-research", "datasets-hub",
+                  "datasets-own", "chats", "terminals", "tools", "models-training", "accounts", "projects", "secrets",
+                  "telemetry")
+TRANSFER_PURPOSES = ("transfer", "local", "backup")
 TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
-TRANSFER_PARTS = ("source", "config", "installers")
 # The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
 OLLAMA_IMAGE = "ollama/ollama:0.40.18"
 OLLAMA_IMAGE_HASH = "1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec"
 OLLAMA_MODES = ("cpu", "cuda12", "cuda13", "full", "rocm")
-WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
-WEBUI_IMAGE_HASH = "0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
+WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.14.3-slim"
+WEBUI_IMAGE_HASH = "89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47"
 VLLM_IMAGE = "vllm/vllm-openai:v0.34.0"
 VLLM_IMAGE_HASH = "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 SWIFT_IMAGE = "python:3.12-slim-trixie"
@@ -53,9 +54,9 @@ SWIFT_MODES = ("cuda-slim", "cuda", "cpu")
 OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
 OPEN_TERMINAL_IMAGE_HASH = "e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d"
 # SearXNG is the optional keyless web search backend for Open WebUI.
-WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
-OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.2.0"
-OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
+WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.26-34c191342"
+OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.3.0"
+OPENLIT_IMAGE_HASH = "c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9"
 OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
 OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
 # The Python base of the data-preparation worker, built only with [luntu] prepare.
@@ -69,7 +70,7 @@ DATAJUICER_VERSION = "1.6.4"
 GITLEAKS_VERSION = "8.30.1"
 TELEMETRY_IMAGE = "otel/opentelemetry-collector:0.166.0"
 TELEMETRY_IMAGE_HASH = "5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
-WEB_SEARCH_IMAGE_HASH = "dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a"
+WEB_SEARCH_IMAGE_HASH = "65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b"
 # Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
 # system deployment (RUI-5).
 SOURCES_DIR = Path("data/datasets")
@@ -214,11 +215,11 @@ def compression_value(value: str) -> int:
 # The oldest archive format that an import accepts, within those this release reads.
 def archive_version_value(value: str) -> int:
     number = whole_number(value)
-    if not ARCHIVE_VERSION_MIN <= number <= ARCHIVE_VERSION:
-        known = range(ARCHIVE_VERSION_MIN, ARCHIVE_VERSION + 1)
-        raise ValueError(f"expected archive format {' or '.join(map(str, known))}")
+    if not 1 <= number <= ARCHIVE_VERSION:
+        raise ValueError(f"expected an archive format up to {ARCHIVE_VERSION}")
 
-    return number
+    # The settings database of an earlier release names a format that this one no longer reads.
+    return max(number, ARCHIVE_VERSION_MIN)
 
 
 # A comma-separated list whose values come from a fixed set; the empty text is the empty list.
@@ -569,7 +570,6 @@ class Settings:
     mcpo_tools: str = setting("openwebui", mcpo_tools_value, "all", env="LOAF_WEBUI_MCPO_TOOLS")
     subagents: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_SUBAGENTS")
     subagents_max_concurrent: int = setting("openwebui", positive_int, 2, env="LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT")
-    subagents_background: bool = setting("openwebui", boolean_value, False, env="LOAF_WEBUI_SUBAGENTS_BACKGROUND")
     subagents_max_background: int = setting("openwebui", positive_int, 1, env="LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND")
     code_execution: bool = setting("openwebui", boolean_value, True, env="LOAF_WEBUI_CODE_EXECUTION")
     image_generation: bool = setting("openwebui", boolean_value, False, env="LOAF_WEBUI_IMAGE_GENERATION")
@@ -584,12 +584,11 @@ class Settings:
     online: bool = setting("online", boolean_value, True, key="enabled")
 
     backup_dir: Path = setting("transfer", path_value, Path("exports"))
-    # An export without types takes these volumes, image groups and parts, as far as the deployment has them.
-    default_volumes_included: tuple[str, ...] = setting(
-        "transfer", choice_list(TRANSFER_VOLUMES), TRANSFER_VOLUMES)
+    # An export without types takes these purposes or types, and these image groups, as far as the deployment has them.
+    default_export: tuple[str, ...] = setting(
+        "transfer", choice_list((*TRANSFER_PURPOSES, *TRANSFER_TYPES)), ("backup",))
     default_images_included: tuple[str, ...] = setting(
         "transfer", choice_list(TRANSFER_IMAGES), TRANSFER_IMAGES)
-    default_optional_parts: tuple[str, ...] = setting("transfer", choice_list(TRANSFER_PARTS), TRANSFER_PARTS)
     compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
     encrypt_exports: bool = setting("transfer", boolean_value, False)
     archive_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION_MIN)
@@ -783,8 +782,7 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
 SECTIONS, FIELD_NAMES = setting_tables()
 
 # Settings that earlier releases read, with what replaces them.
-_INCLUDE_REPLACEMENT = ("An export without types takes what [transfer] default_volumes_included, "
-                        "default_images_included and default_optional_parts list.")
+_INCLUDE_REPLACEMENT = "An export without types takes what [transfer] default_export and default_images_included name."
 _ONLINE_REPLACEMENT = "One switch decides for the whole deployment: 'loaf run online' or 'loaf run offline'."
 RETIRED_SETTINGS = {
     ("transfer", "export_models"): "Save a chat model's Modelfile with 'loaf model export NAME --to DIR'.",
@@ -793,10 +791,14 @@ RETIRED_SETTINGS = {
     ("transfer", "backup_version_min"): "Use [transfer] archive_version_min.",
     **{(section, "include_in_backup"): _INCLUDE_REPLACEMENT
        for section in ("open_terminal", "mcpo", "searxng", "openlit", "terminal_server", "web_search", "insight.openlit")},
+    ("transfer", "default_volumes_included"): _INCLUDE_REPLACEMENT,
+    ("transfer", "default_optional_parts"): _INCLUDE_REPLACEMENT,
     ("online", "ollama_cloud"): _ONLINE_REPLACEMENT,
     ("online", "webui_downloads"): _ONLINE_REPLACEMENT,
     ("research.ui", "online"): _ONLINE_REPLACEMENT,
     ("research.ui", "enabled"): "Luntu always runs. [luntu] enabled = true turns its Research section on.",
+    ("openwebui", "subagents_background"): "Open WebUI always offers background subagents now. [openwebui] "
+                                           "subagents_max_background limits them.",
     ("launcher", "system_config"): "Settings stop at the highest present layer: project config, /etc/loaf or packaged defaults.",
 }
 # The secret files of earlier releases. The settings database holds every secret now, so their paths mean nothing. They are
@@ -956,9 +958,30 @@ def convert(section: str, key: str, text: str) -> tuple[str, object]:
     return FIELD_NAMES.get((section, key), key), SECTIONS[section][key](text)
 
 
+# The types that release 0.17 split.
+SPLIT_TYPES = {"research-datasets": ("datasets-hub", "datasets-own"), "luntu": ("accounts", "projects")}
+
+
+# [transfer] default_export as the two lists of a settings database from before v0.17 chose it, or None without them.
+def former_default_export(stored: Mapping[str, str]) -> str | None:
+    lists = [stored.get(f"transfer.{key}") for key in ("default_volumes_included", "default_optional_parts")]
+    if "transfer.default_export" in stored or None in lists:
+        return None
+    named = [name.strip() for text in lists for name in str(text).split(",") if name.strip()]
+    chosen = {kind for name in named for kind in SPLIT_TYPES.get(name, (name,))} & set(TRANSFER_TYPES)
+    if stored.get("transfer.default_images_included", "all").strip():
+        chosen.add("images")
+    optional = {"datasets-sources", "secrets"}
+    if chosen == set(TRANSFER_TYPES) - optional:
+        return "backup"
+    return ", ".join(kind for kind in TRANSFER_TYPES if kind in chosen)
+
+
 # The values of the settings database; a setting that this release no longer knows is left out.
 def _stored_values(stored: Mapping[str, str]) -> dict:
     values = {}
+    if (former := former_default_export(stored)) is not None:
+        stored = {**stored, "transfer.default_export": former}
     for name, text in stored.items():
         section, _, key = name.rpartition(".")
         if not in_database(name) or key not in SECTIONS.get(section, {}):

@@ -9,6 +9,30 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-28 13:37 CET — Evaluation display with few and many results
+
+- Scope: the Evaluation page, the Evaluate stage of a training, the Checkpoints page and the checkpoints of a job.
+- Environment: WSL2; Node 24.24.0 and Playwright containers without network, against the fixture server. `api/mock/scale` now
+  holds a step with 24 checkpoints and 40 evaluations on several datasets.
+- Expected: results are ranked in the direction that is better, unknown metrics are shown, and every page stays short.
+- Observed: `svelte-check` clean, build passed, `test_documentation` OK. Every part of `luntu_browser.py` passed in light and
+  dark. In the first run of seven parts at once, `secrets` (both themes) and `account_panel` (dark) timed out while loading;
+  their group passed when repeated with less load.
+- Skips: a rebuilt `loaf/luntu` image and results of a real evaluation worker. No Python code changed.
+
+## 2026-12-28 13:20 CET — Recipe picker by phase with GPU memory
+
+- Scope: `RecipePicker.svelte`, `recipes.memory`, `GET /api/recipes`, the recipe tables of the research guide.
+- Environment: WSL2; Node 24.24.0 and Playwright containers without network, against the fixture server.
+- Expected: for every recipe and offered size the batch plan fits at the shown memory and not 2 MiB below it; any typed size
+  gives a value with at most three significant digits; what exceeds the GPU is marked.
+- Observed: `test_luntu_autobatch`, `test_luntu_backend`, `test_luntu_runner` (5 skips) and `test_documentation` OK.
+  `svelte-check` clean, build passed. `luntu_browser.py`: all steps passed in light and dark before the size field was added;
+  with it the project walk, `training_chain` and the closing checks passed (597 checks). Interpolated sizes differ by at
+  most 0.3 % from the direct calculation.
+- Observed, not from this change: `test_package` fails because the installed package holds an older `THIRD_PARTY_NOTICES.txt`.
+- Skips: a rebuilt `loaf/luntu` image, `tests.test_browser_workflow`, and measured memory of real trainings at these sizes.
+
 ## 2026-12-28 05:49 CET — v0.16.1: shared system deployment, lock and folders for the group
 
 - Scope: v0.16.1: `locks.lock_file`, `Deployment.guard_folders`, `luntu.package_context`, `snapshots.take` and

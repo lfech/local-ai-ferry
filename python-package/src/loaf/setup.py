@@ -1,6 +1,6 @@
 """Prepare the launcher and its Debian host installer cache."""
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from csv import writer
 from hashlib import sha256
 from io import StringIO
@@ -19,8 +19,9 @@ from typing import Iterable, Iterator, Sequence
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-from . import assets, config, locks, signing
+from . import assets, config, installcache, locks, signing
 from .assets import INSTALL_CACHE, data_path
+from .installcache import SetupError as SetupError
 from .progress import format_bytes
 
 
@@ -120,9 +121,6 @@ chown -R "$owner" /repository
 """
 
 
-# Setup failures surface as ValueError so callers can report them without a traceback.
-class SetupError(ValueError):
-    """The host or project prerequisites could not be prepared."""
 
 
 # A skipped part is not an error: the caller decides whether its absence matters.
@@ -389,11 +387,12 @@ def cache_directory(project: Path, relative: Path) -> Path:
 
 
 # Find the .deb files of the installed toolkit, or a complete staged set.
-def toolkit_files(project: Path, *, download_to: Path | None = None) -> list[Path]:
-    """Locate the installed package versions, or a complete prepared toolkit."""
+def toolkit_files(project: Path, *, download_to: Path | None = None, cache: Path | None = None) -> list[Path]:
+    """Locate the installed package versions, or a complete prepared toolkit. cache replaces the cache folder, for example
+    with its trusted copies."""
     if not shutil.which("dpkg-deb"):
         return []
-    directories = [cache_directory(project, TOOLKIT_DIR)]
+    directories = [cache or cache_directory(project, TOOLKIT_DIR)]
     installed = installed_toolkit()
     if not installed:
         return staged_toolkit(directories)
@@ -478,36 +477,41 @@ def nvidia_runtime_missing() -> bool:
 def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
     print("Prepare the NVIDIA Container Toolkit…", file=sys.stderr, flush=True)
     cache = cache_directory(project, TOOLKIT_DIR)
-    with TemporaryDirectory(prefix="loaf-toolkit-", dir=assets.disk_temp_dir()) as folder:
+    with TemporaryDirectory(prefix="loaf-toolkit-", dir=assets.disk_temp_dir()) as folder, \
+            installcache.trusted_copies(project, sorted(cache.glob("*.deb"))) as (trusted, refused):
         staging = Path(folder)
         installed = installed_toolkit()
 
         if not shutil.which("nvidia-ctk") or not all(name in installed for name in TOOLKIT_PACKAGES):
-            packages = staged_toolkit([cache])
+            packages = staged_toolkit([trusted])
             if packages:
-                print(f"Install NVIDIA Toolkit from local packages in {packages[0].parent}…", file=sys.stderr, flush=True)
+                print(f"Install NVIDIA Toolkit from local packages in {cache}…", file=sys.stderr, flush=True)
                 install_local_debs(packages)
             elif allow_downloads:
                 install_local_debs(download_toolkit_packages(staging))
             else:
-                raise PartUnavailable(f"NVIDIA toolkit installers for this host are missing from {cache}.")
+                raise PartUnavailable(f"NVIDIA toolkit installers for this host are missing from {cache}."
+                                      + (f" {installcache.ACCEPT_HINT}" if refused else ""))
             print("Toolkit installed. Configure the Docker runtime if needed. See docs/installation.md.")
 
         # Collect installers for the installed versions, even when they came from elsewhere.
-        files = toolkit_files(project, download_to=staging if allow_downloads else None)
+        files = toolkit_files(project, download_to=staging if allow_downloads else None, cache=trusted)
         if not files:
             print("The existing toolkit is available. No Debian installer packages were found for export.")
             return
         make_directory(cache)
+        digests = {}
         for path in files:
             target = cache / path.name
-            if target.is_file() and not target.is_symlink() and target.samefile(path):
+            if path.parent == trusted:
                 continue
             # Copy beside the target and rename, so a reader never sees a partial package.
             with TemporaryDirectory(prefix=".loaf-toolkit-", dir=cache) as pending:
                 temporary = Path(pending) / path.name
-                shutil.copyfile(path, temporary)
+                digests[target] = installcache.digest_file(path, temporary)
                 temporary.replace(target)
+        if digests:
+            installcache.record(project, digests)
 
     print(f"NVIDIA toolkit installers ready in {cache}")
 
@@ -658,7 +662,7 @@ def docker_sources(staging: Path, suite: str, packages: tuple[str, ...]) -> list
 
 
 # Download the host's Docker version, with every dependency, so the destination runs the Docker that was tested here.
-def download_docker_packages(cache: Path, suite: str) -> None:
+def download_docker_packages(project: Path, cache: Path, suite: str) -> None:
     """Download the Docker packages in the versions installed on this host, or the newest ones without Docker here,
     and replace the cache. An empty dpkg status makes APT include the dependencies that this host has already."""
     installed = installed_docker(suite)
@@ -699,9 +703,11 @@ def download_docker_packages(cache: Path, suite: str) -> None:
         partial = packages / "partial"
         if partial.is_dir():
             partial.rmdir()
+        digests = {cache / path.name: file_digest(path) for path in packages.iterdir()}
         if cache.exists():
             cache.rename(staging / "replaced")
         packages.rename(cache)
+    installcache.record(project, digests)
 
     if locks.shared_directory(cache.parent):
         cache.chmod(0o2770)
@@ -738,6 +744,11 @@ def cached_package_set(cache: Path, suite: str) -> tuple[str, ...]:
                 DOCKER_PACKAGES[suite])
 
 
+# The package index and the packages of one Docker cache.
+def docker_cache_files(cache: Path) -> list[Path]:
+    return [cache / "Packages", *sorted(cache.glob("*.deb"))] if (cache / "Packages").exists() else sorted(cache.glob("*.deb"))
+
+
 # Prepare the Docker installer cache, then install Docker only when a command is missing (SET-3).
 def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
     suite = docker_release()
@@ -747,12 +758,23 @@ def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
         if not allow_downloads:
             raise PartUnavailable(f"Docker installers for this host are missing from the export: {cache}.")
         print("Download Debian Docker packages and their dependencies…", file=sys.stderr, flush=True)
-        download_docker_packages(cache, suite)
+        download_docker_packages(project, cache, suite)
+    elif refused := installcache.problems(project, docker_cache_files(cache)):
+        # Replace what somebody else changed. Without a connection nothing is installed from it.
+        print(f"The Docker installer cache is not used:\n{installcache.describe(refused)}", file=sys.stderr, flush=True)
+        if not allow_downloads:
+            raise PartUnavailable(f"The Docker installers in {cache} do not match recorded hashes. {installcache.ACCEPT_HINT}")
+        print("Download the Docker packages again…", file=sys.stderr, flush=True)
+        try:
+            download_docker_packages(project, cache, suite)
+        except (SetupError, subprocess.CalledProcessError) as exc:
+            raise SetupError(f"The Docker installers in {cache} do not match recorded hashes, and the download failed: {exc}. "
+                             f"{installcache.ACCEPT_HINT}") from exc
     elif allow_downloads and (cache / "Packages").is_file() and not cached_docker_matches(cache, suite):
         # The host's Docker changed since the download. A disconnected host keeps what it has.
         print("Download the Docker packages that this host has installed…", file=sys.stderr, flush=True)
         try:
-            download_docker_packages(cache, suite)
+            download_docker_packages(project, cache, suite)
         except (SetupError, subprocess.CalledProcessError) as exc:
             print(f"The cached Docker packages differ from the installed Docker and stay: {exc}", file=sys.stderr)
 
@@ -767,7 +789,10 @@ def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
         print("Docker Engine, Compose and Buildx are already installed.")
     else:
         print("Install Debian Docker packages from the local cache…", file=sys.stderr, flush=True)
-        install_docker_packages(cache, cached_package_set(cache, suite))
+        with installcache.trusted_copies(project, docker_cache_files(cache)) as (trusted, refused):
+            if refused:
+                raise SetupError(f"The Docker installers in {cache} changed during setup.")
+            install_docker_packages(trusted, cached_package_set(trusted, suite))
 
 
 # Yield the backup files of every complete suite cache, skipping links.
@@ -850,10 +875,13 @@ def ensure_venv_support(python: Path, cache: Path | None = None) -> None:
 
 
 # Keep the installed venv packages so a copied checkout can create its virtualenv offline.
-def cache_venv_packages(python: Path, cache: Path) -> None:
-    """Keep the installed Debian venv packages, so a copied checkout can create its virtualenv offline."""
+def cache_venv_packages(python: Path, cache: Path, trusted: Path) -> dict[Path, str]:
+    """Keep the installed Debian venv packages, so a copied checkout can create its virtualenv offline.
+
+    trusted holds the copies of the cached packages that match their recorded hash. Returns the hashes of the added ones.
+    """
     if not debian_python(python) or not shutil.which("dpkg-deb"):
-        return
+        return {}
 
     names = venv_packages(python)
     result = subprocess.run(
@@ -864,25 +892,30 @@ def cache_venv_packages(python: Path, cache: Path) -> None:
     installed = [(name, version, architecture) for name, version, architecture, _ in rows]
     if len(installed) != len(names):
         # Venv support comes from elsewhere, for example a newer python3-venv; nothing to keep.
-        return
+        return {}
 
     make_directory(cache)
-    candidates = dict(deb_packages([APT_CACHE, cache], names))
-    missing = [key for key in installed if key not in candidates]
-    for key in installed:
-        source = candidates.get(key)
-        if source is not None and source.parent != cache:
-            shutil.copyfile(source, cache / source.name)
-    if missing:
-        try:
-            subprocess.run(["apt-get", "download", *(f"{name}:{arch}={version}" for name, version, arch in missing)],
-                           cwd=cache, check=True, stdout=subprocess.DEVNULL)
-        except (OSError, subprocess.CalledProcessError) as exc:
-            # Standard output: setup shows it after the part's status line.
-            print(f"Warning: Could not cache the venv packages for an offline setup: {exc}", flush=True)
-            return
+    digests = {}
+    with TemporaryDirectory(prefix=".loaf-venv-debs-", dir=cache) as folder:
+        staging = Path(folder)
+        candidates = dict(deb_packages([APT_CACHE, trusted], names))
+        if missing := [key for key in installed if key not in candidates]:
+            try:
+                subprocess.run(["apt-get", "download", *(f"{name}:{arch}={version}" for name, version, arch in missing)],
+                               cwd=staging, check=True, stdout=subprocess.DEVNULL)
+            except (OSError, subprocess.CalledProcessError) as exc:
+                # Standard output: setup shows it after the part's status line.
+                print(f"Warning: Could not cache the venv packages for an offline setup: {exc}", flush=True)
+                return {}
+            candidates.update(deb_packages([staging], names))
+        for source in (candidates[key] for key in installed if key in candidates):
+            if source.parent != trusted:
+                pending = staging / f"{source.name}.new"
+                digests[cache / source.name] = installcache.digest_file(source, pending)
+                pending.replace(cache / source.name)
 
     print(f"Python venv packages ready in {cache}")
+    return digests
 
 
 # Detect a virtualenv that was copied or renamed, so setup rebuilds instead of trusting it.
@@ -1012,7 +1045,7 @@ def prepare_python_wheels(project: Path, python: Path | None = None, *, allow_do
 
     make_directory(wheels)
 
-    with TemporaryDirectory(prefix=".loaf-wheels-", dir=wheels) as folder:
+    with TemporaryDirectory(prefix=".loaf-wheels-", dir=wheels) as folder, ExitStack() as exits:
         staging = Path(folder)
         # Build a fresh source copy so an old setuptools build cannot leak into the wheel.
         source = staging / "source"
@@ -1021,14 +1054,15 @@ def prepare_python_wheels(project: Path, python: Path | None = None, *, allow_do
             str(python), "-I", "-c", READ_WHEEL_INPUTS, str(source / "pyproject.toml"),
         ]))
         inputs = {"project": package_digest(source), "python": interpreter}
-        if wheels_are_current(wheels, inputs):
+        cached = exits.enter_context(installcache.trusted_copies(project, wheel_files(wheels)))[0]
+        if wheels_are_current(cached, inputs):
             print("Reuse the cached Python wheels.", file=sys.stderr, flush=True)
             return wheels
 
         print("Build the launcher wheel and cache Python requirements…", file=sys.stderr, flush=True)
         command = [
             *pip_command(python), "wheel", "--wheel-dir", str(staging),
-            "--find-links", str(wheels), "--find-links", str(staging),
+            "--find-links", str(cached), "--find-links", str(staging),
         ]
         if (release := bundled_release()) is not None:
             command.extend(("--find-links", str(release / "wheels")))
@@ -1049,23 +1083,30 @@ def prepare_python_wheels(project: Path, python: Path | None = None, *, allow_do
                 )
             print("Fetch missing Python requirements…", file=sys.stderr, flush=True)
             check_python_step(run_python_step([*command, "--", *requirements]))
-        publish_wheels(staging, wheels, WHEEL_CACHE_RECORD, inputs)
+        publish_wheels(project, staging, wheels, WHEEL_CACHE_RECORD, inputs)
 
     return wheels
 
 
 # Publish staged wheels only after their manifest exists, so the cache never looks complete early.
-def publish_wheels(staging: Path, wheels: Path, record_name: str, inputs: dict) -> None:
+def publish_wheels(project: Path, staging: Path, wheels: Path, record_name: str, inputs: dict) -> None:
     """Move complete staged wheels into the cache, then record their digests."""
     built = sorted(staging.glob("*.whl"))
+    digests = {wheel.name: file_digest(wheel) for wheel in built}
     record = staging / record_name
-    record.write_text(json.dumps({
-        "inputs": inputs, "wheels": {wheel.name: file_digest(wheel) for wheel in built},
-    }), encoding="utf-8")
+    record.write_text(json.dumps({"inputs": inputs, "wheels": digests}), encoding="utf-8")
+    digests[record_name] = file_digest(record)
 
     for wheel in built:
         wheel.replace(wheels / wheel.name)
     record.replace(wheels / record.name)
+    installcache.record(project, {wheels / name: digest for name, digest in digests.items()})
+
+
+# The wheels of the cache with the records of what they were built from.
+def wheel_files(wheels: Path) -> list[Path]:
+    return [*sorted(wheels.glob("*.whl")),
+            *(path for name in (WHEEL_CACHE_RECORD, TEST_WHEEL_RECORD) if (path := wheels / name).exists())]
 
 
 # What earlier releases generated beside the data folder. loaf neither uses nor removes it.
@@ -1138,6 +1179,8 @@ def test_requirements(project: Path, *, system: bool = False) -> Path:
     if not requirements.is_file():
         staged = data_path(project, INSTALL_CACHE) / "tests/requirements.txt"
         if staged.is_file():
+            if refused := installcache.problems(project, [staged]):
+                raise PartUnavailable(f"{installcache.describe(refused).strip()}. {installcache.ACCEPT_HINT}")
             return staged
         raise PartUnavailable(f"No test requirements at {requirements}. A source checkout or an export's "
                               "installers type provides them.")
@@ -1191,13 +1234,14 @@ def install_test_packages(project: Path, *, system: bool = False, allow_download
 
     wheels = cache_directory(project, PYTHON_WHEEL_DIR)
     inputs = {"requirements": file_digest(requirements), "python": identity}
-    if wheels_are_current(wheels, inputs, TEST_WHEEL_RECORD):
-        print("Reuse the cached test package wheels.", file=sys.stderr, flush=True)
-    else:
-        make_directory(wheels)
-        with TemporaryDirectory(prefix=".loaf-wheels-", dir=wheels) as folder:
+    make_directory(wheels)
+    with installcache.trusted_copies(project, wheel_files(wheels)) as (cached, _), \
+            TemporaryDirectory(prefix=".loaf-wheels-", dir=wheels) as folder:
+        if wheels_are_current(cached, inputs, TEST_WHEEL_RECORD):
+            print("Reuse the cached test package wheels.", file=sys.stderr, flush=True)
+        else:
             staging = Path(folder)
-            command = [*pip_command(python), "wheel", "--wheel-dir", str(staging), "--find-links", str(wheels),
+            command = [*pip_command(python), "wheel", "--wheel-dir", str(staging), "--find-links", str(cached),
                        "--requirement", str(requirements)]
             print("Cache the test package wheels…", file=sys.stderr, flush=True)
             if run_python_step([*command, "--no-index"], env=local_pip_environment()).returncode:
@@ -1206,17 +1250,18 @@ def install_test_packages(project: Path, *, system: bool = False, allow_download
                                           "on the connected preparation host and export installers again.")
                 print("Fetch the missing test packages and their requirements…", file=sys.stderr, flush=True)
                 check_python_step(run_python_step(command))
-            publish_wheels(staging, wheels, TEST_WHEEL_RECORD, inputs)
+            publish_wheels(project, staging, wheels, TEST_WHEEL_RECORD, inputs)
 
     print("Install the test packages from the wheel cache…", file=sys.stderr, flush=True)
-    install = [*pip_command(python), "install", "--no-index", "--find-links", str(wheels), "--requirement", str(requirements)]
-    if target is not None:
-        # Replace the target so packages removed from the requirements do not linger.
-        shutil.rmtree(target, ignore_errors=True)
-        target.mkdir(parents=True, exist_ok=True)
-        install = [*install, "--target", str(target)]
+    with installcache.trusted_copies(project, wheel_files(wheels), quiet=True) as (cached, _):
+        install = [*pip_command(python), "install", "--no-index", "--find-links", str(cached), "--requirement", str(requirements)]
+        if target is not None:
+            # Replace the target so packages removed from the requirements do not linger.
+            shutil.rmtree(target, ignore_errors=True)
+            target.mkdir(parents=True, exist_ok=True)
+            install = [*install, "--target", str(target)]
 
-    check_python_step(run_python_step(install, env=local_pip_environment()))
+        check_python_step(run_python_step(install, env=local_pip_environment()))
     # CodeQL py/clear-text-logging-sensitive-data: the path names a directory;
     # the requirements and pip command carry no key material.
     print(f"Test packages ready for {target or python}")
@@ -1235,49 +1280,51 @@ def install_venv(project: Path) -> None:
     base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
     debs = cache_directory(project, PYTHON_VENV_DEB_DIR)
 
-    # A relocated or broken environment is rebuilt from its base interpreter.
-    rebuild = environment_relocated(environment) or not interpreter_works(python, environment)
-    previous = None
-    if rebuild:
-        ensure_venv_support(base, debs)
-
-        if environment.exists():
-            device = environment.parent.stat().st_dev
-            staging = assets.disk_temp_dir()
-            if staging.stat().st_dev != device:
-                # Renaming the old environment requires staging on the same filesystem.
-                temporary = Path(gettempdir()).resolve()
-                staging = temporary if temporary.stat().st_dev == device else environment.parent
-            previous = Path(mkdtemp(prefix=".loaf-venv-", dir=staging)) / ".venv"
-            try:
-                environment.rename(previous)
-            except OSError:
-                previous.parent.rmdir()
-                raise
-
-    try:
+    with installcache.trusted_copies(project, sorted(debs.glob("*.deb"))) as (trusted, _):
+        # A relocated or broken environment is rebuilt from its base interpreter.
+        rebuild = environment_relocated(environment) or not interpreter_works(python, environment)
+        previous = None
         if rebuild:
-            print("Create the project virtualenv…", file=sys.stderr, flush=True)
-            check_python_step(run_python_step([str(base), "-m", "venv", str(environment)]))
-        if not command_works([*pip_command(python), "--version"]):
-            ensure_venv_support(base, debs)
-            print("Install pip in the project virtualenv…", file=sys.stderr, flush=True)
-            check_python_step(run_python_step([str(python), "-I", "-m", "ensurepip"]))
-    except BaseException:
-        # Restore the previous environment when rebuilding fails partway.
-        if rebuild:
-            with suppress(FileNotFoundError):
-                shutil.rmtree(environment)
-            if previous:
-                previous.rename(environment)
-                previous.parent.rmdir()
-        raise
+            ensure_venv_support(base, trusted)
 
-    if previous:
-        print(f"Previous virtualenv saved in {previous}")
-    print(f"Virtualenv ready: {environment}")
+            if environment.exists():
+                device = environment.parent.stat().st_dev
+                staging = assets.disk_temp_dir()
+                if staging.stat().st_dev != device:
+                    # Renaming the old environment requires staging on the same filesystem.
+                    temporary = Path(gettempdir()).resolve()
+                    staging = temporary if temporary.stat().st_dev == device else environment.parent
+                previous = Path(mkdtemp(prefix=".loaf-venv-", dir=staging)) / ".venv"
+                try:
+                    environment.rename(previous)
+                except OSError:
+                    previous.parent.rmdir()
+                    raise
 
-    cache_venv_packages(base, debs)
+        try:
+            if rebuild:
+                print("Create the project virtualenv…", file=sys.stderr, flush=True)
+                check_python_step(run_python_step([str(base), "-m", "venv", str(environment)]))
+            if not command_works([*pip_command(python), "--version"]):
+                ensure_venv_support(base, trusted)
+                print("Install pip in the project virtualenv…", file=sys.stderr, flush=True)
+                check_python_step(run_python_step([str(python), "-I", "-m", "ensurepip"]))
+        except BaseException:
+            # Restore the previous environment when rebuilding fails partway.
+            if rebuild:
+                with suppress(FileNotFoundError):
+                    shutil.rmtree(environment)
+                if previous:
+                    previous.rename(environment)
+                    previous.parent.rmdir()
+            raise
+
+        if previous:
+            print(f"Previous virtualenv saved in {previous}")
+        print(f"Virtualenv ready: {environment}")
+
+        if digests := cache_venv_packages(base, debs, trusted):
+            installcache.record(project, digests)
 
 
 # The files whose content an editable install copies into its package metadata.
@@ -1317,8 +1364,9 @@ def install_editable(project: Path) -> None:
     else:
         print("Install the editable launcher from the checkout and cached wheels…", file=sys.stderr, flush=True)
         marker.unlink(missing_ok=True)
-        result = run_python_step([*pip, "install", "--no-index", "--find-links", str(wheels), "-e", str(package)],
-                                 env=local_pip_environment())
+        with installcache.trusted_copies(project, wheel_files(wheels)) as (trusted, _):
+            result = run_python_step([*pip, "install", "--no-index", "--find-links", str(trusted), "-e", str(package)],
+                                     env=local_pip_environment())
         if result.returncode:
             print(result.stdout.rstrip(), file=sys.stderr, flush=True)
             raise SetupError(f"The editable install from {wheels} failed. Refresh the cache with loaf setup wheels.")

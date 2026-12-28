@@ -13,7 +13,7 @@ const databasePasswordFile = "/run/secrets/openlit-clickhouse";
 // Line 1: the account whose password loaf has set. Line 2: bcrypt of that password, missing in markers of v0.13.1 and before.
 const bootstrapMarker = "/app/client/data/.loaf-admin-bootstrap";
 const seededEmail = "user@openlit.io";
-// OpenLIT 2.2.0 seeds this published credential after every database migration.
+// OpenLIT 2.3.0 seeds this published credential after every database migration.
 const seededHash = "$2a$10$gh6Odw7fhLRrE1A1OxaHfeWOWKiZEEQpkOAhhCQ.RHx8VWOngwlHO";
 const originHeaders = {
 	host: origin.host,
@@ -142,6 +142,8 @@ function forward(request, response, target) {
 
 const publicReads = new Set(["/login", "/favicon.ico", "/api/auth/csrf", "/api/auth/providers",
 	"/api/auth/session", "/api/auth/signin", "/api/auth/signout", "/api/auth/error"]);
+// A path of plain names, so without a query, an escape or a step up.
+const ownImage = /^\/(?:images|_next\/static\/media)(?:\/[\w-][\w.-]*)+$/;
 const publicPosts = new Set(["/api/auth/callback/login", "/api/auth/signout"]);
 
 async function handle(request, response) {
@@ -166,8 +168,15 @@ async function handle(request, response) {
 
 	// The pinned app offers public self-registration. Expose only its native password sign-in.
 	if (path === "/register" || path.startsWith("/register/")) return response.writeHead(404).end();
-	const asset = /^\/(?:_next\/static|images|fonts)\//.test(path)
-		|| (path === "/_next/image" && (target.searchParams.get("url") ?? "").startsWith("/images/"));
+	// Next.js 14 has no fix for the critical faults of its image optimizer, so no request reaches it, also none of the
+	// administrator: the browser gets OpenLIT's own images as they are.
+	if (/^\/_next\/image(?:\/|$)/.test(path)) {
+		const image = target.searchParams.get("url") ?? "";
+		if (!read || path !== "/_next/image" || !ownImage.test(image)) return response.writeHead(404).end();
+		target = new URL(image, backend);
+		path = target.pathname;
+	}
+	const asset = /^\/(?:_next\/static|images|fonts)\//.test(path);
 	if ((read && (publicReads.has(path) || asset)) || (request.method === "POST" && publicPosts.has(path))) {
 		return forward(request, response, target);
 	}

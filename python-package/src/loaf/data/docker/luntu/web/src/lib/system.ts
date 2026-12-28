@@ -170,7 +170,7 @@ export interface VolumeRow {
 	delete: boolean;
 	reason: string | null;
 }
-export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null; sealed?: boolean; /** Of the export password: the account whose password it comes from. */ derived?: string | null }
+export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null; sealed?: boolean; /** Of the export password: the account whose password it comes from. */ derived?: string | null; /** An export password that another one replaced. */ former?: boolean }
 export interface ModelRow { name: string; path?: string; source: string; size: number | null; time: string | null; default: boolean }
 export interface SystemModels {
 	chat: ModelRow[];
@@ -189,6 +189,7 @@ export interface ExportMeasurement {
 	dataset: { name: string; sha256?: string; type: string };
 	scores?: Record<string, number>;
 	limit?: number | null;
+	/** The questions that the training data of the checkpoint holds too. */ overlap?: { samples: number; found: number; lines: number[]; unchecked: string[] };
 }
 export interface SystemExport {
 	name: string;
@@ -289,7 +290,9 @@ export const system = {
 	sealSecrets: (password: string) => post<{ secrets: SecretState }>('system/secrets/seal', { password }),
 	/** Makes the export password from the password of the signed-in administrator. */
 	deriveExportPassword: (password: string) => post<{ ok: true }>('system/secrets/derive', { password }),
-	/** Without a password, loaf tries the export password of this deployment. */
+	/** The saved export password that opens each encrypted export, by its name; null when none does. */
+	backupLocks: () => get<{ locks: Record<string, string | null> }>('system/backups/locks'),
+	/** Without a password, loaf tries the export passwords of this deployment. */
 	unlockBackup: (name: string, password?: string) =>
 		post<{ unlocked: boolean }>(`system/backups/${q(name)}/unlock`, password === undefined ? {} : { password }),
 	/** Gives the guard the password for the next export; the export command names it by the reference. */
@@ -330,6 +333,8 @@ export const dateText = (iso: string | null | undefined) => {
 	const p = (n: number) => String(n).padStart(2, '0');
 	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 };
+/** The day of a time, such as 2026-12-28. */
+export const dayText = (iso: string | null | undefined) => dateText(iso).slice(0, 10);
 export const clock = (iso: string | null | undefined) => {
 	const d = iso ? new Date(iso) : null;
 	return d && !isNaN(+d) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';

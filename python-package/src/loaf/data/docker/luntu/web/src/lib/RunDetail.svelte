@@ -326,7 +326,7 @@
 
 		{#if !isExport && run.checkpoints?.length}
 			<div data-testid="run-checkpoints">
-				<CheckpointTable checkpoints={run.checkpoints.map((c) => ({ owner: run!.owner, read_only: run!.read_only, run_id: run!.id, ...c }))} job={false}
+				<CheckpointTable checkpoints={run.checkpoints.map((c) => ({ owner: run!.owner, read_only: run!.read_only, run_id: run!.id, ...c }))} job={false} chart={false}
 					ondeleted={async () => { run = await api.run(id); if (onchanged) onchanged(); }} />
 			</div>
 		{/if}

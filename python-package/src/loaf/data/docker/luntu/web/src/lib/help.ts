@@ -88,7 +88,7 @@ const training = {
 	'training.evaluate': {
 		title: 'Stage Evaluate',
 		text: 'The checkpoints of this training with the values that training measured. A lower loss and a higher token accuracy or score are better.',
-		points: ['Compare eval loss, not train loss: a train loss that falls while the eval loss rises means that the model learns by heart.', 'Evaluate scores a checkpoint again on other data, without training.', 'Click a column title to sort by it.']
+		points: ['Compare eval loss, not train loss: a train loss that falls while the eval loss rises means that the model learns by heart.', 'The chart shows both losses of one training step over its checkpoints.', 'With many checkpoints the table starts with the best one of each step; All lists every one. All values adds the learning rate and the other details.', 'Evaluate scores a checkpoint again on other data, without training.', 'Click a column title to sort by it.']
 	},
 	'training.release': {
 		title: 'Stage Release',
@@ -97,12 +97,13 @@ const training = {
 	},
 	'step.kind': {
 		title: 'Kinds of training steps',
-		text: 'The kind decides what the model learns from and how much memory it takes.',
+		text: 'The kind decides what the model learns from and how much memory it takes. The three phases stand in their usual order; each one can be used alone.',
 		points: [
 			'Continued pre-training: reads your documents, to learn a subject.',
 			'Fine-tuning (SFT): learns to answer from examples.',
 			'Preference tuning (DPO, ORPO, SimPO, CPO, KTO): learns which of two answers is better, after fine-tuning.',
-			'LoRA trains a small addition to the model. QLoRA does it on a compressed base with far less GPU memory. Full trains every weight and needs several times the memory.'
+			'LoRA trains a small addition to the model. QLoRA does it on a compressed base with far less GPU memory. Full trains every weight and needs several times the memory.',
+			'The number on a button is the free GPU memory from which a model of the chosen size fits, estimated with batch 1 and the default max length. The plan of the step then calculates with your model and data.'
 		]
 	},
 	'step.card': {
@@ -205,7 +206,7 @@ const results = {
 	},
 	'checkpoints.table': {
 		title: 'Values of a checkpoint',
-		text: 'Measured while training. Columns without a value are left out.',
+		text: 'Measured while training. Columns without a value are left out, and All values shows the less important ones too.',
 		points: ['Step and epoch: how far training was.', 'Train loss: the error on the data it learns from. Eval loss: the error on data it has not seen. Lower is better.', 'Token acc: the share of tokens it predicted. Score: how close its answers are to yours. Higher is better.', 'Grad norm: large jumps mean unstable training.']
 	},
 	'page.jobs': {
@@ -229,7 +230,7 @@ const results = {
 	'page.evaluation': {
 		title: 'Evaluation',
 		text: 'Scores finished models on data that you choose, without training. Compare two research models at the top, or score the checkpoints of a training step below.',
-		points: ['Use examples that the model was not trained on.', 'The comparison with the base model shows whether training helped.']
+		points: ['Use examples that the model was not trained on.', 'The comparison with the base model shows whether training helped.', 'Results are ranked per dataset, the best first: only scores on the same data and limit can be compared.', 'The bar is the score, the upright mark on it the base model. Click a line for every value.']
 	},
 	'evaluation.models': {
 		title: 'Compare two research models',
@@ -238,8 +239,8 @@ const results = {
 	},
 	'evaluation.runs': {
 		title: 'Score the checkpoints of a step',
-		text: 'One row for each training step. Evaluate checkpoint opens its form; unfold the row for earlier results.',
-		points: ['Base model on: the model before training is scored too, so that you see the difference.']
+		text: 'One row for each training step with its best result. Evaluate checkpoint opens its form; unfold the row for all results.',
+		points: ['Results by dataset ranks the checkpoints of all steps against each other.', 'Of many steps you can list only those with results, or those not evaluated yet.', 'Base model on: the model before training is scored too, so that you see the difference.']
 	}
 } satisfies Record<string, Topic>;
 
@@ -340,7 +341,7 @@ const operate = {
 	'page.secrets': {
 		title: 'Secrets',
 		text: 'The passwords and keys that loaf made for its services. The eye shows one for 30 seconds, and Activity notes who looked.',
-		points: ['Encrypted secrets ask for the Luntu password first. Without it nobody can read them, not even from a copy of the database.']
+		points: ['Encrypted secrets ask for the Luntu password first. Without it nobody can read them, not even from a copy of the database.', 'A replaced export password stays in the list below with the day it was created. Remove it when no export needs it any more.']
 	},
 	'page.images': {
 		title: 'Images',
@@ -372,7 +373,7 @@ const operate = {
 	'page.backups': {
 		title: 'Exports and backups',
 		text: 'An export is a folder with everything that you chose, for safety or to move to another computer. Restore puts its parts back.',
-		points: ['Say first what it is for: Transfer holds what can be fetched again, Local data what was made here, Full backup both. Then check or clear single parts.', 'An encrypted export opens with the saved export password or with one that you enter for it.', 'A restore replaces the current data of the chosen parts, but adds chat models. Services that use the data stop meanwhile.', 'Info shows what an export holds, and Verify checks its files.']
+		points: ['Say first what it is for: Transfer holds what can be fetched again, Local data what was made here, Full backup both. Then check or clear single parts.', 'A padlock marks an encrypted export: open when a saved export password opens it, closed when you have to enter its password.', 'A restore replaces the current data of the chosen parts, but adds chat models. Services that use the data stop meanwhile.', 'Info shows what an export holds, and Verify checks its files.']
 	},
 	'page.activity': {
 		title: 'Activity',

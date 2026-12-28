@@ -146,6 +146,9 @@ that `setup config` creates make one.
 - Run setup as the project's owner; the APT steps use `sudo`. As root in
   another user's project, setup needs the global `--allow-root`, because root
   would own the virtualenv and caches.
+- `--accept-cache` prints the SHA-256 of each cached installer that loaf on this host did not record, or that changed
+  since, and records it. Compare the hashes with those of the source first.
+  [Checked installers](installation.md#checked-installers)
 - `--repository-dir DIR` selects another directory for `apt-repository`.
   Relative paths start in the current directory. Use `--force` to refresh an
   existing Loaf test repository at that path.
@@ -501,10 +504,12 @@ values to record apart from the transfer media.
 
 Name the types to save, or omit them to save the [default selection](transfer.md#default-selection).
 The types are `source`, `config`, `installers`, `images`, `models`,
-`models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training`,
-`luntu` and `telemetry`. The aliases `transfer` (what was downloaded or built), `local` (what was made here)
+`models-research`, `datasets-hub`, `datasets-own`, `datasets-sources`, `chats`, `terminals`, `tools`, `models-training`,
+`accounts`, `projects`, `secrets` and `telemetry`. The aliases `transfer` (what was downloaded or built), `local` (what was made here)
 and `backup` (both) say what the export is for; `project` (`config` and `installers`) and `volumes`
-group the others. `source` needs a source checkout, and `terminals` adds `chats`.
+group the others. `source` needs a source checkout, and `terminals` adds `chats`, `projects` and
+`secrets` add `accounts`. Only their names add `datasets-sources` and `secrets`; `secrets` encrypts the export and refuses
+`--no-encrypt`. [Passwords and secrets](transfer.md#passwords-and-secrets) ·
 [Archive types](transfer.md#select-archive-types)
 
 A source checkout builds the executable from its working files first. Other
@@ -569,13 +574,14 @@ Before it changes anything, import prints each part as this host holds it and as
 the archive records it, then asks `Proceed? [y/N]`. Without a terminal it refuses
 unless you add `--yes`. `--dry-run` prints the table and stops. It warns when
 neither the archive nor this host has the Ollama or Open WebUI image.
-Import accepts archive format 5, which loaf writes. It refuses an archive of
+Import accepts archive format 7, and 8 for encrypted exports, which loaf writes. It refuses an archive of
 another format; the loaf release that created it can import it.
 
 Import starts no service. [`run`](#run) then starts Luntu; `run offline` or
 `run online` starts serving and replays the saved model definitions.
 
 - `models` are added to the model store; `--delete` also removes those that the archive lacks.
+- `models-research`, `datasets-hub` and `datasets-sources` add what is missing and never change what is there.
 - `chats` and `terminals` need new or empty volumes, unless you add `--replace`; `terminals` adds `chats`.
 - `source` replaces the archived files in the project and keeps the others.
 
@@ -587,7 +593,7 @@ exported replaces them with the checkout's `docs/` as a whole. Import groups
 progress into archive checks and the stages that apply the selected data.
 **Next step** shows `run`, which starts Luntu. A note follows when the settings let models run chat
 container commands as root. A selected export supplies its saved namespace.
-Only `source`, `installers`, `models`, `models-research`, `research-datasets` and
+Only `source`, `installers`, `models`, `models-research`, `datasets-hub`, `datasets-own`, `datasets-sources` and
 `models-training` import into another `--namespace`.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--yes`. `--archive PATH` selects an export folder or archive file.
@@ -605,8 +611,8 @@ with `--archive`.
   and does not check it.
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
 - `--replace` replaces the current data of the imported types, as a restore in Luntu does, instead of
-  asking for empty volumes. If the import fails or is interrupted, the earlier data of the volumes comes back. Models are
-  still added, unless `--delete` is there too. Files (`source`, `config`, `installers`) and image tags are replaced directly and do not come back. Services that run
+  asking for empty volumes. If the import fails or is interrupted, the earlier data of the volumes comes back. Chat models,
+  research models, downloaded datasets and dataset sources are still added; `--delete` removes other chat models. Files (`source`, `config`, `installers`) and image tags are replaced directly and do not come back. Services that run
   stop for the import, Luntu too, unless it imports only files and images, and start again afterwards. After a power
   failure or a kill, the next `import`, `run`, `restart` or `export`, or the next start of Luntu, puts the data back.
 
@@ -807,7 +813,8 @@ Uses `--config-dir PATH` and `--namespace NAME`; `export` and `import` also take
 ### secrets
 
 List the secrets of the deployment by name and use, and whether the settings
-database holds them encrypted. `-v` also prints the values, after a
+database holds them encrypted. The export passwords, current and former, have a
+list of their own with the day of their creation. `-v` also prints the values, after a
 confirmation; `--allow-secrets-printing` skips the question for
 non-interactive use. Luntu's activity list then shows that values were printed,
 not the values.
@@ -824,7 +831,11 @@ delete the account that encrypts the secrets.
 
 `loaf secrets renew NAME` creates a new value and starts the services that use
 it again. It names them and asks first; `--yes` skips the question and
-`--dry-run` only shows them.
+`--dry-run` only shows them. A renewed export password stays as a former one.
+
+`loaf secrets remove NAME` removes a former export password, for example
+`export-password-20261201`, after a question. No other secret can be removed.
+[Export passwords](transfer.md#export-passwords)
 
 `loaf secrets derive` makes the export password from the password of a Luntu
 administrator, after a warning: both deployments' administrators then need the

@@ -1,42 +1,38 @@
 <script lang="ts">
 	import type { EvaluationRun } from './api';
-	import { ACTIVE } from './api';
-	import { num } from './util';
+	import { signed } from './evaluations';
+	import { num, when } from './util';
 
-	// The scores of one evaluation job: each model, and the difference with the direction that is better.
+	// Every value of one evaluation: a row per metric, a column per model. The metrics are those that the worker reports,
+	// so new ones appear by themselves; only the main score says which direction is better.
 	let { ev }: { ev: EvaluationRun } = $props();
-	const loss = $derived(ev.result?.dataset?.type === 'text');
 	const NAMES: Record<string, string> = { checkpoint: 'Checkpoint', model: 'Model', base: 'Base model' };
-	const verdict = $derived.by(() => {
-		const d = ev.result?.difference;
-		if (d == null) return null;
-		if (d === 0) return { text: 'the same as the base model', tone: 'muted' };
-		const better = loss ? d < 0 : d > 0;
-		return { text: `${better ? 'better' : 'worse'} than the base model`, tone: better ? 'ok' : 'warn' };
-	});
+	const models = $derived(Object.entries(ev.result?.models ?? {}));
+	const main = $derived(ev.result?.models.checkpoint ?? ev.result?.models.model);
+	const base = $derived(ev.result?.models.base);
+	const metrics = $derived([...new Set(models.flatMap(([, r]) => Object.keys(r.scores ?? {})))]);
+	const text = (v: unknown) => (typeof v === 'number' ? num(v) : v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 </script>
 
-{#if ev.result}
-	<div class="row wrap">
-		{#each Object.entries(ev.result.models) as [kind, res] (kind)}
-			<div class="card model-score">
-				<strong>{NAMES[kind] ?? kind}</strong>
-				{#if res.ok}
-					<div>{loss ? 'mean loss' : 'score'} {num(res.score)} · {res.samples ?? 0} samples</div>
-					<div class="row wrap">{#each Object.entries(res.scores ?? {}) as [name, value]}<span class="pill">{name} {num(value)}</span>{/each}</div>
-				{:else}<div class="error small">{res.error}</div>{/if}
-			</div>
-		{/each}
-		{#if ev.result.difference != null && verdict}
-			<div class="card model-score" data-testid="evaluation-difference">
-				<strong>Difference</strong>
-				<div>{ev.result.difference > 0 ? '+' : ''}{num(ev.result.difference)} <span class="tone-{verdict.tone}">{verdict.text}</span></div>
-				<div class="small muted">{loss ? 'A lower loss is better' : 'A higher score is better'}</div>
-			</div>
-		{/if}
-	</div>
-{:else if ev.phase && ACTIVE.includes(ev.status)}<div class="small muted">{ev.phase}</div>{/if}
+<div class="scores" data-testid="evaluation-scores">
+	{#each models as [kind, res] (kind)}{#if !res.ok}<div class="error small">{NAMES[kind] ?? kind}: {res.error}</div>{/if}{/each}
+	{#if metrics.length}
+		<table class="mid">
+			<thead><tr><th>Metric</th>{#each models as [kind] (kind)}<th>{NAMES[kind] ?? kind}</th>{/each}{#if main && base}<th>Difference</th>{/if}</tr></thead>
+			<tbody>
+				{#each metrics as name (name)}
+					{@const a = main?.scores?.[name]}{@const b = base?.scores?.[name]}
+					<tr><td>{name}</td>{#each models as [kind, res] (kind)}<td class="n">{text(res.scores?.[name])}</td>{/each}{#if main && base}<td class="n">{typeof a === 'number' && typeof b === 'number' ? signed(a - b) : ''}</td>{/if}</tr>
+				{/each}
+			</tbody>
+		</table>
+	{/if}
+	<div class="small muted">{#each models as [kind, res], i (kind)}{i ? ' · ' : ''}{NAMES[kind] ?? kind}: {res.samples ?? 0} samples{/each}{#if ev.result?.base_model}{' '}· Base model <span class="mono">{ev.result.base_model}</span>{/if}{#if ev.created}{' '}· {when(ev.created)}{/if}{' '}· <a href="#/jobs/{ev.id}">Job</a></div>
+</div>
 
 <style>
-	.model-score { display: grid; gap: 4px; padding: 10px; }
+	.scores { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+	table { width: auto; min-width: min(100%, 420px); }
+	th, td { padding: 4px 12px 4px 0; }
+	.n { font-variant-numeric: tabular-nums; }
 </style>
