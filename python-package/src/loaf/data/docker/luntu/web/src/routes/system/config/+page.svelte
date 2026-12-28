@@ -91,6 +91,43 @@
 	const hit = $derived(check?.recreates ?? [...new Set(data?.sections.filter((s) => count(s)).flatMap((s) => s.recreates) ?? [])]);
 	const errors = $derived(check?.errors ?? {});
 	const bad = $derived(Object.keys(errors).length > 0);
+	// All settings in one file, and back: a loaded file only fills the unsaved changes, so it is checked like typed ones.
+	let note = $state('');
+	let picker = $state<HTMLInputElement | null>(null);
+	async function download() {
+		note = '';
+		try {
+			const file = await system.configFile();
+			const url = URL.createObjectURL(new Blob([file.text], { type: 'text/plain' }));
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = file.name;
+			a.click();
+			URL.revokeObjectURL(url);
+		} catch (e) { note = `The settings could not be exported: ${(e as Error).message}`; }
+	}
+	async function load(input: HTMLInputElement) {
+		const file = input.files?.[0];
+		input.value = '';
+		if (!file) return;
+		if (file.size > 1024 * 1024) return void (note = `${file.name} is too large for a settings file.`);
+		const known = new Map(all.map((s) => [s.key, s]));
+		let part = '', changed = 0, same = 0, unknown = 0;
+		for (const raw of (await file.text()).split(/\r?\n/)) {
+			const line = raw.trim();
+			const head = /^\[(.+)\]$/.exec(line);
+			if (head) { part = head[1]; continue; }
+			const at = line.indexOf('=');
+			if (!line || line[0] === '#' || line[0] === ';' || at < 0) continue;
+			const s = known.get(`${part}.${line.slice(0, at).trim()}`);
+			const v = line.slice(at + 1).trim();
+			if (!s) { unknown++; continue; }
+			edit(s, v);
+			if (v === s.value) same++;
+			else changed++;
+		}
+		note = changed || same ? `${file.name}: ${changed} ${changed === 1 ? 'setting differs' : 'settings differ'}, ${same} are the same${unknown ? `, ${unknown} unknown here and left out` : ''}. ${changed ? 'Check the changes, then save them.' : ''}` : `${file.name} holds no setting that this page knows.`;
+	}
 	const send = (type: 'config.save' | 'config.apply') => runCommand({ type, changes: { ...edits } });
 </script>
 
@@ -130,7 +167,15 @@
 
 <SystemPage id="config" title="Configuration"
 	note={may ? "Every setting lives here. loaf's shipped defaults filled this database on the first start." : 'You can look at every setting. Changing one needs the permission Change configuration.'}>
+	{#snippet actions()}
+		<button class="btn" data-testid="config-export" disabled={!data} onclick={download}>Export settings</button>
+		{#if may}
+			<button class="btn" data-testid="config-load" disabled={!data || locked} onclick={() => picker?.click()}>Load a settings file</button>
+			<input type="file" accept=".ini,text/plain" hidden bind:this={picker} data-testid="config-file" onchange={(e) => load(e.currentTarget)} />
+		{/if}
+	{/snippet}
 	<SealBanner />
+	{#if note}<p class="card small" role="status" data-testid="config-note">{note}</p>{/if}
 	{#if data && section}
 		<input class="find" type="search" bind:value={query} placeholder="Search {all.length} settings" aria-label="Search settings" autocomplete="off" spellcheck="false" data-testid="config-search" data-help="list.search" />
 		{#if query.trim()}

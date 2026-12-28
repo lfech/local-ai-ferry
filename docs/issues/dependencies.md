@@ -238,6 +238,16 @@ package at run time without an off switch, so its dependencies (ftfy, scipy) are
 `[images] docling_version`, `datajuicer_version` and `gitleaks_version` select the releases. The shipped ones build from the locks next to the Dockerfile ([requirements-docling.txt](../../python-package/src/loaf/data/docker/dataprep/requirements-docling.txt), [requirements-datajuicer.txt](../../python-package/src/loaf/data/docker/dataprep/requirements-datajuicer.txt), [gitleaks.lock](../../python-package/src/loaf/data/docker/dataprep/gitleaks.lock)). Another release is locked online by the `relock-docling`, `relock-datajuicer` and `relock-gitleaks` stages (`uv pip compile --generate-hashes` for `x86_64-manylinux_2_35` on the pinned uv image `ghcr.io/astral-sh/uv:0.13.10`, as for MCPO, D26; gitleaks: the `linux_x64` line of the release's `gitleaks_X_checksums.txt` on github.com) into `docling.lock`, `datajuicer.lock` and `gitleaks.lock` in the settings folder, which `packagelocks.py` hands to the build as the contexts `docling_lock` and `datajuicer_lock` and the build argument `GITLEAKS_SHA256`. Only the Docling and Data-Juicer lines of `docling.in` and `datajuicer.in` change; torch 2.14.0 stays held, so a Docling release that needs another torch fails to lock. The checksums file comes from the same host as the archive, so it proves integrity from the first lock on, not authenticity. A new Docling or Data-Juicer release can rename operators or
 parameters; the build checks that every operator of `recipe.yaml` loads.
 
+### D33 Development checks
+
+[pyproject.toml](../../python-package/pyproject.toml) pins Ruff 0.17.8, mypy 2.5.0 (both MIT) and aiohttp 3.14.5 (Apache-2.0), whose types Luntu's checks use, in the dependency group `lint`. Only the `lint` job of
+[verify.yml](../../.github/workflows/verify.yml) installs them; the wheel does not depend on them. The workflow
+[vulnerability-scan.yml](../../.github/workflows/vulnerability-scan.yml) downloads Grype 0.124.0 (Apache-2.0) and checks it against a pinned SHA-256. Its
+vulnerability database is current at every run and not pinned.
+
+Checked against osv.dev on 2026-12-27: orjson 3.13.0 in the MS-SWIFT locks has a critical advisory without a fixed release (GHSA-x24x-6cph-g679);
+aiohttp 3.11.16 in `tests/requirements.txt` has 13 high ones with a fix, in the test environment only.
+
 ## Scope of the checks
 
 Checked on 2026-12-06 with Engine 26.1.5 and Compose 2.26.1 on the WSL2 development host, and with Engine 29.10.1,

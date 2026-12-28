@@ -10,3 +10,12 @@ services:
         target: ${LOAF_SYSTEM_DIR:?}
         read_only: true
         bind: {create_host_path: false}
+  luntu-guard-proxy:
+    environment:
+      LOAF_GUARD_SYSTEM: ${LOAF_SYSTEM_DIR:?}
+    volumes:
+      - type: bind
+        source: ${LOAF_SYSTEM_DIR:?}
+        target: ${LOAF_SYSTEM_DIR:?}
+        read_only: true
+        bind: {create_host_path: false}

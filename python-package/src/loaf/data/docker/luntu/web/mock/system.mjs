@@ -43,6 +43,7 @@ const trim = (s) => String(s ?? '').trim();
 const GENERAL = { 'openwebui.enabled': 'webui', 'open_terminal.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'searxng.enabled': 'web-search', 'luntu.enabled': 'runner', 'openlit.enabled': 'openlit', 'openlit.telemetry_enabled': 'telemetry' };
 const BUILDING = 'Building the image, step 14 of 22. Its settings can be changed meanwhile.';
 const LOCAL_ROOT = '/srv/ferry/project';
+const EXPORT_ROOT = `${LOCAL_ROOT}/data/model-exports`;
 
 export function createSystem(getFx, later) {
 	let queue = [];
@@ -74,26 +75,40 @@ export function createSystem(getFx, later) {
 			: { restoring: false, title: pause.title, progress: null, result: 'done', error: null };
 	};
 	const paused = () => (pause && pause.until > Date.now() ? { title: pause.title, progress: restoreStatus().progress } : null);
-	// The parts of a backup, as a tree; a backup lists only what it holds.
+	// The parts of an export by what they are for, as backups.GROUPS: [id, label, bytes, needs, stops services].
 	const PART_TREE = [
-		['project', 'Project files', [['config', 'Settings and configuration', 120000, true], ['installers', 'Cached installers', 850000000, false], ['source', 'Source checkout', 42000000, false]]],
-		['images', 'Images', [['image:ollama', 'Ollama', 5100000000, true], ['image:open-webui', 'Open WebUI', 610000000, true], ['image:luntu', 'Luntu', 380000000, true], ['image:research', 'Research workers', 9800000000, false]]],
-		['volumes', 'Volumes', [['models', 'Chat models', 4100000000, true], ['models-research', 'Research models', 988000000, true], ['research-datasets', 'Research datasets', 31000000, true], ['chats', 'Chats', 52000000, true], ['terminals', 'Terminal home folders', 8000000, false, ['chats']], ['tools', 'MCPO tools', 1000000, false], ['models-training', 'Training runs and checkpoints', 2300000000, false], ['luntu', "Luntu's settings, accounts and ledger", 2000000, true], ['telemetry', 'Traces and metrics', null, false]]]];
-	const PART_NOTES = { config: 'Configuration files and the settings of the database', installers: 'The cached installers for an offline setup', source: 'The loaf checkout', terminals: 'Needs the chats that own the accounts', luntu: 'Projects, runs and account names, no passwords', telemetry: 'Insight telemetry and dashboard data' };
-	const node = ([id, label, size, def, requires]) => ({ id, label, size, default: def, available: true, ...(requires ? { requires } : {}), ...(PART_NOTES[id] ? { note: PART_NOTES[id] } : {}) });
-	const partLabel = (id) => {
-		for (const [gid, glabel, kids] of PART_TREE) {
-			if (id === gid) return glabel;
-			const k = kids.find((k) => k[0] === id);
-			if (k) return k[1];
-		}
-		return id;
+		['fetched', 'docker-images', 'Docker images', [['image:ollama', 'Ollama', 5100000000], ['image:open-webui', 'Open WebUI', 610000000], ['image:open-terminal', 'Terminal server', 770000000], ['image:mcpo', 'MCP tools', 364000000], ['image:web-search', 'Web search', 277000000], ['image:swift', 'Research worker', 9800000000], ['image:insight', 'Insight', null]]],
+		['fetched', 'setup-files', 'Installers and source', [['installers', 'Installers', 850000000], ['source', 'Source checkout', 42000000]]],
+		['fetched', 'model-store', 'Models', [['models', 'Chat models', 4100000000], ['models-research', 'Research models', 988000000]]],
+		['local', 'luntu-data', 'Luntu', [['config', 'Settings', 120000], ['luntu', 'Accounts and projects', 2000000]]],
+		['local', 'webui', 'Open WebUI', [['chats', 'Chats', 52000000, null, true], ['terminals', 'Terminal files', 8000000, ['chats'], true], ['tools', 'MCP tools', 1000000, null, true]]],
+		['local', 'research', 'Research', [['models-training', 'Trainings', 2300000000], ['research-datasets', 'Datasets', 31000000]]],
+		['local', 'traces', 'Traces and metrics', [['telemetry', 'Traces and metrics', null, null, true]]]];
+	const PARTS = PART_TREE.flatMap(([, , , kids]) => kids);
+	const PART_NOTES = { config: 'Configuration files and the settings of the database', installers: 'The cached installers for an offline setup', source: 'The loaf checkout', models: 'Also the trained models that were published to Chat', 'research-datasets': 'Downloaded and own ones, stored together', chats: 'With the accounts of Open WebUI', terminals: 'Needs the chats that own the accounts', 'models-training': 'Runs, trained models and evaluations', luntu: 'Account names, permissions, projects and runs, no passwords', telemetry: "Insight's traces and dashboards" };
+	const EFFECTS = { models: 'adds its models, keeps the others', source: 'replaces files of the same name', luntu: 'merges the accounts, replaces the rest' };
+	const FETCHED = ['images', 'installers', 'source', 'models', 'models-research', 'research-datasets'];
+	const purposesOf = (id) => {
+		const kind = id.startsWith('image:') ? 'images' : id;
+		return [...(FETCHED.includes(kind) ? ['transfer'] : []), ...(!FETCHED.includes(kind) || kind === 'research-datasets' ? ['local'] : []), 'backup'];
 	};
-	const createParts = () => PART_TREE.map(([id, label, kids]) => ({ id, label, children: kids.map((k) => (k[0] === 'telemetry' ? { ...node(k), available: false, reason: 'Insight is off' } : node(k))) }));
-	const holding = (ids) => PART_TREE.map(([id, label, kids]) => ({ id, label, children: kids.filter((k) => ids.includes(k[0])).map((k) => ({ ...node(k), default: true })) })).filter((g) => g.children.length);
-	const IMAGE_TAGS = { 'image:ollama': 'loaf/ollama-offline:latest', 'image:open-webui': 'loaf/open-webui:latest', 'image:luntu': 'loaf/luntu:latest', 'image:research': 'loaf/swift:latest' };
+	const node = ([id, label, size, requires, stops]) => ({ id, label, size, default: true, available: true, reason: null, stops: !!stops, purposes: purposesOf(id), ...(requires ? { requires } : {}), ...(PART_NOTES[id] ? { note: PART_NOTES[id] } : {}) });
+	const without = (leaf, reason) => ({ ...leaf, available: false, default: false, size: null, reason });
+	const partLabel = (id) => (id === 'images' ? 'Docker images' : (PARTS.find((k) => k[0] === id)?.[1] ?? id));
+	const createParts = () => PART_TREE.map(([origin, id, label, kids]) => ({ id, label, origin, children: kids.map((k) => (k[0] === 'telemetry' || k[0] === 'image:insight' ? without(node(k), 'Insight is off') : node(k))) }));
+	const sizeOf = (ids) => PARTS.filter((k) => ids.includes(k[0])).reduce((n, k) => n + (k[2] ?? 0), 0);
+	// A restore shows every part, the images as one.
+	const holding = (ids) => PART_TREE.map(([origin, id, label, kids]) => {
+		const images = ids.filter((x) => x.startsWith('image:'));
+		const rows = id === 'docker-images' ? [['images', 'Docker images', sizeOf(images)]] : kids;
+		return { id, label, origin, children: rows.map((k) => {
+			const leaf = { ...node(k), effect: EFFECTS[k[0]] ?? 'replaces', replaces: k[0] !== 'models', stops: !['images', 'installers', 'source', 'config'].includes(k[0]) };
+			return (k[0] === 'images' ? images.length : ids.includes(k[0])) ? leaf : without(leaf, 'Not in this export');
+		}) };
+	});
+	const IMAGE_TAGS = { 'image:ollama': 'loaf/ollama-offline:latest', 'image:open-webui': 'loaf/open-webui:latest', 'image:swift': 'loaf/swift:latest' };
 	const backupDetails = (b) => {
-		const chosen = PART_TREE.flatMap(([, , kids]) => kids).filter((k) => b.ids.includes(k[0]));
+		const chosen = PARTS.filter((k) => b.ids.includes(k[0]));
 		const items = [];
 		const images = chosen.filter((k) => k[0].startsWith('image:'));
 		if (images.length) {
@@ -103,11 +118,11 @@ export function createSystem(getFx, later) {
 			items.push({ type: 'images', label: 'Images', files: 1, bytes, members: [{ path: 'images.tar', size: bytes }], images: imageDetails });
 		}
 		for (const k of chosen.filter((k) => !k[0].startsWith('image:')))
-			items.push({ type: k[0], label: k[1], note: k[0] === 'luntu' ? 'Projects, runs and account names, no passwords' : undefined, files: k[0] === 'config' ? 2 : 1, bytes: k[2] ?? 0, members: [{ path: `${k[0]}.tar`, size: k[2] ?? 0 }] });
+			items.push({ type: k[0], label: k[1], note: PART_NOTES[k[0]], files: k[0] === 'config' ? 2 : 1, bytes: k[2] ?? 0, members: [{ path: `${k[0]}.tar`, size: k[2] ?? 0 }] });
 		const bytes = items.reduce((n, i) => n + i.bytes, 0);
 		const files = items.reduce((n, i) => n + i.files, 0);
 		return {
-			loaf: '0.10.0', client: 'luntu', format: 'loaf-archive', version: 3, deployment: b.namespace || 'loaf',
+			loaf: '0.10.0', client: 'luntu', format: 'loaf-archive', version: b.locked ? 6 : 5, deployment: b.namespace || 'loaf', encrypted: !!b.locked, from_luntu: !!b.locked,
 			archive: `${b.name}.tar.gz`, archive_size: bytes + 18000000,
 			launcher: b.launcher ? { size: 17800000, sha256: 'c'.repeat(64) } : null,
 			skip_terminal_server: false, skip_mcpo: false, skip_web_search: false, files, bytes, items
@@ -115,14 +130,13 @@ export function createSystem(getFx, later) {
 	};
 	const backups = () => {
 		sys().backups ??= [
-			{ name: '20261220-1830_local-ai-ferry', created: '2026-12-20T18:30:00Z', namespace: 'loaf', launcher: true, ids: ['config', 'image:ollama', 'image:open-webui', 'image:luntu', 'models', 'chats', 'luntu'] },
-			{ name: '20261212-0915_local-ai-ferry', created: '2026-12-12T09:15:00Z', namespace: 'loaf', launcher: false, ids: ['config', 'chats', 'terminals'] },
+			{ name: '20261220-1830_local-ai-ferry', created: '2026-12-20T18:30:00Z', namespace: 'loaf', launcher: true, ids: ['config', 'image:ollama', 'image:open-webui', 'image:swift', 'models', 'chats', 'luntu'] },
+			{ name: '20261212-0915_local-ai-ferry', created: '2026-12-12T09:15:00Z', namespace: 'loaf', launcher: false, locked: true, ids: ['config', 'chats', 'terminals'] },
 			{ name: 'broken-copy', created: null, namespace: '', launcher: false, ids: [], error: 'loaf.json is missing' }];
-		const size = (ids) => PART_TREE.flatMap(([, , kids]) => kids).filter((k) => ids.includes(k[0])).reduce((n, k) => n + (k[2] ?? 0), 0);
 		const running = sys().commands.find((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running'));
 		return {
-			dir: '/srv/ferry/exports', writable: true, launcher: true, parts: createParts(),
-			backups: sys().backups.map((b) => ({ name: b.name, created: b.created, size: b.error ? null : size(b.ids), namespace: b.namespace, launcher: b.launcher, parts: holding(b.ids), details: b.error ? null : backupDetails(b), error: b.error ?? null })),
+			dir: '/srv/ferry/exports', writable: true, launcher: true, encrypt: false, parts: createParts(),
+			backups: sys().backups.map((b) => ({ name: b.name, created: b.created, size: b.error ? null : sizeOf(b.ids), namespace: b.namespace, launcher: b.launcher, parts: b.error ? [] : holding(b.ids), details: b.error ? null : backupDetails(b), verified: b.verified ?? null, error: b.error ?? null })),
 			running: running ? { id: running.id, type: running.type, title: running.title, progress: running.progress ?? null } : null
 		};
 	};
@@ -158,32 +172,8 @@ export function createSystem(getFx, later) {
 	};
 	const can = (a, id) => a.permissions.includes(id);
 	const lastAdmin = (a) => same(a.permissions, ALL) && !a.blocked && accounts().filter((x) => same(x.permissions, ALL) && !x.blocked).length === 1;
-	const present = (a, me) => ({ id: a.id, name: a.name, permissions: a.permissions, role: roleOf(a.permissions), blocked: a.blocked, created: a.created, me: a.id === me.id, last_admin: lastAdmin(a), encrypts: sys().sealed === a.id, ...holdOf(a) });
-	// As store.held_administrators: a restore (POST api/mock/restored) keeps administrators until a restored one gets a password.
-	const heldNotes = () => (sys().held ??= []);
-	const holdOf = (a) => {
-		const note = heldNotes().find((n) => n.id === a.id);
-		if (!note) return { held: false };
-		const until = accounts().filter((x) => same(x.permissions, ALL) && !heldNotes().some((n) => n.id === x.id)).map((x) => x.name);
-		return { held: true, held_until: until, held_removed: note.follow === null, held_name: note.follow };
-	};
-	const restored = () => {
-		const add = (name) => (accounts().push({ id: `a-${name}`, name, permissions: [...ALL], blocked: false, created: iso() }), `a-${name}`);
-		const renamed = add('boss.kept');
-		add('boss');
-		add('chief');
-		sys().held = [{ id: 'a-anna', follow: null }, { id: renamed, follow: 'deputy' }];
-	};
-	const release = (target) => {
-		if (!heldNotes().length || holdOf(target).held || target.blocked || !same(target.permissions, ALL)) return;
-		const notes = heldNotes();
-		sys().held = [];
-		for (const { id, follow } of notes) {
-			const kept = accounts().find((x) => x.id === id);
-			if (kept && follow === null) fx().accounts = accounts().filter((x) => x !== kept);
-			else if (kept) kept.name = follow;
-		}
-	};
+	const present = (a, me) => ({ id: a.id, name: a.name, permissions: a.permissions, role: roleOf(a.permissions), blocked: a.blocked, created: a.created, me: a.id === me.id, last_admin: lastAdmin(a), encrypts: sys().sealed === a.id });
+
 
 	// Research items of other accounts: only with r.all, with their owner, and read only without r.all.write. Shared samples pass.
 	const owner = (item) => item._owner ?? 'a-anna';
@@ -205,7 +195,7 @@ export function createSystem(getFx, later) {
 	const service = (id) => sys().services.find((s) => s.id === id);
 	const serviceState = (svc) => {
 		if (svc.switch && !applied(svc.switch)) return ['off', 'Off'];
-		if (svc.needsImage && imageState(svc.image) === 'missing') return ['missing', 'Image missing'];
+		if (svc.needsImage && imageState(svc.image) !== 'ready') return ['missing', imageState(svc.image) === 'building' ? 'Building' : 'Not built'];
 		if (sys().stopped.includes(svc.id)) return ['stopped', 'Stopped'];
 		return ['running', 'Running'];
 	};
@@ -273,19 +263,31 @@ export function createSystem(getFx, later) {
 	};
 	// The releases that an image builds from besides its base, which loaf locks online.
 	const RELEASES = { prep: [['docling', 'Docling', '2.159.1'], ['datajuicer', 'Data-Juicer', '1.6.4'], ['gitleaks', 'gitleaks', '8.30.1']] };
+	// The worker's variants: the one in use is built when its image is; cpu is there from an earlier switch.
+	const VARIANTS = [['cuda-slim', 'For NVIDIA GPUs, with vLLM from its packages: about 9 GB.', 9.1e9], ['cuda', 'For NVIDIA GPUs, on the complete vLLM image: about 27 GB.', 26.8e9], ['cpu', 'Without a GPU and without vLLM: about 2.6 GB. Slow, for tests.', 2.6e9]];
+	const variantState = () => (sys().variants ??= { active: 'cuda-slim', kept: ['cpu'] });
+	const variants = () => VARIANTS.map(([id, note, size]) => {
+		const { active, kept } = variantState();
+		const now = id === active ? imageState('swift') : kept.includes(id) ? 'ready' : 'missing';
+		const ready = now === 'ready';
+		return { id, note, active: id === active && now !== 'missing', state: now, ready, size: ready ? size : null, time: ready ? iso() : null, delete: ready, reason: null };
+	});
 	const images = () => ({
 		images: sys().images.map(([id, name, ref, size, time]) => {
 			const state = imageState(id);
 			const users = sys().services.filter((s) => s.image === id && !s.needsImage && serviceState(s)[0] === 'running');
 			const needed = users.length > 0 || id === 'luntu';
+			const wanted = sys().services.some((s) => s.image === id && s.needsImage && (!s.switch || applied(s.switch)));
 			const pin = sys().pins?.[id];
 			// MCPO is a package release that loaf locks online, not a base image.
 			if (id === 'mcpo') ref = '0.0.21';
+			if (id === 'swift') { const v = VARIANTS.find(([x]) => x === variantState().active); size = v[2]; if (v[0] !== 'cuda') ref = 'python:3.12-slim-trixie'; }
 			return {
 				id, name, reference: pin ?? ref, digest: pin && id !== 'mcpo' ? `sha256:${'ab12'.repeat(16)}` : null, pinnable: ref !== 'shipped with loaf', versioned: id === 'mcpo', changed: !!pin || Object.keys(sys().releases?.[id] ?? {}).length > 0, shipped: ref,
 				...(RELEASES[id] ? { versions: RELEASES[id].map(([key, label, shipped]) => { const value = sys().releases?.[id]?.[key] ?? shipped; return { key, label, value, shipped, changed: value !== shipped }; }) } : {}),
-				size: state === 'ready' ? size : null, time: state === 'ready' ? (sys().built?.[id] ?? time) : null, state, needed,
-				delete: state === 'ready' && !needed, reason: needed ? `${users[0]?.name ?? 'Luntu'} runs` : state === 'ready' ? null : 'Not built'
+				size: state === 'ready' ? size : null, time: state === 'ready' ? (sys().built?.[id] ?? time) : null, state, needed: needed || wanted,
+				delete: state === 'ready' && !needed, reason: needed ? `${users[0]?.name ?? 'Luntu'} runs` : state === 'ready' ? null : 'Not built',
+				...(id === 'swift' ? { variants: variants() } : {})
 			};
 		}),
 		untagged: sys().untagged, cache: sys().cache, online: fx().online
@@ -301,7 +303,7 @@ export function createSystem(getFx, later) {
 	const models = () => ({
 		chat: sys().models.chat.map(([name, source, size, time, def]) => ({ name, source, size, time, default: def })),
 		research: sys().models.research.map(([name, source, size, time, def]) => ({ name, path: `/models/${name}`, source, size, time, default: def })),
-		missing_defaults: sys().models.missingDefaults ?? [], online: fx().online, error: null, local_root: LOCAL_ROOT
+		missing_defaults: sys().models.missingDefaults ?? [], online: fx().online, error: null, local_root: LOCAL_ROOT, export_root: EXPORT_ROOT
 	});
 	const exportsList = () => ({
 		exports: sys().exports ?? [], datasets: sys().measure_datasets ?? [], measure_types: ['general_qa', 'general_mcq']
@@ -311,6 +313,7 @@ export function createSystem(getFx, later) {
 		if (!value) return '';
 		return value.startsWith('/') ? value : `${LOCAL_ROOT}/${value}`;
 	};
+	const exportResolved = (raw) => (!trim(raw) || trim(raw).startsWith('/') ? trim(raw) : `${EXPORT_ROOT}/${trim(raw)}`);
 	const localCheck = (raw, what) => {
 		const value = trim(raw);
 		if (!value) return `Enter the ${what} path inside the project folder.`;
@@ -336,19 +339,22 @@ export function createSystem(getFx, later) {
 			if (svc.id === 'web-search' && !fx().online && state !== 'off' && state !== 'missing') reason = 'Local network only';
 			(groups[svc.group] ??= []).push({
 				id: svc.id, name: svc.name, info: svc.info, url: svc.url ?? null, service: fx().online && svc.onlineService ? svc.onlineService : svc.service,
+				image: svc.image ?? svc.id, build: state === 'missing' && imageState(svc.image) === 'missing',
 				state, label, reason, start: state === 'stopped', stop: state === 'running', recreate: state === 'running'
 			});
 		}
 		const running = sys().services.filter((s) => serviceState(s)[0] === 'running').length;
 		return {
 			online: fx().online, cpu: sys().cpu === true, ollama_mode: mode,
+			images: Object.fromEntries(['missing', 'building'].map((s) => [s, images().images.filter((i) => i.needed && i.state === s).map((i) => i.name)])),
 			cards: [{ label: 'Running', value: `${running} of ${sys().services.length} services` }, { label: 'Images', value: '39.4 GB' }, { label: 'Volumes', value: '8.1 GB' }, { label: 'Free disk', value: '412 GB' }],
 			groups: Object.entries(groups).map(([title, services]) => ({ id: title.toLowerCase(), title, services }))
 		};
 	};
-	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null, sealed: !!sys().sealed && !!value }));
+	const secrets = () => sys().secrets.map(([id, name, help, value]) => ({ id, name, help, stored: !!value, renew: !!value, time: null, ...(id === 'export-password' ? { derived: sys().derived ?? null } : {}), sealed: !!sys().sealed && !!value }));
 
 	// ---- Typed commands: check, preview, effect ----
+	const facts = (...rows) => rows.filter(([, value]) => value).map(([label, value]) => ({ label, value: String(value) }));
 	const dockerName = (s) => (fx().online && s.onlineService ? s.onlineService : s.service);
 	const imgCheck = (b) => {
 		if (!image(b.image)) return 'This is not an image of this deployment.';
@@ -360,22 +366,22 @@ export function createSystem(getFx, later) {
 		}
 		return null;
 	};
+	const OFFLINE_BUILD = 'loaf is offline: no image can be built. Switch the deployment online first.';
+	const online = (check) => (b) => (fx().online ? check(b) : OFFLINE_BUILD);
 	const imgPreview = (b, verb, cmd, pull = false, forceNoCache = false) => {
 		const options = (pull ? ' --pull' : '') + ((forceNoCache || b.no_cache) ? ' --no-cache' : '');
-		const text = 'Progress shows in Activity; running services keep the old image until you recreate them.'
-			+ (b.with_apt_repos ? ' Configured APT sources are used.' : '');
+		const text = 'Activity shows the progress. Running services keep the old image until you recreate them.'
+			+ (b.with_apt_repos ? ' The configured APT sources are used.' : '');
 		return { title: `${verb} ${image(b.image)[1]}?`, text, docker: [`${cmd}${options} ${b.image}`], verb };
 	};
 	const modelRow = (b) => sys().models[b.kind]?.find((m) => m[0] === b.name);
 	const cfgCheck = (b) => Object.values(checkConfig(b.changes ?? {}).errors)[0] ?? null;
 	const saveConfig = (changes) => { for (const [k, v] of Object.entries(changes ?? {})) setting(k).value = v; };
+	// The images that a command builds: they show as building while it runs, and are ready when it ends.
+	const builds = (cmd) => (cmd.type === 'images.build' ? [...(sys().missing ?? [])] : /^image\.(build|rebuild|upgrade|pin|unpin)$/.test(cmd.type) ? [cmd.body.image] : []);
 	function buildImage(id) {
-		(sys().building ??= []).push(id);
-		later(() => {
-			sys().building = sys().building.filter((x) => x !== id);
-			sys().missing = (sys().missing ?? []).filter((x) => x !== id);
-			(sys().built ??= {})[id] = iso();
-		}, 1700);
+		sys().missing = (sys().missing ?? []).filter((x) => x !== id);
+		(sys().built ??= {})[id] = iso();
 	}
 	// As the guard words it: the trainings that outlive a stop of Luntu.
 	const trainingsNote = () => {
@@ -384,7 +390,7 @@ export function createSystem(getFx, later) {
 		const parts = [[running, 'running training'], [waiting, 'waiting training step']].filter(([n]) => n.length).map(([n, noun]) => `${n.length} ${noun}${n.length > 1 ? 's' : ''} (${n.join(', ')})`);
 		if (!parts.length) return '';
 		const [it, stays] = running.length + waiting.length > 1 ? ['them', 'stay'] : ['it', 'stays'];
-		return ` ${parts.join(' and ')} ${stays}: the next start of Luntu takes ${it} over, and you can cancel ${it} there.`;
+		return `${parts.join(' and ')} ${stays}: the next start of Luntu takes ${it} over, and you can cancel ${it} there.`;
 	};
 	const types = {
 		'service.start': { perm: 's.services', check: (b) => (service(b.service) ? null : 'Unknown service.'),
@@ -392,7 +398,7 @@ export function createSystem(getFx, later) {
 			run: (b) => { sys().stopped = sys().stopped.filter((x) => x !== b.service); } },
 		'service.stop': { perm: 's.services', check: (b) => (!service(b.service) ? 'Unknown service.' : null),
 			preview: (b) => service(b.service).self
-				? { title: 'Stop Luntu?', text: `This web page and the sign-in become unavailable until Luntu is started again on the host. A running training goes on without Luntu and a waiting training step stays. Queued trainings are kept too. Commands that wait in the queue end, and a command that runs now is the last that Luntu records. Chat, insight and your data stay.${trainingsNote()}`, docker: ['docker compose stop research-ui-gate research-ui luntu-runner luntu-guard'], verb: 'Stop Luntu', danger: true, reconnects: false, stops_luntu: true, restart: 'loaf --project-dir /srv/ferry run' }
+				? { title: 'Stop Luntu?', text: 'This web page and the sign-in are unavailable until Luntu is started again on the host.', points: ['Chat, insight and your data stay.', 'A running training goes on, and queued ones wait for the next start.', 'Commands that wait in the queue end. The one that runs now is the last that Luntu records.', trainingsNote()].filter(Boolean), docker: ['docker compose stop luntu-gate luntu-ui luntu-runner luntu-guard'], verb: 'Stop Luntu', danger: true, reconnects: false, stops_luntu: true, restart: 'loaf --project-dir /srv/ferry run' }
 				: { title: `Stop ${service(b.service).name}?`, text: 'Its data stays. Its container is removed; you can start it again here.', docker: [`docker compose rm --stop --force ${dockerName(service(b.service))}`], verb: 'Stop', danger: true },
 			// The fixture server keeps serving: the walk reloads the page to go on.
 			run: (b) => { if (!service(b.service).self) sys().stopped.push(b.service); } },
@@ -404,8 +410,8 @@ export function createSystem(getFx, later) {
 			run: () => { sys().stopped = sys().services.filter((s) => !s.self).map((s) => s.id); } },
 		'mode.set': { perm: 's.mode', check: (b) => (typeof b.online === 'boolean' ? null : 'online must be true or false.'),
 			preview: (b) => (b.online
-				? { title: 'Put loaf online?', text: 'Every service gets internet access and is recreated. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-offline open-webui', 'docker compose up -d --wait ollama-connected open-webui-online'], verb: 'Go online' }
-				: { title: 'Put loaf offline?', text: 'Every service is recreated without internet access. Web search stays on the local network only. Local routes you set stay open. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-connected open-webui-online', 'docker compose up -d --wait ollama-offline open-webui'], verb: 'Go offline', danger: true }),
+				? { title: 'Put loaf online?', text: 'Every service restarts with internet access. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-offline open-webui', 'docker compose up -d --wait ollama-connected open-webui-online'], verb: 'Go online' }
+				: { title: 'Put loaf offline?', text: 'Every service restarts without internet access. Open chats pause for about half a minute.', points: ['Web search reaches only the local network.', 'The local routes that you set stay open.'], docker: ['docker compose stop ollama-connected open-webui-online', 'docker compose up -d --wait ollama-offline open-webui'], verb: 'Go offline', danger: true }),
 			run: (b) => { fx().online = b.online; } },
 		'serving.cpu': { perm: 's.mode', check: (b) => {
 				if (typeof b.cpu !== 'boolean') return 'cpu must be true or false.';
@@ -413,66 +419,83 @@ export function createSystem(getFx, later) {
 				return null;
 			},
 			preview: (b) => (b.cpu
-				? { title: 'Serve chat on the CPU?', text: 'Ollama serves on the CPU with the CPU Compose override. Running chat services are recreated; otherwise the next start uses the CPU.', docker: ['docker compose up -d --force-recreate --no-build --pull never --wait (chat services)'], verb: 'Switch to CPU' }
-				: { title: 'Serve chat on the GPU?', text: 'Ollama serves on the configured GPU again. Running chat services are recreated; otherwise the next start uses the GPU.', docker: ['docker compose up -d --force-recreate --no-build --pull never --wait (chat services)'], verb: 'Switch to GPU' }),
+				? { title: 'Serve chat on the CPU?', text: 'Answers are slower. Chat restarts now if it runs, otherwise the next start uses the CPU.', docker: ['docker compose up -d --force-recreate --no-build --pull never --wait (chat services)'], verb: 'Switch to CPU' }
+				: { title: 'Serve chat on the GPU?', text: 'Chat uses the configured GPU again. It restarts now if it runs, otherwise the next start uses the GPU.', docker: ['docker compose up -d --force-recreate --no-build --pull never --wait (chat services)'], verb: 'Switch to GPU' }),
 			run: (b) => { sys().cpu = b.cpu; } },
 		'resources.clean': { perm: 's.services',
-			preview: () => ({ title: 'Clean up stopped containers and unused networks?', text: 'Removes stopped containers of Compose services and unused Compose networks. Running services, terminal chats with their files, active/worker jobs and reserved research networks stay.', docker: ['docker container rm <stopped Compose service containers>', 'docker network rm <unused Compose networks>'], verb: 'Clean up' }),
+			preview: () => ({ title: 'Clean up stopped containers and unused networks?', text: 'Removes what stopped services left behind.', points: ['Running services and jobs stay.', 'Terminal chats keep their files.', 'The networks that research reserves stay.'], docker: ['docker container rm <stopped Compose service containers>', 'docker network rm <unused Compose networks>'], verb: 'Clean up' }),
 			run: () => {} },
-		'image.build': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Build', 'docker compose build'), run: (b) => buildImage(b.image), seconds: 2 },
-		'image.rebuild': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Rebuild', 'docker compose build', false, true), run: (b) => buildImage(b.image), seconds: 2 },
-		'image.upgrade': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Upgrade', 'docker compose build', true), run: (b) => buildImage(b.image), seconds: 2 },
-		'image.delete': { perm: 's.images', check: (b) => imgCheck(b) ?? (images().images.find((i) => i.id === b.image).delete ? null : 'The image is in use or not built.'),
-			preview: (b) => ({ title: `Delete the ${image(b.image)[1]} image?`, text: 'Its section in the left bar locks until you build it again. Offline you cannot build it.', docker: [`docker image rm loaf/${b.image}:latest`], verb: 'Delete', danger: true }),
-			run: (b) => { (sys().missing ??= []).push(b.image); } },
+		'image.build': { perm: 's.images', check: online(imgCheck), preview: (b) => imgPreview(b, 'Build', 'docker compose build'), run: (b) => buildImage(b.image), seconds: 2 },
+		'image.rebuild': { perm: 's.images', check: online(imgCheck), preview: (b) => imgPreview(b, 'Rebuild', 'docker compose build', false, true), run: (b) => buildImage(b.image), seconds: 2 },
+		'image.upgrade': { perm: 's.images', check: online(imgCheck), preview: (b) => imgPreview(b, 'Upgrade', 'docker compose build', true), run: (b) => buildImage(b.image), seconds: 2 },
+		'image.variant': { perm: 's.images', check: (b) => { const v = variants().find((x) => x.id === b.variant); return b.image !== 'swift' || !v ? 'This is not a variant of the worker.' : v.active ? `The worker runs ${v.id} already.` : v.ready || fx().online ? null : OFFLINE_BUILD; },
+			preview: (b) => { const v = variants().find((x) => x.id === b.variant); return { title: `Use the ${v.id} worker?`, text: v.note, points: [v.ready ? 'It is built already.' : 'loaf builds it first.', 'New jobs use it, and running jobs keep the one they started with.', "Luntu's job runner restarts.", 'The other variants stay until you delete them.'], docker: [v.ready ? `docker image tag loaf/swift-${v.id}:latest loaf/swift:latest` : 'docker compose build research-worker'], verb: v.ready ? 'Switch' : 'Build and switch' }; },
+			run: (b) => { const s = variantState(); s.kept = [...new Set([...s.kept, ...(sys().missing?.includes('swift') ? [] : [s.active])])].filter((x) => x !== b.variant); s.active = b.variant; buildImage('swift'); }, seconds: 2 },
+		'image.delete': { perm: 's.images', check: (b) => b.variant !== undefined ? (variants().find((v) => v.id === b.variant)?.delete ? null : 'The image is in use or not built.') : imgCheck(b) ?? (images().images.find((i) => i.id === b.image).delete ? null : 'The image is in use or not built.'),
+			preview: (b) => ({ title: b.variant ? `Delete the ${b.variant} variant of ${image(b.image)[1]}?` : `Delete the ${image(b.image)[1]} image?`, text: 'Its section in the left bar locks until you build it again. Offline you cannot build it.', docker: [`docker image rm loaf/${b.image}:latest`], verb: 'Delete', danger: true }),
+			run: (b) => { const s = variantState(); if (b.variant && b.variant !== s.active) s.kept = s.kept.filter((x) => x !== b.variant); else (sys().missing ??= []).push(b.image); } },
 		'images.build': { perm: 's.images',
-			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('open_terminal.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
+			check: (b) => (!fx().online ? OFFLINE_BUILD : b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('open_terminal.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
 			preview: (b) => ({ title: 'Build all missing images?', text: 'Only images that enabled services need.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build${b.no_cache ? ' --no-cache' : ''} (missing images)`], verb: 'Build' }),
-			run: () => { for (const id of sys().missing ?? []) buildImage(id); }, seconds: 2 },
+			run: () => { for (const id of [...(sys().missing ?? [])]) buildImage(id); }, seconds: 2 },
 		'images.upgrade': { perm: 's.images',
-			check: (b) => (b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('open_terminal.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
+			check: (b) => (!fx().online ? OFFLINE_BUILD : b.no_cache !== undefined && typeof b.no_cache !== 'boolean' ? 'no_cache must be true or false.' : b.with_apt_repos !== undefined && typeof b.with_apt_repos !== 'boolean' ? 'with_apt_repos must be true or false.' : b.with_apt_repos && !applied('open_terminal.enabled') ? 'Configured APT sources need the Open Terminal service switched on.' : null),
 			preview: (b) => ({ title: 'Upgrade all images?', text: 'loaf pulls the pinned bases again and rebuilds every image.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build --pull${b.no_cache ? ' --no-cache' : ''}`], verb: 'Upgrade all' }), run: () => {}, seconds: 2 },
-		'image.pin': { perm: 's.images', check: (b) => imgCheck(b) ?? (b.version ? (RELEASES[b.image]?.some(([k]) => k === b.version) && /^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 2.159.1.') : b.image === 'mcpo' ? (/^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 0.0.21.') : /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
+		'image.pin': { perm: 's.images', check: (b) => (fx().online ? null : OFFLINE_BUILD) ?? imgCheck(b) ?? (b.version ? (RELEASES[b.image]?.some(([k]) => k === b.version) && /^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 2.159.1.') : b.image === 'mcpo' ? (/^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 0.0.21.') : /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
 			preview: (b) => ({ title: 'Pin this version and rebuild?', text: 'A version that loaf did not test may not start. You can go back to the shipped one at any time.', docker: [`docker compose build --pull ${b.image}`], verb: 'Pin and rebuild' }),
 			run: (b) => { if (b.version) ((sys().releases ??= {})[b.image] ??= {})[b.version] = b.reference; else (sys().pins ??= {})[b.image] = b.reference.split('@')[0]; buildImage(b.image); }, seconds: 2 },
-		'image.unpin': { perm: 's.images', check: imgCheck, preview: (b) => ({ title: 'Use the shipped version?', text: 'The image is rebuilt from the base that loaf ships.', docker: [`docker compose build ${b.image}`], verb: 'Use shipped version' }),
+		'image.unpin': { perm: 's.images', check: online(imgCheck), preview: (b) => ({ title: 'Use the shipped version?', text: 'The image is rebuilt from the base that loaf ships.', docker: [`docker compose build ${b.image}`], verb: 'Use shipped version' }),
 			run: (b) => { if (b.version) delete sys().releases?.[b.image]?.[b.version]; else { delete sys().pins?.[b.image]; delete sys().releases?.[b.image]; } buildImage(b.image); }, seconds: 2 },
-		'images.clean': { perm: 's.images', preview: () => ({ title: 'Remove untagged images?', text: 'Deletes untagged loaf images from earlier builds.', docker: ['docker image prune'], verb: 'Remove', danger: true }), run: () => { sys().untagged = { count: 0, size: 0 }; } },
-		'cache.clean': { perm: 's.images', preview: () => ({ title: 'Clean the build cache?', text: 'The next build takes longer.', docker: ['docker builder prune'], verb: 'Clean up', danger: true }), run: () => { sys().cache = { size: 1000000000, reclaimable: 0 }; } },
+		'images.clean': { perm: 's.images', preview: () => ({ title: 'Remove untagged images?', text: 'Deletes 3 images left over from earlier builds. About 1.2 GB of disk space is freed. What another image still uses stays.', docker: ['docker image prune'], verb: 'Remove', danger: true }), run: () => { sys().untagged = { count: 0, size: 0 }; } },
+		'cache.clean': { perm: 's.images', preview: () => ({ title: 'Clean the build cache?', text: 'About 4.1 GB of disk space is freed. The next build takes longer.', docker: ['docker builder prune'], verb: 'Clean up', danger: true }), run: () => { sys().cache = { size: 1000000000, reclaimable: 0 }; } },
 		'volume.delete': { perm: 'x.volumes', check: (b) => { const v = volumes().find((x) => x.id === b.volume); return !v ? 'This is not a volume of this deployment.' : v.delete ? null : `In use: ${v.reason}.`; },
 			preview: (b) => { const v = volumes().find((x) => x.id === b.volume); return { title: `Delete ${v.volume}?`, text: `This deletes: ${v.name.toLowerCase()}. It cannot be undone.`, docker: [`docker volume rm ${v.volume}`], verb: 'Delete', danger: true }; },
 			run: (b) => { sys().volumes = sys().volumes.filter((v) => v[0] !== b.volume); } },
-		'config.save': { perm: 's.config', check: cfgCheck, preview: (b) => ({ title: 'Save for later?', text: `${Object.keys(b.changes ?? {}).length} settings are saved. Nothing restarts until you apply.`, docker: [], verb: 'Save' }), run: (b) => saveConfig(b.changes) },
+		'config.save': { perm: 's.config', check: cfgCheck, preview: (b) => ({ title: 'Save for later?', text: `loaf saves ${Object.keys(b.changes ?? {}).length} setting${Object.keys(b.changes ?? {}).length === 1 ? '' : 's'}. Nothing restarts until you apply.`, docker: [], verb: 'Save' }), run: (b) => saveConfig(b.changes) },
 		'config.apply': { perm: 's.config', check: cfgCheck,
 			preview: (b) => { const r = checkConfig(b.changes ?? {}); return { title: 'Save and apply?', text: r.recreates.length ? `loaf recreates ${r.recreates.join(', ')}.` : 'Nothing has to restart.', docker: r.recreates.length ? ['docker compose up -d --no-build --pull never --wait (changed services)'] : [], verb: 'Save and apply' }; },
 			run: (b) => { saveConfig(b.changes); for (const s of settings()) s.applied = s.value; }, seconds: 2 },
 		'secret.renew': { perm: 'x.secrets', check: (b) => (sys().secrets.some((s) => s[0] === b.secret && s[3]) ? null : 'This secret cannot be renewed.'),
-			preview: (b) => ({ title: `Renew ${sys().secrets.find((s) => s[0] === b.secret)[1]}?`, text: 'loaf creates a new value and recreates the services that use it. The old value stops working.', docker: ['docker compose up -d --no-build --pull never --wait (services that use it)'], verb: 'Renew', danger: true }),
+			preview: (b) => b.secret === 'export-password' ? { title: 'Renew Export password?', text: 'loaf creates a new random password for the next encrypted exports.', warning: 'Exports that exist still need the password they were made with. Keep the current one as long as you keep them.', docker: [], verb: 'Renew', danger: true } : ({ title: `Renew ${sys().secrets.find((s) => s[0] === b.secret)[1]}?`, text: 'loaf creates a new value and recreates the services that use it. The old value stops working.', docker: ['docker compose up -d --no-build --pull never --wait (services that use it)'], verb: 'Renew', danger: true }),
 			run: (b) => { sys().secrets.find((s) => s[0] === b.secret)[3] = `mock-renewed-${randomBytes(4).toString('hex')}`; } },
 		'model.download': { perm: 'm.download', check: (b) => (!fx().online ? 'loaf is offline: downloads need the internet.' : /^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(b.model ?? '') ? null : 'Use OWNER/REPO:QUANT.'),
-			preview: (b) => ({ title: `Download ${b.model}?`, text: 'The download runs in the background. Luntu pins the current commit and checks every file against its SHA-256.', docker: [], verb: 'Download' }),
+			preview: (b) => ({ title: `Download ${b.model}?`, text: 'The download runs in the background. loaf checks every file when it arrives.', docker: [], verb: 'Download' }),
 			run: (b) => {
 				if (b.model.includes('fail')) throw new Error(`Hugging Face has no GGUF files for ${b.model}.`);
 				sys().models.chat.push([b.model.split('/').pop().toLowerCase(), 'Downloaded from Hugging Face', 400000000, iso(), false]);
 			}, seconds: 2 },
-		'backup.create': { perm: 'x.backups', check: (b) => backupBusy() ?? (Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
-			preview: (b) => ({ title: 'Export?', text: `loaf exports ${b.parts.join(', ')} to /srv/ferry/exports.${b.parts.some((p) => ['chats', 'terminals', 'tools'].includes(p)) ? ' Chat stops for the export and starts again afterwards.' : ''}`, docker: ['loaf export --yes (the chosen parts)'], verb: 'Export' }),
-			run: (b) => { backups(); sys().backups.unshift({ name: '20261221-1200_local-ai-ferry', created: iso(), namespace: 'loaf', launcher: true, ids: b.parts }); }, seconds: 2 },
+		'backup.create': { perm: 'x.backups', check: (b) => backupBusy() ?? (Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.') ?? (b.encryption === 'entered-password' && !sys().entered?.includes(b._entered) ? 'The password for this export is not there any more. Enter it again. Nothing changed.' : null),
+			preview: (b) => {
+				const lists = [['local', 'Made here'], ['fetched', 'Downloaded or built']].map(([origin, title]) => ({ title, items: PART_TREE.filter((g) => g[0] === origin).map(([, , label, kids]) => {
+					const names = kids.filter((k) => b.parts.includes(k[0])).map((k) => k[1]);
+					return names.length ? { label, ...(names.join() === label ? {} : { note: names.join(', ') }) } : null;
+				}).filter(Boolean) })).filter((l) => l.items.length);
+				const warning = { 'saved-password': 'Keep a copy of the export password outside this deployment. Without it, nobody can open this export.', 'entered-password': 'loaf does not keep the password that you entered. Without it, nobody can open this export.' }[b.encryption];
+				return { title: 'Create this export?', text: '', lists, facts: facts(['Saved in', 'a new folder of /srv/ferry/exports'],
+					['Password', { 'saved-password': 'The saved export password', 'entered-password': 'The one that you entered' }[b.encryption] ?? 'None: whoever has the folder can read it'],
+					['Services', b.parts.some((p) => ['chats', 'terminals', 'tools'].includes(p)) ? 'Open WebUI, Terminal server: stopped meanwhile, started again afterwards' : 'Keep running'],
+					['Launcher', 'Included, it imports the export on another host']), ...(warning ? { warning } : {}), docker: ['loaf export --yes (the chosen parts)'], verb: 'Export' };
+			},
+			run: (b) => { backups(); const name = '20261221-1200_local-ai-ferry', same = sys().backups.filter((x) => x.name.startsWith(name)).length; sys().backups.unshift({ name: same ? `${name}-${same + 1}` : name, created: iso(), namespace: 'loaf', launcher: true, locked: b.encryption !== 'plain', open: b.encryption === 'saved-password', ids: b.parts }); }, seconds: 2 },
 		'backup.restore': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
 			preview: (b) => {
-				const replaces = b.parts.map((id) => {
-					const leaf = PART_TREE.flatMap(([, , kids]) => kids).find((k) => k[0] === id);
-					return { label: partLabel(id), size: leaf?.[2] == null ? null : `${Math.round(leaf[2] / 1e6 * 10) / 10} MB` };
-				});
-				return { title: `Restore ${b.name}?`, text: `Restoring ${b.name} replaces the current data of the selected parts. The current data is moved aside once the archive has been checked and put back if the restore fails.${b.parts.includes('luntu') ? ' The secrets of this deployment stay. Luntu pauses while its own data is restored.' : ''}`, replaces, docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: false };
+				const leaves = backupOf(b).parts.flatMap((g) => g.children);
+				const DIRECT = ['config', 'installers', 'source', 'images'];
+				const NOTES = { luntu: 'Other accounts are merged. The administrators and secrets of this deployment stay.', source: 'Only files of the same name' };
+				const item = (id) => { const size = leaves.find((l) => l.id === id)?.size; return { label: partLabel(id), ...(NOTES[id] ? { note: NOTES[id] } : {}), ...(size == null ? {} : { size: `${Math.round(size / 1e6 * 10) / 10} MB` }) }; };
+				const lists = [['Replaces your current data', 'It comes back if the restore fails.', b.parts.filter((id) => id !== 'models' && !DIRECT.includes(id))],
+					['Replaces directly', 'The present version does not come back if a later step fails.', b.parts.filter((id) => DIRECT.includes(id))],
+					['Adds', 'The models that you have stay.', b.parts.filter((id) => id === 'models')]].filter(([, , ids]) => ids.length).map(([title, note, ids]) => ({ title, note, items: ids.map(item) }));
+				return { title: `Restore ${b.name}?`, text: '', lists, facts: facts(['Services', b.parts.some((id) => !DIRECT.includes(id)) ? 'Ollama, Open WebUI: stopped meanwhile, started again afterwards' : 'Keep running'],
+					['Luntu', b.parts.includes('luntu') ? 'Pauses for its own data, then this page reloads' : null]), docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: false };
 			},
 			run: (b) => { if (b.parts.includes('luntu')) pause = { title: `Restoring ${b.name}`, until: Date.now() + 5000 }; }, seconds: 1 },
 		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : null),
-			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'The export folder with its archive and launcher is deleted. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
+			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'This deletes the folder with everything in it. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { sys().backups = sys().backups.filter((x) => x.name !== b.name); }, seconds: 1 },
 		'backup.verify': { perm: 's.view', check: (b) => (!backupOf(b) ? 'No such export.' : null),
-			preview: (b) => ({ title: `Verify ${b.name}?`, text: 'Checks every archive member hash and image platform against the export manifest. It changes nothing.', docker: [], verb: 'Verify' }),
-			run: () => {}, seconds: 1 },
+			preview: (b) => ({ title: `Verify ${b.name}?`, text: 'loaf checks that every file in the export is complete and undamaged. This changes nothing.', docker: [], verb: 'Verify' }),
+			run: (b) => { sys().backups.find((x) => x.name === b.name).verified = iso(); }, seconds: 1 },
 		'model.delete': { perm: 'm.edit', check: (b) => (modelRow(b) ? null : 'No such model.'),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: modelRow(b)[4] ? 'This is a default model. loaf does not download it again unless you restore it.' : 'Chats or trainings that used it need another model.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { const row = modelRow(b); if (row[4]) (sys().models.missingDefaults ??= []).push(b.name); sys().models[b.kind] = sys().models[b.kind].filter((m) => m !== row); if (b.kind === 'research') fx().models = fx().models.filter((m) => m.path !== `/models/${b.name}`); } },
@@ -523,10 +546,7 @@ export function createSystem(getFx, later) {
 				return null;
 			},
 			preview: (b) => {
-				let detail = `dataset ${trim(b.dataset)}`;
-				if (b.dataset_type) detail += ` as ${b.dataset_type}`;
-				if (b.limit) detail += `, first ${b.limit} samples`;
-				return { title: `Measure ${trim(b.export)}?`, text: `Runs the EvalScope worker on ${detail}. A serving Ollama with this export is needed, and the measurement takes a while.`, docker: ['docker run --rm ... measure.py (only the export folder is writable)'], verb: 'Measure' };
+				return { title: `Measure ${trim(b.export)}?`, text: 'This takes a while. Ollama must be running and serve this export.', facts: facts(['Dataset', trim(b.dataset)], ['Type', b.dataset_type], ['Samples', b.limit ? `the first ${b.limit}` : 'all']), docker: ['docker run --rm ... measure.py (only the export folder is writable)'], verb: 'Measure' };
 			},
 			run: (b) => {
 				const entry = (sys().exports ?? []).find((e) => e.name === trim(b.export));
@@ -552,7 +572,7 @@ export function createSystem(getFx, later) {
 			},
 			preview: (b) => {
 				const name = trim(b.name);
-				return { title: `Import ${name}?`, text: `Copy ${localResolved(b.path)} into the model volumes and add [${name}] to the models list. Running chat services stop for the import and start again afterwards.`, docker: ['docker run --rm --network none ... (offline model import)'], verb: 'Import' };
+				return { title: `Import ${name}?`, text: 'loaf copies the model and adds it to the models list. Chat stops for the import and starts again afterwards.', facts: facts(['From', localResolved(b.path)], ['Name', name]), docker: ['docker run --rm --network none ... (offline model import)'], verb: 'Import' };
 			},
 			run: (b) => {
 				const name = trim(b.name);
@@ -573,10 +593,9 @@ export function createSystem(getFx, later) {
 				}
 			}, seconds: 2 },
 		'model.export': { perm: 'm.download', check: (b) => {
-				const problem = localCheck(b.path, 'destination');
-				if (problem) return problem;
-				const resolved = localResolved(b.path);
-				if (resolved === LOCAL_ROOT) return 'Choose a new or empty folder inside the project folder, not the project folder itself.';
+				const resolved = exportResolved(b.path);
+				if (!resolved) return 'Enter the destination path inside the folder for model exports.';
+				if (!resolved.startsWith(`${EXPORT_ROOT}/`) || resolved.split('/').includes('..')) return `The destination path must be inside the folder for model exports ${EXPORT_ROOT}.`;
 				const name = trim(b.name);
 				if (!name) return 'Choose a model or enter its name.';
 				if (name.includes('/') || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(name)) return 'Name a chat or research model from the list.';
@@ -585,10 +604,10 @@ export function createSystem(getFx, later) {
 			},
 			preview: (b) => ({
 				title: `Export ${trim(b.name)}?`,
-				text: `Copy ${trim(b.name)} from the model volumes to ${localResolved(b.path)} in a container without a network. A chat model also refreshes its saved Modelfile.`,
+				text: 'loaf copies the model into a folder. The model itself stays.', facts: facts(['Model', trim(b.name)], ['Folder', exportResolved(b.path)]),
 				docker: ['docker run --rm --network none ... (copy from the model volume)'], verb: 'Export'
 			}),
-			run: (b) => { sys().local_exports = [...(sys().local_exports ?? []), { model: trim(b.name), path: localResolved(b.path), time: iso() }]; }, seconds: 2 },
+			run: (b) => { sys().local_exports = [...(sys().local_exports ?? []), { model: trim(b.name), path: exportResolved(b.path), time: iso() }]; }, seconds: 2 },
 		'models.restore': { perm: 'm.download', check: () => (!fx().online ? 'loaf is offline: downloads need the internet.' : (sys().models.missingDefaults ?? []).length ? null : 'No default model is missing.'),
 			preview: () => ({ title: 'Restore the default models?', text: `loaf downloads ${(sys().models.missingDefaults ?? []).join(' and ')} again.`, docker: [], verb: 'Restore' }),
 			run: () => {
@@ -602,6 +621,7 @@ export function createSystem(getFx, later) {
 		const cmd = (current = queue.shift());
 		cmd.status = 'running';
 		cmd.started = iso();
+		sys().building = builds(cmd);
 		const steps = 4;
 		const total = (types[cmd.type].seconds ?? 2.2) * 1000;
 		for (let i = 1; i <= steps; i++) later(() => {
@@ -621,6 +641,7 @@ export function createSystem(getFx, later) {
 				cmd.log = `${cmd.docker.join('\n')}\nerror: ${e.message}`;
 			}
 			cmd.finished = iso();
+			sys().building = [];
 			current = null;
 			pump();
 		}, total);
@@ -662,7 +683,7 @@ export function createSystem(getFx, later) {
 			if (!target) return [404, { error: 'No such account.' }];
 			if (target.id === sys().sealed && (m === 'DELETE' || c === 'password')) return [409, { error: `The secrets are encrypted with the password of ${target.name}. Only the host can replace that password or delete the account: loaf research ui-account ${target.name}` }];
 			if (m === 'DELETE') return lastAdmin(target) ? [409, { error: 'The last administrator cannot be deleted.' }] : (fx().accounts = accounts().filter((x) => x !== target), [200, { deleted: target.id }]);
-			if (c === 'password') return release(target), [200, { password: pass() }];
+			if (c === 'password') return [200, { password: pass() }];
 			if (lacking(target.permissions)) return [409, { error: 'This account has more permissions than yours.' }];
 			if (lacking(body.permissions)) return [409, { error: `You cannot give a permission that you lack: ${lacking(body.permissions)}.` }];
 			if (lastAdmin(target) && ((body.permissions && !same(body.permissions, ALL)) || body.blocked)) return [409, { error: 'The last administrator keeps every permission and cannot be blocked.' }];
@@ -726,6 +747,15 @@ export function createSystem(getFx, later) {
 				audit('secrets.seal', me.id, { result: 'ok' });
 				return [200, { secrets: secretState(me) }];
 			}
+			if (c === 'derive' && m === 'POST') {
+				if (!can(me, 'x.secrets') || !can(me, 'x.users')) return deny('x.secrets');
+				const problem = passwordProblem(body.password, me.name, (x) => audit('export.password', me.id, x));
+				if (problem) return problem;
+				sys().secrets.find((x) => x[0] === 'export-password')[3] = `luntu:mock-${randomBytes(4).toString('hex')}`;
+				sys().derived = me.name;
+				audit('export.password', me.id, { result: 'ok' });
+				return [200, { ok: true }];
+			}
 			if (d === 'show') {
 				if (!can(me, 'x.secrets')) return deny('x.secrets');
 				const s = sys().secrets.find((x) => x[0] === c);
@@ -741,9 +771,30 @@ export function createSystem(getFx, later) {
 			}
 			return can(me, 's.view') || can(me, 'x.secrets') ? [200, secrets()] : deny('s.view');
 		}
+		if (b === 'backups' && c === 'password' && m === 'POST') {
+			if (!can(me, 'x.backups')) return deny('x.backups');
+			if ((body.password ?? '').length < 12) return [400, { error: 'A password has 12 to 256 characters.' }];
+			const entered = `entered-${seq++}`;
+			(sys().entered ??= []).push(entered);
+			return [200, { entered }];
+		}
+		if (b === 'backups' && d === 'unlock' && m === 'POST') {
+			const row = (backups(), sys().backups.find((x) => x.name === c));
+			if (!row) return [409, { error: 'No such export.' }];
+			if (!body.password) return [200, { unlocked: !row.locked || !!row.open }];
+			if (!can(me, 'x.backups')) return deny('x.backups');
+			if (body.password.startsWith('wrong')) return [400, { error: 'This password does not open the export, or the export is damaged.' }];
+			row.open = true;
+			return [200, { unlocked: true }];
+		}
 		if (!can(me, 's.view')) return deny('s.view');
 		if (b === 'overview') return [200, overview()];
 		if (b === 'config' && c === 'check') return can(me, 's.config') ? [200, checkConfig(body.changes ?? {})] : deny('s.config');
+		if (b === 'config' && c === 'file') {
+			const parts = {};
+			for (const s of config().sections.flatMap((x) => x.settings)) { const at = s.key.lastIndexOf('.'); (parts[s.key.slice(0, at)] ??= []).push(`${s.key.slice(at + 1)} = ${s.value}`); }
+			return [200, { name: 'loaf-settings.ini', text: Object.entries(parts).map(([k, v]) => `[${k}]\n${v.join('\n')}\n`).join('\n') }];
+		}
 		if (b === 'config') return [200, config()];
 		if (b === 'images' && c === 'leftovers') {
 			if (!can(me, 's.view')) return deny('s.view');
@@ -779,5 +830,5 @@ export function createSystem(getFx, later) {
 		if (b === 'backups') return can(me, 's.view') ? [200, backups()] : deny('s.view');
 		return [404, { error: 'Not found.' }];
 	}
-	return { handle, actor, view, audit, restored, reset, isDown, paused, restoreStatus };
+	return { handle, actor, view, audit, reset, isDown, paused, restoreStatus };
 }

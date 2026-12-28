@@ -222,6 +222,9 @@ remove the deployment's containers, volumes and images too, run
 
 ## Disconnected Debian installation
 
+A new deployment starts online. On a host without internet, start it with `loaf run offline` once; the mode stays
+until you change it. An import that includes the settings brings the mode of the exporting host.
+
 Copy the trusted export folder to the destination and import it there, as
 [Debian import](transfer.md#debian-import) shows. The folder's fallback
 launcher brings its own Python. For a fresh deployment, use the

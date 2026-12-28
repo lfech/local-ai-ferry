@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import cli, commands, controls, luntu, services, store, system
+from loaf import cli, commands, config, controls, luntu, services, store, system, training
 from tests import StockDefaultsTestCase
 
 
@@ -98,6 +98,10 @@ class CommandTests(StockDefaultsTestCase):
         self.store.save({"online.enabled": "true"})
         return self.make_view()
 
+    def offline(self):
+        self.store.save({"online.enabled": "false"})
+        return self.make_view()
+
     # --- Registry ---
     def test_the_registry_covers_every_control_center_command_and_permission(self):
         expected = {
@@ -105,7 +109,7 @@ class CommandTests(StockDefaultsTestCase):
             "services.start": "s.services", "services.stop": "s.services", "mode.set": "s.mode",
             "serving.cpu": "s.mode", "resources.clean": "s.services",
             "image.build": "s.images", "image.rebuild": "s.images", "image.upgrade": "s.images",
-            "image.delete": "s.images", "image.pin": "s.images", "image.unpin": "s.images",
+            "image.delete": "s.images", "image.variant": "s.images", "image.pin": "s.images", "image.unpin": "s.images",
             "images.build": "s.images", "images.upgrade": "s.images", "images.clean": "s.images",
             "cache.clean": "s.images", "volume.delete": "x.volumes", "config.save": "s.config",
             "config.apply": "s.config", "secret.renew": "x.secrets", "model.download": "m.download",
@@ -188,7 +192,7 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual((preview["title"], preview["verb"], preview["danger"], preview["reconnects"],
                           preview["stops_luntu"]), ("Stop Luntu?", "Stop Luntu", True, False, True))
         self.assertIn("unavailable until Luntu is started again", preview["text"])
-        self.assertEqual(preview["docker"], ["docker compose stop research-ui research-ui-gate luntu-runner luntu-runner-proxy",
+        self.assertEqual(preview["docker"], ["docker compose stop luntu-ui luntu-gate luntu-runner luntu-runner-proxy",
                                              "docker compose stop luntu-guard"])
         self.assertEqual(preview["restart"], f"loaf --project-dir {self.project} --namespace= run luntu")
         namespaced = ["--project-dir", str(self.project), "--namespace=test"]
@@ -207,7 +211,7 @@ class CommandTests(StockDefaultsTestCase):
                                                "loaf.luntu.type": kind, **labels}}
 
         def texts():
-            return {name: commands.build_preview(kind, {"type": kind, **body}, self.view)["text"] for name, kind, body in (
+            return {name: " ".join(commands.build_preview(kind, {"type": kind, **body}, self.view).get("points", [])) for name, kind, body in (
                 ("luntu", "service.stop", {"service": "luntu"}), ("runner", "service.stop", {"service": "runner"}),
                 ("all", "services.stop", {}), ("telemetry", "service.stop", {"service": "telemetry"}))}
 
@@ -229,7 +233,7 @@ class CommandTests(StockDefaultsTestCase):
                                                  "in Luntu."), found[name])
             self.assertNotIn("next start of Luntu", found[name])
         self.assertNotIn("stay:", found["telemetry"])
-        self.assertIn("A running training goes on without Luntu", found["luntu"])
+        self.assertIn("A running training goes on", found["luntu"])
 
     def test_the_restart_command_of_the_system_deployment(self):
         scope = mock.Mock(system_mode=True, namespace_name="")
@@ -242,7 +246,7 @@ class CommandTests(StockDefaultsTestCase):
         with mock.patch.object(cli, "execute_plan") as plan:
             commands.run("service.stop", {"service": "luntu"}, runtime, recorder)
         steps = plan.call_args.args[1]
-        self.assertEqual([step.arguments for step in steps], [("stop", "research-ui", "research-ui-gate", "luntu-runner",
+        self.assertEqual([step.arguments for step in steps], [("stop", "luntu-ui", "luntu-gate", "luntu-runner",
                                                                  "luntu-runner-proxy")])
         # The guard's stop waits until the caller has recorded the entry as done.
         compose.execute.assert_not_called()
@@ -266,7 +270,7 @@ class CommandTests(StockDefaultsTestCase):
     def leftovers_engine(self):
         engine = self.engine
         engine.dangling_data = [
-            {"Id": "sha256:old1", "Size": 300, "Created": 1797853788, "Labels": {"com.docker.compose.service": "research-ui"}},
+            {"Id": "sha256:old1", "Size": 300, "Created": 1797853788, "Labels": {"com.docker.compose.service": "luntu-ui"}},
             {"Id": "sha256:old2", "Size": 250, "Created": 1797853000, "Labels": {}},
             {"Id": "sha256:used", "Size": 900, "Created": 1797853000, "Labels": {}}]
         engine.containers_data = [{"ImageID": "sha256:used", "Names": ["/x"], "Labels": {}}]
@@ -305,7 +309,7 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual(images["untagged"], {"count": 2, "size": 250})
         self.assertEqual(images["cache"], {"size": 610, "reclaimable": 40})
         clean = commands.build_preview("images.clean", {"type": "images.clean"}, view)
-        self.assertIn("2 untagged", clean["text"])
+        self.assertIn("2 images left over", clean["text"])
         self.assertIn("250 B", clean["text"])
         cache = commands.build_preview("cache.clean", {"type": "cache.clean"}, view)
         self.assertIn("40 B", cache["text"])
@@ -452,6 +456,83 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual(recorder.argv, [["docker", "image", "rm", tag]])
         self.assertEqual(recorder.docker, [f"docker image rm {tag}"])
 
+    # --- The variants of the worker ---
+    def worker(self, variant, *, base=None, identifier=None):
+        """What Docker says about a variant that loaf built from the bases of the settings."""
+        settings = self.view.settings
+        labels = {training.VARIANT_LABEL: variant, **{label: config.image_reference(
+            getattr(settings, name), getattr(settings, f"{name}_hash")) for name, label in training.BASE_LABELS.items()}}
+        if base:
+            labels[training.BASE_LABELS[training.variant_base(variant)]] = base
+        return {**image_data(identifier or f"sha256:{variant}"), "Config": {"Labels": labels}}
+
+    def built(self, *variants, active="cuda-slim"):
+        for variant in variants:
+            self.engine.images_data[f"loaf/swift-{variant}:latest"] = self.worker(variant)
+        if active:
+            self.engine.images_data["loaf/swift:latest"] = self.worker(active)
+
+    def test_the_worker_row_lists_its_variants(self):
+        self.built("cuda-slim", "cpu")
+        row = next(entry for entry in self.view.images()["images"] if entry["id"] == "swift")
+        self.assertEqual([(entry["id"], entry["active"], entry["state"], entry["delete"]) for entry in row["variants"]],
+                         [("cuda-slim", True, "ready", True), ("cuda", False, "missing", False), ("cpu", False, "ready", True)])
+        self.assertEqual(set(system.VARIANT_NOTES), set(config.SWIFT_MODES))
+        self.assertNotIn("variants", next(entry for entry in self.view.images()["images"] if entry["id"] == "ollama"))
+
+    def test_a_built_variant_is_switched_to_offline_and_another_needs_a_build(self):
+        self.built("cuda-slim", "cpu")
+        view = self.offline()
+        preview = commands.build_preview("image.variant", {"type": "image.variant", "image": "swift", "variant": "cpu"}, view)
+        self.assertEqual((preview["verb"], preview["docker"][0]),
+                         ("Switch", "docker image tag loaf/swift-cpu:latest loaf/swift:latest"))
+        for variant, reason in (("cuda", "no image can be built"), ("cuda-slim", "already"), ("rocm", "one of"), (None, "one of")):
+            with self.subTest(variant), self.assertRaisesRegex(commands.CommandError, reason):
+                commands.normalize("image.variant", {"type": "image.variant", "image": "swift", "variant": variant}, view)
+        # One that was built from another base than the settings name now is built again.
+        self.engine.images_data["loaf/swift-cpu:latest"] = self.worker("cpu", base="python:3.11")
+        with self.assertRaisesRegex(commands.CommandError, "no image can be built"):
+            commands.normalize("image.variant", {"type": "image.variant", "image": "swift", "variant": "cpu"}, view)
+        self.assertEqual(commands.build_preview("image.variant", {"type": "image.variant", "image": "swift", "variant": "cuda"},
+                                                self.online())["verb"], "Build and switch")
+
+    def test_the_switch_builds_only_what_is_missing_and_restarts_the_runner(self):
+        for kept in (True, False):
+            with (self.subTest(kept=kept), mock.patch.object(commands.cli, "select_worker", return_value=kept),
+                  mock.patch.object(commands.cli, "build_command") as build,
+                  mock.patch.object(commands.cli, "start_luntu") as start):
+                commands.run("image.variant", {"image": "swift", "variant": "cpu"}, self.runtime, Recorder())
+                self.assertEqual(build.called, not kept)
+                start.assert_called_once()
+                self.assertEqual(self.store.settings()["images.swift_mode"], "cpu")
+        # A failed build leaves the variant that was in use.
+        with (mock.patch.object(commands.cli, "select_worker", return_value=False),
+              mock.patch.object(commands.cli, "build_command", side_effect=RuntimeError("no disk")),
+              mock.patch.object(commands.cli, "start_luntu") as start, self.assertRaisesRegex(RuntimeError, "no disk")):
+            commands.run("image.variant", {"image": "swift", "variant": "cuda"}, self.runtime, Recorder())
+        start.assert_not_called()
+        self.assertEqual(self.store.settings()["images.swift_mode"], "cpu")
+
+    def test_each_variant_is_deleted_alone_and_the_one_in_use_with_its_name(self):
+        for variant, tags in (("cpu", ["loaf/swift-cpu:latest"]), ("cuda-slim", ["loaf/swift:latest", "loaf/swift-cuda-slim:latest"]),
+                              (None, ["loaf/swift:latest", "loaf/swift-cuda-slim:latest"])):
+            self.built("cuda-slim", "cpu")
+            body = {"image": "swift", **({"variant": variant} if variant else {})}
+            with self.subTest(variant):
+                self.assertTrue(commands.build_preview("image.delete", {"type": "image.delete", **body}, self.make_view())["danger"])
+                recorder = Recorder()
+                commands.run("image.delete", body, self.runtime, recorder)
+                self.assertEqual(recorder.argv, [["docker", "image", "rm", *tags]])
+        with self.assertRaisesRegex(commands.CommandError, "in use or not built"):
+            commands.normalize("image.delete", {"type": "image.delete", "image": "swift", "variant": "cuda"}, self.make_view())
+        # A variant that is not in use can go although a job runs on the other one.
+        self.engine.containers_data = [{"ImageID": "sha256:cuda-slim", "Labels": {}, "Names": ["/job"], "State": "running",
+                                        "Status": "Up", "Mounts": []}]
+        view = self.make_view()
+        commands.normalize("image.delete", {"type": "image.delete", "image": "swift", "variant": "cpu"}, view)
+        with self.assertRaisesRegex(commands.CommandError, "in use or not built"):
+            commands.normalize("image.delete", {"type": "image.delete", "image": "swift", "variant": "cuda-slim"}, view)
+
     # --- Volumes ---
     def test_volume_delete_validates_and_runs_the_volume_name(self):
         self.engine.volumes_data = [volume("chats"), volume("luntu")]
@@ -484,7 +565,7 @@ class CommandTests(StockDefaultsTestCase):
         preview = commands.build_preview("config.save",
                                           {"type": "config.save", "changes": {"openwebui.port": "3001"}}, self.view)
         self.assertEqual((preview["title"], preview["text"], preview["docker"], preview["verb"]),
-                         ("Save for later?", "1 settings are saved. Nothing restarts until you apply.", [], "Save"))
+                         ("Save for later?", "loaf saves 1 setting. Nothing restarts until you apply.", [], "Save"))
         apply = commands.build_preview("config.apply",
                                        {"type": "config.apply", "changes": {"openwebui.port": "3001"}}, self.view)
         self.assertEqual(apply["text"], "loaf recreates Open WebUI.")
@@ -520,10 +601,28 @@ class CommandTests(StockDefaultsTestCase):
     def inventory(self, chat=(), research=()):
         return {"chat": list(chat), "research": list(research)}
 
+    def test_no_image_is_built_or_pinned_offline(self):
+        view = self.offline()
+        for body in ({"type": "image.build", "image": "swift"}, {"type": "images.build"}, {"type": "images.upgrade"},
+                     {"type": "image.upgrade", "image": "swift"},
+                     {"type": "image.pin", "image": "mcpo", "reference": "0.0.30"},
+                     {"type": "image.unpin", "image": "mcpo"}):
+            with self.subTest(body["type"]), self.assertRaisesRegex(commands.CommandError, "no image can be built"):
+                commands.normalize(body["type"], body, view)
+
+    def test_the_overview_names_missing_and_building_images(self):
+        first = self.make_view().overview()
+        self.assertTrue(first["images"]["missing"])
+        self.assertEqual(first["images"]["building"], [])
+        row = next(row for group in first["groups"] for row in group["services"] if row["build"])
+        busy = self.make_view().overview(building=(row["image"],))
+        self.assertEqual(len(busy["images"]["building"]), 1)
+        self.assertNotIn(busy["images"]["building"][0], busy["images"]["missing"])
+
     def test_model_download_validation_and_preview(self):
         with self.assertRaisesRegex(commands.CommandError, "offline"):
             commands.build_preview("model.download", {"type": "model.download", "model": "owner/repo:Q4_K_M"},
-                                   self.view)
+                                   self.offline())
         view = self.online()
         preview = commands.build_preview("model.download", {"type": "model.download",
                                                              "model": "owner/repo:Q4_K_M"}, view)
@@ -583,7 +682,7 @@ class CommandTests(StockDefaultsTestCase):
                                                                "dataset": "eval.jsonl", "dataset_type": "general_qa",
                                                                "limit": 10}, self.view)
             self.assertEqual((measure["title"], measure["verb"]), ("Measure tiny-pcb?", "Measure"))
-            self.assertIn("first 10 samples", measure["text"])
+            self.assertIn({"label": "Samples", "value": "the first 10"}, measure["facts"])
             long_export = "r" * 100 + "@" + "t" * 40
             long_measure = commands.build_preview("model.measure", {"type": "model.measure", "export": long_export,
                                                                     "dataset": "eval.jsonl"}, self.view)
@@ -636,10 +735,12 @@ class CommandTests(StockDefaultsTestCase):
         exported = commands.build_preview("model.export", {"type": "model.export", "name": "tiny:latest",
                                                            "path": "out"}, self.view)
         self.assertEqual((exported["title"], exported["verb"]), ("Export tiny:latest?", "Export"))
-        self.assertIn(str(self.project / "out"), exported["text"])
-        (self.project / "out").mkdir()
-        (self.project / "out" / "file").write_text("x", encoding="utf-8")
+        self.assertIn({"label": "Folder", "value": str(self.project / "data/model-exports/out")}, exported["facts"])
+        (self.project / "data/model-exports/out").mkdir(parents=True)
+        (self.project / "data/model-exports/out/file").write_text("x", encoding="utf-8")
+        # The guard cannot write elsewhere in the project (RUI-10).
         for body in ({"name": "tiny:latest", "path": "out"}, {"name": "tiny:latest", "path": "../out"},
+                     {"name": "tiny:latest", "path": "."}, {"name": "tiny:latest", "path": str(self.project / "new")},
                      {"name": "bad/name", "path": "new"}, {"name": "", "path": "new"}):
             with self.subTest(export_body=body), self.assertRaises(commands.CommandError):
                 commands.build_preview("model.export", {"type": "model.export", **body}, self.view)
@@ -736,7 +837,8 @@ class CommandTests(StockDefaultsTestCase):
         self.assertNotIn("loaf-terminal-connected", [name for call in recorder.argv for name in call])
         with mock.patch.object(commands.backups, "folder_of", return_value=self.project / "backup-one"), \
                 mock.patch.object(commands.backups, "archive_of", return_value="archive") as archive_of, \
-                mock.patch.object(commands.transfer, "verify_backup") as verify:
+                mock.patch.object(commands.backups, "unlock_own", return_value=True), \
+                mock.patch.object(commands.backups, "verify") as verify:
             commands.run("backup.verify", {"name": "backup-one"}, runtime, recorder)
         archive_of.assert_called_once()
         verify.assert_called_once_with("archive", "loaf")
@@ -772,7 +874,7 @@ class CommandTests(StockDefaultsTestCase):
 
     def test_models_restore_requires_online_and_missing_defaults(self):
         with self.assertRaisesRegex(commands.CommandError, "offline"):
-            commands.build_preview("models.restore", {"type": "models.restore"}, self.view)
+            commands.build_preview("models.restore", {"type": "models.restore"}, self.offline())
         view = self.online()
         listed = view.default_models()
         missing = [model.ollama_name for model in listed.chat] + [model.name for model in listed.research]

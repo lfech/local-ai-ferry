@@ -95,6 +95,10 @@ def staging_dir(project: Path) -> Path:
     return folder if folder.stat().st_dev == project.stat().st_dev else project
 
 
+# Folders of the data directory: the note of a running import, and the models that Luntu exports as files.
+STATE_FOLDER, MODEL_EXPORTS = "state", "model-exports"
+
+
 def data_path(project: Path, relative: Path) -> Path:
     """Locate generated data. The system deployment keeps the folder dist/, which the data folder of others replaces."""
     folder = storage_dir(project)

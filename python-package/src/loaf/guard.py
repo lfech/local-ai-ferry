@@ -33,7 +33,7 @@ from typing import Mapping
 
 from aiohttp import web
 
-from . import accounts, actor, backups, cli, commands, config, interrupts, luntu, store as storage, training, transfer
+from . import accounts, actor, backups, cli, commands, config, interrupts, luntu, snapshots, store as storage, training, transfer
 from .accounts import AccountError
 from .engine import Engine, EngineError
 
@@ -121,6 +121,7 @@ class Guard:
         self._queue: queue.Queue[int | None] = queue.Queue()
         self._stop = threading.Event()
         # Set while no command changes anything. The stop of the guard itself follows its command and must not wait for it.
+        self._recovered = threading.Event()  # the start's check for an interrupted restore is over
         self._idle = threading.Event()
         self._idle.set()
         self._thread: threading.Thread | None = None
@@ -188,6 +189,7 @@ class Guard:
         try:
             self._undo_interrupted_restore()
         finally:
+            self._recovered.set()
             self._idle.set()
         while not self._stop.is_set():
             try:
@@ -345,15 +347,11 @@ class Guard:
         permissions = list(account["permissions"])
         with self.lock:
             key = self.store.vault()
-            held = next((entry for entry in self.store.held_administrators() if entry["id"] == account["id"]), None)
-        # Issue 31: an administrator that a restore kept until a restored one has a password, and what follows then.
-        hold = {"held": True, "held_until": held["until"], "held_removed": held["removed"],
-                "held_name": held["follows"]} if held else {"held": False}
         return {"id": account["id"], "name": account["name"], "permissions": permissions,
                 "role": accounts.role(permissions), "blocked": bool(account["blocked"]),
                 "created": account.get("created"), "me": account["id"] == viewer["id"],
                 "last_admin": accounts.last_administrator(all_accounts, account["id"]),
-                "encrypts": key is not None and key["account"] == account["id"], **hold}
+                "encrypts": key is not None and key["account"] == account["id"]}
 
     async def _view_call(self, action):
         def work():
@@ -453,7 +451,75 @@ class Guard:
         except AccountError as exc:
             raise ApiError(str(exc), 400) from None
         self._audit("password.change", account["id"], result="ok")
+        await self._follow_password(account["id"], new)
         return web.json_response({"ok": True})
+
+    # --- The export password (BAK-1) ---
+    def _derive(self, identifier: str, password: str, *, follow: bool) -> bool:
+        scope = self.runtime.scope()
+        return luntu.file_store(scope.project_dir, scope.namespace).derive_export_password(
+            identifier, password, luntu.SECRET_FILES, follow=follow)
+
+    # An export password that comes from a Luntu password changes with it. The new Luntu password holds already, so a
+    # failure must not look like a refused change.
+    async def _follow_password(self, identifier: str, password: str) -> None:
+        with self.lock:
+            if self.store.facts().get(storage.EXPORT_ACCOUNT) != identifier:
+                return
+        try:
+            await self._derived(self._derive, identifier, password, follow=True)
+        except (luntu.LuntuError, storage.StoreError, OSError):
+            LOG.exception("the export password did not follow the changed password")
+            self._audit("export.password", identifier, result="failed")
+            raise ApiError("The Luntu password is changed, but the export password still comes from the old one. Make it "
+                           "from the new password on the Secrets page.", 502) from None
+        self._audit("export.password", identifier, result="ok")
+
+    async def derive_export_password(self, request):
+        account = request["account"]
+        self._require(account, "x.secrets")
+        password = _password(await _json_body(request), "password")
+        try:
+            await self._with_password(account["id"], "export.password", account,
+                                      lambda own: self._derive(account["id"], password, follow=False))
+        except (luntu.LuntuError, OSError) as exc:
+            raise ApiError(str(exc), 502) from None
+        self._audit("export.password", account["id"], result="ok")
+        return web.json_response({"ok": True})
+
+    async def keep_export_password(self, request):
+        """Take the password that was entered for the next export. The export command names it by the returned reference."""
+        self._require(request["account"], "x.backups")
+        password = _password(await _json_body(request), "password")
+        try:
+            accounts.check_password(password)
+        except accounts.AccountError as exc:
+            raise ApiError(str(exc), 400) from None
+        return web.json_response({"entered": backups.ENTERED.keep(password)})
+
+    async def unlock_backup(self, request):
+        """Open an encrypted export: without a password with this deployment's own, else with the entered one. Only the key
+        of this one export stays in the memory of the guard."""
+        account = request["account"]
+        name = request.match_info["id"]
+        body = await _json_body(request)
+        entered = _password(body, "password") if body.get("password") else None
+        self._require(account, "x.backups" if entered else "s.view")
+
+        def work(own=None):
+            scope = self.runtime.scope()
+            archive = backups.archive_of(backups.folder_of(scope, name), scope.settings.archive_version_min)
+            opened = backups.unlock_own(scope, archive) if entered is None else transfer.unlock(archive, entered)
+            if entered is not None and not opened:
+                raise storage.WrongPassword("This password does not open the export, or the export is damaged.")
+            return opened
+
+        try:
+            opened = (await self._derived(work) if entered is None else
+                      await self._with_password(f"export:{name}", "export.unlock", account, work, name=name))
+        except (backups.BackupError, transfer.TransferError, luntu.LuntuError, OSError) as exc:
+            raise ApiError(str(exc), 409) from None
+        return web.json_response({"unlocked": opened})
 
     # --- Health and gate authentication ---
     async def health(self, request):
@@ -554,6 +620,7 @@ class Guard:
                     permissions=list(created["permissions"]))
         answer = self._present(created, current, all_accounts)
         answer["password"] = password
+        await self._snapshot()
         return web.json_response(answer, status=201)
 
     async def update_account(self, request):
@@ -605,6 +672,7 @@ class Guard:
             current = self.store.account(actor["id"]) or current
         recorded = {key: value for key, value in changes.items() if target.get(key) != value}
         self._audit("account.update", actor["id"], id=identifier, **recorded)
+        await self._snapshot()
         return web.json_response(self._present(updated, current, fresh))
 
     async def renew_password(self, request):
@@ -631,6 +699,7 @@ class Guard:
             except storage.StoreError as exc:
                 raise ApiError(str(exc), 409) from None
         self._audit("account.password", actor["id"], id=target["id"], name=target["name"])
+        await self._follow_password(target["id"], password)
         return web.json_response({"password": password})
 
     async def delete_account(self, request):
@@ -654,6 +723,7 @@ class Guard:
             except storage.StoreError as exc:
                 raise ApiError(str(exc), 409) from None
         self._audit("account.delete", actor["id"], id=target["id"], name=target["name"])
+        await self._snapshot()
         return web.json_response({"deleted": identifier})
 
     # --- System views ---
@@ -682,7 +752,7 @@ class Guard:
 
         def work():
             view = self.runtime.view()
-            result = view.overview()
+            result = view.overview(building=self.runtime.building())
             with self.lock:
                 facts = self.store.facts()
             result["cpu"] = view.settings.ollama_mode == "cpu" or facts.get("cpu") == "true"
@@ -695,6 +765,21 @@ class Guard:
         self._require(request["account"], "s.view")
         return web.json_response(await self._view_call(
             lambda view: view.configuration(building=self.runtime.building())))
+
+    # Every setting as one INI file; the page loads such a file into its unsaved changes.
+    async def config_file(self, request):
+        self._require(request["account"], "s.view")
+
+        def text() -> str:
+            with self.lock:
+                return snapshots.texts(self.runtime.scope())[snapshots.SETTINGS]
+
+        return web.json_response({"name": "loaf-settings.ini", "text": await asyncio.to_thread(text)})
+
+    # After a change of the accounts: their list and the settings are copied beside the backups.
+    async def _snapshot(self) -> None:
+        if luntu.in_guard():
+            await asyncio.to_thread(lambda: snapshots.take_or_warn(self.runtime.scope(), LOG.warning))
 
     async def config_check(self, request):
         self._require(request["account"], "s.view")
@@ -751,6 +836,7 @@ class Guard:
             view = self.runtime.view()
             result = view.models()
             result["local_root"] = str(view.scope.project_dir.resolve())
+            result["export_root"] = str(commands.model_exports(view.scope))
             return result
 
         return web.json_response(await asyncio.to_thread(work))
@@ -1055,6 +1141,9 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_post("/auth/sign-in", guard.auth_sign_in)
     app.router.add_get("/auth/accounts/{id}", guard.auth_account)
     app.router.add_post("/auth/password", guard.change_password)
+    app.router.add_post("/auth/secrets/derive", guard.derive_export_password)
+    app.router.add_post("/auth/backups/{id}/unlock", guard.unlock_backup)
+    app.router.add_post("/auth/backups/password", guard.keep_export_password)
     # Answers with a password go to the gate, never through Luntu.
     app.router.add_post("/auth/accounts", guard.create_account)
     app.router.add_post("/auth/accounts/{id}/password", guard.renew_password)
@@ -1068,6 +1157,7 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/system/summary", guard.summary)
     app.router.add_get("/system/overview", guard.overview)
     app.router.add_get("/system/config", guard.configuration)
+    app.router.add_get("/system/config/file", guard.config_file)
     app.router.add_post("/system/config/check", guard.config_check)
     app.router.add_get("/system/images", guard.images)
     app.router.add_get("/system/images/leftovers", guard.image_leftovers)

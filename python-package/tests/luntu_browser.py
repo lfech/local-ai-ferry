@@ -91,12 +91,22 @@ def hide_sidebar(page, out: pathlib.Path, theme: str, failures: list[str]) -> No
     main = lambda: page.locator("main").bounding_box()
     settle = lambda: page.wait_for_timeout(400)
     wide = main()["x"]
-    page.get_by_test_id("sidebar-hide").click()
-    page.wait_for_timeout(110)
+    # Hold the slide in the middle: a busy host would measure it only after its 280 ms are over.
+    hide = page.get_by_test_id("sidebar-hide")
+    hide.click(trial=True)
+    held = hide.evaluate("""async (button) => {
+        button.click();
+        await new Promise((done) => setTimeout(done));
+        const slides = document.getAnimations().filter((a) => a instanceof CSSTransition);
+        for (const slide of slides) { slide.pause(); slide.currentTime = 110; }
+        window.heldSlides = slides;
+        return slides.map((slide) => slide.transitionProperty);
+    }""")
     brand = page.get_by_test_id("luntu-brand")
-    check(page, -wide < left() < 0 and 0 < main()["x"] < wide and brand.is_visible() and "Luntu" in brand.inner_text()
+    check(page, "margin-left" in held and -wide < left() < 0 and 0 < main()["x"] < wide and brand.is_visible() and "Luntu" in brand.inner_text()
           and brand.locator("svg").count() >= 1 and brand.evaluate("e => getComputedStyle(e).zIndex") == "40",
           "the sidebar slides out while the page widens and the Luntu brand stays in front", failures)
+    page.evaluate("() => { for (const slide of window.heldSlides) slide.play(); }")
     settle()
     check(page, main()["x"] == 0 and not page.get_by_test_id("sidebar-hide").is_visible()
           and brand.is_visible() and brand.bounding_box()["x"] >= 0,
@@ -111,9 +121,21 @@ def hide_sidebar(page, out: pathlib.Path, theme: str, failures: list[str]) -> No
     page.get_by_test_id("sidebar-show").click()
     settle()
     check(page, left() == 0 and main()["x"] == wide and not page.get_by_test_id("sidebar-show").is_visible(), "the menu button brings the sidebar back", failures)
+    # Hold the slide at 110 ms as soon as it starts, whatever the speed of the computer.
+    page.evaluate("""() => {
+        window.heldSlides = [];
+        document.addEventListener('transitionrun', () => {
+            for (const slide of document.getAnimations().filter((a) => a instanceof CSSTransition && !window.heldSlides.includes(a))) {
+                slide.pause();
+                slide.currentTime = 110;
+                window.heldSlides.push(slide);
+            }
+        }, { signal: (window.stopHolding = new AbortController()).signal });
+    }""")
     page.set_viewport_size({"width": 780, "height": 860})
-    page.wait_for_timeout(110)
+    page.wait_for_function("() => window.heldSlides.length > 0")
     check(page, -wide < left() < 0, "a narrow window slides the sidebar out", failures)
+    page.evaluate("() => { window.stopHolding.abort(); for (const slide of window.heldSlides) slide.play(); }")
     settle()
     check(page, main()["x"] == 0 and page.get_by_test_id("luntu-brand").is_visible(),
           "a narrow window shows the page alone with the Luntu brand visible", failures)
@@ -700,7 +722,7 @@ def unfold(page, testid: str) -> None:
 def changing_buttons(page) -> list[str]:
     """Enabled buttons of the page that change something: not the help, sorting, sections, inspection and kind choices."""
     return page.evaluate("""() => [...document.querySelectorAll('main button:not(:disabled)')]
-        .filter((b) => !b.dataset.info && !b.classList.contains('sort') && !b.classList.contains('link') && !/-fold$|^(section-|view-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
+        .filter((b) => !b.dataset.info && !b.classList.contains('sort') && !b.classList.contains('link') && !/-fold$|^(config-export$|section-|view-|volume-inspect|model-kind|leftovers-info|backup-info-open)/.test(b.dataset.testid ?? ''))
         .map((b) => b.textContent.trim() || b.getAttribute('aria-label') || b.dataset.testid)""")
 
 
@@ -827,9 +849,8 @@ def audit_events(page, url: str, theme: str, out: pathlib.Path, failures: list[s
     check(page, page.get_by_test_id("activity-table").count() == 0 and "Sign-in failed" in row("sign-in").last.inner_text()
           and "unknown name (hidden)" in row("sign-in").last.inner_text() and "guest" not in page.locator("main").inner_text() and "Signed in" in row("sign-in").first.inner_text(),
           "sign-ins are listed, and a failed name that is no account is hidden", failures)
-    check(page, "A restore kept the administrators" in row("accounts.held").inner_text() and "held: anna" in row("accounts.held").inner_text()
-          and "removed: admin.kept" in row("accounts.released").inner_text() and "followed" not in row("accounts.released").inner_text(),
-          "the administrators that a restore kept are named, and what became of them", failures)
+    check(page, "An import merged accounts" in row("accounts.merged").inner_text() and "added: eve" in row("accounts.merged").inner_text()
+          and "kept: anna" in row("accounts.merged").inner_text(), "the accounts that an import merged are named", failures)
     check(page, "Created the account tom" in row("account.create").inner_text() and "anna" in row("account.create").inner_text()
           and "s.services" in row("account.create").inner_text() and "a-" not in " ".join(names(page, "[data-testid=audit-row] td:nth-child(2)")),
           "account changes name the account and who made them, not its number", failures)
@@ -1441,18 +1462,6 @@ def feedback(page, url: str, theme: str, out: pathlib.Path, failures: list[str])
     page.get_by_test_id("job-ended").wait_for(timeout=30000)
     check(page, page.get_by_test_id("job-ended").get_by_role("link").count() >= 1, "the end of an own training is noted with a link", failures)
     page.screenshot(path=str(out / f"{theme}-job-ended.png"))
-    # The recommended parts of an export.
-    open_page(page, url, "backups")
-    page.get_by_test_id("backup-new").click()
-    boxes = page.locator("dialog[open] input[type=checkbox]")
-    boxes.first.wait_for()
-    chosen = lambda: page.locator("dialog[open]").evaluate("d => [...d.querySelectorAll('input[type=checkbox]')].filter((c) => c.checked || c.indeterminate).length")
-    empty = chosen()
-    page.get_by_test_id("backup-create-recommended").click()
-    check(page, empty == 0 and chosen() > 0 and page.get_by_test_id("backup-create-go").is_enabled(), "an export starts empty, and one click checks the recommended parts", failures)
-    page.get_by_test_id("backup-create-none").click()
-    check(page, chosen() == 0 and page.get_by_test_id("backup-create-go").is_disabled(), "Select nothing clears them again", failures)
-    page.keyboard.press("Escape")
 
 
 def sorting(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
@@ -1506,6 +1515,72 @@ def sorting(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     confirm(page)
 
 
+def setup_images(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """A missing image offline: Overview and Images say that nothing can be built and lead online, then to the build."""
+    open_page(page, url, "images")
+    page.locator("[data-image=swift]").get_by_test_id("image-delete").click()
+    confirm(page)
+    open_page(page, url, "overview")
+    card, following = page.get_by_test_id("setup-images"), page.get_by_test_id("setup-next")
+    check(page, card.get_attribute("data-step") == "2" and following.inner_text() == "Build the image" and following.is_enabled(),
+          "online, a missing image makes building it the next step", failures)
+    page.get_by_role("button", name="Offline", exact=True).click()
+    confirm(page)
+    settle(page, 300)
+    built = page.get_by_test_id("service-build")
+    check(page, card.get_attribute("data-step") == "1" and "no image can be built" in page.get_by_test_id("setup-offline").inner_text()
+          and following.inner_text() == "Go online", "offline, the Overview says that no image can be built and offers to go online", failures)
+    check(page, built.count() >= 1 and all(b.is_disabled() and "offline" in (b.get_attribute("title") or "") for b in built.all()),
+          "offline, a service without an image has a disabled build button with its reason", failures)
+    page.screenshot(path=str(out / f"{theme}-setup-offline.png"))
+    page.set_viewport_size({"width": 420, "height": 860})
+    settle(page, 200)
+    check(page, no_overflow(page), "the setup card fits a narrow window", failures)
+    page.screenshot(path=str(out / f"{theme}-setup-narrow.png"))
+    page.set_viewport_size({"width": 1280, "height": 860})
+    open_page(page, url, "images")
+    buttons = [page.get_by_test_id("build-missing"), page.get_by_test_id("upgrade-all"), page.locator("[data-image=swift]").get_by_test_id("image-build")]
+    check(page, page.get_by_test_id("setup-offline").count() == 1 and all(b.is_disabled() for b in buttons),
+          "offline, the Images page says so and builds nothing", failures)
+    page.screenshot(path=str(out / f"{theme}-setup-offline-images.png"))
+    following.click()
+    confirm(page)
+    settle(page, 300)
+    check(page, card.get_attribute("data-step") == "2" and following.is_enabled(), "after going online the build is the next step", failures)
+    page.screenshot(path=str(out / f"{theme}-setup-online-images.png"))
+    following.click()
+    confirm(page)
+    settle(page, 600)
+    check(page, card.count() == 0 and page.get_by_test_id("build-missing").is_disabled(), "the setup card goes when every image is built", failures)
+
+
+def worker_variants(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The worker's variants: shown with their size, switched with one control, and deleted one by one."""
+    open_page(page, url, "images")
+    switch, rows = page.get_by_test_id("variant-switch"), page.get_by_test_id("variant-row")
+    state = lambda name: page.locator(f"[data-testid=variant-row][data-variant={name}]").locator("td").nth(3).inner_text()
+    button = lambda name: switch.locator(f"[data-variant={name}]")
+    check(page, rows.count() == 3 and [state(n) for n in ("cuda-slim", "cuda", "cpu")] == ["In use", "Not built", "Ready"]
+          and button("cuda-slim").get_attribute("aria-pressed") == "true", "the worker's variants show which one is in use, built or missing", failures)
+    page.screenshot(path=str(out / f"{theme}-variants.png"), full_page=True)
+    button("cpu").click()
+    check(page, page.get_by_test_id("confirm-yes").inner_text() == "Switch", "a built variant is switched to without a build", failures)
+    confirm(page)
+    settle(page, 300)
+    check(page, state("cpu") == "In use" and state("cuda-slim") == "Ready", "the switch keeps the other variant", failures)
+    page.locator("[data-testid=variant-row][data-variant=cuda-slim]").get_by_test_id("variant-delete").click()
+    confirm(page)
+    settle(page, 300)
+    check(page, state("cuda-slim") == "Not built" and state("cpu") == "In use"
+          and page.locator("[data-testid=variant-row][data-variant=cuda-slim]").get_by_test_id("variant-delete").is_disabled(),
+          "a variant is deleted alone", failures)
+    button("cuda-slim").click()
+    check(page, page.get_by_test_id("confirm-yes").inner_text() == "Build and switch", "a missing variant is built first", failures)
+    confirm(page)
+    settle(page, 300)
+    check(page, state("cuda-slim") == "In use", "the built variant is in use", failures)
+
+
 def locked_research(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     """A missing worker image locks the Research entry with its reason, and Research pages link to the fix."""
     open_page(page, url, "images")
@@ -1528,6 +1603,25 @@ def locked_research(page, url: str, theme: str, out: pathlib.Path, failures: lis
     confirm(page)
     settle(page, 600)
     check(page, page.get_by_test_id("side-research").evaluate("e => e.tagName") == "BUTTON", "Research opens again when the image is built", failures)
+
+
+def settings_file(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """All settings leave in one file; a loaded file fills the unsaved changes and saves nothing."""
+    open_page(page, url, "config")
+    with page.expect_download() as saved:
+        page.get_by_test_id("config-export").click()
+    text = pathlib.Path(saved.value.path()).read_text(encoding="utf-8")
+    check(page, saved.value.suggested_filename == "loaf-settings.ini" and "[ollama]" in text and "context_length = 16384" in text,
+          "the settings are exported to one file", failures)
+    changed = text.replace("context_length = 16384", "context_length = 8192") + "\n[gone]\nkey = 1\n"
+    page.get_by_test_id("config-file").set_input_files({"name": "mine.ini", "mimeType": "text/plain", "buffer": changed.encode()})
+    page.get_by_test_id("edit-bar").wait_for()
+    note = page.get_by_test_id("config-note").inner_text()
+    check(page, "1 change" in page.get_by_test_id("edit-bar").inner_text() and "1 setting differs" in note and "1 unknown" in note,
+          f"a loaded file shows what differs and what it left out ({note})", failures)
+    page.screenshot(path=str(out / f"{theme}-config-file.png"))
+    page.get_by_test_id("discard").click()
+    check(page, page.get_by_test_id("edit-bar").count() == 0, "a loaded file is discarded like typed changes", failures)
 
 
 def configuration(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
@@ -1605,6 +1699,15 @@ def configuration(page, url: str, theme: str, out: pathlib.Path, failures: list[
 def secrets(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     open_page(page, url, "secrets")
     page.get_by_test_id("secret-row").first.wait_for()
+    exports = page.locator("[data-secret=export-password]")
+    exports.get_by_test_id("export-derive-open").click()
+    check(page, "Both administrators need the same password" in page.get_by_test_id("export-derive-warning").inner_text(),
+          "using the Luntu password for exports warns that both administrators need the same one", failures)
+    page.screenshot(path=str(out / f"{theme}-export-derive.png"))
+    page.get_by_test_id("export-derive-password").fill("right-one")
+    page.get_by_test_id("export-derive-go").click()
+    page.wait_for_function("() => document.querySelector('[data-secret=export-password]')?.innerText.includes('Comes from the Luntu password of')")
+    check(page, page.get_by_test_id("export-derive").count() == 0, "the page names the account that the export password comes from", failures)
     row = page.locator("[data-secret=openlit-password]")
     check(page, "•" in row.get_by_test_id("secret-value").inner_text() and "mock" not in row.inner_text(), "a secret is listed redacted", failures)
     check(page, "Not stored" in page.locator("[data-secret=owui-admin]").inner_text() and page.locator("[data-secret=owui-admin]").get_by_test_id("secret-eye").count() == 0,
@@ -1757,25 +1860,6 @@ def other_research(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.get_by_test_id("perm-r.all").uncheck()
     check(page, not page.get_by_test_id("perm-r.all.write").is_checked(), "without See all research it goes too", failures)
     page.get_by_role("button", name="Close the panel").click()
-    # Administrators that a restore kept say how long and what follows; a password for a restored one ends it.
-    api.post(url + "api/mock/restored")
-    page.get_by_test_id("account-open").click()
-    page.get_by_test_id("tab-accounts").click()
-    page.get_by_test_id("account-held").first.wait_for()
-    hints = names(page, "[data-testid=account-held]")
-    check(page, hints == ["Kept after the restore until boss or chief gets a password; then removed.",
-                          "Kept after the restore until boss or chief gets a password; then becomes deputy."], f"kept administrators say until when and what follows ({hints})", failures)
-    page.screenshot(path=str(out / f"{theme}-other-held.png"))
-    page.set_viewport_size({"width": 400, "height": 860})
-    settle(page)
-    page.screenshot(path=str(out / f"{theme}-other-held-400.png"))
-    check(page, no_overflow(page), f"{theme}: the hints do not scroll the page sideways at 400 px", failures)
-    page.set_viewport_size({"width": 1280, "height": 860})
-    page.get_by_role("button", name="Close the panel").click()
-    api.post(url + "api/accounts/a-boss/password", data={})
-    left = api.get(url + "api/accounts").json()
-    check(page, not any(a["held"] for a in left) and {"boss", "deputy"} <= {a["name"] for a in left} and "anna" not in {a["name"] for a in left},
-          "a password for a restored administrator ends the hold", failures)
     api.post(url + "api/mock/reset")
     page.goto(f"{url}?as=anna")
     page.wait_for_selector("main h1")
@@ -2069,13 +2153,13 @@ def stop_luntu(page, url: str, theme: str, out: pathlib.Path, failures: list[str
 
 
 def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
-    """System → Backups: create with a part tree, restore with a pause of Luntu, delete with the trash can (CTL-14)."""
+    """System → Exports: export and restore in one dialog, with a pause of Luntu, delete with the trash can (CTL-14)."""
     open_page(page, url, "backups")
     page.get_by_test_id("backups-table").wait_for()
     rows = page.get_by_test_id("backup-row")
     check(page, rows.count() == 3 and "Unreadable" in rows.nth(2).inner_text() and rows.nth(2).get_by_test_id("backup-restore-open").is_disabled()
           and "no launcher" in rows.nth(1).inner_text() and "files" in rows.nth(0).inner_text()
-          and "data" in rows.nth(0).inner_text() and "Luntu · loaf 0.10.0 · format 3" in rows.nth(0).inner_text(),
+          and "data" in rows.nth(0).inner_text() and "Luntu · loaf 0.10.0 · format 5" in rows.nth(0).inner_text(),
           "Backups lists the export folders, an unreadable one and one without launcher", failures)
     rows.nth(0).get_by_test_id("backup-info-open").click()
     info = page.get_by_test_id("backup-info")
@@ -2088,10 +2172,78 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     info.get_by_test_id("backup-info-restore").click()
     restore = page.get_by_test_id("backup-restore")
     restore.wait_for()
-    check(page, "Created by" in restore.inner_text() and restore.get_by_test_id("restore-part-luntu").is_checked()
-          and "Projects, runs and account names" in restore.inner_text() and "Selected" in restore.inner_text(),
-          "the info popup's restore button opens the restore parts selector with the backup details", failures)
+    check(page, "by the deployment loaf" in restore.inner_text() and restore.get_by_test_id("restore-part-luntu").is_checked()
+          and restore.get_by_test_id("backup-restore-purpose-backup").is_checked() and restore.get_by_test_id("backup-restore-encryption").count() == 0
+          and "Everything · 5 parts" in restore.get_by_test_id("backup-restore-summary").inner_text(),
+          "the info popup's restore button opens the restore with everything that the export holds", failures)
+    check(page, restore.get_by_test_id("restore-part-chats").is_checked() and restore.get_by_test_id("restore-part-tools").is_disabled()
+          and "Not in this export" in restore.inner_text() and "adds its models, keeps the others" in restore.inner_text()
+          and "Replaces 4 parts" in restore.inner_text(),
+          "every part says what the restore does with it, and a missing one that it is not in the export", failures)
+    restore.get_by_test_id("backup-restore-purpose-transfer").check()
+    summary = restore.get_by_test_id("backup-restore-summary").inner_text()
+    check(page, "Transfer · 2 parts" in summary and "loaf import transfer --archive /srv/ferry/exports/20261220-1830_local-ai-ferry --replace" in summary
+          and not restore.get_by_test_id("restore-part-luntu").is_checked(), "a purpose chooses the parts of a restore and names its command", failures)
+    restore.get_by_test_id("restore-part-only-models").click()
+    check(page, "Replaces nothing on this deployment." in restore.get_by_test_id("backup-restore-summary").inner_text(),
+          "restoring only chat models replaces nothing", failures)
+    restore.get_by_test_id("backup-restore-back").click()
     page.screenshot(path=str(out / f"{theme}-backup-restore-select.png"))
+    restore.get_by_test_id("backup-restore-cancel").click()
+
+    # An encrypted export that the saved password does not open asks for its password in the same dialog.
+    row = page.locator("[data-backup='20261212-0915_local-ai-ferry']")
+    check(page, row.get_by_test_id("backup-encrypted").count() == 1 and page.get_by_test_id("backup-encrypted").count() == 1,
+          "the list marks the encrypted export", failures)
+    # Its info popup asks for the password, too, when Verify needs it.
+    row.get_by_test_id("backup-info-open").click()
+    info = page.get_by_test_id("backup-info")
+    info.wait_for()
+    info.get_by_test_id("backup-info-verify").click()
+    secret = info.get_by_test_id("backup-unlock-password")
+    secret.wait_for()
+    waits = info.get_by_test_id("backup-info-verify").is_disabled() and page.get_by_test_id("confirm").count() == 0
+    secret.fill("wrong-one")
+    info.get_by_test_id("backup-info-verify").click()
+    info.get_by_test_id("backup-unlock-error").wait_for()
+    check(page, waits and secret.input_value() == "" and page.get_by_test_id("confirm").count() == 0,
+          "Verify asks for the password of an export that the saved one does not open", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-verify-password.png"))
+    info.get_by_test_id("backup-info-done").click()
+    row.get_by_test_id("backup-restore-open").click()
+    secret = restore.get_by_test_id("backup-unlock-password")
+    secret.wait_for()
+    check(page, restore.get_by_test_id("backup-restore-go").is_disabled() and restore.get_by_test_id("restore-part-chats").is_enabled()
+          and "The saved export password does not open it" in restore.inner_text(),
+          "the parts of an encrypted export can be chosen before its password is entered", failures)
+    secret.fill("wrong-one")
+    secret.press("Enter")
+    page.get_by_test_id("backup-unlock-error").wait_for()
+    check(page, "does not open the export" in page.get_by_test_id("backup-unlock-error").inner_text() and secret.input_value() == ""
+          and page.get_by_test_id("confirm").count() == 0, "a wrong export password is named and the field is emptied", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-unlock.png"))
+    for width in (780, 400):
+        page.set_viewport_size({"width": width, "height": 860})
+        page.wait_for_timeout(200)
+        check(page, page.locator("dialog[open]").evaluate("d => d.scrollWidth <= d.clientWidth"), f"{theme}: the restore does not scroll sideways at {width} px", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    tests_it = restore.get_by_test_id("backup-unlock-check")
+    blocked = tests_it.is_disabled()
+    secret.fill("wrong-one")
+    tests_it.click()
+    page.get_by_test_id("backup-unlock-error").wait_for()
+    refused = restore.get_by_test_id("backup-opened").count() == 0
+    secret.fill("right-one")
+    tests_it.click()
+    restore.get_by_test_id("backup-opened").wait_for()
+    page.screenshot(path=str(out / f"{theme}-backup-unlocked.png"))
+    check(page, blocked and refused and secret.count() == 0 and page.get_by_test_id("confirm").count() == 0,
+          "Check password tries the password without restoring", failures)
+    restore.get_by_test_id("backup-restore-go").click()
+    page.get_by_test_id("confirm").wait_for()
+    check(page, "Restore 20261212-0915" in page.get_by_test_id("confirm").inner_text() and restore.get_by_test_id("backup-opened").count() == 1,
+          "the right export password goes on to the confirmation", failures)
+    page.get_by_test_id("confirm-cancel").click()
     restore.get_by_test_id("backup-restore-cancel").click()
     page.wait_for_timeout(200)
     check(page, page.locator("dialog[open]").count() == 0, "the restore parts selector closes with Cancel", failures)
@@ -2099,59 +2251,123 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     form = page.get_by_test_id("backup-create")
     form.wait_for()
     page.wait_for_function("() => /[0-9] (B|KB|MB|GB|TB)/.test(document.querySelector('[data-testid=backup-create]')?.innerText ?? '')")
-    check(page, "Folder" in form.inner_text() and "Launcher" in form.inner_text() and "Selected" in form.inner_text()
-          and "GB" in form.inner_text() and "MB" in form.inner_text(),
-          "the new backup popup shows the destination, launcher, selected summary and part sizes", failures)
     part = lambda key: form.get_by_test_id(f"create-part-{key}")
-    fold = lambda key: form.get_by_test_id(f"create-part-fold-{key}")
-    check(page, part("config").count() == 0 and fold("project").get_attribute("aria-expanded") == "false"
-          and "Selected 0 parts" in form.inner_text() and not part("project").is_checked() and fold("images").is_visible(),
-          "the new export groups start folded with nothing selected", failures)
-    fold("project").click()
-    fold("volumes").click()
-    check(page, not part("config").is_checked() and not part("installers").is_checked() and part("telemetry").is_disabled(),
-          "the new export starts with the parts unselected and an unavailable part is off", failures)
-    form.get_by_test_id("create-part-project-all").click()
-    check(page, part("config").is_checked() and part("installers").is_checked() and part("source").is_checked(),
-          "a meta section's all selects every part in it", failures)
-    form.get_by_test_id("create-part-project-none").click()
-    check(page, not part("config").is_checked() and not part("source").is_checked(), "a meta section's none clears its parts", failures)
-    part("config").check()
-    form.get_by_test_id("create-part-volumes-all").click()
-    part("terminals").check()
+    only = lambda key: form.get_by_test_id(f"create-part-only-{key}")
+    purpose = lambda key: form.get_by_test_id(f"backup-create-purpose-{key}")
+    summary = lambda: form.get_by_test_id("backup-create-summary").inner_text()
+    check(page, "/srv/ferry/exports" in form.inner_text() and "with the launcher" in form.inner_text()
+          and purpose("backup").is_checked() and "Full backup · 17 parts" in summary() and "loaf export backup" in summary()
+          and "Holds everything that was made here" in summary() and part("telemetry").is_disabled(),
+          "a new export starts as a full backup of every available part", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-create.png"))
+    only("docker-images").click()
+    check(page, part("image:swift").is_checked() and not part("installers").is_checked() and "loaf export images" in summary(),
+          "the Docker images are a section of their own, apart from installers and source", failures)
+    purpose("transfer").check()
+    check(page, part("models").is_checked() and part("image:swift").is_checked() and part("research-datasets").is_checked()
+          and not part("chats").is_checked() and not part("config").is_checked() and "Not a backup" in summary()
+          and "Chat keeps running" in summary(), "Transfer takes what was downloaded or built and says what it leaves out", failures)
+    purpose("local").check()
+    check(page, part("chats").is_checked() and part("luntu").is_checked() and part("models-training").is_checked()
+          and part("research-datasets").is_checked() and not part("models").is_checked()
+          and "publish them again" in summary() and "Chat stops" in summary(), "Local data takes what was made here", failures)
+    part("terminals").uncheck()
+    check(page, not purpose("local").is_checked() and "Own selection" in summary() and part("webui").evaluate("b => b.indeterminate"),
+          "changing a part makes it an own selection", failures)
+    form.get_by_test_id("backup-create-back").click()
+    check(page, purpose("local").is_checked() and part("terminals").is_checked(), "one click goes back to the purpose", failures)
     part("chats").uncheck()
     check(page, not part("terminals").is_checked(), "clearing a part clears the parts that need it", failures)
-    part("terminals").check()
-    check(page, part("chats").is_checked(), "a part checks the part that it needs", failures)
-    fold("images").click()
-    part("images").click()
-    check(page, part("image:research").is_checked() and part("images").is_checked(), "a partly chosen group checks all its parts", failures)
-    part("images").click()
-    check(page, not part("image:ollama").is_checked() and not part("image:luntu").is_checked(), "a group clears all its parts", failures)
-    page.screenshot(path=str(out / f"{theme}-backup-create.png"))
-    page.get_by_test_id("backup-create-go").click()
+    only("terminals").click()
+    check(page, part("chats").is_checked() and "2 parts" in summary(), "Only checks one part and the part that it needs", failures)
+    only("config").click()
+    check(page, part("config").is_checked() and "1 part ·" in summary() and "loaf export config" in summary(), "Only settings is one click", failures)
+    part("model-store").check()
+    check(page, part("models").is_checked() and part("models-research").is_checked() and part("config").is_checked(), "a group checks all its parts", failures)
+    part("model-store").uncheck()
+    part("image:ollama").check()
+    check(page, not part("models").is_checked() and "takes all images or none" in summary(), "a group clears its parts, and single images have no command", failures)
+    part("image:ollama").uncheck()
+    part("config").uncheck()
+    check(page, form.get_by_test_id("backup-create-go").is_disabled() and "Nothing selected" in summary(), "an export needs at least one part", failures)
+    only("webui").click()
+
+    # The password is on the same page: the saved one, or one for this export only.
+    form.get_by_test_id("backup-encrypt").check()
+    check(page, form.get_by_test_id("backup-password-saved").is_checked() and "--encrypt" in summary()
+          and form.get_by_test_id("backup-create-go").is_enabled(), "an encrypted export takes the saved password at first", failures)
+    form.get_by_test_id("backup-create-go").click()
     page.get_by_test_id("confirm-yes").click()
+    note = page.get_by_test_id("export-password")
+    note.wait_for()
+    if note.get_by_test_id("export-password-unlock").count():
+        note.get_by_test_id("export-password-unlock").fill("wrong-one")
+        note.get_by_test_id("export-password-show").click()
+        note.get_by_test_id("export-password-error").wait_for()
+        check(page, note.get_by_test_id("export-password-value").count() == 0, "a wrong Luntu password does not show the export password", failures)
+        note.get_by_test_id("export-password-unlock").fill("right-one")
+        note.get_by_test_id("export-password-show").click()
+    value = note.get_by_test_id("export-password-value")
+    value.wait_for()
+    page.screenshot(path=str(out / f"{theme}-export-password.png"))
+    check(page, len(value.inner_text()) > 8 and "only once" in note.inner_text(), "the saved export password is shown once, to be written down", failures)
+    note.get_by_test_id("export-password-done").click()
+    check(page, value.count() == 0, "the export password leaves the page with its dialog", failures)
     page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 4", timeout=15000)
+    page.get_by_test_id("backup-new").click()
+    form.wait_for()
+    only("webui").click()
+    form.get_by_test_id("backup-encrypt").check()
+    form.get_by_test_id("backup-password-own").check()
+    first, second = form.get_by_test_id("backup-password"), form.get_by_test_id("backup-password-repeat")
+    blocked = form.get_by_test_id("backup-create-go").is_disabled()
+    first.fill("too-weak")
+    second.fill("too-weak")
+    weak = form.get_by_test_id("backup-create-go").is_disabled() and "12 to 256" in form.get_by_test_id("backup-password-note").inner_text()
+    first.fill("Entered-Password-1")
+    differs = form.get_by_test_id("backup-create-go").is_disabled() and "twice" in form.get_by_test_id("backup-password-note").inner_text()
+    second.fill("Entered-Password-1")
+    check(page, blocked and weak and differs and form.get_by_test_id("backup-create-go").is_enabled() and "--password-stdin" in summary(),
+          "an own password must be strong and entered twice", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-password.png"))
+    page.get_by_test_id("backup-create-go").click()
+    page.get_by_test_id("confirm").wait_for()
+    page.screenshot(path=str(out / f"{theme}-backup-create-confirm.png"))
+    check(page, "Made here" in page.get_by_test_id("confirm-list").first.inner_text() and "/srv/ferry/exports" in page.get_by_test_id("confirm-facts").inner_text(),
+          "the export confirmation lists its contents and where it goes", failures)
+    check(page, "loaf does not keep" in page.get_by_test_id("confirm-warning").inner_text() and "Entered-Password-1" not in page.get_by_test_id("confirm").inner_text(),
+          "the confirmation says that the entered password encrypts the export", failures)
+    page.get_by_test_id("confirm-yes").click()
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 5", timeout=15000)
     check(page, page.get_by_test_id("backup-create").count() == 0, "a created backup appears first and the form closes", failures)
+    page.get_by_test_id("backup-row").first.get_by_test_id("backup-info-open").click()
+    info.get_by_test_id("backup-info-verify").click()
+    info.get_by_test_id("backup-unlock-password").fill("Entered-Password-1")
+    info.get_by_test_id("backup-info-verify").click()
+    page.get_by_test_id("confirm").wait_for()
+    check(page, "Verify 2026" in page.get_by_test_id("confirm").inner_text() and info.get_by_test_id("backup-opened").count() == 1,
+          "the entered password goes on to verify the export", failures)
+    page.get_by_test_id("confirm-cancel").click()
+    info.get_by_test_id("backup-info-done").click()
     page.locator("[data-backup='20261212-0915_local-ai-ferry']").get_by_test_id("backup-delete").click()
     page.get_by_test_id("confirm-yes").click()
-    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 3", timeout=15000)
+    page.wait_for_function("() => document.querySelectorAll('[data-testid=backup-row]').length === 4", timeout=15000)
     check(page, page.locator("[data-backup='20261212-0915_local-ai-ferry']").count() == 0 and is_red_trash(page, "backup-delete"),
           "a backup is deleted with its red trash can", failures)
     page.locator("[data-backup='20261220-1830_local-ai-ferry']").get_by_test_id("backup-restore-open").click()
     restore = page.get_by_test_id("backup-restore")
     restore.wait_for()
-    check(page, restore.get_by_test_id("restore-part-luntu").is_checked() and restore.get_by_test_id("restore-part-installers").count() == 0,
+    check(page, restore.get_by_test_id("restore-part-luntu").is_checked() and restore.get_by_test_id("restore-part-installers").is_disabled(),
           "restoring offers every part that the backup holds, checked", failures)
     page.get_by_test_id("backup-restore-go").click()
     page.get_by_test_id("confirm").wait_for()
-    reminder = page.get_by_test_id("confirm-reminder").inner_text()
-    replaces = page.get_by_test_id("confirm-replaces").inner_text()
-    warning = page.get_by_test_id("confirm-warning").inner_text()
-    check(page, "Final reminder" in reminder and "Luntu's settings, accounts and ledger" in replaces
-          and "Luntu's settings, accounts and ledger" not in warning and "moved aside" in warning
+    lists = page.get_by_test_id("confirm-list")
+    replaces, adds = lists.filter(has_text="Replaces your current data").inner_text(), lists.filter(has_text="Adds").inner_text()
+    page.screenshot(path=str(out / f"{theme}-backup-restore-confirm.png"))
+    check(page, "Accounts and projects" in replaces and "Chat models" not in replaces and "comes back" in replaces
+          and "Chat models" in adds and "stay" in adds
           and not page.get_by_test_id("confirm-yes").evaluate("b => b.classList.contains('danger')"),
-          "the final restore reminder separates the parts to restore from the warning and uses the normal blue button", failures)
+          "the restore confirmation lists what it replaces apart from what it adds and uses the normal blue button", failures)
     page.get_by_test_id("confirm-yes").click()
     page.get_by_test_id("restoring").wait_for(timeout=15000)
     check(page, page.locator("main [data-testid=backups-table]").count() == 0
@@ -2196,8 +2412,8 @@ def parity_controls(page, url: str, theme: str, out: pathlib.Path, failures: lis
     page.get_by_test_id("local-model-card").wait_for()
     import_button = page.get_by_test_id("local-import-start")
     check(page, import_button.is_disabled()
-          and "/srv/ferry/project" in page.get_by_test_id("local-model-note").inner_text(),
-          "System Models shows the local model card and its local_root", failures)
+          and "/srv/ferry/project/data/model-exports" in page.get_by_test_id("local-model-note").inner_text(),
+          "System Models shows the local model card and its folders", failures)
     page.get_by_test_id("local-import-path").fill("models/local-model")
     check(page, import_button.is_disabled(), "local Import stays disabled without a name", failures)
     page.get_by_test_id("local-import-name").fill("local-model")
@@ -2219,8 +2435,18 @@ def parity_controls(page, url: str, theme: str, out: pathlib.Path, failures: lis
           and info.get_by_test_id("backup-info-error").count() == 0
           and order == ["backup-info-done", "backup-info-verify", "backup-info-restore"],
           "backup info inspects cleanly and keeps Close, Verify and Restore in order", failures)
+    check(page, "not yet" in info.get_by_test_id("backup-info-verified").inner_text() and page.get_by_test_id("backup-verified").count() == 0,
+          "an export without a check is not marked as verified", failures)
+    info.get_by_test_id("backup-info-verify").click()
+    page.get_by_test_id("confirm-yes").click()
+    page.wait_for_function("() => document.querySelector('[data-testid=backup-info-verified]')?.innerText.includes('undamaged')", timeout=15000)
+    page.screenshot(path=str(out / f"{theme}-backup-verified.png"))
     info.get_by_test_id("backup-info-done").click()
     page.wait_for_selector("[data-testid=backup-info]", state="detached")
+    mark = rows.nth(0).get_by_test_id("backup-verified")
+    check(page, mark.count() == 1 and page.get_by_test_id("backup-verified").count() == 1 and mark.inner_text() == "verified" and "undamaged" in mark.get_attribute("title"),
+          "a verified export shows a green field beside its name", failures)
+    page.screenshot(path=str(out / f"{theme}-backups-verified.png"))
 
     page.goto(url + "#/models")
     page.wait_for_selector("[data-testid=ollama-models]")
@@ -2276,7 +2502,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.on("request", lambda r: not r.url.startswith((origin, "data:")) and problems.append("external: " + r.url))
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
-    steps = (sidebar_and_dialogs, audit_events, sorting, locked_research, configuration, secrets, account_panel, image_versions, backups,
+    steps = (sidebar_and_dialogs, audit_events, sorting, worker_variants, settings_file, setup_images, locked_research, configuration, secrets, account_panel, image_versions, backups,
              stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing)
     if theme == "light":
         steps = (parity_controls,) + steps
@@ -2297,7 +2523,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     # Luntu is recreated during the walk (502), and a wrong password and an invalid account name are refused on purpose.
     # A restore pauses Luntu, which then answers 503. The steps about failures get refused requests on purpose, 401 after the
     # own password changed included.
-    refused = ("/api/me/password", "/api/accounts", "/secrets/seal", "/show", "/resume", "/api/runs", "/r999", "b=r999", "/api/runs/r1", "/rename")
+    refused = ("/api/me/password", "/api/accounts", "/secrets/seal", "/unlock", "/show", "/resume", "/api/runs", "/r999", "b=r999", "/api/runs/r1", "/rename")
     problems = [p for p in problems if not any(code in p for code in ("502", "503", "401"))
                 and not (any(f"status of {code}" in p for code in ("400", "404", "409", "429", "500")) and p.split("?")[0].endswith(refused) or "b=r999" in p or "/r999" in p)]
     check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)

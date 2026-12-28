@@ -9,6 +9,7 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+from typing import Sequence
 
 from . import jobs
 from .workers import source
@@ -65,7 +66,7 @@ class Config:
         namespace = env.get("LOAF_NAMESPACE", "loaf")
         return cls(
             namespace=namespace, image=env.get("LOAF_LUNTU_WORKER_IMAGE", f"loaf/swift:{namespace}"),
-            cpu_variant=env.get("LOAF_LUNTU_WORKER_VARIANT", "cuda") == "cpu",
+            cpu_variant=env.get("LOAF_LUNTU_WORKER_VARIANT", "cuda-slim") == "cpu",
             models_volume=env.get("LOAF_LUNTU_MODELS_VOLUME", f"{namespace}-models-research"),
             training_volume=env.get("LOAF_LUNTU_TRAINING_VOLUME", f"{namespace}-models-training"),
             datasets_volume=env.get("LOAF_LUNTU_DATASETS_VOLUME", f"{namespace}-research-datasets"),
@@ -105,10 +106,10 @@ def default_memory() -> int:
 
 
 def container_body(config: Config, *, entrypoint: str, command: list[str], mounts: list[dict], labels: dict,
-                   env: dict, network: str = "none", device_ids: list[int] | None = (), tmpfs: str = "4g",
+                   env: dict, network: str = "none", device_ids: Sequence[int] | None = (), tmpfs: str = "4g",
                    image: str | None = None, user: str = WORKER_USER) -> dict:
     """The fixed template of every worker; `device_ids` is None for all GPUs and empty for none (SYS-6, RUI-10)."""
-    host = {"ReadonlyRootfs": True, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges:true"],
+    host: dict = {"ReadonlyRootfs": True, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges:true"],
             "NetworkMode": network, "Tmpfs": {"/tmp": f"rw,exec,size={tmpfs}"}, "ShmSize": 2 << 30, "PidsLimit": 4096,
             "Mounts": mounts, "AutoRemove": False}
     if config.memory:
@@ -136,9 +137,9 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
     if not config.cpu_mode and not batch["gpus"]:
         raise ValueError("no GPU is assigned to the job: a worker never falls back to the CPU on a GPU host")
     arguments = jobs.swift_arguments(job, batch)
-    inputs = list(job["datasets"]) + [value for name in ("val_dataset",) for value in
-                                  (arguments.get(name) if isinstance(arguments.get(name), list) else [arguments.get(name)])
-                                  if isinstance(value, str)]
+    validation = arguments.get("val_dataset")
+    inputs = list(job["datasets"]) + [value for value in (validation if isinstance(validation, list) else [validation])
+                                      if isinstance(value, str)]
     spec = {"id": job["id"], "account": job["account"], "project": job["project"], "type": job["type"],
             "recipe": job.get("recipe"), "recipe_version": job.get("recipe_version"),
             "command": jobs.TRAIN_TYPES[job["type"]], "argv": jobs.argument_vector(arguments), "arguments": arguments,
@@ -240,7 +241,9 @@ def export_helper_body(config: Config, job: dict, action: str) -> dict:
         mounts = [volume_mount(config.training_volume, "/exports", subpath="exports")]
         request = {"action": action, "root": "/exports", "pending": pending, "folder": folder}
     else:
-        mounts = [volume_mount(config.training_volume, "/runs")]
+        # It checks the checkpoint in ui/ and writes only exports/.
+        mounts = [volume_mount(config.training_volume, "/runs/ui", subpath="ui", readonly=True),
+                  volume_mount(config.training_volume, "/runs/exports", subpath="exports")]
         from_job = ({"checkpoint": job["checkpoint"]} if job.get("checkpoint") is not None
                     else {"model": job["model"]})
         quantization, template = export_options(job)

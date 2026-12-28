@@ -6,7 +6,10 @@ import { confirmAction } from './command.svelte';
 import { checkpointName, isTraining, onBehalf, runDetail, runTitle } from './util';
 
 type Item = Pick<Run, 'id' | 'type' | 'title' | 'recipe' | 'kind' | 'status' | 'progress'> & Partial<Run>;
-const named = (run: Item) => [runTitle(run), runDetail(run as Run)].filter(Boolean).join(', ');
+/** The job that a question is about, for its rows. */
+const job = (run: Item) => [{ label: 'Job', value: [runDetail(run as Run), run.id].filter(Boolean).join(' · ') }];
+/** The short points of a question, without the empty ones; the last one names the owner of somebody else's research. */
+const points = (of: Foreign, ...texts: (string | false)[]) => [...texts, onBehalf(of).trim()].filter((text) => !!text) as string[];
 
 /** Cancelling needs the permission that starts this kind of job. */
 export const mayCancel = (run: Pick<Run, 'type' | 'status' | 'read_only'>) =>
@@ -14,26 +17,27 @@ export const mayCancel = (run: Pick<Run, 'type' | 'status' | 'read_only'>) =>
 
 export function cancelRun(run: Item): Promise<boolean> {
 	const started = run.status === 'running' && run.progress != null;
+	const at = started ? `It is at ${Math.round(run.progress! * 100)} %. ` : '';
 	const lost = run.status === 'waiting' || run.status === 'queued'
 		? 'It has not started yet.'
-		: isTraining(run)
-			? `${started ? `It is at ${Math.round(run.progress! * 100)} %. ` : ''}Checkpoints that it has saved stay; the progress after the last one is lost.`
-			: `${started ? `It is at ${Math.round(run.progress! * 100)} %. ` : ''}Its unfinished result is discarded.`;
+		: at + (isTraining(run) ? 'The progress after its last checkpoint is lost.' : 'Its unfinished result is discarded.');
 	return confirmAction({
-		title: `Cancel ${runTitle(run)}?`, text: `${named(run)} (${run.id}). ${lost}${isTraining(run) ? ' Steps that wait for its result are cancelled too.' : ''}${onBehalf(run)}`,
+		title: `Cancel ${runTitle(run)}?`, text: lost, facts: job(run),
+		points: points(run, isTraining(run) && run.status === 'running' && 'Checkpoints that it has saved stay.', isTraining(run) && 'Steps that wait for its result are cancelled too.'),
 		verb: 'Cancel job', keep: run.status === 'running' ? 'Keep running' : 'Keep it', danger: true, run: () => api.cancel(run.id)
 	});
 }
 
 export const deleteRun = (run: Item) => confirmAction({
 	title: `Delete ${runTitle(run)}?`,
-	text: `${named(run)} (${run.id}) leaves every list.${isTraining(run) ? ' Its checkpoint files stay on disk, but Luntu no longer shows them.' : run.type === 'evaluate' ? ' Its scores are removed.' : ' What it produced stays.'}${onBehalf(run)}`,
+	text: isTraining(run) ? 'It leaves every list. Its checkpoint files stay on disk, but Luntu no longer shows them.' : run.type === 'evaluate' ? 'It leaves every list, and its scores are removed.' : 'It leaves every list. What it produced stays.',
+	facts: job(run), points: points(run),
 	verb: 'Delete', danger: true, run: () => api.deleteRun(run.id)
 });
 
 export const deleteCheckpoint = (path: string, of: Foreign = {}) => confirmAction({
 	title: `Delete ${checkpointName(path)}?`,
-	text: `The folder ${path} is deleted and cannot be restored. Models exported from it stay.${onBehalf(of)}`,
+	text: 'It cannot be restored. Models exported from it stay.', facts: [{ label: 'Folder', value: path }], points: points(of),
 	verb: 'Delete', danger: true, run: () => api.deleteCheckpoint(path)
 });
 
@@ -70,14 +74,14 @@ export async function repeatRun(run: Item): Promise<Run | null> {
 	let next: Run | null = null;
 	if (neverStarted(run)) {
 		await confirmAction({
-			title: 'Queue this step again?', text: `${named(run)} (${run.id}) never started. It waits again for the result of the step before it, or of the newest repetition of that step.${onBehalf(run)}`,
+			title: 'Queue this step again?', text: 'It never started. It waits again for the result of the step before it, or of the newest repetition of that step.', facts: job(run), points: points(run),
 			verb: 'Queue again', danger: false, run: async () => (next = await api.repeat(run.id, await stepToWaitFor(run)))
 		});
 		return next;
 	}
 	await confirmAction({
 		title: 'Train again?',
-		text: `${named(run)} trains again from its start as a new job, with the same model, datasets and settings. The checkpoints of ${run.id} stay.${onBehalf(run)}`,
+		text: 'A new job trains from the start with the same model, datasets and settings. The checkpoints of this one stay.', facts: job(run), points: points(run),
 		verb: 'Train again', danger: false, run: async () => (next = await api.repeat(run.id))
 	});
 	return next;
@@ -87,7 +91,7 @@ export async function resumeRun(run: Item): Promise<Run | null> {
 	let next: Run | null = null;
 	await confirmAction({
 		title: 'Resume training?',
-		text: `A new job continues ${named(run)} from its newest checkpoint that holds the optimizer state, with the same settings and datasets.${onBehalf(run)}`,
+		text: 'A new job continues from the newest checkpoint that can be resumed, with the same settings and datasets.', facts: job(run), points: points(run),
 		verb: 'Resume', danger: false, run: async () => (next = await api.resume(run.id))
 	});
 	return next;
@@ -95,6 +99,6 @@ export async function resumeRun(run: Item): Promise<Run | null> {
 
 export const deleteTraining = (id: string, name: string, of: Foreign = {}) => confirmAction({
 	title: `Delete training ${name}?`,
-	text: `Its page and steps are removed. The jobs, checkpoints, datasets and exports that it made stay.${onBehalf(of)}`,
+	text: 'Its page and steps are removed. The jobs, checkpoints, datasets and exports that it made stay.', points: points(of),
 	verb: 'Delete', danger: true, run: () => api.deleteProject(id)
 });

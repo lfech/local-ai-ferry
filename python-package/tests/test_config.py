@@ -121,7 +121,7 @@ class ConfigTests(StockDefaultsTestCase):
              ref(defaults.openlit_clickhouse_image, defaults.openlit_clickhouse_image_hash)),
         ):
             with self.subTest(path=path.name, pattern=pattern):
-                self.assertEqual(re.findall(pattern, path.read_text(encoding="utf-8")), [expected])
+                self.assertEqual(set(re.findall(pattern, path.read_text(encoding="utf-8"))), {expected})
 
     # Paths, booleans and integers are read literally, without shell expansion.
     def test_ini_reads_literal_paths_and_typed_values(self):
@@ -235,7 +235,7 @@ class ConfigTests(StockDefaultsTestCase):
             ("[images]\nopenlit_image_hash = sha256:" + "a" * 64 + "\n", "openlit_image_hash"),
             ("[images]\nollama_mode = loaf-ollama-cpu\n", "ollama_mode: expected one of cpu, cuda12, cuda13, full"),
             ("[images]\nvllm_image = vllm@sha256:" + "a" * 64 + "\n", "vllm_image: .*_image_hash"),
-            ("[images]\nswift_mode = rocm\n", "swift_mode: expected one of cuda, cuda-slim, cpu"),
+            ("[images]\nswift_mode = rocm\n", "swift_mode: expected one of cuda-slim, cuda, cpu"),
             ("[images]\nwebui_mode = full\n", "unknown setting"),
         ):
             with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
@@ -764,7 +764,7 @@ class ConfigCommandTests(unittest.TestCase):
     def test_config_only_lists_and_rejects_editing(self):
         for operands in (["set", "openwebui.port=3300"], ["apply"], ["ui-2-cli"], ["cli-2-ui"], ["list", "extra"]):
             with self.subTest(operands=operands), redirect_stdout(io.StringIO()), \
-                    self.assertRaisesRegex(config.ConfigError, "Only 'loaf config list' is available"):
+                    self.assertRaisesRegex(config.ConfigError, "Only 'loaf config list', 'export FILE' and 'import FILE'"):
                 cli.config_command(self.args, self.scope, self.compose, operands, timeout=300)
 
     def test_cli_refuses_removed_config_commands_and_options(self):

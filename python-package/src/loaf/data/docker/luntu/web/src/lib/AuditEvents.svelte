@@ -37,9 +37,9 @@
 	const TITLES: Record<string, string> = {
 		'sign-in': 'Signed in', 'password.change': 'Changed the own password', 'account.create': 'Created the account',
 		'account.update': 'Changed the account', 'account.password': 'Set a new password for', 'account.delete': 'Deleted the account',
-		'secrets.seal': 'Encrypted the secrets', 'secrets.open': 'Ended the encryption of the secrets',
+		'secrets.seal': 'Encrypted the secrets', 'export.password': 'Made the export password from a Luntu password', 'export.unlock': 'Opened an encrypted export', 'secrets.open': 'Ended the encryption of the secrets',
 		'secret.show': 'Showed a secret', 'research.on-behalf': 'Changed the research of',
-		'accounts.held': 'A restore kept the administrators', 'accounts.released': 'The accounts of the restore apply to the kept administrators'
+		'accounts.merged': 'An import merged accounts'
 	};
 	// What was done for another account: the request as words. The item is a detail of its own.
 	const DONE: [RegExp, string][] = [
@@ -51,7 +51,7 @@
 	];
 	const done = (action: unknown) => DONE.find(([pattern]) => pattern.test(String(action)))?.[1] ?? String(action);
 	const FAILED: Record<string, string> = {
-		'sign-in': 'Sign-in failed', 'password.change': 'Changing the own password failed', 'secrets.seal': 'Encrypting the secrets failed',
+		'sign-in': 'Sign-in failed', 'password.change': 'Changing the own password failed', 'secrets.seal': 'Encrypting the secrets failed', 'export.password': 'Making the export password from a Luntu password failed', 'export.unlock': 'Opening an encrypted export failed',
 		'secrets.open': 'Ending the encryption of the secrets failed', 'secret.show': 'Showing a secret failed'
 	};
 	// A kind that this page does not know yet stays readable: "token.create" becomes "Token create".

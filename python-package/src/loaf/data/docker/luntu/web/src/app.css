@@ -72,6 +72,7 @@ label.field > :not(span) { color: var(--text); font-size: 14px; }
 	background: var(--bg-sunk); color: var(--muted); border: 1px solid var(--line);
 }
 .pill.succeeded { color: var(--ok); }
+.pill.verified { color: var(--ok); background: color-mix(in srgb, var(--ok) 14%, transparent); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
 .pill.running, .pill.retrying { color: var(--accent); }
 .pill.failed, .pill.invalid, .pill.missing { color: var(--bad); }
 .pill.queued, .pill.waiting { color: var(--warn); }
@@ -97,7 +98,7 @@ tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
 .tone-ok { color: var(--ok); } .tone-warn { color: var(--warn); } .tone-bad { color: var(--bad); }
 .tone-muted { color: var(--muted); } .tone-accent { color: var(--accent); }
 .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.seg button { flex: 1; background: none; border: 0; padding: 6px 12px; cursor: pointer; }
+.seg button { flex: 1; white-space: nowrap; background: none; border: 0; padding: 6px 12px; cursor: pointer; }
 .seg button.on { background: var(--accent); color: var(--accent-ink); }
 .seg button:disabled { opacity: 0.55; cursor: not-allowed; }
 .link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; }

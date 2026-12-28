@@ -32,7 +32,7 @@ Build the new images while connected, or load them from an export of this releas
 ```bash
 loaf build luntu
 loaf build openlit   # only with [openlit] enabled
-loaf build           # also the research worker image, about 27 GB with CUDA
+loaf build           # also the research worker image, 9.3 GB with cuda-slim
 loaf run
 ```
 
@@ -43,6 +43,11 @@ recipes as unavailable. Until the other images are rebuilt, loaf refuses what an
 - Luntu now asks its administrator to confirm the password, which [encrypts the secrets](configuration.md#encrypt-the-secrets).
 - OpenLIT users are signed out once. At its start, OpenLIT takes over the `openlit-password` secret as the password of
   its administrator, and updates its stored ClickHouse connection to the current `openlit-clickhouse` secret. [OpenLIT](insight.md#openlit)
+- Two of Luntu's containers have new names: `NAMESPACE-research-ui-1` is `NAMESPACE-luntu-ui-1` and
+  `NAMESPACE-research-ui-gate-1` is `NAMESPACE-luntu-gate-1`. `loaf run` removes the old ones. Their volumes and networks
+  keep their names.
+- The example model lists lost the `models.` in front: `model-examples/models.8gb.ini` is `model-examples/8gb.ini` now.
+  Change `[launcher] models_file` when it names one of them.
 - `models.local.ini` is no longer read. Move its entries into the `models.ini` beside it, then delete the file.
 - `config/secrets/` is no longer read. The secrets are in Luntu's settings database; `loaf secrets` lists them. Delete the
   folder when you have taken over what you need: its files are in plain text. While it exists in the project or the

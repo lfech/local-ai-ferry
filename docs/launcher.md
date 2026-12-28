@@ -23,9 +23,9 @@ name          = granite-4.0-h-350m
 model_gguf    = hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M
 revision_gguf = ddc201ef6faff3b04a26f28055fe61cba9a8f9e7
 
-[models.research.qwen2.5-0.5b-instruct]
-model_safetensors    = hf.co/Qwen/Qwen2.5-0.5B-Instruct
-revision_safetensors = 7ae557604adf67be50417f59c2c2f167def9a775
+[models.research.qwen2.5-0.5b]
+model_safetensors    = hf.co/Qwen/Qwen2.5-0.5B
+revision_safetensors = 060db6499f32faf8b98477b0a26969ef7d8b9987
 
 [models.chat.own]
 path = files/own.gguf
@@ -90,7 +90,7 @@ apply the rebuild.
 
 ```bash
 loaf build
-loaf download models --models-file docs/examples/models/models.16gb.ini
+loaf download models --models-file docs/examples/models/16gb.ini
 loaf status
 loaf run offline
 ```
@@ -219,7 +219,7 @@ To see the exact Compose commands that would run for the 8 GB selection,
 preview it with `-v`.
 
 ```bash
-loaf -v download --models-file docs/examples/models/models.8gb.ini --dry-run
+loaf -v download --models-file docs/examples/models/8gb.ini --dry-run
 ```
 
 [Shared options](cli-help.md#shared-options)

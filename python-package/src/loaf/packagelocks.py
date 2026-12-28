@@ -11,7 +11,7 @@ import re
 import subprocess
 from tempfile import TemporaryDirectory
 
-from . import assets, config
+from . import assets, basepull, config, store
 
 
 class LockError(RuntimeError):
@@ -86,7 +86,10 @@ def locked_version(lock: Lock, path: Path) -> str | None:
 
 # The SHA-256 of the gitleaks release that a lock names.
 def gitleaks_sha256(path: Path) -> str:
-    return re.search(r"sha256:([0-9a-f]{64})$", path.read_text(encoding="utf-8"), re.MULTILINE)[1]
+    found = re.search(r"sha256:([0-9a-f]{64})$", path.read_text(encoding="utf-8"), re.MULTILINE)
+    if found is None:
+        raise ValueError(f"{path} names no SHA-256 for gitleaks")
+    return found[1]
 
 
 # The lock file of a release: the shipped one, or the settings folder's. Returns (folder, file name) or None.
@@ -101,6 +104,13 @@ def lock_for(lock: Lock, version: str, layer_dirs: Sequence[Path]) -> tuple[Path
 # writes nothing but the lock, atomically, so a failure leaves the settings folder unchanged.
 def relock(lock: Lock, version: str, config_dir: Path, base: str | None = None) -> Path:
     destination = config_dir / lock.stored
+    if store.ENVIRONMENT in os.environ:  # in Luntu's command guard, which has no route to a registry
+        references = basepull.bases((lock.directory / "Dockerfile").read_text(encoding="utf-8"), lock.target,
+                                    {"PYTHON_IMAGE": base} if base else {})
+        try:
+            basepull.pull(references, lambda command: subprocess.run(command, check=True, capture_output=True), basepull.present)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            raise LockError(f"The base images to lock {lock.label} {version} could not be pulled: {exc}") from None
     with TemporaryDirectory(prefix=f"loaf-{lock.id}-lock-") as scratch:
         command = ["docker", "build", "--target", lock.target, "--build-arg", f"{lock.arg}={version}",
                    *(("--build-arg", f"PYTHON_IMAGE={base}") if base else ()), "--output", f"type=local,dest={scratch}",

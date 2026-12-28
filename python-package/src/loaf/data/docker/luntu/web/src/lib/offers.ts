@@ -18,7 +18,7 @@ export function offerFor(text: string | null | undefined): Offer | null {
 	for (const [pattern, service] of SERVICES) {
 		if (pattern.test(message)) return { kind: 'service', service };
 	}
-	if (/loaf is offline: downloads need the internet|switch the deployment online|Downloads are off/i.test(message)) {
+	if (/loaf is offline: (?:downloads need the internet|no image can be built)|loaf is offline, so no image can be built|switch the deployment online|Downloads are off/i.test(message)) {
 		return { kind: 'online' };
 	}
 	if (/has no image yet|The worker image .* is missing|image is not built|image .* is missing/i.test(message)) {

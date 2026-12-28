@@ -270,10 +270,10 @@ Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
   Remove the volumes loaf-v2-models, loaf-v2-chats, loaf-v2-terminals, loaf-v2-tools, \
 loaf-v2-telemetry, loaf-v2-telemetry-dashboard, loaf-v2-models-research, loaf-v2-research-datasets, \
-loaf-v2-models-training, loaf-v2-luntu, loaf-v2-research-ui-gate, loaf-v2-luntu-runner-docker
+loaf-v2-models-training, loaf-v2-luntu, loaf-v2-research-ui-gate, loaf-v2-luntu-runner-docker, loaf-v2-luntu-guard-docker, loaf-v2-terminal-server-docker
   Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
 loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/telemetry:v2, loaf/luntu:v2, \
-loaf/swift:v2, loaf/dataprep:v2
+loaf/swift:v2, loaf/swift-cuda-slim:v2, loaf/swift-cuda:v2, loaf/swift-cpu:v2, loaf/dataprep:v2
 """)
 
     # Bad command shapes fail before any Docker call or prompt.

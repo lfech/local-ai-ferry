@@ -143,6 +143,7 @@ rm /etc/loaf/cli.ini
 
 # Purging must remove package files but keep operator exports.
 touch /var/lib/loaf/exports/kept
+mkdir -p /var/lib/loaf/state /var/lib/loaf/model-exports
 dpkg --purge loaf >/dev/null
 
 [ ! -e /usr/bin/loaf ] || fail "launcher remains after purge"
@@ -150,4 +151,85 @@ dpkg --purge loaf >/dev/null
 [ ! -e /usr/lib/python3/dist-packages/loaf ] || fail "package files or bytecode remain after purge"
 [ ! -e /etc/loaf ] || fail "/etc/loaf remains after purge"
 [ -e /var/lib/loaf/exports/kept ] || fail "purge removed an export"
+[ ! -e /var/lib/loaf/state ] && [ ! -e /var/lib/loaf/model-exports ] || fail "purge left empty folders"
+
+# PKG-5, CFG-6: upgrade from the previous package. /deb/loaf-previous.deb is a lower version whose packaged model list
+# differs, so the administrator's edit of that conffile meets a changed default.
+new_version=$(dpkg-deb --field /deb/loaf.deb Version)
+dpkg --force-depends -i /deb/loaf-previous.deb >/dev/null
+previous_version=$(dpkg-query -W -f '${Version}' loaf)
+dpkg --compare-versions "$previous_version" lt "$new_version" || fail "the previous package is not older"
+
+# Settings and data of a deployment in use: an edited conffile, an administrator's cli.ini, exports, backups and caches.
+printf '\n# Model added by the administrator.\n' >> /etc/loaf/models.ini
+printf '[launcher]\nnamespace = upgrade-fixture\n' > /etc/loaf/cli.ini
+chmod 640 /etc/loaf/cli.ini
+mkdir -p /var/lib/loaf/backups/loaf-upgrade-fixture /var/lib/loaf/dist/install-cache/pip
+echo export > /var/lib/loaf/exports/upgrade-kept
+echo backup > /var/lib/loaf/backups/loaf-upgrade-fixture/loaf.json
+echo wheel > /var/lib/loaf/dist/install-cache/pip/kept.whl
+chmod 2770 /var/lib/loaf/dist/install-cache/pip
+
+# Names, modes, owners and contents of the deployment's settings and data.
+snapshot() {
+    find /etc/loaf /var/lib/loaf ! -name models.ini.dpkg-dist -printf '%p %m %u:%g\n' | sort
+    find /etc/loaf /var/lib/loaf -type f ! -name models.ini.dpkg-dist -exec sha256sum {} + | sort
+}
+snapshot > /tmp/before-upgrade
+
+# Keep the administrator's edited conffile, as apt does with --force-confold; dpkg keeps the new default beside it.
+dpkg --force-depends --force-confold -i /deb/loaf.deb >/dev/null
+check_kept() {
+    [ "$(dpkg-query -W -f '${Status} ${Version}' loaf)" = "install ok installed $new_version" ] || fail "$1: package state"
+    snapshot | diff /tmp/before-upgrade - >&2 || fail "$1: settings or data changed"
+    cmp -s "$defaults/models.ini" /etc/loaf/models.ini.dpkg-dist || fail "$1: new packaged model list"
+    [ "$(stat -c %a:%U /etc/loaf)" = 750:root ] || fail "$1: /etc/loaf permissions"
+    [ "$(stat -c %a /etc/loaf/cli.ini)" = 640 ] || fail "$1: administrator's cli.ini permissions"
+    [ "$(stat -c %a:%U /var/lib/loaf)" = 3770:root ] || fail "$1: /var/lib/loaf permissions"
+    [ "$(stat -c %a /var/lib/loaf/exports)" = 2770 ] || fail "$1: export directory permissions"
+    loaf version | head -1 | grep -Fqx "loaf $new_version" || fail "$1: reported version"
+    loaf --system status --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf-upgrade-fixture)' \
+        || fail "$1: administrator's settings"
+}
+check_kept "upgrade"
+
+# A killed maintainer script leaves the package half-configured; dpkg --configure -a completes it.
+mkdir -p /tmp/interrupt
+printf '#!/bin/sh\nkill -9 "$PPID"\n' > /tmp/interrupt/py3compile
+chmod 755 /tmp/interrupt/py3compile
+if PATH="/tmp/interrupt:$PATH" dpkg --force-depends -i /deb/loaf.deb >/tmp/interrupted.log 2>&1; then
+    fail "the killed postinst went unnoticed"
+fi
+[ "$(dpkg-query -W -f '${Status}' loaf)" = "install ok half-configured" ] || fail "state after the killed postinst"
+dpkg --force-depends --configure -a >/dev/null
+check_kept "configure after a killed postinst"
+
+# Removal without purge keeps settings and data; an unpacked, unconfigured reinstall is completed by dpkg.
+dpkg --remove loaf >/dev/null
+[ "$(dpkg-query -W -f '${Status}' loaf)" = "deinstall ok config-files" ] || fail "state after removal"
+[ ! -e /usr/bin/loaf ] || fail "launcher remains after removal"
+[ ! -e /usr/lib/python3/dist-packages/loaf ] || fail "package files remain after removal"
+dpkg --force-depends --unpack /deb/loaf.deb >/dev/null
+[ "$(dpkg-query -W -f '${Status}' loaf)" = "install ok unpacked" ] || fail "state after unpacking"
+dpkg --force-depends --configure -a >/dev/null
+check_kept "reinstall after removal"
+rm /etc/loaf/cli.ini
+
+# Docker problems end with a message, not a traceback. The Debian package installed without Docker here.
+if loaf --system status >/tmp/docker.stdout 2>/tmp/docker.stderr; then
+    fail "status succeeded without the Docker client"
+fi
+grep -Fq "Docker is not installed" /tmp/docker.stderr || fail "message without the Docker client"
+! grep -q Traceback /tmp/docker.stderr || fail "traceback without the Docker client"
+# The host's Docker client, when it runs here, meets a daemon that is not there.
+if [ -x /opt/docker-cli/docker ] && /opt/docker-cli/docker --version >/dev/null 2>&1; then
+    if PATH="/opt/docker-cli:$PATH" DOCKER_HOST=unix:///run/loaf-missing.sock \
+            loaf --system run offline --cpu >/tmp/docker.stdout 2>/tmp/docker.stderr; then
+        fail "run succeeded without a Docker daemon"
+    fi
+    grep -Fq 'Error: Docker is not running' /tmp/docker.stderr || fail "message without a Docker daemon"
+    ! grep -q Traceback /tmp/docker.stderr || fail "traceback without a Docker daemon"
+else
+    echo "Skipped the unreachable Docker daemon message: no runnable Docker client at /opt/docker-cli/docker."
+fi
 echo "Debian package checks passed on $(. /etc/os-release && echo "$PRETTY_NAME") with Python $(python3 -c 'import platform; print(platform.python_version())')."

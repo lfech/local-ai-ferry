@@ -312,7 +312,7 @@
       "description": "Let a model read your documents (plain text rows) with small adapter layers.",
       "stats": [
         "first in cycle",
-        "long \u00b7 light"
+        "long · light"
       ],
       "essentials": [
         {
@@ -367,7 +367,7 @@
       "description": "Let a model read your documents with LoRA adapters on a 4-bit quantized base model.",
       "stats": [
         "first in cycle",
-        "long \u00b7 lightest"
+        "long · lightest"
       ],
       "essentials": [
         {
@@ -426,7 +426,7 @@
       "description": "Continue training every weight on your documents. Needs the most memory.",
       "stats": [
         "first in cycle",
-        "long \u00b7 heavy"
+        "long · heavy"
       ],
       "essentials": [
         {
@@ -477,7 +477,7 @@
       "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
       "stats": [
         "after PT",
-        "quick \u00b7 light"
+        "quick · light"
       ],
       "essentials": [
         {
@@ -532,7 +532,7 @@
       "description": "LoRA adapters on a 4-bit quantized base model: lighter on memory for larger models.",
       "stats": [
         "after PT",
-        "quick \u00b7 lightest"
+        "quick · lightest"
       ],
       "essentials": [
         {
@@ -591,7 +591,7 @@
       "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
       "stats": [
         "after PT",
-        "quick \u00b7 heavy"
+        "quick · heavy"
       ],
       "essentials": [
         {
@@ -642,7 +642,7 @@
       "description": "Teach a chat model to prefer chosen answers over rejected ones with LoRA adapters.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 light"
+        "slow · light"
       ],
       "essentials": [
         {
@@ -698,7 +698,7 @@
       "description": "DPO with a 4-bit base model, for less GPU memory.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 lightest"
+        "slow · lightest"
       ],
       "essentials": [
         {
@@ -756,7 +756,7 @@
       "description": "DPO over all weights of a chat model. Needs much more memory than LoRA.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 heavy"
+        "slow · heavy"
       ],
       "essentials": [
         {
@@ -807,7 +807,7 @@
       "description": "Teach a chat model to prefer chosen answers over rejected ones without a reference model.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 light"
+        "slow · light"
       ],
       "essentials": [
         {
@@ -863,7 +863,7 @@
       "description": "Simple preference optimization with a reference-free margin; pairs chosen and rejected answers.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 light"
+        "slow · light"
       ],
       "essentials": [
         {
@@ -919,7 +919,7 @@
       "description": "Contrastive preference optimization, without a reference model.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 light"
+        "slow · light"
       ],
       "essentials": [
         {
@@ -975,7 +975,7 @@
       "description": "Teach a chat model from unpaired examples marked desirable or undesirable with a label.",
       "stats": [
         "last in cycle",
-        "slow \u00b7 light"
+        "slow · light"
       ],
       "essentials": [
         {
@@ -1868,7 +1868,7 @@
         "group": "Luntu",
         "name": "Luntu and sign-in gate",
         "info": "http://localhost:3002/luntu/ (reconnects by itself)",
-        "service": "research-ui",
+        "service": "luntu-ui",
         "image": "luntu",
         "self": true
       }
@@ -2041,6 +2041,12 @@
         "Open WebUI administrator",
         "Chosen at the first sign-up. Only its hash exists.",
         ""
+      ],
+      [
+        "export-password",
+        "Export password",
+        "Opens the encrypted exports of this deployment",
+        "Loaf-7kq2m-x9wtr-b4hzn-e6pvc-3ydgs-u8fja"
       ],
       [
         "openlit-password",
@@ -2339,34 +2345,21 @@
       {
         "id": 7,
         "time": "2026-12-19T09:40:00Z",
-        "kind": "accounts.held",
+        "kind": "accounts.merged",
         "account": "host",
         "detail": {
-          "held": [
+          "added": [
+            "eve"
+          ],
+          "updated": [],
+          "kept": [
             "anna"
           ],
-          "reason": "the restored administrators have no password",
+          "renamed": [],
           "result": "ok"
         },
         "account_name": null,
         "target_name": null
-      },
-      {
-        "id": 8,
-        "time": "2026-12-19T09:50:00Z",
-        "kind": "accounts.released",
-        "account": "a-anna",
-        "detail": {
-          "id": "a-anna",
-          "removed": [
-            "admin.kept"
-          ],
-          "followed": [],
-          "kept": [],
-          "result": "ok"
-        },
-        "account_name": "anna",
-        "target_name": "anna"
       }
     ]
   }

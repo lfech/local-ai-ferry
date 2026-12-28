@@ -61,7 +61,7 @@ def configuration(environ: dict[str, str]) -> dict:
 
 # Run the collector with its configuration in the environment; Compose runs this container as nobody.
 def main() -> int:
-    config = configuration(os.environ)
+    config = configuration(dict(os.environ))
     environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LOAF_COLLECTOR_CONFIG": json.dumps(config)}
 
     # Pass the collector config through the environment, so no file is written.

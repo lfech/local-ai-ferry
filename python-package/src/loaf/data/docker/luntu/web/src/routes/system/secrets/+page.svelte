@@ -5,6 +5,7 @@
 	import Icon from '../../../lib/Icon.svelte';
 	import Loading from '../../../lib/Loading.svelte';
 	import Modal from '../../../lib/Modal.svelte';
+	import PasswordDialog from '../../../lib/PasswordDialog.svelte';
 	import { copyLater } from '../../../lib/util';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { system, type SecretRow } from '../../../lib/system';
@@ -98,6 +99,14 @@
 			busy = false;
 		}
 	}
+	// The export password can come from the Luntu password of an administrator, who enters it once more.
+	const administrator = $derived(may && can('x.users'));
+	let deriving = $state(false);
+	async function derive(entered: string) {
+		await system.deriveExportPassword(entered);
+		hide('export-password');
+		void loader.run();
+	}
 	const closeAsk = () => { asking = null; password = error = ''; };
 	onDestroy(() => {
 		for (const id of Object.keys(shown)) hide(id);
@@ -131,6 +140,14 @@
 			</form>
 		</Modal>
 	{/if}
+	{#if deriving}
+		<PasswordDialog title="Use your Luntu password for exports?" label="Luntu password of {app.account}" verb="Use this password" testid="export-derive"
+			username={app.account ?? ''} autocomplete="current-password" onsend={derive} onclose={() => (deriving = false)}>
+			<p>loaf makes the export password from it, and changes it whenever this Luntu password changes.</p>
+			<p class="warn-text" data-testid="export-derive-warning"><strong>Both administrators need the same password.</strong> Another deployment opens these exports without asking only when its administrator has the same Luntu password and uses it for exports, too.</p>
+			<p class="small muted">Whoever guesses this password can open the exports, so it must be a strong one. Exports that exist still need the password they were made with.</p>
+		</PasswordDialog>
+	{/if}
 	{#if rows}
 		<div class="card flush">
 			<table class="mid" data-testid="secrets-table">
@@ -138,7 +155,7 @@
 				<tbody>
 					{#each rows as r (r.id)}
 						<tr data-testid="secret-row" data-secret={r.id}>
-							<th scope="row">{r.name}<div class="muted small help">{r.help}</div></th>
+							<th scope="row">{r.name}<div class="muted small help">{r.help}{#if r.derived}. Comes from the Luntu password of {r.derived}{/if}</div></th>
 							<td>
 								<div class="value">
 									<span class="mono grow" data-testid="secret-value">{!r.stored ? 'Not stored by loaf' : r.id in shown ? shown[r.id] : '••••••••••••••••'}</span>
@@ -153,6 +170,7 @@
 										<button class="btn icon-btn" data-testid="secret-copy" aria-label="{copied[r.id] ? 'Copied' : 'Copy'} {r.name}" title="{copied[r.id] ? 'Copied' : 'Copy'} {r.name}"
 											disabled={!may} onclick={() => act(r, 'copy')}><Icon name={copied[r.id] ? 'check' : 'copy'} size={18} /></button>
 										<button class="btn" data-testid="secret-renew" disabled={!may || !r.renew} onclick={() => runCommand({ type: 'secret.renew', secret: r.id })}>Renew</button>
+										{#if r.id === 'export-password' && administrator}<button class="btn" data-testid="export-derive-open" onclick={() => (deriving = true)}>Use Luntu password</button>{/if}
 									</div>
 								{/if}
 							</td>
@@ -167,6 +185,8 @@
 <style>
 	table { min-width: 640px; }
 	th { width: 27%; } td:nth-child(2) { width: 45%; }
+	.btns { flex-wrap: wrap; }
+	.warn-text { color: var(--warn); }
 	.state :global(svg) { flex: none; color: var(--muted); }
 	.unlock { position: relative; display: grid; gap: 12px; padding: 20px; }
 	.help { font-weight: 400; }

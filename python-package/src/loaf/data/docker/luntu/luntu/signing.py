@@ -1,4 +1,4 @@
-"""The signed account header that research-ui-gate sends to Luntu (docs/proposals/done/llm-research/README.md)."""
+"""The signed account header that luntu-gate sends to Luntu (docs/proposals/done/llm-research/README.md)."""
 
 import hashlib
 import hmac

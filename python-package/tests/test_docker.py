@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from loaf import cli, config, transfer
+from loaf import cli, config, proxypolicies, transfer
 from tests import DATA, TESTS_DIR, test_docker_gpu
 from tests.docker_support import (
     DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_TESTS, PROJECT_IMAGES, command, compose_command, compose_config,
@@ -351,13 +351,24 @@ class OptionalServiceContractTests(unittest.TestCase):
         settings = config.Settings(insight_openlit_enabled="true")
         services = compose_config(profiles=(*cli.PROFILES, "insight", "luntu"), settings=settings)["services"]
         own = {name: [("luntu", "/run/secrets", True, f"secrets/{folder}")] for name, folder in {
-            "insight-openlit": "openlit", "insight-openlit-clickhouse": "clickhouse", "research-ui-gate": "gate"}.items()}
+            "insight-openlit": "openlit", "insight-openlit-clickhouse": "clickhouse", "luntu-gate": "gate"}.items()}
         own["luntu-guard"] = [("luntu", "/luntu/settings", None, "settings"), ("luntu", "/run/secrets", True, "secrets/guard")]
         for name, mounts in own.items():
             with self.subTest(name):
                 self.assertEqual(self.secret_mounts(services[name]), mounts)
                 self.assertNotRegex(json.dumps(services[name]["environment"]), r'"[A-Z_]*(PASSWORD|SECRET)":')
         self.assertNotIn("insight-telemetry", {name for name, service in services.items() if self.secret_mounts(service)})
+
+    # RUI-10: of the project, the guard writes only the settings and the folders that hold no code.
+    def test_the_guard_mounts_the_project_read_only(self):
+        services = compose_config(profiles=(*cli.PROFILES, "luntu"))["services"]
+        binds = {mount["source"]: bool(mount.get("read_only")) for mount in services["luntu-guard"]["volumes"] if mount["type"] == "bind"}
+        writable = {source for source, read_only in binds.items() if not read_only}
+        self.assertTrue(binds["/nonexistent"])
+        self.assertEqual(writable, {f"/nonexistent/{name}" for name in (
+            "config", "exports", "state", "model-exports", "logs", "install-cache", "luntu-package")})
+        proxy = services["luntu-guard-proxy"]["environment"]
+        self.assertEqual({proxy[name] for name in proxypolicies.GUARD_WRITES}, writable)
 
     # Web search adds an internal SearXNG with no published ports.
     def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
@@ -378,7 +389,7 @@ class OptionalServiceContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")
         self.assertEqual(webui["environment"]["SEARXNG_QUERY_URL"], "http://searxng:8080/search")
         # Offline, Open WebUI offers no search that could not answer (CTL-4).
-        offline = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=config.Settings(web_search_enabled=True))
+        offline = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=config.Settings(web_search_enabled=True, online=False))
         self.assertEqual(offline["services"]["open-webui"]["environment"]["ENABLE_WEB_SEARCH"], "false")
 
     # The terminal server stays on its private control network with the key secret.

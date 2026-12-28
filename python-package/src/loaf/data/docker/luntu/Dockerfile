@@ -1,6 +1,6 @@
 # Dockerfile - loaf/luntu: Luntu, loaf's research UI (docs/proposals/done/llm-research/README.md). One image for five
-# services: the web app (`python3 -m luntu.app`), its runner (`python3 -m luntu.runner`), the runner's Docker socket
-# proxy (`python3 -m loaf.dockerproxy`), the command guard (`python3 -m loaf.guard`) and the sign-in gate
+# services: the web app (`python3 -m luntu.app`), its runner (`python3 -m luntu.runner`), the Docker socket proxies
+# (`python3 -m loaf.dockerproxy`), the command guard (`python3 -m loaf.guard`) and the sign-in gate
 # (`python3 /opt/luntu/gate.py`). Nothing is downloaded at run time; npm and pip fetch only while building.
 
 # The frontend: a static SvelteKit build (Apache-2.0, MIT and ISC packages pinned by web/package-lock.json).

@@ -3,7 +3,7 @@ import { ApiError } from './api';
 import { app, commandStarted, fail } from './app.svelte';
 import { system, type CommandBody, type Preview } from './system';
 
-export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger' | 'restart' | 'replaces'> {
+export interface Question extends Pick<Preview, 'title' | 'text' | 'verb' | 'danger' | 'restart' | 'lists' | 'facts' | 'points' | 'warning'> {
 	docker: string[];
 	/** The button that changes nothing (default Cancel). */
 	keep?: string;

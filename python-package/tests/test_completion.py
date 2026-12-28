@@ -70,8 +70,9 @@ class CompletionScriptTests(unittest.TestCase):
             with self.subTest(command=command), redirect_stdout(io.StringIO()) as output, \
                     self.assertRaises(SystemExit):
                 cli.main([*command.split(), "--help"])
+            # Only the option column: on a wide terminal the descriptions beside it name options, too.
             shown = [word.rstrip(",") for line in output.getvalue().splitlines() if line.startswith("  -")
-                     for word in line.split() if word.startswith("-")]
+                     for word in line[2:].partition("  ")[0].split() if word.startswith("-")]
             self.assertEqual([flag for flag in options[command] if flag in shown],
                              [flag for flag in shown if flag in options[command]])
 

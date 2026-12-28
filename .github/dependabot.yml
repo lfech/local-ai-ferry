@@ -1,0 +1,31 @@
+# Dependabot security updates for the committed manifests.
+# The project pins and tests every upstream version itself, so version updates stay off: open-pull-requests-limit 0
+# disables them, while security update pull requests keep GitHub's own limit. Security updates themselves are enabled
+# in the repository settings (Code security, Dependabot security updates).
+# Docker images have no advisories that Dependabot acts on; the Vulnerability scan workflow reports on them.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
+  # Hash-pinned requirements of the images, the optional test packages and the showcase recording.
+  - package-ecosystem: pip
+    directories:
+      - /python-package/src/loaf/data/docker/dataprep
+      - /python-package/src/loaf/data/docker/luntu
+      - /python-package/src/loaf/data/docker/mcpo
+      - /python-package/src/loaf/data/docker/swift
+      - /python-package/tests
+      - /showcase/video-demo
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+
+  - package-ecosystem: npm
+    directory: /python-package/src/loaf/data/docker/luntu/web
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0

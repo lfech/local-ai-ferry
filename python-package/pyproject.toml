@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 # --- Distribution metadata and command registration ---
 [project]
 name = "local-ai-ferry"
-version = "0.15.0"
+version = "0.16.0"
 description = "Local AI Ferry prepares, transfers and runs offline Ollama and Open WebUI deployments"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -102,3 +102,29 @@ loaf = [
     "data/docker/luntu/web/build/**",
     "data/docker/luntu/web/.svelte-kit/**",
 ]
+
+# --- Development checks (verify.yml); never part of the wheel's dependencies ---
+[dependency-groups]
+lint = ["ruff==0.17.8", "mypy==2.5.0", "aiohttp==3.14.5"]
+
+# Real bugs only, no style rules: pyflakes and the bugbear checks for likely mistakes. The scope grows module by module.
+[tool.ruff]
+target-version = "py310"
+include = ["src/loaf/**/*.py"]
+
+[tool.ruff.lint]
+select = ["F", "B"]
+# Style or taste rather than defects: loop variables named but unused, calls in defaults, getattr/setattr with
+# constants, raise without from, and zip without strict=.
+ignore = ["B007", "B008", "B009", "B010", "B904", "B905"]
+
+# Non-strict: functions without annotations stay unchecked, and Optional narrowing waits for a later step.
+[tool.mypy]
+python_version = "3.10"
+# mypy-containers.ini has the programs under data/docker, which run in their images.
+files = ["src/loaf/*.py"]
+mypy_path = "src"
+ignore_missing_imports = true
+follow_imports = "silent"
+check_untyped_defs = false
+strict_optional = true

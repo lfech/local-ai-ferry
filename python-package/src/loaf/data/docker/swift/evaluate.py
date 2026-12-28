@@ -92,7 +92,7 @@ def checkpoint_folder(relative: str) -> Path:
     return folder
 
 
-def research_model_folder(path_text: str) -> Path:
+def research_model_folder(path_text: str | None) -> Path:
     """Return a research model folder below /models, matching export.py's allowed /models [/hub] paths."""
     if not isinstance(path_text, str) or not path_text.startswith("/models/"):
         raise ValueError(f"the research model {path_text!r} must be below /models")
@@ -246,8 +246,9 @@ def evaluate_text_model(label: str, source: str, target_kind: str, base_model: s
         torch = torch_module
         from transformers import AutoModelForCausalLM
 
-        base_folder = None
+        base_folder: Path | None = None
         adapter_folder = None
+        tokenizer_folders: list[Path | None]
         if label == "base":
             model_folder = research_model_folder(base_model)
             tokenizer_folders = [model_folder]

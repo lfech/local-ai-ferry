@@ -7,14 +7,13 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
-from platform import freedesktop_os_release, libc_ver
+from platform import freedesktop_os_release
 import re
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
-import sysconfig
 from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp
 from typing import Iterable, Iterator, Sequence
 from urllib.parse import urlsplit
@@ -338,7 +337,7 @@ def deb_packages(directories: Iterable[Path], names: Sequence[str] = TOOLKIT_PAC
 # Pick the newest staged toolkit whose package set is complete for this architecture.
 def staged_toolkit(directories: Iterable[Path]) -> list[Path]:
     arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
-    versions = {}
+    versions: dict[str, dict] = {}
     for (name, version, package_arch), path in deb_packages(directories):
         if package_arch == arch:
             versions.setdefault(version, {}).setdefault(name, path)
@@ -459,6 +458,20 @@ def download_toolkit_packages(staging: Path) -> list[Path]:
         raise SetupError("APT did not download a complete NVIDIA Container Toolkit package set.")
 
     return packages
+
+
+NVIDIA_RUNTIME_HINT = ("Docker has no NVIDIA runtime, so no container can use the GPU. Register it with 'sudo nvidia-ctk "
+                       "runtime configure --runtime=docker', then 'sudo systemctl restart docker'.")
+
+
+# Whether Docker answers and knows no NVIDIA runtime; the toolkit's package does not register it.
+def nvidia_runtime_missing() -> bool:
+    try:
+        result = subprocess.run(["docker", "info", "--format", "{{json .Runtimes}}"], capture_output=True, text=True,
+                                check=False, timeout=10)
+        return result.returncode == 0 and "nvidia" not in json.loads(result.stdout)
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        return False
 
 
 # Install the toolkit if missing, then keep a complete set of installers for offline use.
@@ -625,7 +638,7 @@ def docker_package_set(suite: str, installed: dict[str, str]) -> tuple[str, ...]
 
 # Read the package versions from a Docker installer cache.
 def cached_docker(cache: Path) -> dict[str, set[str]]:
-    versions = {}
+    versions: dict[str, set[str]] = {}
     for stanza in (cache / "Packages").read_text(encoding="utf-8").split("\n\n"):
         fields = dict(re.findall(r"(?m)^(Package|Version): (\S+)$", stanza))
         if len(fields) == 2:
@@ -847,8 +860,8 @@ def cache_venv_packages(python: Path, cache: Path) -> None:
         ["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n", *names],
         capture_output=True, text=True,
     )
-    installed = [tuple(line.split("\t")[:3]) for line in result.stdout.splitlines()
-                 if line.endswith("\tinstalled")]
+    rows = (line.split("\t") for line in result.stdout.splitlines() if line.endswith("\tinstalled"))
+    installed = [(name, version, architecture) for name, version, architecture, _ in rows]
     if len(installed) != len(names):
         # Venv support comes from elsewhere, for example a newer python3-venv; nothing to keep.
         return
@@ -952,8 +965,8 @@ def package_digest(source: Path) -> str:
 
 
 # Check the recorded inputs and wheel digests before reusing the cache.
-def wheels_are_current(wheels: Path, inputs: dict, record: str = WHEEL_CACHE_RECORD) -> bool:
-    manifest = wheels / record
+def wheels_are_current(wheels: Path, inputs: dict, record_name: str = WHEEL_CACHE_RECORD) -> bool:
+    manifest = wheels / record_name
     if manifest.is_symlink():
         return False
 
@@ -1286,8 +1299,8 @@ def install_editable(project: Path) -> None:
 
     # Editable installs track source changes. Package metadata, which includes copies of the license files,
     # still needs reinstalling when it changes.
-    metadata = "\n".join(file_digest(package / name) for name in EDITABLE_METADATA if (package / name).exists())
-    metadata = metadata.encode("ascii")
+    metadata = "\n".join(file_digest(package / name) for name in EDITABLE_METADATA
+                         if (package / name).exists()).encode("ascii")
 
     # Reuse the install only when its marker, entry point, dependencies and import path all still match.
     if (
@@ -1405,3 +1418,4 @@ def create_test_repository(image: str, directory: Path, *, force: bool = False,
 
     print(f"Created {target}: {len(files)} package{'' if len(files) == 1 else 's'}, {format_bytes(sum(files))}.")
     print(hint)
+    return None

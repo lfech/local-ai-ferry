@@ -16,9 +16,9 @@ import re
 import subprocess
 import threading
 from types import SimpleNamespace
-from typing import Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
-from . import backups, cli, config, controls, deployment, interrupts, luntu, models, resources, services, store as storage, system, training, transfer
+from . import assets, backups, cli, config, controls, deployment, interrupts, luntu, models, resources, services, snapshots, store as storage, system, training, transfer
 from .engine import Engine
 
 
@@ -275,7 +275,8 @@ def luntu_restart_command(scope) -> str:
     return cli.display_command(["loaf", *cli.deployment_arguments(scope), "run", services.LUNTU])
 
 
-# Luntu's own services in the order they stop: the page, the sign-in and the runner first, the guard last (CTL-1).
+# Luntu's own services in the order they stop: the page, the sign-in and the runner first, the guard last (CTL-1). The
+# guard's Docker proxy stays up: it carries this very command, does nothing without the guard, and stops from the host.
 def _luntu_stops() -> tuple[deployment.Step, deployment.Step]:
     first = deployment.Step((deployment.LUNTU_PROFILE,), ("stop", deployment.UI_SERVICE, deployment.GATE_SERVICE,
                                                           deployment.RUNNER_SERVICE, deployment.RUNNER_PROXY_SERVICE),
@@ -290,14 +291,24 @@ def _trainings_note(view, *, luntu: bool = True) -> str:
                                                      for entry in view.engine.containers()], luntu=luntu)
 
 
+# The rows of a confirmation: a label and its value. A row without a value is left out.
+def _facts(*rows: tuple[str, str | None]) -> list[dict]:
+    return [{"label": label, "value": str(value)} for label, value in rows if value]
+
+
+# The short points of a confirmation, without the empty ones.
+def _notes(*texts: str) -> list[str]:
+    return [text for text in texts if text]
+
+
 def _preview_luntu_stop(body: dict, view) -> dict:
     first, last = _luntu_stops()
     return {"title": "Stop Luntu?",
-            "text": "This web page and the sign-in become unavailable until Luntu is started again on the host. "
-                    "A running training goes on without Luntu, and waiting and queued trainings stay. Commands that "
-                    "wait in the queue end, and a command that runs now is the last that Luntu records. Chat, insight "
-                    "and your data stay."
-                    + (f" {note}" if (note := _trainings_note(view)) else ""),
+            "text": "This web page and the sign-in are unavailable until Luntu is started again on the host.",
+            "points": _notes("Chat, insight and your data stay.",
+                             "A running training goes on, and queued ones wait for the next start.",
+                             "Commands that wait in the queue end. The one that runs now is the last that Luntu records.",
+                             _trainings_note(view)),
             "docker": [f"docker compose stop {' '.join(first.arguments[1:])}",
                        f"docker compose stop {last.arguments[1]}"],
             "verb": "Stop Luntu", "danger": True, "reconnects": False, "stops_luntu": True,
@@ -309,8 +320,8 @@ def _preview_service_stop(body: dict, view) -> dict:
     if service.group == services.LUNTU:
         return _preview_luntu_stop(body, view)
     return {"title": f"Stop {service.name}?",
-            "text": "Its data stays. Its container is removed; you can start it again here."
-                    + (f" {note}" if service.id == "runner" and (note := _trainings_note(view, luntu=False)) else ""),
+            "text": "Its data stays. Its container is removed; you can start it again here.",
+            "points": _notes(_trainings_note(view, luntu=False) if service.id == "runner" else ""),
             "docker": [f"docker compose rm --stop --force {service.compose(view.settings.online)}"],
             "verb": "Stop", "danger": True}
 
@@ -334,7 +345,8 @@ def _preview_services_start(body: dict, view) -> dict:
 def _preview_services_stop(body: dict, view) -> dict:
     return {"title": "Stop all services?",
             "text": "Chat, research and insight stop and their containers are removed. Luntu keeps running, so you "
-                    "can start them again here." + (f" {note}" if (note := _trainings_note(view, luntu=False)) else ""),
+                    "can start them again here.",
+            "points": _notes(_trainings_note(view, luntu=False)),
             "docker": ["docker compose rm --stop --force (every service except Luntu)"], "verb": "Stop all",
             "danger": True}
 
@@ -396,13 +408,13 @@ def _check_mode(body: Mapping, view) -> dict:
 def _preview_mode(body: dict, view) -> dict:
     if body["online"]:
         return {"title": "Put loaf online?",
-                "text": "Every service gets internet access and is recreated. Open chats pause for about half a minute.",
+                "text": "Every service restarts with internet access. Open chats pause for about half a minute.",
                 "docker": ["docker compose stop ollama-offline open-webui",
                            "docker compose up -d --wait ollama-connected open-webui-online"],
                 "verb": "Go online"}
     return {"title": "Put loaf offline?",
-            "text": "Every service is recreated without internet access. Web search stays on the local network only. Local "
-                    "routes you set stay open. Open chats pause for about half a minute.",
+            "text": "Every service restarts without internet access. Open chats pause for about half a minute.",
+            "points": ["Web search reaches only the local network.", "The local routes that you set stay open."],
             "docker": ["docker compose stop ollama-connected open-webui-online",
                        "docker compose up -d --wait ollama-offline open-webui"],
             "verb": "Go offline", "danger": True}
@@ -427,13 +439,11 @@ def _check_serving_cpu(body: Mapping, view) -> dict:
 def _preview_serving_cpu(body: dict, view) -> dict:
     if body["cpu"]:
         return {"title": "Serve chat on the CPU?",
-                "text": "Ollama serves on the CPU with the CPU Compose override. Running chat services are recreated; "
-                        "otherwise the next start uses the CPU.",
+                "text": "Answers are slower. Chat restarts now if it runs, otherwise the next start uses the CPU.",
                 "docker": ["docker compose up -d --force-recreate --no-build --pull never --wait (chat services)"],
                 "verb": "Switch to CPU"}
     return {"title": "Serve chat on the GPU?",
-            "text": "Ollama serves on the configured GPU again. Running chat services are recreated; otherwise the next "
-                    "start uses the GPU.",
+            "text": "Chat uses the configured GPU again. It restarts now if it runs, otherwise the next start uses the GPU.",
             "docker": ["docker compose up -d --force-recreate --no-build --pull never --wait (chat services)"],
             "verb": "Switch to GPU"}
 
@@ -475,21 +485,63 @@ def _image_flags(body: Mapping, view, image: str | None = None) -> dict:
             "no_cache": _image_flag(body, view, image, "no_cache")}
 
 
+def _require_online(view) -> None:
+    if not view.settings.online:
+        raise CommandError("loaf is offline: no image can be built. Switch the deployment online first.")
+
+
 def _check_image_build_request(body: Mapping, view) -> dict:
+    _require_online(view)
     normalized = _image_id(body)
     return {**normalized, **_image_flags(body, view, normalized["image"])}
 
 
 def _check_images_requests(body: Mapping, view) -> dict:
+    _require_online(view)
     return _image_flags(body, view)
 
 
 def _check_image_delete(body: Mapping, view) -> dict:
     normalized = _image_id(body)
     row = next((entry for entry in view.images()["images"] if entry["id"] == normalized["image"]), None)
+    _deletable(row, body.get("variant"))
+    return {**normalized, **({"variant": body["variant"]} if body.get("variant") is not None else {})}
+
+
+# An image, or one variant of the worker, can go only while no container uses it.
+def _deletable(row: Mapping | None, variant: str | None) -> Mapping:
+    if row is not None and variant is not None:
+        row = next((entry for entry in row.get("variants", ()) if entry["id"] == variant), None)
     if row is None or not row.get("delete"):
         raise CommandError("The image is in use or not built.")
-    return normalized
+    return row
+
+
+# Which variant of the worker image runs the jobs. One that this host has needs neither a build nor the internet.
+def _check_image_variant(body: Mapping, view) -> dict:
+    normalized = _image_id(body)
+    variant = body.get("variant")
+    if normalized["image"] != "swift" or variant not in config.SWIFT_MODES:
+        raise CommandError(f"The variant is one of {', '.join(config.SWIFT_MODES)} of the MS-SWIFT worker.")
+    entry = next(entry for entry in view.variants(False) if entry["id"] == variant)
+    if entry["active"] and entry["ready"] and view.settings.swift_mode == variant:
+        raise CommandError(f"The worker runs {variant} already.")
+    if not entry["ready"]:
+        _require_online(view)
+    return {**normalized, "variant": variant}
+
+
+def _preview_image_variant(body: dict, view) -> dict:
+    variant, tag = body["variant"], training.image_name(view.namespace)
+    ready = next(entry["ready"] for entry in view.variants(False) if entry["id"] == variant)
+    return {"title": f"Use the {variant} worker?",
+            "text": system.VARIANT_NOTES[variant],
+            "points": ["It is built already." if ready else "loaf builds it first.",
+                       "New jobs use it, and running jobs keep the one they started with.", "Luntu's job runner restarts.",
+                       "The other variants stay until you delete them."],
+            "docker": [f"docker image tag {training.variant_image_name(view.namespace, variant)} {tag}" if ready
+                       else "docker compose build research-worker", "docker compose up -d --no-build --pull never --wait luntu-runner"],
+            "verb": "Switch" if ready else "Build and switch"}
 
 
 def _preview_image_build(body: dict, view) -> dict:
@@ -508,9 +560,9 @@ def _preview_image_build_named(body: dict, view, verb: str, *, pull: bool = Fals
                                no_cache: bool = False) -> dict:
     image = services.IMAGE[body["image"]]
     options = (" --pull" if pull else "") + (" --no-cache" if no_cache or body.get("no_cache") else "")
-    text = "Progress shows in Activity; running services keep the old image until you recreate them."
+    text = "Activity shows the progress. Running services keep the old image until you recreate them."
     if body.get("with_apt_repos"):
-        text += " Configured APT sources are used."
+        text += " The configured APT sources are used."
     return {"title": f"{verb} {image.name}?",
             "text": text,
             "docker": [f"docker compose build{options} {image.id}"], "verb": verb}
@@ -518,12 +570,19 @@ def _preview_image_build_named(body: dict, view, verb: str, *, pull: bool = Fals
 
 def _preview_image_delete(body: dict, view) -> dict:
     image = services.IMAGE[body["image"]]
+    if variant := body.get("variant"):
+        active = next(entry["active"] for entry in view.variants(False) if entry["id"] == variant)
+        return {"title": f"Delete the {variant} variant of {image.name}?",
+                "text": "It is the one in use: Research locks until you switch to another variant or build it again."
+                        if active else "The variant in use stays. Switching back builds this one again, which needs the internet.",
+                "docker": [f"docker image rm {training.variant_image_name(view.namespace, variant)}"], "verb": "Delete", "danger": True}
     return {"title": f"Delete the {image.name} image?",
             "text": "Its section in the left bar locks until you build it again. Offline you cannot build it.",
             "docker": [f"docker image rm loaf/{image.id}:latest"], "verb": "Delete", "danger": True}
 
 
 def _check_image_pin(body: Mapping, view) -> dict:
+    _require_online(view)
     normalized = _image_id(body)
     image = services.IMAGE[normalized["image"]]
     reference, version = body.get("reference"), _version_key(body)
@@ -550,6 +609,7 @@ def _version_key(body: Mapping) -> str | None:
 
 
 def _check_image_unpin(body: Mapping, view) -> dict:
+    _require_online(view)
     normalized = _image_id(body)
     image = services.IMAGE[normalized["image"]]
     version = _version_key(body)
@@ -597,16 +657,15 @@ def _freed(number: int) -> str:
 def _preview_images_clean(body: dict, view) -> dict:
     found = view.leftovers()
     return {"title": "Remove untagged images?",
-            "text": f"Deletes {len(found['images'])} untagged loaf images from earlier builds. {_freed(found['images_freed'])} "
-                    "Layers that another image uses stay.",
+            "text": f"Deletes {resources.quantity(len(found['images']), 'image')} left over from earlier builds. "
+                    f"{_freed(found['images_freed'])} What another image still uses stays.",
             "docker": ["docker image prune"], "verb": "Remove", "danger": True}
 
 
 def _preview_cache_clean(body: dict, view) -> dict:
     found = view.leftovers()
     return {"title": "Clean the build cache?",
-            "text": f"The next build takes longer. {_freed(found['cache_freed'])} Records that an image shares stay on disk "
-                    "while the image exists.",
+            "text": f"{_freed(found['cache_freed'])} The next build takes longer.",
             "docker": ["docker builder prune"], "verb": "Clean up", "danger": True}
 
 
@@ -638,11 +697,16 @@ def _run_image_upgrade(body: dict, runtime: Runtime, reporter: Reporter) -> None
 def _run_image_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     view = runtime.view()
     row = next((entry for entry in view.images()["images"] if entry["id"] == body["image"]), None)
-    if row is None or not row.get("delete"):
-        raise CommandError("The image is in use or not built.")
+    _deletable(row, body.get("variant"))
+    variants = (row or {}).get("variants", ())
     scope = runtime.scope()
     image = services.IMAGE[body["image"]]
-    tags = [tag for tag in image.tags(scope.namespace) if runtime.engine.image(tag) is not None]
+    names = image.tags(scope.namespace)
+    if image.id == "swift":
+        chosen = body.get("variant") or next(entry["id"] for entry in variants if entry["active"])
+        active = next(entry["active"] for entry in variants if entry["id"] == chosen)
+        names = (*(names if active else ()), training.variant_image_name(scope.namespace, chosen))
+    tags = [tag for tag in names if runtime.engine.image(tag) is not None]
     if not tags:
         raise CommandError("The image is not built.")
     reporter.set_progress(f"Deleting {image.name}")
@@ -651,7 +715,7 @@ def _run_image_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:
 
 
 def _apply_image_changes(runtime: Runtime, reporter: Reporter, scope, view, image: services.Image,
-                         changes: Mapping[str, str], *, pull: bool) -> None:
+                         changes: Mapping[str, str], *, pull: bool, switch: bool = False) -> None:
     # One lock covers the settings, the build and the way back, so that no other launcher sees or changes them between.
     with cli.project_lock(scope.project_dir):
         old_texts = cli.setting_texts(scope)
@@ -660,13 +724,22 @@ def _apply_image_changes(runtime: Runtime, reporter: Reporter, scope, view, imag
         try:
             new_scope = runtime.scope()
             reporter.set_progress(f"Building {image.name}")
-            with runtime.building_images([image.id]):
-                cli.build_command(_args(mode="upgrade" if pull else "build"), new_scope,
-                                  runtime.compose(new_scope), [image.id], locked=True)
+            compose = runtime.compose(new_scope)
+            if not (switch and cli.select_worker(compose, new_scope.settings)):
+                with runtime.building_images([image.id]):
+                    cli.build_command(_args(mode="upgrade" if pull else "build"), new_scope, compose, [image.id], locked=True)
             luntu.save_settings(scope.project_dir, scope.namespace, changes, applied=True)
         except BaseException:
             luntu.save_settings(scope.project_dir, scope.namespace, old, applied=True)
             raise
+        if switch:
+            reporter.set_progress("Restarting the job runner")
+            cli.start_luntu(_args(mode="config"), new_scope, compose, timeout=new_scope.settings.wait_timeout)
+
+
+def _run_image_variant(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    _apply_image_changes(runtime, reporter, runtime.scope(), runtime.view(), services.IMAGE["swift"],
+                         {"images.swift_mode": body["variant"]}, pull=False, switch=True)
 
 
 def _run_image_pin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -760,7 +833,7 @@ def _run_volume_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None
 # --- Configuration ---
 def _preview_config_save(body: dict, view) -> dict:
     return {"title": "Save for later?",
-            "text": f"{len(body['changes'])} settings are saved. Nothing restarts until you apply.",
+            "text": f"loaf saves {resources.quantity(len(body['changes']), 'setting')}. Nothing restarts until you apply.",
             "docker": [], "verb": "Save"}
 
 
@@ -779,6 +852,7 @@ def _run_config_save(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     reporter.set_progress("Saving settings")
     luntu.save_settings(scope.project_dir, scope.namespace, body["changes"], applied=False)
+    snapshots.take_or_warn(scope, reporter.log)
 
 
 def _run_config_apply(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -789,6 +863,7 @@ def _run_config_apply(body: dict, runtime: Runtime, reporter: Reporter) -> None:
         cli.require_luntu(scope)
         if changes:
             luntu.save_settings(scope.project_dir, scope.namespace, changes)
+            snapshots.take_or_warn(scope, reporter.log)
         cli.apply_settings(_args(mode="config"), scope, runtime.compose(scope), timeout=scope.settings.wait_timeout)
 
 
@@ -797,13 +872,19 @@ def _check_secret(body: Mapping, view) -> dict:
     identifier = body.get("secret")
     secret = luntu.SECRET.get(identifier) if isinstance(identifier, str) else None
     row = next((entry for entry in view.secrets() if entry.get("id") == identifier), None)
-    if secret is None or not secret.services or row is None or not row.get("stored"):
+    if secret is None or not secret.renewable or row is None or not row.get("stored"):
         raise CommandError("This secret cannot be renewed.")
     return {"secret": identifier}
 
 
 def _preview_secret_renew(body: dict, view) -> dict:
     secret = luntu.SECRET[body["secret"]]
+    if secret.id == storage.EXPORT_PASSWORD:
+        return {"title": f"Renew {secret.name}?",
+                "text": "loaf creates a new random password for the next encrypted exports.",
+                "warning": "Exports that exist still need the password they were made with. Keep the current one as long "
+                           "as you keep them.",
+                "docker": [], "verb": "Renew", "danger": True}
     return {"title": f"Renew {secret.name}?",
             "text": "loaf creates a new value and recreates the services that use it. The old value stops working.",
             "docker": ["docker compose up -d --no-build --pull never --wait (services that use it)"],
@@ -820,8 +901,7 @@ def _run_secret_renew(body: dict, runtime: Runtime, reporter: Reporter) -> None:
 # --- Models ---
 def _preview_model_download(body: dict, view) -> dict:
     return {"title": f"Download {body['model']}?",
-            "text": "The download runs in the background. Luntu pins the current commit and checks every file against "
-                    "its SHA-256.",
+            "text": "The download runs in the background. loaf checks every file when it arrives.",
             "docker": [], "verb": "Download"}
 
 
@@ -936,17 +1016,17 @@ def _require_export_owner(body: Mapping, scope, name: str, *, by_chat: bool) -> 
     return entry
 
 
-def _inside_project(view, raw, what: str) -> Path:
+def _inside(root: Path, raw, what: str, named: str) -> Path:
     if not isinstance(raw, str) or not raw.strip():
-        raise CommandError(f"Enter the {what} path inside the project folder.")
-    root = view.scope.project_dir.resolve()
+        raise CommandError(f"Enter the {what} path inside {named}.")
+    root = root.resolve()
     candidate = Path(raw.strip()).expanduser()
     try:
         resolved = (candidate if candidate.is_absolute() else root / candidate).resolve()
     except (OSError, RuntimeError, ValueError) as exc:
         raise CommandError(f"The {what} path cannot be resolved: {exc}") from None
     if not resolved.is_relative_to(root):
-        raise CommandError(f"The {what} path must be inside the project folder {root}.")
+        raise CommandError(f"The {what} path must be inside {named} {root}.")
     return resolved
 
 
@@ -1017,7 +1097,7 @@ def _check_model_measure(body: Mapping, view) -> dict:
         limit = None
     elif isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
         raise CommandError("limit must be a positive number of samples.")
-    result = {"export": export, "dataset": dataset}
+    result: dict[str, Any] = {"export": export, "dataset": dataset}
     if kind is not None:
         result["dataset_type"] = kind
     if limit is not None:
@@ -1028,14 +1108,10 @@ def _check_model_measure(body: Mapping, view) -> dict:
 
 
 def _preview_model_measure(body: dict, view) -> dict:
-    detail = f"dataset {body['dataset']}"
-    if body.get("dataset_type"):
-        detail += f" as {body['dataset_type']}"
-    if body.get("limit"):
-        detail += f", first {body['limit']} samples"
     return {"title": f"Measure {body['export']}?",
-            "text": f"Runs the EvalScope worker on {detail}. A serving Ollama with this export is needed, and the "
-                    "measurement takes a while.",
+            "text": "This takes a while. Ollama must be running and serve this export.",
+            "facts": _facts(("Dataset", body["dataset"]), ("Type", body.get("dataset_type")),
+                            ("Samples", f"the first {body['limit']}" if body.get("limit") else "all")),
             "docker": ["docker run --rm ... measure.py (only the export folder is writable)"], "verb": "Measure"}
 
 
@@ -1064,7 +1140,7 @@ def _model_choices_file(view) -> Path:
 
 
 def _check_model_import(body: Mapping, view) -> dict:
-    source = _inside_project(view, body.get("path"), "source")
+    source = _inside(view.scope.project_dir, body.get("path"), "source", "the project folder")
     if not source.exists():
         raise CommandError(f"No such file or folder: {source}.")
     name = body.get("name")
@@ -1081,8 +1157,9 @@ def _check_model_import(body: Mapping, view) -> dict:
 
 def _preview_model_import(body: dict, view) -> dict:
     return {"title": f"Import {body['name']}?",
-            "text": f"Copy {body['path']} into the model volumes and add [{body['name']}] to the models list. Running "
-                    "chat services stop for the import and start again afterwards.",
+            "text": "loaf copies the model and adds it to the models list. Chat stops for the import and starts again "
+                    "afterwards.",
+            "facts": _facts(("From", body["path"]), ("Name", body["name"])),
             "docker": ["docker run --rm --network none ... (offline model import)"], "verb": "Import"}
 
 
@@ -1094,10 +1171,16 @@ def _run_model_import(body: dict, runtime: Runtime, reporter: Reporter) -> None:
                              body["path"])
 
 
+def model_exports(scope) -> Path:
+    """Where Luntu writes models as files: the guard sees the rest of the project read-only."""
+    return assets.storage_dir(scope.project_dir) / assets.MODEL_EXPORTS
+
+
 def _check_model_export(body: Mapping, view) -> dict:
-    destination = _inside_project(view, body.get("path"), "destination")
-    if destination == view.scope.project_dir.resolve():
-        raise CommandError("Choose a new or empty folder inside the project folder, not the project folder itself.")
+    root = model_exports(view.scope)
+    destination = _inside(root, body.get("path"), "destination", "the folder for model exports")
+    if destination == root.resolve():
+        raise CommandError("Name a new or empty folder for this export.")
     try:
         models.empty_destination(destination)
     except models.ModelError as exc:
@@ -1116,8 +1199,8 @@ def _check_model_export(body: Mapping, view) -> dict:
 
 def _preview_model_export(body: dict, view) -> dict:
     return {"title": f"Export {body['name']}?",
-            "text": f"Copy {body['name']} from the model volumes to {body['path']} in a container without a network. "
-                    "A chat model also refreshes its saved Modelfile.",
+            "text": "loaf copies the model into a folder. The model itself stays.",
+            "facts": _facts(("Model", body["name"]), ("Folder", body["path"])),
             "docker": ["docker run --rm --network none ... (copy from the model volume)"], "verb": "Export"}
 
 
@@ -1131,8 +1214,9 @@ def _run_model_export(body: dict, runtime: Runtime, reporter: Reporter) -> None:
 # --- Container and network cleanup ---
 def _preview_resources_clean(body: dict, view) -> dict:
     return {"title": "Clean up stopped containers and unused networks?",
-            "text": "Removes stopped containers of Compose services and unused Compose networks. Running services, "
-                    "terminal chats with their files, active/worker jobs and reserved research networks stay.",
+            "text": "Removes what stopped services left behind.",
+            "points": ["Running services and jobs stay.", "Terminal chats keep their files.",
+                       "The networks that research reserves stay."],
             "docker": ["docker container rm <stopped Compose service containers>",
                        "docker network rm <unused Compose networks>"],
             "verb": "Clean up"}
@@ -1153,6 +1237,10 @@ def _run_resources_clean(body: dict, runtime: Runtime, reporter: Reporter) -> No
 
 
 # --- Backups (CTL-14) ---
+# What encrypts an export: nothing, the saved export password, or one that was entered for this export. The entered one goes
+# to the guard by itself; the command names it by a reference that its text leaves out.
+PLAIN, SAVED, ENTERED = "plain", "saved-password", "entered-password"
+NOT_ENTERED = "The password for this export is not there any more. Enter it again. Nothing changed."
 # The Compose services of Luntu: they keep their volumes mounted while the transfer runs, and Luntu pauses instead.
 LUNTU_SERVICES = (deployment.UI_SERVICE, deployment.GUARD_SERVICE, deployment.GATE_SERVICE, deployment.RUNNER_SERVICE)
 
@@ -1172,7 +1260,24 @@ def _check_backup_create(body: Mapping, view) -> dict:
     except backups.BackupError as exc:
         raise CommandError(str(exc)) from None
     names = [*(name for name in kinds if name != "images"), *(backups.IMAGE_PREFIX + name for name in groups)]
-    return {"parts": names}
+    encryption = body.get("encryption", SAVED if scope.settings.encrypt_exports else PLAIN)
+    if encryption not in (PLAIN, SAVED, ENTERED):
+        raise CommandError(f"encryption must be {PLAIN}, {SAVED} or {ENTERED}.")
+    if encryption != ENTERED:
+        return {"parts": names, "encryption": encryption}
+    if not backups.ENTERED.holds(body.get("_entered")):
+        raise CommandError(NOT_ENTERED)
+    return {"parts": names, "encryption": encryption, "_entered": body["_entered"]}
+
+
+# Luntu's page sends the password of an encrypted export to the guard before the command, so that no command holds it.
+def _require_open(scope, archive: transfer.Archive) -> None:
+    try:
+        opened = backups.unlock_own(scope, archive)
+    except luntu.LuntuError as exc:
+        raise CommandError(str(exc)) from None
+    if not opened:
+        raise CommandError("This export is encrypted with another export password. Enter its password first.")
 
 
 def _check_backup_restore(body: Mapping, view) -> dict:
@@ -1182,6 +1287,7 @@ def _check_backup_restore(body: Mapping, view) -> dict:
         archive = backups.archive_of(folder, scope.settings.archive_version_min)
         kinds = backups.restore_selection(archive.manifest, body.get("parts"))
         transfer.check_settings_release(archive, kinds)
+        _require_open(scope, archive)
     except (backups.BackupError, transfer.TransferError, OSError) as exc:
         raise CommandError(str(exc)) from None
     if archive.namespace_name != scope.namespace_name and not set(kinds) <= set(transfer.PORTABLE_TYPES):
@@ -1201,33 +1307,37 @@ def _running_chat(view) -> list[services.Service]:
     return [service for service in services.SERVICES if service.group != services.LUNTU and view.running(service)]
 
 
-def _plan_text(kinds, view, *, restore: bool) -> tuple[str, list[str]]:
-    """The sentence about the services that stop and Luntu's pause, and the Docker commands behind it."""
-    docker, text = [], []
-    if backups.stops_services(kinds, restore=restore) or (not restore and "models" in kinds):
-        running = _running_chat(view)
-        if running:
-            text.append(f"It stops {', '.join(service.name for service in running)} and starts them again afterwards.")
-            docker.append("docker compose stop " + " ".join(service.compose(view.settings.online) for service in running))
-        else:
-            text.append("No service needs to stop.")
-    else:
-        text.append("No service needs to stop.")
-    if backups.pauses_luntu(kinds, restore=restore):
-        text.append("Luntu pauses its pages while its own data is restored, and reloads them afterwards.")
-    return " ".join(text), docker
+def _service_plan(kinds, view, *, restore: bool) -> tuple[str, list[str]]:
+    """What happens to the running services meanwhile, and the Docker command behind it."""
+    running = _running_chat(view) if backups.stops_services(kinds, restore=restore) else []
+    if not running:
+        return "Keep running", []
+    return (f"{', '.join(service.name for service in running)}: stopped meanwhile, started again afterwards",
+            ["docker compose stop " + " ".join(service.compose(view.settings.online) for service in running)])
 
 
 def _preview_backup_create(body: dict, view) -> dict:
     scope = _scope_of(view)
     kinds, groups = backups.create_selection(scope, body["parts"])
-    plan, docker = _plan_text(kinds, view, restore=False)
-    carries = "It carries the standalone launcher." if backups.launcher_available(scope) else \
-        "This installation has no standalone launcher, so the folder has none."
-    return {"title": "Export?",
-            "text": f"loaf exports {backups.labels(kinds, groups)} in a new folder of {backups.backup_dir(scope)}. "
-                    f"{plan} {carries}",
-            "docker": [*docker, "docker run --rm (tar of each saved volume, read only)"], "verb": "Export"}
+    plan, docker = _service_plan(kinds, view, restore=False)
+    encryption = body.get("encryption", PLAIN)
+    result = {
+        "title": "Create this export?", "text": "",
+        "lists": backups.contents(kinds, groups),
+        "facts": _facts(
+            ("Saved in", f"a new folder of {backups.backup_dir(scope)}"),
+            ("Password", {SAVED: "The saved export password", ENTERED: "The one that you entered"}.get(
+                encryption, "None: whoever has the folder can read it")),
+            ("Services", plan),
+            ("Launcher", "Included, it imports the export on another host" if backups.launcher_available(scope)
+             else "Not included, so the other host needs loaf installed")),
+        "docker": [*docker, "docker run --rm (tar of each saved volume, read only)"], "verb": "Export"}
+    if encryption == ENTERED:
+        result["warning"] = "loaf does not keep the password that you entered. Without it, nobody can open this export."
+    elif encryption == SAVED:
+        result["warning"] = ("Keep a copy of the export password outside this deployment. Without it, nobody can open "
+                             "this export.")
+    return result
 
 
 def _preview_backup_restore(body: dict, view) -> dict:
@@ -1235,22 +1345,17 @@ def _preview_backup_restore(body: dict, view) -> dict:
     kinds = tuple(body["parts"])
     folder = backups.folder_of(scope, body["name"])
     archive = backups.archive_of(folder, scope.settings.archive_version_min)
-    leafs = backups.leaves(backups.restore_parts(archive.manifest))
-    replaced = []
-    for kind in kinds:
-        leaf = leafs.get(kind)
-        label = leaf["label"] if leaf else backups.LABELS.get(kind, "Images")
-        size = leaf.get("size") if leaf else None
-        replaced.append({"label": label, "size": transfer.format_bytes(size) if isinstance(size, int) else None})
-    plan, docker = _plan_text(kinds, view, restore=True)
-    text = (f"Restoring {body['name']} replaces the current data of the selected parts. "
-            f"{backups.replacement_text(kinds)} {plan}")
-    return {"title": f"Restore {body['name']}?", "text": text, "replaces": replaced,
+    plan, docker = _service_plan(kinds, view, restore=True)
+    pauses = backups.pauses_luntu(kinds, restore=True)
+    return {"title": f"Restore {body['name']}?", "text": "",
+            "lists": backups.replacements(kinds, backups.leaves(backups.restore_parts(archive.manifest))),
+            "facts": _facts(("Services", plan),
+                            ("Luntu", "Pauses for its own data, then this page reloads" if pauses else None)),
             "docker": [*docker, "docker run --rm (replace each restored volume)"], "verb": "Restore"}
 
 
 def _preview_backup_delete(body: dict, view) -> dict:
-    return {"title": f"Delete {body['name']}?", "text": "This deletes the export folder with its archive. It cannot be undone.",
+    return {"title": f"Delete {body['name']}?", "text": "This deletes the folder with everything in it. It cannot be undone.",
             "docker": [], "verb": "Delete", "danger": True}
 
 
@@ -1258,7 +1363,7 @@ def _check_backup_verify(body: Mapping, view) -> dict:
     scope = _scope_of(view)
     try:
         folder = backups.folder_of(scope, body.get("name"))
-        backups.archive_of(folder, scope.settings.archive_version_min)
+        _require_open(scope, backups.archive_of(folder, scope.settings.archive_version_min))
         return {"name": folder.name}
     except (backups.BackupError, transfer.TransferError, OSError) as exc:
         raise CommandError(str(exc)) from None
@@ -1266,8 +1371,7 @@ def _check_backup_verify(body: Mapping, view) -> dict:
 
 def _preview_backup_verify(body: dict, view) -> dict:
     return {"title": f"Verify {body['name']}?",
-            "text": "Checks every archive member hash and image platform against the export manifest. It changes "
-                    "nothing.",
+            "text": "loaf checks that every file in the export is complete and undamaged. This changes nothing.",
             "docker": [], "verb": "Verify"}
 
 
@@ -1276,7 +1380,8 @@ def _run_backup_verify(body: dict, runtime: Runtime, reporter: Reporter) -> None
     reporter.set_progress(f"Verifying {body['name']}")
     folder = backups.folder_of(scope, body["name"])
     archive = backups.archive_of(folder, scope.settings.archive_version_min)
-    transfer.verify_backup(archive, scope.namespace)
+    _require_open(scope, archive)
+    backups.verify(archive, scope.namespace)
     reporter.log(f"Verified {folder.name}.")
 
 
@@ -1306,9 +1411,13 @@ def _note(runtime: Runtime, reporter: Reporter, text: str) -> None:
 def _run_backup_create(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     kinds, groups = backups.create_selection(scope, body["parts"])
+    encryption = body.get("encryption", PLAIN)
+    password = backups.ENTERED.take(body.get("_entered")) if encryption == ENTERED else None
+    if encryption == ENTERED and password is None:
+        raise CommandError(NOT_ENTERED)
     compose = runtime.compose(scope)
     args = _args(mode="export", backup_dir=backups.backup_dir(scope), no_mcpo=False, no_terminal_server=False,
-                 no_web_search=False)
+                 no_web_search=False, encrypt=encryption != PLAIN, password_stdin=False)
     mcpo_path = config.select_file(scope.layer_dirs, scope.settings.mcpo_config_file)
     with ExitStack() as stack:
         stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
@@ -1317,7 +1426,7 @@ def _run_backup_create(body: dict, runtime: Runtime, reporter: Reporter) -> None
                                               backups.stops_services(kinds, restore=False)))
         _note(runtime, reporter, "Exporting " + backups.labels(kinds, groups))
         if cli.export_command(args, scope, compose=compose, selected=kinds, steps=[], mcpo_path=mcpo_path,
-                              groups=groups, on_progress=reporter.set_progress, client="luntu"):
+                              groups=groups, on_progress=reporter.set_progress, client="luntu", password=password):
             raise CommandError("The export failed.")
 
 
@@ -1325,6 +1434,7 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     scope = runtime.scope()
     folder = backups.folder_of(scope, body["name"])
     archive = backups.archive_of(folder, scope.settings.archive_version_min)
+    _require_open(scope, archive)
     kinds = backups.restore_selection(archive.manifest, body["parts"])
     compose = runtime.compose(scope)
     # Only the replacement of Luntu's own database holds Luntu back, and only while it is written.
@@ -1335,6 +1445,7 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
                                               backups.stops_services(kinds, restore=True)))
         _note(runtime, reporter, "Restoring " + backups.labels(kinds))
         with cli.project_lock(scope.project_dir):
+            snapshots.take(scope)
             transfer.restore(scope.project_dir, archive, kinds, namespace=scope.namespace, settings=scope.settings,
                              configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name),
                              replace=True, system=scope.system_mode, luntu_lock=luntu_lock,
@@ -1365,6 +1476,7 @@ _COMMANDS: tuple[Command, ...] = (
     Command("image.rebuild", "s.images", _check_image_build_request, _preview_image_rebuild, _run_image_rebuild),
     Command("image.upgrade", "s.images", _check_image_build_request, _preview_image_upgrade, _run_image_upgrade),
     Command("image.delete", "s.images", _check_image_delete, _preview_image_delete, _run_image_delete),
+    Command("image.variant", "s.images", _check_image_variant, _preview_image_variant, _run_image_variant),
     Command("image.pin", "s.images", _check_image_pin, _preview_image_pin, _run_image_pin),
     Command("image.unpin", "s.images", _check_image_unpin, _preview_image_unpin, _run_image_unpin),
     Command("images.build", "s.images", _check_images_requests, _preview_images_build, _run_images_build),
@@ -1409,6 +1521,8 @@ def normalize(kind: str, body: Mapping, view) -> dict:
 def preview_result(kind: str, normalized: Mapping, view) -> dict:
     """The preview of a validated command, with the defaults of the HTTP contract."""
     result = lookup(kind).preview(dict(normalized), view)
+    if not result.get("points", True):
+        del result["points"]
     return {"danger": False, "reconnects": False, **result,
             "docker": [str(line) for line in result.get("docker", [])]}
 

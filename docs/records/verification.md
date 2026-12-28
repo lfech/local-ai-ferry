@@ -9,6 +9,87 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-28 05:07 CET — v0.16.0: exports by purpose, passwords, read-only project for the guard
+
+- Scope: the working tree of v0.16.0: the entry of 2026-12-27 22:10 in the [development record](development.md).
+- Environment: WSL2, Python 3.13, Docker 26.1.5, Compose 2.26.1, disposable namespaces; browser walk on the fixture server with
+  Playwright and Chromium, light and dark. No test used the default namespace.
+- Expected: every suite passes; an export opens only with its password; an interrupted transfer loses nothing; a taken-over
+  command guard cannot write the code that the owner runs.
+- Observed, whole run before the guard's project became read-only: 1651 tests with *Research and training*, OK (100 skipped);
+  browser 1088 of 1088, offline 259 of 259; `test_transfer_failures` 21, `test_interrupted_import` 13, `test_transfer` 110,
+  `test_docker` 47, OK.
+- Observed, after it: every test module that uses the changed code (1084 tests), `test_interrupted_import` 13,
+  `test_transfer_failures` 21 and `test_docker` 48 with Docker, OK; browser offline 259 of 259, and online the first 307 checks
+  with the Models page. The author's own `loaf test`: 1655 tests, OK (639 skipped, *Research and training* among them).
+- Observed, live guard: in its container 7 writes to a checkout, its Git hooks, `data/.venv` and `data/` ended with
+  *Read-only file system*; 4 containers that mount them writable, one through a link, were refused. An image build, an export,
+  its verification and the restore of settings and of Luntu's volume worked, and the host's lock excluded the guard.
+- Observed, power loss: `test_power_loss` reset a virtual machine 4 times during an import and 4 times during an export; the
+  data was complete each time.
+- Observed, Debian: `test_debian` 3 of 3 (Debian 12 and 13). Ruff, both mypy runs and `svelte-check` without findings.
+- Fixed while testing: a test of the option order failed on terminals of 100 columns and more; a full disk printed a second
+  error of Python's gzip writer.
+- Skips: the rest of the online walk after the last change; the full 8 resets for each transfer; jobs on a GPU; the
+  vulnerability scan, which runs on GitHub after the push and before the tag.
+- Timestamp: 2026-12-28 05:07 CET
+
+## 2026-12-27 20:45 CET — Messages without Docker access
+
+- Scope: `dockeraccess.py` and its callers. Environment: WSL2, Python 3.13, a scratch project, no deployment used.
+- Expected: one message that names the cause and the remedy, and no build attempt.
+- Observed: with a test socket of the group `docker` that refuses everybody, `build`, `run` and `stop` ended with the
+  session message; without a daemon, `build` said that Docker is not running. Fast suite: 1618 tests, OK (100 skipped).
+- Skips: an account outside the group was tested with mocks only.
+- Timestamp: 2026-12-27 20:45 CET
+
+## 2026-12-27 20:35 CET — Merged accounts, copies, worker variants, new container names
+
+- Scope: the working tree: the entry of 2026-12-27 20:35 in the [development record](development.md).
+- Environment: WSL2, Python 3.13, system-wide Docker, disposable namespace `pxt` with images built from the tree; browser
+  walk on the fixture server with Playwright 1.66 and Chromium. No test used the default namespace.
+- Expected: no import changes an administrator; ordinary accounts are merged; every change leaves a copy; a variant switch
+  keeps the guard; renamed services replace the old containers.
+- Observed, fast suite: 1615 tests, OK (100 skipped). Ruff and mypy without findings. Browser: 1044 of 1044 checks, offline 259 of 259.
+- Observed, accounts: after an export, the administrator was renamed, one account demoted and one deleted. Restoring in
+  Luntu and `loaf import luntu --replace` on the host each kept the administrator, restored the permissions of the demoted
+  account and added the deleted one blocked. The first attempt merged nothing; that was the fault fixed in this cycle.
+- Observed, copies: account changes on the host, a saved setting and an export each wrote one; `loaf config export` wrote
+  both kinds and refused an existing file and `loaf config import` of an `.ini` file.
+- Observed, variants: `cuda-slim` built (9.31 GB) and `cpu` (2.51 GB); switching offline to a built variant worked, to
+  one that is not built was refused, deleting `cpu` worked, and the guard container stayed the same.
+- Observed, names: a deployment with the old containers started with `loaf-pxt-luntu-ui-1` and `loaf-pxt-luntu-gate-1`; the
+  old ones were removed and the sign-in page answered.
+- Observed, Docker: `test_transfer_failures` 21 of 21; `test_docker` 47 of 47; `test_debian` 3 of 3 (Debian 12 and 13).
+- Observed, catalog: every example list resolves to pinned files at Hugging Face. No model was downloaded.
+- Skips: training, generation and export jobs on a GPU (Docker had no NVIDIA runtime when last checked), so the VRAM
+  figures of the research lists are estimates; a real power loss; the containerd image store; the vulnerability scan.
+- Timestamp: 2026-12-27 20:35 CET
+
+## 2026-12-27 18:50 CET — Online default, setup card, socket proxies and the improvement steps
+
+- Scope: the working tree after v0.15.0: both entries of 2026-12-27 in the [development record](development.md).
+- Environment: WSL2, Python 3.13, system-wide Docker, disposable namespace with images built from the tree; browser walk on
+  the fixture server with Playwright 1.66 and Chromium, light and dark, 1280 and 420 px. No test used the default namespace.
+- Expected: every suite passes; offline, no build can be started and the pages say why; a guard command never ends the
+  guard; the proxies refuse what their client does not need.
+- Observed, fast suite: 1608 tests, OK (100 skipped). Ruff, mypy and `svelte-check` without findings.
+- Observed, browser: the new steps passed in both themes. The whole walk: 1032 of 1032
+  checks, offline 259 of 259. Before, the check of the sliding sidebar failed on a busy host, at v0.15.0 too: it measured a
+  280 ms animation after a fixed wait. It now holds the animation; with the CPU overloaded it passed 6 of 6 runs.
+- Observed, image builds from Luntu: with an uncached base the guard's build failed on the registry's token; after the fix
+  MCPO was built, upgraded and pinned to another release through the guard. Pulling an image by tag → refused.
+- Observed, live guard: `image.build` and `images.build` offline → refused; after `mode.set` online a build ran. Two
+  configuration applies kept the same guard container. `docker exec` into a proxy → refused.
+- Observed, Docker: terminal restart, backup and offline/connected tests, 6 import failure tests → OK. `tests.test_debian`: 3 tests, OK
+  (Debian 12 and 13, before the base image pull and the GPU messages were added).
+- Not passed here: 1 test of `test_docker` and 2 of `test_docker_native_accounts`, which need `:latest` images that this
+  host does not have.
+- Skips: Docker with the containerd image store (this host uses overlay2), Ollama on the GPU (Docker had no NVIDIA
+  runtime), training and export jobs with the MS-SWIFT image, the
+  vulnerability scan itself and a tagged release build.
+- Timestamp: 2026-12-27 18:50 CET
+
 ## 2026-12-23 15:56 CET — v0.15.0 release checks
 
 - Scope: the working tree of v0.15.0: Luntu for large deployments, Help tool and guide, approved requirements RUI-20,
@@ -776,154 +857,3 @@ Linux with Docker Compose 2.26.1 and an NVIDIA GPU. Each opt-in suite first ran 
 - Digest check: a disposable Ollama 0.40.18 pull of `smollm:135m` listed digest `b0b2a461...` from `/api/tags`; its
   `manifests-v2/` link hashed to `b0b2a461...` while the legacy `manifests/` downgrade anchor hashed to `1f641746...`.
   The volume digest script now prefers `manifests-v2/` and defaults an untagged name to `latest` (unit test).
-
-## 2026-12-18 17:45 CET — Luntu on the GPU: training, out-of-memory retry, batch estimate
-
-- Scope: working tree on `llm-research` after commit 221e10c; NVIDIA GeForce RTX 4070 Ti SUPER (16 GB, driver
-  610.88) under WSL2; worker `loaf/swift:gpu-check` built from the `loaf-swift-cuda` target (MS-SWIFT 4.6.2, torch
-  2.14.0+cu130, EvalScope and `schema.py` present); `loaf/luntu` built by the test.
-- `LuntuGpuEndToEndTests` (new, `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1`): 3 OK in 121 s, and 3 OK in 118 s after the
-  estimate change. Implementation: the CPU test's class with the CUDA worker, variant `cuda` and `gpus = all`.
-  Expected: the GPU probe reports the card; the full Luntu training (upload, plan, run, EvalScope evaluation, SSE,
-  manifest, privacy) succeeds on the GPU; with a forced per-device batch of 8 of 3,000-token rows the first attempt
-  ends in `torch.OutOfMemoryError` and each retry halves the batch and doubles the accumulation until a run succeeds.
-  Observed: as expected; the automatic plan for the same job chose batch 1 x 8 accumulation.
-- `LuntuCpuEndToEndTests` after the refactor into a shared base: 1 OK (CPU worker built by the test).
-- Batch estimate (RUI-11) against measured peaks, Qwen2.5-0.5B-Instruct, bfloat16, 2048-token rows, gradient
-  checkpointing, `swift sft` directly in the worker, peak `nvidia-smi` memory over the idle 1.6 GiB, MiB:
-  LoRA batch 1/2/4: estimated 5250/8361/14583, measured 5160/9064/about 16500 (spilled to host memory); full batch
-  1/2/4: estimated 10354/13465/19687, measured 7028/11902/about 20450. The per-sample cost was underestimated
-  (measured 3.9 GiB LoRA and 4.8 GiB full against 3.0 GiB). After the change (16 instead of 10 bytes per logit in
-  bfloat16) the estimates are 7030/11922/21705 (LoRA) and 12134/17026/26809 (full), all above the measured peaks;
-  with 14270 MiB free the plan picks LoRA batch 2 and full batch 1.
-- Finding: the WSL driver's system-memory fallback lets a too large batch run slowly instead of failing
-  ([issue 26](../issues/issues.md)).
-- Fast suite: 885 OK, 82 skipped.
-- Not tested: more than one GPU, the browser walk on the GPU host (author test), models larger than 0.5B.
-
-## 2026-12-18 15:35 CET — Luntu M0 on CPU in the rx namespace, independent audit
-
-- Scope: working tree on `llm-research` after commit ef0c34e; experiment host (4 CPUs, 7 GB, no GPU); images
-  `loaf/luntu:rx` (rebuilt), `loaf/swift:rx` (MS-SWIFT 4.6.2 with EvalScope and `schema.py`), `local/pw:rx`.
-- Fast suite `../.venv/bin/python -m unittest discover -s tests -t .`: 859 OK, 78 skipped (186 failures at the
-  start). Luntu tests in `loaf/luntu:rx`: 212 OK, 2 skipped (they need Docker on the host).
-- `LuntuCpuEndToEndTests` (`RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1`): passed in 72 s, also after the audit fixes.
-- Live deployment through the CLI, tiny model `trl-internal-testing/tiny-Qwen3ForCausalLM`: sign-in through the gate,
-  upload, import from `data_dir` with the host file's SHA-256, SFT LoRA with a validation dataset (checkpoints 3 and 6
-  with `eval_loss` and `test_general_qa`), manifest (RUI-14), SSE events, export command, `loaf research export` and
-  `measure`, an online download job, cancel, refused arguments. Observed: worker `NetworkMode none`, read-only root,
-  `CapDrop ALL`, `no-new-privileges`, 1000:1000, only the job's datasets read-only and its run folder; Luntu on
-  internal networks only, no socket, uid 1000 with no capabilities; forged account headers and bad signatures 401;
-  one account cannot read another's run, project or dataset.
-- Browser: the training step of `workflow_browser.py` against the live deployment passed; `luntu_browser.py` against
-  the mock passed before the last frontend edit (`eval {}`, eval loss in the chart), after which only `svelte-check`
-  (0 errors) and the build ran. The full `test_browser_workflow` needs the GPU host.
-- Backup: `research-datasets` imported into another namespace with an identical tree digest; `luntu` refused there and
-  restored in its own namespace.
-- Found and fixed during verification: runs over 60 s failed (docker wait timeout); `loaf run research` failed on a
-  fresh namespace (missing `FOWNER` for the samples copy).
-- Independent audit (AI review, not a qualified security review): flag injection through list values (shown to load
-  a plugin in a sandboxed worker), lost cancel, symlink reads, submit/sync race, CPU fallback on a GPU host, samples
-  replaced under running jobs, denylist gaps, docs errors. All fixed with tests; open items are issues 19 to 25.
-- Not tested: GPU runs and autobatch on real GPUs, multi-account browser use, the release-executable import path.
-
-## 2026-12-16 22:36 CET — Every suite with the new order and badges
-
-- Scope: staged tree on `llm-research` after commit 151f2fa, exported to a separate folder with the shipped
-  `config.ini`; RTX 4070 Ti SUPER; every opt-in switch on.
-- `loaf test -v --badges`: 651 cases including 14 preconditions, 650 passed, 1 skipped, 27.5 minutes. The
-  [test run record](testing.md) lists the suites; the README badges come from this run.
-- Badges: a default run on a clean copy changed only CLI baseline. A fast test runs the update on the shipped README.
-- Earlier runs of the day failed and led to fixes: the tools volume label (a product fault: imported MCPO tools were
-  refused), stale opt-in tests, f-string syntax unknown to Python 3.11, and a volume that the model tests left behind.
-- Project lookup observed with the active virtualenv: an empty folder used the checkout, a folder with another project
-  used that one, and `--system` with `--project-dir` was refused.
-- `loaf research list` named `/models/qwen2.5-0.5b-instruct`; the browser workflow chose it in the MS-SWIFT list.
-- In the author's checkout `loaf test` fails one test, the settings table, because of the uncommitted
-  `[research.training]` and `[research.ui]` settings.
-- Open: one earlier browser run showed "No models available" right after the first sign-up. Three fresh starts and the
-  final run did not repeat it, and the cause is unknown; failed runs now keep the container logs.
-- Not tested: AMD ROCm hardware, the online profile in the browser workflow, an import of tools into an existing
-  deployment with the older volume label (covered by a unit test only). No independent audit.
-
-## 2026-12-16 20:37 CET — Whole workflow in a browser
-
-- Scope: working tree on `llm-research` after commit 151f2fa; `tests/workflow_e2e.py` from an empty deployment in
-  namespace `e2e` (removed afterwards), RTX 4070 Ti SUPER, offline profile, Playwright 1.66 Chromium.
-- Passed, in about 8 minutes with cached images: first sign-up; chat with `granite-4.0-h-350m`, with a terminal command and a
-  web search; two GPU trainings of `qwen2.5-0.5b-instruct` started in the MS-SWIFT form on files of `data_dir`; export of
-  the newest checkpoint; `keep`; update. `ferry:latest` then answered from the second dataset and `ferry:v1` from the
-  first, the list had one entry for each, and a user's access to `ferry:latest` survived the update.
-- A third export as `Q4_K_M` left less data in Ollama's store than before it, so the replaced GGUF was deleted. Exports
-  to a kept and to a downloaded model were refused. A removed version did not return after `loaf stop` and `loaf run`.
-- The small chat model needed two attempts for the web search answer; the test allows three.
-- `loaf test`: 625 cases, 552 passed, 72 skipped, 1 failed: the settings table test, because of the author's
-  uncommitted `[research.training]` and `[research.ui]` settings.
-- Not tested: the online profile, full-parameter checkpoints, models larger than 0.5B, an export that fails halfway on
-  a live deployment. No independent audit.
-
-## 2026-12-16 19:00 CET — Default ports and stored research web UI passwords
-
-- Scope: working tree on `llm-research` after commit 151f2fa; fast suite only, no containers recreated.
-- `loaf test`: 621 cases, 548 passed, 72 skipped, 1 failed: the settings table test, because of the author's
-  uncommitted `[research.training]` and `[research.ui]` settings.
-- By code review: the config export takes only its listed file suffixes, the source export leaves out `config/`, and Git
-  ignores the passwords file.
-- Not tested: the running deployment on the new ports.
-
-## 2026-12-16 18:25 CET — Research web UI data folder and online mode
-
-- Scope: working tree on `llm-research` after commit 151f2fa, through `loaf` in namespace `pubtest` (removed afterwards)
-  with the CUDA image on the CPU.
-- Observed: a 287 MB JSON Lines file (300,000 examples) and a CSV file in a subfolder loaded from `/data`, which refused
-  writes; the caches took 555 MB on the volume and 32 KB of `/tmp`; Hugging Face was unreachable with `online = false`.
-- With `online = true`: `yahma/alpaca-cleaned` and `HuggingFaceTB/SmolLM2-135M-Instruct` downloaded to the documented
-  folders and survived `loaf restart research`; `/models` outside `hub/` refused writes; a two-step LoRA training with
-  `/data/train.jsonl` saved a checkpoint, which `research list` marks as not exportable. Switching back removed the route
-  out and the mounts. A missing `data_dir` stops with a message.
-- Not tested: the browser form with these paths, GPU training on them, data larger than 287 MB. No independent audit.
-
-## 2026-12-16 17:56 CET — loaf publish
-
-- Scope: working tree on `llm-research` after commit 151f2fa. Live check in namespace `pubtest`: TensorBoard 2.22.0
-  from `loaf/swift:latest` on `localhost` in a container without a network, Docker on WSL2.
-- Observed: page, `/data/environment` and the 6 MB `index.js` answered 200 through the tunnel; it listened on
-  127.0.0.1 only; a busy host port and a UI that does not run exit 1 with a message; Ctrl+C exits 0 and leaves no relay
-  process in the container. The default deployment's UI kept its start time.
-- `loaf test`: 619 cases, 546 passed, 72 skipped, 1 failed: the settings table test, because the author's uncommitted
-  `config/config.ini` sets `[research.training]` and `[research.ui]` to `true`.
-- Not tested: the UI's own "Start TensorBoard" button with the tunnel in a browser. No independent audit.
-
-## 2026-12-16 11:22 CET — M1 author test walked in a browser; whole-program reviews
-
-- Scope: working tree on `llm-research` after commit 9613e31 with the 10:30 changes. Five subagent reviews (AI
-  reviews, not qualified or independent reviews): a code review of the checkpoint list, a live user-perspective walk
-  of the §7 author test, line coverage, requirement traceability and a whole-program defect review.
-- Live walk (09:58–11:19, namespaces `rx` and `rx2`, `swift_mode = cpu`, `run offline --cpu`, Playwright 1.57
-  Chromium): steps 1–8 and 10 pass; the MS-SWIFT UI trained through the sign-in gate with the unchanged "Other params"
-  (150 steps, about 22 min, training precision `float32`); `research list` showed a checkpoint every 30 steps with loss
-  and `test_general_qa` (0.7368 at step 30, then 1.0000) while training ran; the UI container's start time was the same
-  before and after both exports; measured 1.0000 (30 samples) against the checkpoint's 1.0000, and 0.6353 for an
-  8-step run against 0.7433 at 5 samples. Open WebUI: the new user saw no model, after the grant only the export, after
-  the revoke none; a second self-registration got 403. Step 9 failed as written: an export without `installers` in a
-  source checkout did not build the launcher, and §7 named `ollama-offline` instead of the import's helper image
-  `ollama-online`. With both worked around, both stores arrived in `rx2` with 9 and 263 files and `research list
-  --namespace rx2` listed 11 checkpoints and both exports. The default deployment was untouched (start times).
-- Fixed after the walk: export builds the launcher for every type selection (regression test fails without the fix);
-  §7 names `ollama-online`, the UI's fields, buttons and accordions, `ferry-tuned:latest` and the access dialog;
-  the guide gives the real path `output/<model>/v<N>-<time>/checkpoint-<step>`, the CPU precision and the log refresh;
-  the checkpoint line shows `(eval_limit N)` beside the scores.
-- Code review of the list: crash paths on odd `trainer_state.json` (deep nesting, non-list history, huge integers),
-  a FIFO that blocked the list, a false "changed" marker above 16 MiB, LoRA/full shown for checkpoints that export
-  refuses for other reasons, unbounded operator text. All fixed with tests; the script ran in `loaf/ollama-offline:rx`
-  with the production options on a tree with a FIFO.
-- Coverage (stdlib `sys.monitoring`, fast suite): 83.5 % of lines. Least covered: `swift/export.py` 0 %, `mcpo/runtime.py`
-  24 %, `swift/gate.py` 46 %, `testing.py` 60 %, `locks.py` 70 %, `signing.py` 70 %. Ranked gaps in issue 15.
-- Traceability and defect review: opt-in tests and the release and Debian checks still called the removed `backup` and
-  `restore` (fixed, not run: they need Docker); a gate accounts line with a regex-valid but unusable hash failed at
-  sign-in (now refused at start); a superscript digit in a run folder crashed `research list` (fixed); dead constants
-  and functions, stale comments and messages (fixed); the swift build context gained a `.dockerignore` (cached build
-  checked). Findings that need the author are issues 1–18.
-- Suite: 616 tests, 72 opt-in skips, all others pass (`loaf test --badges`).
-- Not run: GPU and the CUDA worker; the Docker, Debian and release suites after their command fix; gate expiry,
-  logout and the 429 limit in a browser.

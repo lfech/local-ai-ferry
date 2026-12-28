@@ -9,6 +9,119 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-27 22:10 CET — Encrypted exports, smaller functions, stricter types: v0.16.0
+
+- Encrypted exports (author request): `[transfer] encrypt_exports` or `loaf export --encrypt` encrypts everything after
+  `loaf.json`, which stays readable. `exportcrypt.py` derives the key with scrypt from the export password and the SHA-256
+  of `loaf.json`, and authenticates every block and its order, so a changed list or a cut file does not open. Encrypted
+  exports are format 6; plain ones stay format 5. [Encrypted exports](../transfer.md#encrypted-exports)
+- Export password: a secret of its own that no service mounts. It can be derived from an administrator's Luntu password and
+  then follows it; Luntu and `loaf secrets derive` warn that both administrators need the same password. Off by default.
+- Default export (author request 2026-12-28): `loaf export` without types and a new export in Luntu take every part, now also
+  `models-training` and the `swift` images. A deployment that stored its own lists keeps them.
+- Exports by purpose (author request 2026-12-28, step 1 of the [proposal](../proposals/export-purposes.md)): one dialog for
+  export and restore with three purposes, two columns, *Only* and a summary with the matching command; aliases `transfer`,
+  `local` and `backup`. Docker images are a section apart from installers and source.
+- Password of one export: entered in the dialog or with `loaf export --password-stdin`. The guard keeps it in memory for one
+  export, and the command names it by a reference. All passwords are normalised to Unicode NFC before scrypt.
+- `loaf import --replace` and a restore in Luntu add the chat models instead of mirroring the store, because a trained model
+  that only this host has would be lost. `--delete` mirrors, also with `--replace`.
+- The preview of a model export no longer says that chat stops: it does not (BAK-6).
+- `loaf test -v` and `-vv` end with a total over all suites, and suites that run side by side no longer overwrite the counter.
+  The live total has a line of its own, however wide the terminal is.
+- Confirmations (author request 2026-12-28): a preview can carry `lists`, `facts`, `points` and one `warning` besides its text.
+  The export and restore popups list their parts, folder, password and services instead of one paragraph; the long texts of
+  stopping Luntu, offline mode, worker variants, model import and export, measuring, clean-up and of the job questions follow.
+- Shown export password (author request 2026-12-28): an export with the saved password shows it once, to be written down: Luntu
+  over the route of the Secrets page, the command line on a terminal only. The shown `luntu:...` value opens the export directly.
+  A generated export password is `Loaf-` and six groups of five characters instead of 64 hexadecimal digits, which failed the
+  rule for an entered password; a stored one stays until it is renewed.
+- Verified exports (author request 2026-12-28): a passed check is kept in `.verified.json` of the backup folder with the size
+  and time of the archive, and the Exports page shows a green *verified* field for it. Verify
+  asks for the password of an export that the saved one does not open.
+- Read-only project for the command guard (author request 2026-12-28): it writes only the settings, the backup folder and
+  `state`, `model-exports`, `logs`, `install-cache` and `luntu-package` of the data folder, and its proxy refuses writable
+  mounts of anything else. The whole of `data/` would have left `data/.venv` writable, which is the `loaf` that the owner
+  runs. Only the host restores a source checkout, Luntu exports models to `data/model-exports`, and the note of a running
+  import moves to `data/state`. A lock in a read-only folder opens the host's lock file for reading.
+- Test order (author request 2026-12-28): the groups keep the order of `testgroups.py`, the fastest test of a group runs first
+  and skipped ones last. *Research and training* is opt-in (`RUN_RESEARCH_TESTS=1`); the Verify workflow runs it.
+- Interrupt: Ctrl+C ends every command with the line `Interrupted.` instead of a Python trace.
+- Functions: Luntu's `make_app` and `plan` and the runner's routes are split into modules by topic; no function of
+  Luntu's backend is longer than 100 lines.
+- Types: `strict_optional` holds for every launcher module, and `mypy-containers.ini` covers the programs of the images.
+- Power loss: `test_power_loss` resets a virtual machine during a volume import and an export (`RUN_POWER_LOSS_TESTS=1`).
+- Fixed, in v0.15.0 too: on a busy computer Luntu's pages started GPU probe containers faster than they ended, about 30
+  at once. There is now one probe at a time, all callers share its answer, and the pages wait longer after a slow or failed
+  one. Probes that Docker did not remove in time go before the next probe.
+- Fixed: a deployment with sealed secrets could not start after an update that added a secret; the export list sorted
+  exports of different time zones as text.
+- Decision: the guard keeps building `loaf/luntu`. Open: hashes for the installer cache.
+  [Improvements](../proposals/improvements.md)
+
+## 2026-12-27 20:45 CET — One clear message when Docker refuses the account
+
+- Request: a better warning than Docker's raw socket error.
+- Implementation: `dockeraccess.py` tells apart a session older than the group change, an account outside the group
+  `docker`, a socket of another group and a daemon that does not run, and names the commands to run. `build` and `docker`
+  stop at this message instead of going on with the shipped defaults. [Troubleshooting](../troubleshooting.md#docker-refuses-the-account)
+
+## 2026-12-27 20:35 CET — Merged accounts, automatic copies, worker variants, research model lists
+
+- Accounts: an import merges Luntu's accounts and never changes an existing administrator (author decision, replaces
+  Issue 31). `store.merge_accounts` adds missing accounts blocked, gives existing ordinary accounts the permissions of the
+  export and removes nobody. The held administrators and `NAME.kept` are gone. [Rules](../transfer.md#accounts-in-an-import)
+- Fixed, in v0.15.0 too: an import into a deployment with a settings database ignored the exported accounts. The check
+  looked for the list among the export's members, but it is inside `luntu.tar`.
+- Copies: `snapshots.py` writes the settings and the accounts to `settings-and-accounts/` in the backup folder when they
+  change, at every export and before every import; the newest 50 of each stay.
+- Single file: `loaf config export FILE` writes the settings (`.ini`) or the accounts (`.json`); `loaf config import`
+  merges an accounts file. Configuration has *Export settings* and *Load a settings file*, which fills in the changes for
+  a check before saving (CTL-8).
+- Worker variants: `cuda-slim` is the default. Images lists each built variant with a switch and a delete button; a switch
+  to a built variant needs no build and works offline.
+- Durability: exports and imports flush files and folders to the disk before they report success.
+- Checks: Ruff covers the whole package, mypy every launcher module; long functions in `cli.py` and `transfer.py` are split.
+- Names: the Compose services `research-ui` and `research-ui-gate` are `luntu-ui` and `luntu-gate`. Volumes, networks,
+  secrets and environment variables keep their names. `loaf run` removes the old containers.
+- Example model lists: no `models.` in front of the file names; new `64gb.ini` and `research.8gb.ini` to `research.80gb.ini`
+  with pinned base models (safetensors), chosen with the memory estimate of `autobatch.py`.
+
+## 2026-12-27 18:50 CET — Online by default, and a guided way from missing images to running services
+
+- Request: building the images was hard to find when only loaf itself is built; show that nothing can be built offline; make
+  online the default mode.
+- Implementation: `[online] enabled = true` in the packaged `luntu.ini` and in `config.py`. Stored settings stay, so only new
+  deployments start online. Overview and Images show one card (`SetupImages.svelte`) while a needed image is missing, with
+  one button for the next step: *Go online*, *Build images*, *Start all services*. A service without an image offers
+  *Build image*. The overview API names the missing and the building images.
+- Offline: the guard refuses to build, upgrade, pin or unpin an image with one message, and the pages say so before the
+  click. Settings that need a new image are saved offline and reported as not applied.
+- Fixed: Luntu could not build an image whose base was not on the host yet. Docker's build client fetches the registry's
+  token, and that client is the command guard, which has no route out. The guard now lets the Docker daemon pull the
+  pinned bases that the target needs, by digest only, and then builds (`basepull.py`). It still has no route out.
+- GPU: `loaf status`, `loaf setup` and Luntu's system usage say when Docker has no NVIDIA runtime and how to register it.
+  Luntu no longer says that jobs use the CPU when the worker image is only missing.
+- Requirements: CTL-2 and RUI-10 describe the socket proxies of the guard, the runner and the terminal server (approved by
+  the author).
+- Fixed: *Apply* in Configuration recreated the command guard from inside the guard, which ended its own command and left
+  Luntu without a guard (`ClientConnectorError`). Only loaf on the host starts the guard and its proxy now.
+
+## 2026-12-27 17:30 CET — The six improvement steps: threat model, socket proxies, failure tests, scans, upgrade test, smaller functions
+
+- Request: implement all steps of `docs/proposals/improvements.md`, with a threat model for a local network service and a
+  local host service whose neighbours are not malicious but may run misconfigured software or malware.
+- Threat model: [threat-model.md](../threat-model.md).
+- Docker socket: the command guard and the terminal provisioner no longer mount the socket. Each has its own proxy, as the
+  runner had, with an allow-list per client that fails closed (`dockerproxy.py`, `proxypolicies.py`).
+- Transfers: tests for a full disk, a read-only target, I/O errors, a stopped daemon and a second failure during rollback.
+- Dependencies: Dependabot, a CycloneDX inventory (`scripts/inventory.py`) and a scheduled vulnerability scan.
+- Debian: the package checks upgrade from the earlier release on Debian 12 and 13.
+- Code: `run_command`, `backup` and `restore` are split; Ruff and mypy check three modules in CI.
+- Audit: an independent review found five ways around the proxy policies: exec into a proxy, a container body with keys
+  that differ only in case, unknown mount and device keys, a replaced proxy container and unlimited worker resources. All
+  are refused now and have tests. What a taken-over guard can still do is in the threat model.
+
 ## 2026-12-23 15:45 CET — Luntu for large deployments: top-down pages, short lists, Help tool and guide
 
 - Request: keep all features, make Luntu intuitive to navigate with many trainings, checkpoints, models, datasets,

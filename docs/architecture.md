@@ -66,16 +66,20 @@ flowchart LR
 | `download` | `ollama-download` | Outbound `download` bridge |
 | `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge |
 | `offline` | `ollama-offline`, `open-webui` | Internal `inference`; WebUI also on `web` |
-| `terminal` | `terminal-server` | Internal `terminal-control` |
+| `terminal` | `terminal-server`, `terminal-server-proxy` | Internal `terminal-control`; the proxy has no network |
 | `mcpo` | `mcpo` | Internal `mcpo-control` |
 | `web-search` | `searxng` | Internal `search-control`, outbound `web` |
 | `insight` | Telemetry collector, OpenLIT | Internal, dashboards on loopback |
-| `research` | `research-ui-gate`, `research-ui` (Luntu), `luntu-runner`, `luntu-runner-proxy`, `research-worker` | Gate on loopback; Luntu internal only, plus the internal `research-llm` network to Ollama; the runner starts the workers through its Docker socket proxy, which has no network |
+| `luntu` | `luntu-gate`, `luntu-ui` (Luntu), `luntu-guard`, `luntu-runner`, and the proxies of the last two | Gate on loopback; Luntu internal only; the guard and the runner reach Docker through their proxies, which have no network; workers join the internal `research-llm` network to Ollama |
 
 - Open WebUI is the only service published by default, at `127.0.0.1:3000`. It reaches only Ollama as model server,
   at `http://ollama-offline:11434` in both modes.
 - The offline profile disables Ollama cloud features and WebUI downloads; both profiles opt out of telemetry.
-  Physical disconnection is what isolates a host.
+  Physical disconnection is what isolates a host: [what offline means](threat-model.md#what-offline-means).
+- **Docker access:** only three small proxies mount the host's Docker socket: `luntu-guard-proxy`, `luntu-runner-proxy`
+  and `terminal-server-proxy`. Each serves one client through a socket in a volume that only the two share, has no
+  network, and refuses every call that its client does not need. Only the host's `loaf` creates or changes the guard's
+  proxy. [Threat model](threat-model.md)
 - Switching profiles stops the competing profile first; serving restarts with Docker unless loaf stopped it.
 
 ## Models and inference
@@ -121,7 +125,7 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  RES[Researcher] --> GATE[research-ui-gate] --> LUNTU[Luntu: projects, datasets, training runs]
+  RES[Researcher] --> GATE[luntu-gate] --> LUNTU[Luntu: projects, datasets, training runs]
   LUNTU -->|typed jobs| RUNNER[luntu-runner] -->|fixed templates| TRAIN[MS-SWIFT training workers]
   TRAIN -->|checkpoint in ui/| EXPORT[loaf research export]
   EXPORT -->|import through the offline container, serving restarts| OLLAMA[Ollama]
@@ -138,7 +142,7 @@ flowchart LR
    format and metrics, because quantization changes the model.
 4. The Open WebUI administrator grants users access; until then only administrators see the model.
 
-- Luntu runs no commands and has no route out and no Docker socket; only the runner reaches Docker, through its own
+- Luntu runs no commands and has no route out and no Docker socket; the runner reaches Docker through its own
   socket proxy `luntu-runner-proxy` (no network), which forwards only the runner's Docker calls and refuses containers
   outside the worker template; the runner starts typed jobs only, plus short-lived Hugging Face metadata probes on the online network for the Models page download picker, and the command guard starts a short-lived online worker for chat model downloads and default model restore while it has no route out itself. Luntu writes only `ui/` of the training volume. A sign-in gate on loopback admits accounts from
   `loaf research ui-account` and adds a signed actor token (account and permissions) to every forwarded request; the

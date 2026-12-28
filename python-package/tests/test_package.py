@@ -177,15 +177,15 @@ class PackageTests(ProjectCase):
             result = self.invoke_project(folder, '-vv', 'run', 'all', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             commands = [line for line in result.stdout.splitlines() if line.startswith(b'+ ')]
-            # Luntu starts first; all then stops the other profiles and starts the offline pair.
+            # Luntu starts first; all then stops the other profiles and starts the online pair.
             self.assertEqual(len(commands), 5)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
             self.assertIn(b'docker', commands[0])
-            self.assertIn(b'luntu-guard research-ui research-ui-gate luntu-runner-proxy luntu-runner', commands[0])
+            self.assertIn(b'luntu-guard luntu-ui luntu-gate luntu-runner-proxy luntu-runner', commands[0])
             self.assertTrue(any(b'searxng' in line for line in commands))
-            self.assertTrue(any(b'--profile offline up' in line for line in commands))
+            self.assertTrue(any(b'--profile online up' in line for line in commands))
             self.assertTrue(any(b'--no-build' in line for line in commands))
-            self.assertTrue(any(b'exec -T open-webui python3 -c ' in line for line in commands))
+            self.assertTrue(any(b'exec -T open-webui-online python3 -c ' in line for line in commands))
             self.assertFalse((root / 'data/.run.lock').exists())
 
     # An explicit project directory works from another directory.
@@ -317,6 +317,29 @@ class PackageTests(ProjectCase):
         self.assertIn("Ran 2 tests", log)
         self.assertNotIn("Total [", log)
 
+    # -v and -vv end with the total over all suites, also of suites that ran side by side.
+    def test_verbose_reports_end_with_a_total(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.fixture_suite(folder)
+            for option in ("-v", "-vv"):
+                result = self.invoke_project(folder, "test", option)
+                self.assertRegex(result.stderr, rb"\nTotal\n  OK \(1 passed, 1 skipped\)\n-+\nRan 2 tests")
+
+        cases = {title: type(title, (unittest.TestCase,), {f"test_{number}": lambda self: None for number in range(2)})
+                 for title in ("First", "Second")}
+        groups = [(title, unittest.defaultTestLoader.loadTestsFromTestCase(case)) for title, case in cases.items()]
+        output = StringIO()
+        with tempfile.TemporaryDirectory() as folder, redirect_stderr(output), \
+                patch.object(testing, "grouped_suites", return_value=groups), \
+                patch.object(testing, "parallel_groups", return_value=[(title, list(group)) for title, group in groups]):
+            (Path(folder) / "tests").mkdir()
+            (Path(folder) / "tests/__init__.py").touch()
+            self.assertEqual(testing.run_suite(Path(folder) / "tests", verbose=1, write_badges=False, runtime_dir=folder,
+                                               badges_dir=folder, output=testing.TestOutput(output, None), jobs=2), 0)
+        # The counter ends its line before the summaries, each of which names its suite.
+        self.assertRegex(output.getvalue(), r"Total \[#{10}\] 4/4 [^\n]*\n  First: OK \(2 passed\)\n  Second: OK \(2 passed\)\n"
+                                            r"\nTotal\n  OK \(4 passed\)\n")
+
     # The test log path is configurable.
     def test_test_log_path_can_be_configured(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -421,7 +444,7 @@ class PackageTests(ProjectCase):
             progress.terminal = True
             progress.start_group("first")
             self.assertRegex(output.getvalue(),
-                             r"ETA \d+s \| Total \[-{10}\] 0/2 \| 0 ok  0 skipped  0 failed \| ETA \d+s")
+                             r"ETA \d+s\n  Total \[-{10}\] 0/2 \| 0 ok  0 skipped  0 failed \| ETA \d+s")
 
             size.return_value = terminal_size((70, 24))
             progress.render(force=True)
@@ -588,8 +611,9 @@ class PackageTests(ProjectCase):
                     self.assertLess(output.index("Test Precondition"), output.index("Other checkout tests"))
                     self.assertIn("OptIn.test_first ... PASS", output)
 
-    # Functional groups come before end-to-end groups; in each, the shortest group, class and test run first.
-    def test_groups_classes_and_tests_run_shortest_first_with_opt_in_groups_last(self):
+    # The groups run in the order of testgroups.py, the opt-in ones last. In a group the fastest test runs first and a
+    # skipped one last; a class with a fixture or a fixed order stays together.
+    def test_groups_keep_their_order_and_run_the_fastest_test_first(self):
         def case(module, name, *methods, **attributes):
             return type(name, (unittest.TestCase,), {
                 **{method: lambda self: None for method in methods}, "__module__": f"tests.{module}", **attributes})
@@ -597,22 +621,25 @@ class PackageTests(ProjectCase):
         seconds = {}
         suite = unittest.TestSuite()
         for kind, runtimes in (
-            (case("test_transfer", "Slow", "test_a", "test_b"), (3, 2)),
-            (case("test_transfer", "Quick", "test_a", "test_b"), (2, 1)),
-            (case("test_config", "Config", "test_a"), (9,)),
-            (case("test_catalog", "Catalog", "test_a", __unittest_skip__=True), (0.5,)),
             (case("test_browser_workflow", "Steps", "test_1", "test_2", fixed_order=True), (0.2, 0.1)),
+            (case("test_transfer", "Mixed", "test_a", "test_b"), (6, 2)),
+            (case("test_transfer", "Quick", "test_a", "test_b"), (3, 1)),
+            (case("test_transfer", "Fixture", "test_a", "test_b", setUpClass=classmethod(lambda cls: None)), (4, 1)),
+            (case("test_transfer", "Skipped", "test_a", __unittest_skip__=True), (0.1,)),
+            (case("test_catalog", "Catalog", "test_a", __unittest_skip__=True), (0.5,)),
+            (case("test_config", "Config", "test_a"), (9,)),
         ):
             for test, runtime in zip(unittest.defaultTestLoader.loadTestsFromTestCase(kind), runtimes):
                 seconds[test.id()] = runtime
                 suite.addTest(test)
         self.assertEqual([(title, [test.id().removeprefix("tests.") for test in tests])
                           for title, tests in testing.grouped_suites(suite, seconds)], [
-            ("Archives and resources", ["test_transfer.Quick.test_b", "test_transfer.Quick.test_a",
-                                        "test_transfer.Slow.test_b", "test_transfer.Slow.test_a"]),
             ("Configuration and credentials", ["test_config.Config.test_a"]),
-            ("Browser workflow", ["test_browser_workflow.Steps.test_1", "test_browser_workflow.Steps.test_2"]),
+            ("Archives and resources", ["test_transfer.Quick.test_b", "test_transfer.Mixed.test_b", "test_transfer.Quick.test_a",
+                                        "test_transfer.Fixture.test_b", "test_transfer.Fixture.test_a",
+                                        "test_transfer.Mixed.test_a", "test_transfer.Skipped.test_a"]),
             ("Model catalog", ["test_catalog.Catalog.test_a"]),
+            ("Browser workflow", ["test_browser_workflow.Steps.test_1", "test_browser_workflow.Steps.test_2"]),
         ])
 
     # Every test of the checkout has a group, and the tests behind a RUN_* switch are in the end-to-end groups.

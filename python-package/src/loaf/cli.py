@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, nullcontext, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from getpass import getpass
 from hashlib import sha256
 import json
@@ -24,12 +24,13 @@ import time
 from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
-from . import (accounts, acceleration, activity, apt, assets, backups, cleanup, completion, config, controls, deployment, docs, insight,
-               integrations, interrupts, inventory, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, statusline,
-               store, testdeps, training, transfer, websearch)
+from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, exportcrypt, insight,
+               integrations, interrupts, inventory, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
+               statusline, store, testdeps, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
 from .progress import wait_status
 from .selection import Selection
+from .typed import present
 
 
 # --- Command names and model-list grammar ---
@@ -135,7 +136,7 @@ def plan(
         return [STOP_ALL]
 
     targets = list(SERVICES[mode])
-    serving_profiles = (mode,)
+    serving_profiles: tuple[str, ...] = (mode,)
     others = tuple(service for name in PROFILES if name != mode for service in SERVICES[name])
     # Web search can run offline too; SearXNG then only serves the local network (CTL-4, WEB-1).
     for enabled, profile, service in ((mcpo_server, mcpo.PROFILE, mcpo.SERVICE),
@@ -145,7 +146,8 @@ def plan(
             serving_profiles += (profile,)
             targets.append(service)
         else:
-            others += (service,)
+            # A disabled terminal server also stops its Docker socket proxy; Compose starts it only through depends_on.
+            others += (service, deployment.TERMINAL_PROXY_SERVICE) if service == deployment.TERMINAL_SERVICE else (service,)
     if insight_start:
         # A profile is enabled only with a service to start: Compose creates the volumes of every service in an
         # enabled profile, so the telemetry volumes would exist with insight disabled.
@@ -417,7 +419,7 @@ class Compose:
         if source is None:
             source = self.terminal_apt_source()
 
-        entries = [(repository, "./", [])] if any((repository / name).exists() for name in FLAT_APT_INDEXES) else []
+        entries: list[tuple[Path, str, list[str]]] = [(repository, "./", [])] if any((repository / name).exists() for name in FLAT_APT_INDEXES) else []
         dists = repository / "dists"
         for suite in sorted(dists.iterdir()) if dists.is_dir() else ():
             release = next((suite / name for name in ("InRelease", "Release") if (suite / name).is_file()), None)
@@ -435,13 +437,13 @@ class Compose:
         # Emit only the suites and components the configured source does not cover.
 
         lines = []
-        for directory, suite, components in entries:
-            needed = [component for component in components or [""] if source is None or not source.covers(suite, component)]
+        for directory, name, components in entries:
+            needed = [component for component in components or [""] if source is None or not source.covers(name, component)]
             if not needed:
                 continue
             signed = (directory / "InRelease").is_file() or (directory / "Release.gpg").is_file()
             options = "" if signed else "[trusted=yes] "
-            lines.append(f"deb {options}file:{APT_REPOSITORY} {suite} {' '.join(needed)}".rstrip() + "\n")
+            lines.append(f"deb {options}file:{APT_REPOSITORY} {name} {' '.join(needed)}".rstrip() + "\n")
         generated = "".join(lines)
         if generated and source is not None:
             apt.check_combination(source, generated)
@@ -503,9 +505,11 @@ class Compose:
         """Run a step. One that changes services shows a status line; its output is the product otherwise."""
         action = step.arguments[0]
         variables = self.prepare_step(step)
+        env = self.environment(variables)
+        if action == "build" and luntu.in_guard():
+            step = self.pull_bases(step, env)
         if self.verbose >= 2:
             self.trace(step, variables)
-        env = self.environment(variables)
         wait = action == "up" and "--wait" in step.arguments
         report_command(["docker", "compose", *step.arguments])
 
@@ -534,6 +538,24 @@ class Compose:
             if action != "config":
                 note_docker_access(env, self.project_dir)
             raise
+
+    # The guard has no route to a registry: the daemon pulls the bases, and the build needs no --pull (basepull.py).
+    def pull_bases(self, step: Step, env: dict[str, str]) -> Step:
+        definition = json.loads(docker_query(self.command(replace(step, arguments=("config", "--format", "json"))), env,
+                                             self.project_dir))
+        references: list[str] = []
+        for name in step.arguments[1:]:
+            if build := definition["services"].get(name, {}).get("build"):
+                text = (Path(build["context"]) / build.get("dockerfile", "Dockerfile")).read_text(encoding="utf-8")
+                references += basepull.bases(text, build.get("target"), build.get("args"))
+
+        def run(command: list[str]) -> None:
+            report_command(command)
+            self.status.run(f"Pull {command[-1].partition('@')[0]}", lambda: subprocess.run(
+                command, cwd=self.project_dir, check=True, env=env, stdin=subprocess.DEVNULL), show_progress=True)
+
+        basepull.pull(references, run, basepull.present)
+        return replace(step, arguments=tuple(word for word in step.arguments if word != "--pull"))
 
     # Remove the Compose networks of this deployment that no container, running or stopped, uses any more.
     def remove_idle_networks(self, env: dict[str, str], *, online: bool = False) -> None:
@@ -598,13 +620,14 @@ def note_docker_access(environment: dict[str, str], project: Path) -> None:
     """Check access after a failure while keeping Compose output live."""
     try:
         result = subprocess.run(["docker", "version", "--format", "{{.Server.Version}}"], cwd=project,
-                                env=environment, capture_output=True, check=False, timeout=5)
+                                env=environment, capture_output=True, text=True, check=False, timeout=5)
         if result.returncode == 0:
             return
+        explained = dockeraccess.problem(result.stderr)
     except (OSError, subprocess.TimeoutExpired):
-        pass
+        explained = None
 
-    print(DOCKER_ACCESS_HINT, file=sys.stderr)
+    print(explained or DOCKER_ACCESS_HINT, file=sys.stderr)
 
 
 # Run a read-only Docker query and surface its last error line.
@@ -612,7 +635,7 @@ def docker_query(command: list[str], environment: dict[str, str], cwd: Path | No
     result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, check=False)
     if result.returncode:
         lines = result.stderr.strip().splitlines()
-        raise DockerQueryError(lines[-1] if lines else f"{display_command(command[:3])} failed (exit {result.returncode}).")
+        raise DockerQueryError(dockeraccess.problem(result.stderr) or lines[-1] if lines else f"{display_command(command[:3])} failed (exit {result.returncode}).")
 
     return result.stdout
 
@@ -681,7 +704,8 @@ def serving_notes(settings: config.Settings, mode: str) -> list[tuple[str, str]]
 
 # Follow logs for the relevant profiles without holding the project lock.
 def follow_logs(compose: Compose, mode: str, *, dry_run: bool) -> None:
-    profiles, targets = PROFILES, ()
+    profiles: tuple[str, ...] = PROFILES
+    targets: tuple[str, ...] = ()
     if mode == deployment.LUNTU_PROFILE:
         profiles = (deployment.LUNTU_PROFILE,)
     else:
@@ -726,8 +750,8 @@ DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--models-file",)
-TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
-SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
+TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive", "--password-stdin")
+SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--password-stdin", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
                "apt-repository", "signature-key")
@@ -877,12 +901,15 @@ COMMAND_HELP = {
                             "Luntu's workspace API."),
     "export": CommandHelp(
         "Save the deployment in a portable export folder. Alias: loaf backup.",
-        (*TRANSFER_OPTIONS, "--verify", "--remove", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--yes"),
-        "Types are source, config, installers, images, models, models-research, research-datasets, chats,\n"
-        "terminals, tools, models-training, luntu and telemetry. project means config and installers; volumes groups the\n"
-        "deployment's data volumes. terminals adds chats. Without types, export takes what [transfer]\n"
-        "default_volumes_included, default_images_included and default_optional_parts list, as far as the\n"
-        "deployment has it; named types take exactly those, and images then saves every image group.\n"
+        (*TRANSFER_OPTIONS, "--verify", "--remove", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search",
+         "--encrypt", "--yes"),
+        "Name what the export is for: transfer takes everything downloaded or built, to supply another host; local takes\n"
+        "everything that was made on this deployment; backup takes both. Or name types: source, config, installers, images,\n"
+        "models, models-research, research-datasets, chats, terminals, tools, models-training, luntu and telemetry.\n"
+        "project means config and installers; volumes groups the deployment's data volumes. terminals adds chats.\n"
+        "Without types, export takes what [transfer] default_volumes_included, default_images_included and\n"
+        "default_optional_parts list, as far as the deployment has it; named types take exactly those, and images then\n"
+        "saves every image group.\n"
         "Export compares its parts with the newest export of the namespace, prints the table and asks\n"
         "'Proceed? [y/N]' before it changes anything. Without a terminal it refuses unless you add --yes.\n"
         "--dry-run prints the table and stops. --verify checks an existing archive instead; use --archive.\n"
@@ -892,10 +919,10 @@ COMMAND_HELP = {
     "import": CommandHelp(
         "Import selected types from an export. Alias: loaf restore. Local model files use 'loaf model import'.",
         (*TRANSFER_OPTIONS, "--sha256", "--with-project", "--delete", "--replace", "--yes"),
-        "Types are those of export. Omit them to import everything in the archive.\n"
-        "models merge into the model store; add --delete to mirror them. chats and\n"
-        "terminals need new or empty volumes; --replace replaces the data of every imported type instead, puts the data of\n"
-        "volumes back if the import fails, but not models, files and images, and restarts the services that run. source replaces the archived files in the project.\n"
+        "Types and purposes are those of export. Omit them to import everything in the archive.\n"
+        "models are added to the model store; add --delete to remove those that the archive lacks. Other volumes must be new\n"
+        "or empty; --replace replaces their data instead, puts it back if the import fails, but not files and images, and\n"
+        "restarts the services that run. source replaces the archived files in the project.\n"
         "Import prints each part as this host holds it and as the archive records it, and asks 'Proceed? [y/N]'\n"
         "before it changes anything. Without a terminal it refuses unless you add --yes. It warns when neither\n"
         "the archive nor this host has the Ollama or Open WebUI image. It starts no service; 'loaf run' starts\n"
@@ -917,10 +944,12 @@ COMMAND_HELP = {
     "model": CommandHelp("List, download, import, export, rename or remove one model."),
     "integration": CommandHelp("Print a host integration."),
     "secrets": CommandHelp(
-        "List the secrets of the deployment, with -v their values, encrypt them or renew one.",
+        "List the secrets of the deployment, with -v their values, encrypt them, renew one or derive the export password.",
         ("--config-dir", "--namespace", "--dry-run", "--yes", "--allow-secrets-printing", "--password-stdin"),
         "'encrypt' asks for the password of the Luntu account admin and encrypts every secret in the settings database\n"
         "with it. From then on -v asks for that password too. The services keep their own copies and need none.\n"
+        "'derive' makes the export password from the password of the Luntu account admin, so that a deployment with the same\n"
+        "password imports the exports without being asked. Both administrators then need the same password.\n"
         "'renew NAME' creates a new value and starts the services that use it again, after a confirmation.\n"
         "--dry-run shows these services."),
     "test": CommandHelp(
@@ -1091,8 +1120,17 @@ CONFIG_HELP = {
         "Print every setting with its value and where the settings come from.", ("--config-dir", "--namespace"),
         "The Luntu settings database supplies the settings once it exists, read through the Luntu backend;\n"
         "otherwise the internal seed defaults do. Change settings in Luntu's web UI."),
+    "export": CommandHelp(
+        "Write all settings, or the Luntu accounts and their permissions, to one file.",
+        ("--config-dir", "--namespace", "--dry-run"),
+        "FILE ends in .ini for the settings or in .json for the accounts. It holds no password and no secret.\n"
+        "Load settings on Luntu's Configuration page; 'loaf config import' reads accounts."),
+    "import": CommandHelp(
+        "Merge the accounts of a file into Luntu's accounts.", ("--config-dir", "--namespace", "--dry-run"),
+        "FILE is an accounts file (.json) of 'loaf config export' or one of the automatic copies. An administrator that\n"
+        "exists is never changed, and no account is removed. New accounts are blocked until they get a password."),
 }
-CONFIG_OPERANDS = {"list": ""}
+CONFIG_OPERANDS = {"list": "", "export": "FILE", "import": "FILE"}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP, "model": MODEL_HELP, "config": CONFIG_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
@@ -1171,7 +1209,10 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--allow-secrets-printing", action="store_true",
         help="With secrets -v, print the secret values without asking.")
     add("--password-stdin", action="store_true",
-        help="Read the Luntu password from the first line of standard input instead of asking for it.")
+        help="Read the Luntu or export password from the first line of standard input. A new export is then encrypted with "
+             "it instead of the saved export password; in a terminal loaf asks for it without showing it.")
+    add("--encrypt", action=argparse.BooleanOptionalAction, default=None,
+        help="Encrypt the export with the export password, or not (default: [transfer] encrypt_exports).")
     add("--check-deps", action="store_true", help="Report which test suites have every dependency, without running them.")
     add("--full", action="store_true", help="Also remove generated installation files.")
     add("--full-licenses", action="store_true",
@@ -1189,7 +1230,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--no-cache", action="store_true", help="Build every step again instead of taking it from Docker's build cache.")
     add("--cache", action="store_true", help="Also clean the unused build cache of all projects on this host.")
     add("--replace", action="store_true",
-        help="Replace the current data of the imported types. The data of volumes other than models is put back if the import fails.")
+        help="Replace the current data of the imported types; chat models are still added. The data of volumes is put back if "
+             "the import fails.")
     add("--research", action="store_true", help="Name a research model instead of a chat model.")
     add("--with-apt-repos", action="store_true",
         help="Apply the [open_terminal] APT settings to the terminal image build.")
@@ -1270,10 +1312,10 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
 
 # Print generated help for one command or subcommand.
 def show_help(command: str | None, subcommand: str | None) -> None:
-    canonical = TRANSFER_ALIASES.get(command, command)
+    canonical = TRANSFER_ALIASES.get(command, command) if command else ""
     prog = " ".join(part for part in ("loaf", command, subcommand) if part)
     usage = CLI_USAGE if command is None else f"%(prog)s {command_arguments(canonical, subcommand)}"
-    options = ()
+    options: tuple[str, ...] = ()
     if command is None:
         description = f"{__doc__}\n\n{help_listing('Commands', COMMAND_HELP)}"
         notes = "Run 'loaf COMMAND --help' for command options.\nSee docs/cli-help.md for the full reference."
@@ -1333,7 +1375,7 @@ def project_command(project: Path, config_dir: Path | None, namespace_name: str 
 def active_virtualenv() -> bool:
     """Whether this loaf runs from the activated virtualenv."""
     environment = os.environ.get("VIRTUAL_ENV")
-    return bool(environment) and Path(environment).resolve() == Path(sys.prefix).resolve()
+    return environment is not None and environment != "" and Path(environment).resolve() == Path(sys.prefix).resolve()
 
 
 # The project of a command without --project-dir: the current folder, else the one that holds the activated virtualenv (CFG-4).
@@ -1483,7 +1525,7 @@ def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -
     try:
         return subprocess.run([str(python), "-I", "-m", "loaf", *arguments], check=False).returncode
     except OSError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
@@ -1653,14 +1695,32 @@ def prune_resources(namespace: str, project: Path, *, cache: bool, dry_run: bool
     return 0
 
 
+# Whether the Docker client has its Compose plugin.
+def compose_installed() -> bool:
+    try:
+        return subprocess.run(["docker", "compose", "version"], check=False, timeout=15,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 # Report a failed subprocess and normalize abnormal exit codes.
 def command_failure(exc: subprocess.CalledProcessError) -> int:
     program = exc.cmd if isinstance(exc.cmd, str) else exc.cmd[0]
     print(f"{program} failed (exit {exc.returncode}).", file=sys.stderr)
+    if list(exc.cmd[:2]) == ["docker", "compose"] and not compose_installed():
+        print("Docker Compose is not installed for this Docker client. Install it with 'loaf setup docker'.", file=sys.stderr)
     # Negative signal statuses and shell-reserved exit values become a stable
     # generic failure; ordinary Docker failures retain their useful exit code.
 
     return exc.returncode if 0 < exc.returncode < 126 else 1
+
+
+# A missing Docker client says what to install instead of the bare system error.
+def failure_text(exc: BaseException) -> str:
+    if isinstance(exc, FileNotFoundError) and exc.filename == "docker":
+        return luntu.DOCKER_MISSING
+    return str(exc)
 
 
 # Whether setup has made this directory a usable project.
@@ -1705,6 +1765,72 @@ class Scope:
         return config.load(*self.layer_dirs, system=self.system_mode, stored=stored)
 
 
+# What each selected setup part would do, for a dry run.
+def preview_setup(parts: Sequence[str], scope: Scope, *, archive: transfer.Archive | None, venv: Path, checkout: bool,
+                  force: bool, terminal_image: str, repository_dir: Path) -> None:
+    """Print one description per part. archive is the backup whose installers serve the parts that would download."""
+    project, config_dir, settings, system = scope.project_dir, scope.config_dir, scope.settings, scope.system_mode
+    source = f" from {archive.path}" if archive is not None else ""
+    wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
+    # The interpreter that runs loaf test, as setup.test_python selects it.
+    test_target = (venv if system else Path(sys.prefix) if sys.prefix != sys.base_prefix
+                   else venv if checkout else setup.data_path(project, Path("dist/tests")) / "packages")
+    descriptions = {
+        "docker": f"Cache and, if needed, install Debian Docker Engine, Compose and Buildx packages{source}.",
+        "toolkit": f"Cache and, if needed, install the NVIDIA Container Toolkit packages{source}.",
+        "venv": (f"Create the test virtualenv {venv} if missing." if system else
+                 f"Create or repair {venv} and cache the Debian packages that give Python its venv support."),
+        "wheels": f"Cache the launcher wheel and its build requirements in {wheels}.",
+        "editable": f"Install the checkout's launcher into {venv} in editable mode from the cached wheels.",
+        "test-packages": (f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.\n" if system else "")
+                         + f"Cache the test package wheels in {wheels} and install them into {test_target}.",
+        "config": f"Create the model list in effect in {config_dir}"
+                  + (f", replacing existing files and saving NAME{setup.PREVIOUS_SUFFIX} in a private temporary directory."
+                     if force else " if missing."),
+        "docs": f"Write the guides for loaf {assets.release_version()} to {project / docs.EXPORT_DIR}"
+                + (", replacing an existing directory." if force else " if missing."),
+        "apt-repository": f"Download {' '.join(setup.TEST_REPOSITORY_PACKAGES)} and the dependencies that "
+                          f"{terminal_image} lacks into {repository_dir}"
+                          + (", replacing it." if force else " if missing."),
+        "signature-key": f"Download the release signing key from {settings.package_code_signature_key_url} and "
+                         f"pin it in {config_dir / config.CLI_CONFIG_NAME} with [package] code_signature = "
+                         "authentication" + (", replacing a different pinned key." if force else "."),
+    }
+    for part in parts:
+        if part in descriptions:
+            print(descriptions[part])
+
+
+# What is left to do after setup: skipped parts, the GPU runtime, the virtualenv and the import of a backup.
+def say_after_setup(args, scope: Scope, parts: Sequence[str], skipped: Sequence[str], *, archive: transfer.Archive | None,
+                    adopted: Path | None, standalone: bool, venv: Path) -> None:
+    project, settings, system = scope.project_dir, scope.settings, scope.system_mode
+    checkout = not (system or standalone)
+    if skipped:
+        reasons = "the reasons above" if args.verbose else "the reasons that loaf --verbose setup shows"
+        print(f"Skipped {', '.join(skipped)}. Run loaf setup {' '.join(skipped)} after resolving {reasons}.")
+    if "toolkit" in parts and shutil.which("nvidia-smi") and setup.nvidia_runtime_missing():
+        print(setup.NVIDIA_RUNTIME_HINT)
+    if standalone and "config" in parts:
+        print(f"Deployment ready in {project}.")
+    if checkout and {"venv", "editable"} & set(parts) and Path(sys.prefix).resolve() != venv.resolve():
+        activate = setup.VENV_DIR / "bin/activate" if project == Path.cwd().resolve() else venv / "bin/activate"
+        print(f"Activate the virtualenv to run loaf: source {shlex.quote(str(activate))}")
+    if not system and (old := setup.leftovers(project)):
+        print(f"Earlier releases left {', '.join(old)} in {project}. loaf now keeps everything that it generates in "
+              f"{assets.storage_dir(project)}. Move exports there that import should find, then you may remove the rest.")
+    if standalone and archive is not None:
+        backup = archive.path.parent if archive.executable is not None else archive.path
+        # The project finds only the newest backup of its configured namespace.
+        found = transfer.latest_project_backup(project, settings.backup_dir,
+                                               namespace=config.namespace(settings.namespace_name))
+        selection = () if found == backup else ("--archive", str(backup))
+        print("Next: " + next_command(project, scope.override_dir, None, "import", *selection))
+        print(docs_hint(project))
+        if adopted is not None and assets.system_deployment_installed():
+            print(system_restore_hint(adopted))
+
+
 # Run setup parts in order, skipping inapplicable default parts (SET-1).
 def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], archive: transfer.Archive | None,
                   adopted: Path | None, standalone: bool) -> int:
@@ -1712,7 +1838,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
 
     A part that the host cannot use yet stops setup when named, and is skipped with the reason otherwise.
     """
-    project, config_dir, override_dir = scope.project_dir, scope.config_dir, scope.override_dir
+    project, config_dir = scope.project_dir, scope.config_dir
     layer_dirs, settings, namespace, system = scope.layer_dirs, scope.settings, scope.namespace, scope.system_mode
     dry_run, force = args.dry_run, args.force
     checkout = not (system or standalone)
@@ -1728,35 +1854,8 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         print(f"The Debian package prepared the system deployment: settings in {config_dir}, data in {project}.")
 
     if dry_run:
-        source = f" from {archive.path}" if offline else ""
-        wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
-        # The interpreter that runs loaf test, as setup.test_python selects it.
-        test_target = (venv if system else Path(sys.prefix) if sys.prefix != sys.base_prefix
-                       else venv if checkout else setup.data_path(project, Path("dist/tests")) / "packages")
-        descriptions = {
-            "docker": f"Cache and, if needed, install Debian Docker Engine, Compose and Buildx packages{source}.",
-            "toolkit": f"Cache and, if needed, install the NVIDIA Container Toolkit packages{source}.",
-            "venv": (f"Create the test virtualenv {venv} if missing." if system else
-                     f"Create or repair {venv} and cache the Debian packages that give Python its venv support."),
-            "wheels": f"Cache the launcher wheel and its build requirements in {wheels}.",
-            "editable": f"Install the checkout's launcher into {venv} in editable mode from the cached wheels.",
-            "test-packages": (f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.\n" if system else "")
-                             + f"Cache the test package wheels in {wheels} and install them into {test_target}.",
-            "config": f"Create the model list in effect in {config_dir}"
-                      + (f", replacing existing files and saving NAME{setup.PREVIOUS_SUFFIX} in a private temporary directory."
-                         if force else " if missing."),
-            "docs": f"Write the guides for loaf {assets.release_version()} to {project / docs.EXPORT_DIR}"
-                    + (", replacing an existing directory." if force else " if missing."),
-            "apt-repository": f"Download {' '.join(setup.TEST_REPOSITORY_PACKAGES)} and the dependencies that "
-                              f"{terminal_image} lacks into {repository_dir}"
-                              + (", replacing it." if force else " if missing."),
-            "signature-key": f"Download the release signing key from {settings.package_code_signature_key_url} and "
-                             f"pin it in {config_dir / config.CLI_CONFIG_NAME} with [package] code_signature = "
-                             "authentication" + (", replacing a different pinned key." if force else "."),
-        }
-        for part in parts:
-            if part in descriptions:
-                print(descriptions[part])
+        preview_setup(parts, scope, archive=archive if offline else None, venv=venv, checkout=checkout, force=force,
+                      terminal_image=terminal_image, repository_dir=repository_dir)
         return 0
 
     # Build or refresh the local APT test repository.
@@ -1775,7 +1874,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "editable": lambda: setup.install_editable(project),
         "test-packages": lambda: setup.install_test_packages(project, system=system, allow_downloads=not offline),
         "config": lambda: setup.prepare_configuration(
-            config_dir, layer_dirs if not config_dir.is_dir() else (layer_dirs[0],), models_name, force=force,
+            config_dir, layer_dirs if not (config_dir.is_dir() and any(config_dir.iterdir())) else (layer_dirs[0],), models_name, force=force,
             **({"system": True} if system else {})),
         "docs": lambda: docs.export(project, force=force),
         "apt-repository": apt_repository,
@@ -1794,14 +1893,14 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         if checkout and set(parts) & set(HOST_PARTS):
             setup.check_checkout(project)
 
-        if offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
+        if archive is not None and offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
             runner.run("Recover the installers",
-                       lambda: transfer.setup_from_archive(archive, project))
+                       lambda opened=archive: transfer.setup_from_archive(opened, project))
 
         for part in parts:
             try:
                 if runner.run(descriptions[part], actions[part],
-                              skip=lambda exc: isinstance(exc, setup.PartUnavailable) and part not in named) == "skip":
+                              skip=lambda exc, part=part: isinstance(exc, setup.PartUnavailable) and part not in named) == "skip":
                     skipped.append(part)
             except (OSError, setup.SetupError, subprocess.CalledProcessError):
                 if part in HOST_PARTS:
@@ -1816,28 +1915,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             shutil.copyfile(archive.executable, launcher)
             launcher.chmod(transfer.file_modes(project)[1])
 
-    if skipped:
-        reasons = "the reasons above" if args.verbose else "the reasons that loaf --verbose setup shows"
-        print(f"Skipped {', '.join(skipped)}. Run loaf setup {' '.join(skipped)} after resolving {reasons}.")
-    if standalone and "config" in parts:
-        print(f"Deployment ready in {project}.")
-    if checkout and {"venv", "editable"} & set(parts) and Path(sys.prefix).resolve() != venv.resolve():
-        activate = setup.VENV_DIR / "bin/activate" if project == Path.cwd().resolve() else venv / "bin/activate"
-        print(f"Activate the virtualenv to run loaf: source {shlex.quote(str(activate))}")
-    if not system and (old := setup.leftovers(project)):
-        print(f"Earlier releases left {', '.join(old)} in {project}. loaf now keeps everything that it generates in "
-              f"{assets.storage_dir(project)}. Move exports there that import should find, then you may remove the rest.")
-    if standalone and archive is not None:
-        backup = archive.path.parent if archive.executable is not None else archive.path
-        # The project finds only the newest backup of its configured namespace.
-        found = transfer.latest_project_backup(project, settings.backup_dir,
-                                               namespace=config.namespace(settings.namespace_name))
-        selection = () if found == backup else ("--archive", str(backup))
-        print("Next: " + next_command(project, override_dir, None, "import", *selection))
-        print(docs_hint(project))
-        if adopted is not None and assets.system_deployment_installed():
-            print(system_restore_hint(adopted))
-
+    say_after_setup(args, scope, parts, skipped, archive=archive, adopted=adopted, standalone=standalone, venv=venv)
     return 0
 
 
@@ -1850,9 +1928,9 @@ def projectless_command(args, parser, *, completion_command: str | None, docs_na
 
     if args.mode == "inspect":
         try:
-            print(backups.report_inspection(backups.inspect_host_path(inspect_path, config.ARCHIVE_VERSION_MIN)))
+            print(backups.report_inspection(backups.inspect_host_path(present(inspect_path), config.ARCHIVE_VERSION_MIN)))
         except (backups.BackupError, transfer.TransferError, OSError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"Error: {failure_text(exc)}", file=sys.stderr)
             return 1
         return 0
 
@@ -1861,7 +1939,7 @@ def projectless_command(args, parser, *, completion_command: str | None, docs_na
             print(completion.script() if completion_command == "print"
                   else completion.install() if completion_command == "install" else completion.remove())
         except OSError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(f"Error: {failure_text(exc)}", file=sys.stderr)
             return 1
         return 0
 
@@ -1875,7 +1953,7 @@ def projectless_command(args, parser, *, completion_command: str | None, docs_na
         # A pager or head closed the output early.
         os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     except (OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
         return 1
 
     return 0
@@ -1942,7 +2020,7 @@ def package_or_clean_command(args, parser, *, project_dir: Path, system_mode: bo
             return run_build_script(project_dir, ["bash", str(script), mode, str(project_dir / DIST_DIR), *options],
                                     verbose=args.verbose)
     except (OSError, config.ConfigError, setup.SetupError, AlreadyRunningError, subprocess.CalledProcessError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130
@@ -2052,12 +2130,85 @@ def services_kept_on_failure(args, scope: Scope, compose: Compose):
             raise
 
 
+# The services that an export stops before it saves volumes.
+def export_stops(selected: Sequence[str], *, stops_services: bool, stops_luntu: bool, guarded: bool) -> list[Step]:
+    steps: list[Step] = []
+    if stops_services and guarded:
+        # The guard cannot stop itself or the Luntu that serves the page: Luntu pauses instead.
+        steps += services.stop_steps([services.SERVICE[name] for name in services.expand(["all"])], remove_containers=False)
+    elif stops_services:
+        steps.append(STOP_ALL)
+    elif "models" in selected:
+        # A model snapshot tolerates the serving backend, not the downloader.
+        # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
+        steps.append(Step(PROFILES, STOP_DOWNLOADER.arguments, STOP_DOWNLOADER.description))
+    if stops_luntu and not stops_services and not guarded:
+        steps += services.stop_steps([services.SERVICE["luntu"], services.SERVICE["runner"]], remove_containers=False)
+    return steps
+
+
+# What the export would do, for a dry run.
+def preview_export(args, scope: Scope, destination: Path, selected: Sequence[str], *, script: Path | None,
+                   executable: Path | None, skip_mcpo: bool, skip_web_search: bool) -> None:
+    print("\n" + transfer.report("Export preview", ("Project", scope.project_dir), ("Deployment", scope.namespace),
+                                  ("Folder", destination), ("Contents", ", ".join(selected))))
+    print(f"  Loaf version  {assets.release_version()}")
+    print("\nPlanned actions")
+    print(f"  Build the standalone executable at {scope.project_dir / DIST_DIR / 'loaf'}" if script
+          else f"  Include the standalone executable {executable}")
+    if args.no_terminal_server:
+        print("  Exclude the terminal server image, user volume and key")
+    if skip_mcpo:
+        print("  Exclude the MCPO image and state")
+    if skip_web_search:
+        print("  Exclude the web search image")
+    if "models" in selected:
+        print("  Check saved Modelfiles against the Ollama model store; a difference names "
+              "'loaf model export NAME --to DIR'")
+
+
 # Write or preview an export, stopping services only when types require it.
+def export_password(scope: Scope) -> str:
+    """The deployment's export password, checked before the export stops a service."""
+    transfer.require_openssl()
+    password = luntu.export_password(scope.project_dir, scope.namespace)
+    if password is None:
+        raise transfer.TransferError("This deployment has no export password yet. Start Luntu once with 'loaf run luntu', "
+                                     "which creates it.")
+    return password
+
+
+# A password for this export only: from a terminal twice and hidden, for scripts the first line of standard input.
+def read_new_export_password() -> str:
+    transfer.require_openssl()
+    asks = sys.stdin.isatty()
+    password = getpass("Password for this export: ") if asks else sys.stdin.readline().rstrip("\r\n")
+    try:
+        password.encode()
+        accounts.check_password(password)
+    except (UnicodeEncodeError, accounts.AccountError) as exc:
+        problem = exc if isinstance(exc, accounts.AccountError) else "The password is not valid text."
+        raise transfer.TransferError(f"{problem} Nothing changed.") from None
+    if asks and getpass("Repeat the password: ") != password:
+        raise transfer.TransferError("The two passwords differ. Nothing changed.")
+    return password
+
+
+def show_export_password(password: str) -> None:
+    """Show the saved export password once, to be written down. Only a terminal gets it: a pipe or a log would keep it."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return
+    print(f"\nExport password: write it down now, this export shows it only once\n  {password}\n"
+          "  Without it nobody can open the export. On another host, enter it when the import asks."
+          + (" It comes from a\n  Luntu password and still opens this export when that password changes."
+             if password.startswith(exportcrypt.FROM_LUNTU) else ""), flush=True)
+
+
 def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[str], steps: list[Step],
-                   mcpo_path: Path, groups: Sequence[str],
-                   on_progress: Callable[[str], None] | None = None, client: str = "cli") -> int:
+                   mcpo_path: Path, groups: Sequence[str], on_progress: Callable[[str], None] | None = None,
+                   client: str = "cli", password: str | None = None) -> int:
     """Show what the export would save, ask, then write an export folder. Types that save volumes stop the
-    deployment's services first."""
+    deployment's services first. An encrypted export takes the given or entered password, else the saved one."""
     # Refuse unavailable types before the executable builds or services stop, also in dry runs.
     backup_dir = args.backup_dir.resolve() if args.backup_dir else backups.backup_dir(scope)
     try:
@@ -2069,7 +2220,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     stops_luntu = bool(set(transfer.RESEARCH_TYPES) & set(selected))
     stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
     skip_mcpo = args.no_mcpo or (scope.settings.mcpo_enabled and "tools" not in selected)
-    transfer.check_export(scope.project_dir, destination, selected, namespace=scope.namespace,
+    transfer.check_export(scope.project_dir, destination, tuple(selected), namespace=scope.namespace,
                           config_dir=scope.config_dir, skip_terminal_server=args.no_terminal_server,
                           skip_mcpo=skip_mcpo)
 
@@ -2085,18 +2236,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                                  config_dir=scope.config_dir, mcpo_definition=mcpo_path, backup_dir=backup_dir), flush=True)
 
     guarded = luntu.in_guard()
-    if stops_services and guarded:
-        # The guard cannot stop itself or the Luntu that serves the page: Luntu pauses instead.
-        steps += services.stop_steps([services.SERVICE[name] for name in services.expand(["all"])],
-                                     remove_containers=False)
-    elif stops_services:
-        steps.append(STOP_ALL)
-    elif "models" in selected:
-        # A model snapshot tolerates the serving backend, not the downloader.
-        # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
-        steps.append(Step(PROFILES, STOP_DOWNLOADER.arguments, STOP_DOWNLOADER.description))
-    if stops_luntu and not stops_services and not guarded:
-        steps += services.stop_steps([services.SERVICE["luntu"], services.SERVICE["runner"]], remove_containers=False)
+    steps += export_stops(selected, stops_services=stops_services, stops_luntu=stops_luntu, guarded=guarded)
     # The services that stop are part of what the user confirms. A training job never stops here (BAK-6).
     print("\nPlanned service stops", flush=True)
     for step in steps:
@@ -2115,24 +2255,17 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     # Name the namespace in follow-up commands only when the project's settings select another one.
     followup_name = None if scope.namespace_name == scope.settings.namespace_name else scope.namespace_name
 
+    entered = password is not None or args.password_stdin
+    encrypt = entered or (scope.settings.encrypt_exports if args.encrypt is None else args.encrypt)
+    print("\nEncryption\n  " + (f"{'The entered password' if entered else 'The saved export password'} encrypts everything but "
+                               "loaf.json, which lists the contents." if encrypt else "None"), flush=True)
     if args.dry_run:
-        print("\n" + transfer.report("Export preview", ("Project", scope.project_dir), ("Deployment", scope.namespace),
-                                      ("Folder", destination), ("Contents", ", ".join(selected))))
-        print(f"  Loaf version  {assets.release_version()}")
-        print("\nPlanned actions")
-        print(f"  Build the standalone executable at {scope.project_dir / DIST_DIR / 'loaf'}" if script
-              else f"  Include the standalone executable {executable}")
-        if args.no_terminal_server:
-            print("  Exclude the terminal server image, user volume and key")
-        if skip_mcpo:
-            print("  Exclude the MCPO image and state")
-        if skip_web_search:
-            print("  Exclude the web search image")
-        if "models" in selected:
-            print("  Check saved Modelfiles against the Ollama model store; a difference names "
-                  "'loaf model export NAME --to DIR'")
+        preview_export(args, scope, destination, selected, script=script, executable=executable, skip_mcpo=skip_mcpo,
+                       skip_web_search=skip_web_search)
         return 0
 
+    if encrypt and password is None:
+        password = read_new_export_password() if entered else export_password(scope)
     if not confirm_transfer(args.yes):
         return 1
 
@@ -2140,6 +2273,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
             project_lock(scope.project_dir):
         # Never save volumes that an interrupted import has half replaced.
         transfer.recover_import(scope.project_dir, scope.namespace)
+        snapshots.take(scope)
         if "installers" in selected:
             # Fails here, before the executable builds, when the wheels are not cached. It builds the cache that the
             # archive step reuses, so it cannot run before the confirmation, which must not change anything.
@@ -2166,15 +2300,22 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
             skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
             skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images, mcpo_definition=mcpo_path,
             mcpo_registry=scope.settings.mcpo_npm_registry, system=scope.system_mode,
-            on_progress=on_progress, client=client,
+            on_progress=on_progress, client=client, password=password,
         )
 
         print("\n" + transfer.report("Export complete", ("Folder", destination),
                                      ("Deployment", scope.namespace), ("Contents", ", ".join(selected))),
               flush=True)
         print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
-        print("\nHandle the export folder securely\n  It contains the accounts' chats and data, and no secret of loaf. "
-              "Restrict access and use an encrypted channel when transferring it.", flush=True)
+        print("\nHandle the export folder securely\n  "
+              + ("It is encrypted, except the list of its contents and the launcher. Without its password nobody can open the "
+                 "export. " + ("loaf does not keep the entered password: write it down now." if entered else
+                               "Keep the export password outside this deployment, which has the only copy. 'loaf secrets -v' "
+                               "shows it.") if encrypt else
+                 "It contains the accounts' chats and data, and no secret of loaf. Restrict access and use an encrypted "
+                 "channel when transferring it, or encrypt it with --encrypt."), flush=True)
+        if password is not None and not entered and not guarded:
+            show_export_password(password)
 
         if (stops_services or stops_luntu) and not guarded:
             resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run",
@@ -2312,6 +2453,8 @@ def services_stopped(args, scope: Scope, compose: Compose, stop: bool, *, timeou
 def import_command(args, scope: Scope, *, archive: transfer.Archive, components, adopted: Path | None) -> int:
     """Import the selected types. Saved model definitions are replayed by the next offline or online start."""
     with project_lock(scope.project_dir):
+        # What the import may change is kept first, each in a file of its own.
+        snapshots.take(scope)
         restored = transfer.restore(
             scope.project_dir, archive, components, namespace=scope.namespace, settings=scope.settings,
             configuration=(scope.layer_dirs[:1], scope.config_dir, scope.namespace_name), delete=args.delete,
@@ -2466,6 +2609,8 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
     Luntu password, and renew NAME makes a new one."""
     if operands and operands[0] == "encrypt":
         return encrypt_secrets(args, scope)
+    if operands and operands[0] == "derive":
+        return derive_export_password(args, scope)
     if operands:
         return renew_secret(args, scope, compose, operands[1])
     show_values = args.verbose >= 1
@@ -2476,7 +2621,7 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
         target = luntu.open_store(scope.project_dir, scope.namespace)
         key = target.vault()
     if args.password_stdin and not (show_values and key):
-        raise config.ConfigError("--password-stdin needs -v and encrypted secrets, or encrypt.")
+        raise config.ConfigError("--password-stdin needs -v and encrypted secrets, encrypt or derive.")
 
     if show_values and key and not args.allow_secrets_printing and not sys.stdin.isatty():
         print("Refusing to print secret values without --allow-secrets-printing.", file=sys.stderr)
@@ -2500,7 +2645,7 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
               + scope_command(scope, "run"), flush=True)
         return 0
     stored = target.secret_times()
-    values = {}
+    values: dict[str, str] = {}
     if show_values:
         try:
             values = target.show_secrets(password)
@@ -2509,12 +2654,12 @@ def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str
             raise
         target.add_command(activity.host_account(), activity.KIND, {}, "loaf secrets -v", [], "done",
                            "shown, values not recorded")
-    rows = [("Secret", "Value", "Use"), ("Open WebUI administrator", "-", "Chosen at the first sign-up"),
+    rows: list[tuple[str, ...]] = [("Secret", "Value", "Use"), ("Open WebUI administrator", "-", "Chosen at the first sign-up"),
             *((secret.id, values.get(secret.id, "-"), f"{secret.name}. {secret.help}")
               for secret in used_secrets(scope.settings)
               if secret.id in stored or secret.id != accounts.FIRST_PASSWORD)]
     if not show_values:
-        rows = [(label, use) for label, _, use in rows]
+        rows = [(row[0], row[2]) for row in rows]
     widths = [max(map(len, column)) for column in zip(*rows)]
     for row in rows:
         print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)).rstrip(), flush=True)
@@ -2578,11 +2723,45 @@ def encrypt_secrets(args, scope: Scope) -> int:
 
 
 # Replace one secret and start the services that use it again.
+def derive_export_password(args, scope: Scope) -> int:
+    """loaf secrets derive: make the export password from an administrator's Luntu password (BAK-1)."""
+    require_luntu(scope)
+    target = luntu.file_store(scope.project_dir, scope.namespace)
+    people = accounts.keepers(target.accounts())
+    if not people:
+        raise luntu.LuntuError("Luntu has no administrator who can sign in. Create one with 'loaf research ui-account "
+                               f"{accounts.FIRST_ACCOUNT}'.")
+    print(SHARED_PASSWORD_WARNING, flush=True)
+    if args.dry_run:
+        return 0
+    if not confirm_transfer(args.yes):
+        return 1
+    password = read_password(args, " or ".join(entry["name"] for entry in people))
+    with project_lock(scope.project_dir):
+        for entry in people:
+            try:
+                target.derive_export_password(entry["id"], password, luntu.SECRET_FILES)
+                break
+            except store.WrongPassword:
+                if entry is people[-1]:
+                    raise
+    print(f"The export password now comes from the password of the Luntu account {entry['name']}.", flush=True)
+    return 0
+
+
+SHARED_PASSWORD_WARNING = """\
+Make the export password from the password of the Luntu administrator?
+  Warning: another deployment opens these exports without asking only when the administrators of both deployments have the
+  same Luntu password. Otherwise the import asks for the administrator's password of this deployment.
+  Whoever guesses that password can open the exports, so it must be a strong one.
+  Exports that exist still need the export password that they were made with."""
+
+
 def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
     secret = luntu.SECRET.get(name)
-    if secret is None or not secret.services:
+    if secret is None or not secret.renewable:
         raise config.ConfigError("Secrets that can be renewed: "
-                                 + ", ".join(entry.id for entry in luntu.SECRETS if entry.services) + ".")
+                                 + ", ".join(entry.id for entry in luntu.SECRETS if entry.renewable) + ".")
     require_luntu(scope)
 
     def using() -> list[str]:
@@ -2591,7 +2770,9 @@ def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
 
     if args.dry_run or not args.yes:
         names = ", ".join(services.SERVICE[service].name for service in using())
-        print(f"Renew the {secret.name}. The old value stops working. "
+        print(f"Renew the {secret.name}. "
+              + ("Exports that exist still need the old one, so keep a copy of it. "
+                 if name == store.EXPORT_PASSWORD else "The old value stops working. ")
               + (f"These services start again: {names}." if names else "No running service uses it."), flush=True)
         if args.dry_run:
             return 0
@@ -2608,8 +2789,7 @@ def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
             # web app agree on a renewed signing or guard key. The guard reads its keys on every request, and one that
             # recreated itself would end in the middle of this command.
             if luntu.in_guard():
-                compose.execute(luntu.start_step(tuple(name for name in luntu.ALL_SERVICES if name != luntu.GUARD_SERVICE),
-                                                 wait_timeout=scope.settings.wait_timeout, recreate=True))
+                compose.execute(luntu.start_step(wait_timeout=scope.settings.wait_timeout, recreate=True))
             else:
                 start_luntu(args, scope, compose, timeout=scope.settings.wait_timeout, recreate=True)
             chosen = [service for service in chosen if service not in (services.LUNTU, "runner")]
@@ -2632,7 +2812,9 @@ def read_settings(args, project: Path, namespace: str, images: Sequence[str]) ->
     try:
         return luntu.stored_settings(project, namespace)
     except (luntu.LuntuError, store.StoreError) as exc:
-        # A preview needs no Docker.
+        # These can do nothing without Docker, so its one message is enough. A preview needs no Docker.
+        if isinstance(exc, luntu.DockerUnreachable) and args.mode in ("build", "docker") and not args.dry_run:
+            raise
         if not (args.mode in WITHOUT_SETTINGS or args.verify or args.dry_run and isinstance(exc, luntu.DockerUnreachable)):
             raise
         effect = "The shipped defaults apply to this command."
@@ -2727,11 +2909,29 @@ def show_generated_password(*lines: str) -> None:
         os.write(1, payload)
 
 
+# loaf config export FILE writes the settings or the accounts to one file; import FILE merges an accounts file.
+def config_file_command(args, scope: Scope, action: str, path: Path) -> int:
+    require_luntu(scope)
+    if action == "import" and path.suffix != ".json":
+        raise config.ConfigError("Settings change only in Luntu: open Configuration, choose 'Load a settings file' and check "
+                                 "the changes before you save them. This command imports an accounts file (.json).")
+    if args.dry_run:
+        print(f"{'Merge the accounts of' if action == 'import' else 'Write'} {path}.")
+        return 0
+    with project_lock(scope.project_dir):
+        (snapshots.import_accounts if action == "import" else snapshots.export)(scope, path)
+    print(f"{'Merged the accounts of' if action == 'import' else 'Wrote'} {path}. It holds no password and no secret.", flush=True)
+    return 0
+
+
 # Show the settings from the Luntu backend when the database exists, else from the internal seed; name the source.
 def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str], *, timeout: int) -> int:
-    action, *assignments = operands or ("list",)
-    if action != "list" or assignments:
-        raise config.ConfigError("Only 'loaf config list' is available. Change settings in Luntu's web UI.")
+    action, *files = operands or ("list",)
+    if action not in CONFIG_OPERANDS or len(files) != (action != "list"):
+        raise config.ConfigError("Only 'loaf config list', 'export FILE' and 'import FILE' are available. Change settings in "
+                                 "Luntu.")
+    if action != "list":
+        return config_file_command(args, scope, action, Path(files[0]).expanduser().absolute())
     stored, source = settings_source(scope, compose)
     texts = {**config.layer_texts(*scope.layer_dirs, system=scope.system_mode), **(stored or {})}
     print(runtime_environment(), flush=True)
@@ -2772,8 +2972,14 @@ def apply_settings(args, scope: Scope, compose: Compose, *, timeout: int) -> Non
     changed = [image for image in services.needed_images(settings)
                if any(getattr(before, name) != getattr(settings, name) for name in image.build_fields)]
     missing = missing_images(compose, [image for image in services.needed_images(settings) if image not in changed])
-    if changed or missing:
-        chosen = [image for image in services.IMAGES if image in (*changed, *missing)]
+    chosen = [image for image in services.IMAGES if image in (*changed, *missing)]
+    if services.IMAGE["swift"] in chosen and select_worker(compose, settings):
+        chosen.remove(services.IMAGE["swift"])
+    if chosen:
+        if luntu.in_guard() and not settings.online:
+            raise config.ConfigError("The settings are saved but not applied: loaf is offline, so no image can be built, and "
+                                     f"they need {', '.join(image.name for image in chosen)}. Switch the deployment online, "
+                                     "then apply them again.")
         prepare_locks(scope, compose, chosen)
         compose.execute(services.build_step(chosen))
 
@@ -2853,6 +3059,8 @@ def start_luntu(args, scope: Scope, compose: Compose, *, timeout: int, changes: 
         show_generated_password(f"Luntu created the account {accounts.FIRST_ACCOUNT}.", f"Password: {result.password}",
                                 "Write it down. After the sign-in Luntu asks for it again to encrypt the deployment's "
                                 "secrets. 'loaf secrets -v' shows it until then.")
+    if not luntu.in_guard():
+        snapshots.take_or_warn(scope)
     return replace(scope, settings=result.settings)
 
 
@@ -2865,6 +3073,8 @@ def serves_on_cpu(args, compose: Compose) -> bool:
 # Remember --cpu for Luntu, which starts Ollama again without an option; only 'loaf run' takes it back.
 def record_cpu(args, scope: Scope, compose: Compose) -> None:
     wanted = str(args.cpu).lower()
+    if compose.deployment is None:
+        return
     if not luntu.in_guard() and (args.cpu or args.mode == "run") and compose.deployment.facts.get("cpu", "false") != wanted:
         luntu.open_store(scope.project_dir, scope.namespace).set_facts({"cpu": wanted})
         compose.deployment = replace(compose.deployment, facts={**compose.deployment.facts, "cpu": wanted})
@@ -2875,6 +3085,23 @@ def running_services(compose: Compose) -> set[str]:
     step = Step(STOP_ALL.profiles, ("ps", "--status", "running", "--status", "restarting", "--format", "{{.Service}}"))
     output = docker_query(compose.command(step), compose.environment(compose.variables(step)), compose.project_dir)
     return {services.BY_NAME[name].id for name in output.split() if name in services.BY_NAME}
+
+
+# Put the variant of the worker image that the settings name in use when this host still has it, built from the same base.
+def select_worker(compose: Compose, settings: config.Settings) -> bool:
+    variant = training.variant_image_name(compose.namespace, settings.swift_mode)
+    environment = compose.environment({})
+    try:
+        labels = json.loads(docker_query(["docker", "image", "inspect", "--format", "{{json .Config.Labels}}", variant],
+                                         environment, compose.project_dir))
+    except DockerQueryError:
+        return False
+    if not training.is_variant(labels, settings):
+        return False
+    command = ["docker", "image", "tag", variant, training.image_name(compose.namespace)]
+    report_command(command)
+    docker_query(command, environment, compose.project_dir)
+    return True
 
 
 # The images of a list that this host does not have.
@@ -3207,6 +3434,9 @@ def research_ui_account(args, scope: Scope, name: str | None) -> int:
         reopened = files.replace_password(account["id"], accounts.hash_password(password), luntu.SECRET_FILES, unblock=True,
                                           first=password if account["id"] == accounts.FIRST_ACCOUNT else None,
                                           by=activity.host_account())
+        if files.derive_export_password(account["id"], password, luntu.SECRET_FILES, follow=True):
+            print("The export password comes from this account's password and changed with it. Exports that exist still open "
+                  "with the old password.", flush=True)
     show_generated_password(f"{'Replaced the password of' if account else 'Created'} the Luntu account {name}.",
                             f"Password: {password}",
                             "Hand it over on a trusted channel. --role or Luntu's account panel sets the permissions."
@@ -3215,7 +3445,7 @@ def research_ui_account(args, scope: Scope, name: str | None) -> int:
 
 
 # Change the name, role or block of an account as Luntu's account panel does, without its password.
-def change_ui_account(files, account: Mapping, existing: Sequence[Mapping], changes: Mapping) -> None:
+def change_ui_account(files, account: dict, existing: Sequence[dict], changes: dict) -> None:
     accounts.check_change(None, account, changes, existing)
     files.change_account(account["id"], changes)
     print(f"Changed the Luntu account {account['name']}: " + ", ".join((
@@ -3303,7 +3533,7 @@ OPTION_FLAGS = {"as_name": "--as", "dataset_type": "--type"}
 
 # Refuse the options of the other research commands, and a missing --as or --dataset.
 def check_training_options(parser, args, command: str | None) -> None:
-    allowed = TRAINING_OPTION_NAMES.get(command, set())
+    allowed = TRAINING_OPTION_NAMES.get(command or "", set())
     given = {name for names in TRAINING_OPTION_NAMES.values() for name in names if getattr(args, name) is not None}
     if extra := given - allowed:
         flags = ", ".join(OPTION_FLAGS.get(name, "--" + name.replace("_", "-")) for name in sorted(extra))
@@ -3543,8 +3773,79 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     return code
 
 
-# The command behind main. journal takes what Luntu's activity list shows of it.
-def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_code: str | None) -> int:
+# The operands of one command line, parsed and checked against its command; empty where the command takes none.
+@dataclass
+class Operands:
+    # The command as typed, before backup and restore become export and import.
+    requested_mode: str | None
+    # What run, restart, stop, build and upgrade name; nothing selects the command's default.
+    names: tuple[str, ...] = ()
+    config_operands: list[str] = field(default_factory=list)
+    secret_operands: list[str] = field(default_factory=list)
+    integration: str | None = None
+    docker_command: str | None = None
+    docker_types: Sequence[str] = ()
+    docker_names: tuple[str, ...] = ()
+    completion_command: str | None = None
+    research_command: str | None = None
+    research_operand: str | None = None
+    research_operands: list[str] = field(default_factory=list)
+    model_command: str | None = None
+    model_operands: list[str] = field(default_factory=list)
+    targets: Sequence[str] = ()
+    components: Selection | None = None
+    setup_selection: Selection | None = None
+    download_selection: Selection | None = None
+    inspect_path: Path | None = None
+    docs_name: str | None = None
+    removes_export: bool = False
+    editor_integration: bool = False
+
+    # The subcommand whose help --help shows.
+    def subcommand(self) -> str | None:
+        return (self.integration or self.docker_command or self.completion_command or self.research_command
+                or self.model_command or (self.config_operands[0] if self.config_operands else None))
+
+
+# Where a command acts: the project, its settings layers and, for setup, the parts that apply there.
+@dataclass
+class Target:
+    system_mode: bool
+    project_dir: Path
+    # The project is a backup folder that setup or import makes the project.
+    adopt_backup: bool = False
+    defaults_dir: Path | None = None
+    config_dir: Path | None = None
+    layer_dirs: Sequence[Path] = ()
+    standalone_setup: bool = False
+    setup_parts: Sequence[str] = ()
+
+
+# The settings and namespace of the deployment, and the archive and types that a transfer selects.
+@dataclass
+class Loaded:
+    settings: config.Settings
+    stored: dict[str, str] | None
+    namespace_name: str
+    namespace: str
+    archive: transfer.Archive | None = None
+    selected: Sequence[str] = ()
+    groups: Sequence[str] = ()
+    download_parts: Sequence[str] = ()
+
+
+# What the commands read besides their scope: the model list, the MCPO file, the readiness wait and the status steps.
+@dataclass
+class Inputs:
+    model_set: models.ModelSet
+    models_file: Path | None
+    mcpo_path: Path
+    timeout: int
+    steps: list[Step]
+
+
+# Parse the command line. help COMMAND is COMMAND --help; backup and restore are export and import.
+def parse_command_line(argv: Sequence[str] | None) -> tuple[ArgumentParser, argparse.Namespace, str | None]:
     # Only full option names: a prefix such as --all must not select --allow-root.
     parser = ArgumentParser(prog="loaf", usage=CLI_USAGE, add_help=False, allow_abbrev=False)
     parser.add_argument("mode", nargs="?")
@@ -3558,20 +3859,19 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     requested_mode = args.mode
     if args.mode in TRANSFER_ALIASES:
         args.mode = TRANSFER_ALIASES[args.mode]
+    return parser, args, requested_mode
 
-    # Package builds use a source checkout. Restore can explicitly adopt the current directory.
-    system_mode = args.system or (
+
+# Package builds use a source checkout. Restore can explicitly adopt the current directory.
+def selects_system(args) -> bool:
+    return args.system or (
         assets.debian_package() and args.mode != "package" and args.project_dir is None
         and args.config_dir is None and not args.with_project
     )
-    if verify_code:
-        from . import signing
 
-        signature_project = (args.project_dir or default_project(args.mode)).resolve()
-        if not signing.check(verify_code, project=signature_project, config_dir=args.config_dir,
-                             system=system_mode):
-            return 1
 
+# Point former options to their new form and refuse an unknown command.
+def check_command_name(parser, args) -> None:
     for flag, replacement in RENAMED_OPTIONS.items():
         if getattr(args, f"renamed_{flag[2:].replace('-', '_')}"):
             parser.error(f"{flag} is now {replacement}.")
@@ -3583,144 +3883,161 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
             parser.error(f"loaf {args.mode} is now loaf run {args.mode}.")
         parser.error(f"argument mode: invalid choice: {args.mode!r} (choose from {', '.join(COMMAND_HELP)})")
 
-    # What run, restart, stop, build and upgrade name; nothing selects the command's default.
-    names: tuple[str, ...] = ()
-    config_operands: list[str] = []
-    secret_operands: list[str] = []
-    integration = None
-    docker_command = None
-    docker_types = ()
-    docker_names: tuple[str, ...] = ()
-    completion_command = None
-    research_command = None
-    model_command = None
-    model_operands: list[str] = []
-    research_operand = None
-    research_operands: list[str] = []
-    targets = ()
-    components = None
-    setup_selection = None
-    inspect_path = None
 
-    # Resolve a part selection and turn validation errors into parser errors.
-    def selection(words, parts, label, aliases=()):
-        try:
-            return Selection(words, parts, label=label, aliases=aliases)
-        except ValueError as exc:
-            parser.error(str(exc))
+# Resolve a part selection and turn validation errors into parser errors.
+def parsed_selection(parser, words, parts, label, aliases=()) -> Selection:
+    try:
+        return Selection(words, parts, label=label, aliases=aliases)
+    except ValueError as exc:
+        raise parser.error(str(exc))
 
+
+# The parts that setup or install name, after refusing the parts of earlier releases.
+def parse_setup_parts(parser, words: Sequence[str]) -> Selection:
+    for word in words:
+        if word.lstrip("+-") in NO_KEY_PARTS:
+            parser.error(f"setup part {word.lstrip('+-')} is gone: the first 'loaf run' creates every secret, and "
+                         "'loaf secrets renew NAME' replaces one.")
+        if word.lstrip("+-") in RENAMED_PARTS:
+            parser.error(f"setup part {word.lstrip('+-')} is now {RENAMED_PARTS[word.lstrip('+-')]}.")
+    if "link-docker-project" in words:
+        parser.error(NO_DOCKER_PROJECT)
+    return parsed_selection(parser, words, SETUP_PARTS, "setup part", ("all",))
+
+
+# Parse the operands of the command; a word that it does not take ends with a parser error.
+def parse_operands(parser, args, requested_mode: str | None) -> Operands:
+    operands = Operands(requested_mode)
+    words = args.arguments
     if args.mode in INSTALL_MODES:
-        for word in args.arguments:
-            if word.lstrip("+-") in NO_KEY_PARTS:
-                parser.error(f"setup part {word.lstrip('+-')} is gone: the first 'loaf run' creates every secret, and "
-                             "'loaf secrets renew NAME' replaces one.")
-            if word.lstrip("+-") in RENAMED_PARTS:
-                parser.error(f"setup part {word.lstrip('+-')} is now {RENAMED_PARTS[word.lstrip('+-')]}.")
-        if "link-docker-project" in args.arguments:
-            parser.error(NO_DOCKER_PROJECT)
-        setup_selection = selection(args.arguments, SETUP_PARTS, "setup part", ("all",))
+        operands.setup_selection = parse_setup_parts(parser, words)
 
     if args.mode in TRANSFER_MODES:
         try:
-            components = transfer.type_selection(args.arguments)
+            operands.components = transfer.type_selection(words)
         except transfer.TransferError as exc:
             parser.error(str(exc))
 
-    docs_name = args.arguments[0] if args.mode == "docs" and len(args.arguments) == 1 else None
-    if args.mode == "integration" and args.arguments:
-        if len(args.arguments) != 1 or args.arguments[0] not in INTEGRATION_HELP:
+    operands.docs_name = words[0] if args.mode == "docs" and len(words) == 1 else None
+    if args.mode == "integration" and words:
+        if len(words) != 1 or words[0] not in INTEGRATION_HELP:
             parser.error(f"invalid choice for integration. Choose from {', '.join(INTEGRATION_HELP)}.")
-        integration = args.arguments[0]
-    elif args.mode == "docker" and args.arguments:
-        docker_command, *docker_types = args.arguments
-        if docker_command not in DOCKER_HELP:
-            parser.error("invalid docker command. Use ps, rm or prune.")
-        if docker_command != "rm" and docker_types:
-            parser.error(f"docker {docker_command} takes no arguments. See 'loaf docker {docker_command} --help'.")
-        # rm takes either types or the names that docker ps lists.
-        words = [word.lstrip("+-") for word in docker_types]
-        if singular := next((word for word in words if word + "s" in resources.KINDS), None):
-            parser.error(f"docker rm knows no type {singular}. Did you mean {singular}s?")
-        if docker_types and not set(words) & set(resources.SELECTABLE):
-            docker_names, docker_types = tuple(dict.fromkeys(docker_types)), ()
-        elif docker_types:
-            docker_types = selection(docker_types, resources.KINDS, "resource type", ("all",)).resolve(
-                resources.KINDS, aliases={"all": resources.KINDS})
-    elif args.mode == "completion" and args.arguments:
-        if len(args.arguments) != 1 or args.arguments[0] not in COMPLETION_HELP:
+        operands.integration = words[0]
+    elif args.mode == "docker" and words:
+        parse_docker_operands(parser, operands, words)
+    elif args.mode == "completion" and words:
+        if len(words) != 1 or words[0] not in COMPLETION_HELP:
             parser.error("invalid completion command. Use install, remove or print.")
-        completion_command = args.arguments[0]
-    elif args.mode in ("run", "stop", "restart") and args.arguments:
-        names = tuple(dict.fromkeys(args.arguments))
-        if RUN_LAST in names:
-            if args.mode != "run" or len(names) > 1:
-                parser.error(f"{RUN_LAST} repeats the most recent run on its own: loaf run {RUN_LAST}.")
-        elif set(names) & set(SERVING):
-            if args.mode != "run":
-                parser.error(f"{args.mode} takes services, not a mode. Use 'loaf {args.mode} chat', or switch the mode with "
-                             "'loaf run online' or 'loaf run offline'.")
-            if len(names) > 1:
-                parser.error(f"run takes either online or offline, or services: {', '.join(services.NAMES)}.")
-        elif unknown := [name for name in names if name not in services.NAMES]:
-            parser.error(f"{args.mode} knows no service {unknown[0]}. Choose from {', '.join(services.NAMES)}.")
-    elif args.mode in ("build", "upgrade") and args.arguments:
-        names = tuple(dict.fromkeys(args.arguments))
-        if unknown := [name for name in names if name not in services.IMAGE]:
+        operands.completion_command = words[0]
+    elif args.mode in ("run", "stop", "restart") and words:
+        operands.names = service_names(parser, args.mode, words)
+    elif args.mode in ("build", "upgrade") and words:
+        operands.names = tuple(dict.fromkeys(words))
+        if unknown := [name for name in operands.names if name not in services.IMAGE]:
             parser.error(f"{args.mode} knows no image {unknown[0]}. Choose from {', '.join(services.IMAGE)}.")
-    elif args.mode == "config" and args.arguments:
-        config_operands = args.arguments
-        action, *assignments = config_operands
+    elif args.mode == "config" and words:
+        operands.config_operands = words
+        action, *files = words
         if action not in CONFIG_HELP:
             parser.error(f"invalid config command. Use {', '.join(CONFIG_HELP)}.")
-        if not args.help and assignments:
-            parser.error(f"config {action} takes no arguments. See 'loaf config {action} --help'.")
-    elif args.mode == "secrets" and args.arguments:
-        secret_operands = args.arguments
-        if secret_operands != ["encrypt"] and (len(secret_operands) != 2 or secret_operands[0] != "renew"):
-            parser.error("secrets takes no arguments, encrypt, or renew NAME. See 'loaf secrets --help'.")
-    elif args.mode == "research" and args.arguments:
-        research_command, *research_operands = args.arguments
-        if research_command not in RESEARCH_HELP:
-            parser.error(f"invalid research command. Use {', '.join(RESEARCH_HELP)}.")
-        words = RESEARCH_OPERANDS[research_command].split()
-        required = [word for word in words if not word.startswith("[")]
-        if not args.help and not len(required) <= len(research_operands) <= len(words):
-            parser.error(f"research {research_command} takes "
-                         + (RESEARCH_OPERANDS[research_command] or "no arguments")
-                         + f". See 'loaf research {research_command} --help'.")
-        research_operand = research_operands[0] if research_operands else None
+        if not args.help and len(files) != (0 if action == "list" else 1):
+            parser.error(f"config {action} takes {'no arguments' if action == 'list' else 'one FILE'}. "
+                         f"See 'loaf config {action} --help'.")
+    elif args.mode == "secrets" and words:
+        operands.secret_operands = words
+        if words not in (["encrypt"], ["derive"]) and (len(words) != 2 or words[0] != "renew"):
+            parser.error("secrets takes no arguments, derive, encrypt, or renew NAME. See 'loaf secrets --help'.")
+    elif args.mode == "research" and words:
+        parse_research_operands(parser, args, operands, words)
     elif args.mode == "package":
         if args.reset_version_counter:
-            if args.arguments or args.full_licenses or args.default_config_dir is not None:
+            if words or args.full_licenses or args.default_config_dir is not None:
                 parser.error("Use --reset-version-counter without package targets or build options.")
         else:
-            targets = selection(args.arguments, PACKAGE_TARGETS, "package target").resolve(PACKAGE_TARGETS)
-            if not targets:
+            operands.targets = parsed_selection(parser, words, PACKAGE_TARGETS, "package target").resolve(PACKAGE_TARGETS)
+            if not operands.targets:
                 parser.error("No package targets selected.")
-    elif args.mode == "model" and args.arguments:
-        model_command, *model_operands = args.arguments
-        if model_command not in MODEL_HELP:
+    elif args.mode == "model" and words:
+        operands.model_command, *operands.model_operands = words
+        command = operands.model_command
+        if command not in MODEL_HELP:
             parser.error(f"invalid model command. Use {', '.join(MODEL_HELP)}.")
-        if not args.help and len(model_operands) != len(MODEL_OPERANDS[model_command].split()):
-            parser.error(f"model {model_command} takes {MODEL_OPERANDS[model_command] or 'no arguments'}. "
-                         f"See 'loaf model {model_command} --help'.")
+        if not args.help and len(operands.model_operands) != len(MODEL_OPERANDS[command].split()):
+            parser.error(f"model {command} takes {MODEL_OPERANDS[command] or 'no arguments'}. "
+                         f"See 'loaf model {command} --help'.")
     elif args.mode == "download":
-        download_selection = selection(args.arguments, DOWNLOAD_PARTS, "download part")
-        if "models" not in download_selection.resolve(DOWNLOAD_PARTS) and args.models_file is not None:
+        operands.download_selection = parsed_selection(parser, words, DOWNLOAD_PARTS, "download part")
+        if "models" not in operands.download_selection.resolve(DOWNLOAD_PARTS) and args.models_file is not None:
             parser.error("--models-file requires the models part of download.")
     elif args.mode == "inspect":
-        if len(args.arguments) > 1:
+        if len(words) > 1:
             parser.error("inspect takes one PATH. See 'loaf inspect --help'.")
-        inspect_path = Path(args.arguments[0]) if args.arguments else None
-    elif components is None and args.arguments and args.mode not in INSTALL_MODES and docs_name is None:
-        if args.arguments[0] in INTEGRATION_HELP:
+        operands.inspect_path = Path(words[0]) if words else None
+    elif operands.components is None and words and args.mode not in INSTALL_MODES and operands.docs_name is None:
+        if words[0] in INTEGRATION_HELP:
             parser.error("Use the integration name with loaf integration.")
         parser.error(f"Unexpected arguments for {args.mode}. See 'loaf {args.mode} --help'.")
 
+    operands.removes_export = args.mode == "export" and args.remove
+    operands.editor_integration = operands.integration in ("continue", "kilo")
+    return operands
+
+
+# docker ps, rm or prune; rm takes either types or the names that docker ps lists.
+def parse_docker_operands(parser, operands: Operands, words: Sequence[str]) -> None:
+    command, *types = words
+    if command not in DOCKER_HELP:
+        parser.error("invalid docker command. Use ps, rm or prune.")
+    if command != "rm" and types:
+        parser.error(f"docker {command} takes no arguments. See 'loaf docker {command} --help'.")
+    names = [word.lstrip("+-") for word in types]
+    if singular := next((name for name in names if name + "s" in resources.KINDS), None):
+        parser.error(f"docker rm knows no type {singular}. Did you mean {singular}s?")
+    if types and not set(names) & set(resources.SELECTABLE):
+        operands.docker_names, types = tuple(dict.fromkeys(types)), []
+    elif types:
+        types = parsed_selection(parser, types, resources.KINDS, "resource type", ("all",)).resolve(
+            resources.KINDS, aliases={"all": resources.KINDS})
+    operands.docker_command, operands.docker_types = command, types
+
+
+# The services that run, stop and restart name, or the mode that run switches to.
+def service_names(parser, mode: str, words: Sequence[str]) -> tuple[str, ...]:
+    names = tuple(dict.fromkeys(words))
+    if RUN_LAST in names:
+        if mode != "run" or len(names) > 1:
+            parser.error(f"{RUN_LAST} repeats the most recent run on its own: loaf run {RUN_LAST}.")
+    elif set(names) & set(SERVING):
+        if mode != "run":
+            parser.error(f"{mode} takes services, not a mode. Use 'loaf {mode} chat', or switch the mode with "
+                         "'loaf run online' or 'loaf run offline'.")
+        if len(names) > 1:
+            parser.error(f"run takes either online or offline, or services: {', '.join(services.NAMES)}.")
+    elif unknown := [name for name in names if name not in services.NAMES]:
+        parser.error(f"{mode} knows no service {unknown[0]}. Choose from {', '.join(services.NAMES)}.")
+    return names
+
+
+# A research command and the number of operands that it takes.
+def parse_research_operands(parser, args, operands: Operands, words: Sequence[str]) -> None:
+    command, *operands.research_operands = words
+    operands.research_command = command
+    if command not in RESEARCH_HELP:
+        parser.error(f"invalid research command. Use {', '.join(RESEARCH_HELP)}.")
+    expected = RESEARCH_OPERANDS[command].split()
+    required = [word for word in expected if not word.startswith("[")]
+    if not args.help and not len(required) <= len(operands.research_operands) <= len(expected):
+        parser.error(f"research {command} takes "
+                     + (RESEARCH_OPERANDS[command] or "no arguments")
+                     + f". See 'loaf research {command} --help'.")
+    operands.research_operand = operands.research_operands[0] if operands.research_operands else None
+
+
+# Show the help or the release, or refuse a missing command; None goes on with the command.
+def help_or_version(parser, args, operands: Operands) -> int | None:
     if args.help:
-        show_help(requested_mode if requested_mode in TRANSFER_ALIASES else args.mode,
-                  integration or docker_command or completion_command or research_command
-                  or model_command or (config_operands[0] if config_operands else None))
+        show_help(operands.requested_mode if operands.requested_mode in TRANSFER_ALIASES else args.mode,
+                  operands.subcommand())
     if args.version:
         if args.mode is not None:
             parser.error("--version takes no command. Use loaf version for the installation details.")
@@ -3733,14 +4050,19 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
             print(f"loaf: error: A command is required.\n{backup_folder_hints(folder)}", file=sys.stderr)
             return 2
         parser.error("A command is required. See 'loaf --help'.")
+    return None
 
-    if args.mode == "integration" and integration is None:
+
+# Require the subcommands and refuse the model, secrets and confirmation options of other commands.
+def check_subcommands(parser, args, operands: Operands) -> None:
+    model_command, secret_operands = operands.model_command, operands.secret_operands
+    if args.mode == "integration" and operands.integration is None:
         parser.error(f"integration requires a name: {', '.join(INTEGRATION_HELP)}.")
-    if args.mode == "docker" and docker_command is None:
+    if args.mode == "docker" and operands.docker_command is None:
         parser.error("docker requires a command: ps, rm or prune.")
-    if args.mode == "completion" and completion_command is None:
+    if args.mode == "completion" and operands.completion_command is None:
         parser.error("completion requires a command: install, remove or print.")
-    if args.mode == "research" and research_command is None:
+    if args.mode == "research" and operands.research_command is None:
         parser.error(f"research requires a command: {', '.join(RESEARCH_HELP)}.")
     if args.mode == "model" and model_command is None:
         parser.error(f"model requires a command: {', '.join(MODEL_HELP)}.")
@@ -3758,17 +4080,33 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
         parser.error("--research is only supported by model rename and model rm.")
     if args.no_cache and args.mode not in ("build", "upgrade"):
         parser.error("--no-cache is only supported by build and upgrade.")
-    if args.mode == "secrets" and (args.dry_run or args.yes) and secret_operands[:1] != ["renew"]:
-        parser.error("--dry-run and --yes are only supported by secrets renew.")
+    if args.mode == "secrets" and (args.dry_run or args.yes) and secret_operands[:1] not in (["renew"], ["derive"]):
+        parser.error("--dry-run and --yes are only supported by secrets renew and secrets derive.")
     if args.password_stdin and args.mode == "secrets" and secret_operands[:1] == ["renew"]:
         parser.error("secrets renew needs no password. Omit --password-stdin.")
+    if args.password_stdin and args.mode == "secrets" and secret_operands == ["derive"] and not args.yes:
+        parser.error("secrets derive with --password-stdin cannot ask. Add --yes.")
+    if args.password_stdin and operands.removes_export:
+        parser.error("--remove needs no password. Omit --password-stdin.")
+    if args.password_stdin and args.encrypt is False:
+        parser.error("--password-stdin encrypts the export. Omit --no-encrypt.")
+    if args.password_stdin and args.mode == "export" and not (args.verify or args.yes or args.dry_run or sys.stdin.isatty()):
+        parser.error("export with --password-stdin cannot ask. Add --yes.")
+    if args.password_stdin and args.archive is not None and args.archive == transfer.STDIN:
+        parser.error("Standard input cannot hold both the archive and the password. Omit --password-stdin in a terminal, or "
+                     "save the archive to a file first.")
+    if args.encrypt is not None and (args.mode != "export" or args.verify):
+        parser.error("--encrypt is only supported when creating an export.")
     if args.yes and args.mode not in (*TRANSFER_MODES, "secrets") and model_command != "rm" and not args.remove:
-        parser.error("--yes is only supported by export, import, model rm, secrets renew and research ui-account --remove.")
+        parser.error("--yes is only supported by export, import, model rm, secrets renew, secrets derive and research ui-account --remove.")
 
-    removes_export = args.mode == "export" and args.remove
-    if args.remove and research_command != "ui-account" and not removes_export:
+
+# Refuse the options of research commands elsewhere, and --remove outside research ui-account and export.
+def check_research_options(parser, args, operands: Operands) -> None:
+    research_command = operands.research_command
+    if args.remove and research_command != "ui-account" and not operands.removes_export:
         parser.error("--remove is only supported by research ui-account and export.")
-    if removes_export and (args.archive is None or args.arguments or args.verify):
+    if operands.removes_export and (args.archive is None or args.arguments or args.verify):
         parser.error("export --remove takes the folder as --archive NAME, without types and --verify. 'loaf inspect' lists "
                      "the exports.")
     if research_command == "ui-account" and args.dry_run:
@@ -3780,7 +4118,8 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
             research_command in ("jobs", "wait", "cancel") and not args.api_files and not args.api_fields):
         parser.error("--file and --field are only supported by research api, --account also by research jobs, wait and cancel.")
     changes_account = args.role or args.rename is not None or args.blocked is not None
-    if (changes_account or args.remove) and research_command == "ui-account" and research_operand is None and not args.help:
+    if (changes_account or args.remove) and research_command == "ui-account" and operands.research_operand is None \
+            and not args.help:
         parser.error("research ui-account needs the NAME of the account to change.")
     if changes_account and research_command != "ui-account":
         parser.error("--role, --rename, --block and --unblock are only supported by research ui-account.")
@@ -3789,7 +4128,11 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     if args.mode == "research":
         check_training_options(parser, args, research_command)
 
-    if docker_command == "rm" and not docker_types and not docker_names:
+
+# Refuse incomplete docker commands and the options of docker commands elsewhere.
+def check_docker_options(parser, args, operands: Operands) -> None:
+    docker_command = operands.docker_command
+    if docker_command == "rm" and not operands.docker_types and not operands.docker_names:
         parser.error("docker rm requires one or more types (all, containers, images, volumes or networks), or names from "
                      "'loaf docker ps'.")
     if args.cache and docker_command != "prune":
@@ -3800,18 +4143,19 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
             and args.mode not in INSTALL_MODES:
         parser.error("--force is only supported by setup, docker rm, docker prune and clean --full.")
 
-    editor_integration = integration in ("continue", "kilo")
-    named = (transfer.expand_types(components, mcpo_available=True, insight_available=True,
+
+# Refuse the export, import and stop options of other commands.
+def check_transfer_options(parser, args, operands: Operands) -> None:
+    named = (transfer.expand_types(operands.components, mcpo_available=True, insight_available=True,
                                    training_available=True,
                                    defaults=transfer.TYPES)
-             if components is not None and args.arguments else ())
+             if operands.components is not None and args.arguments else ())
 
     # Named types decide this option before any export is searched; the defaults are checked later.
     if args.mode == "import" and named and "models" not in named and args.delete:
         parser.error("--delete applies to the models type of import.")
     if args.remove_containers is not None and args.mode != "stop":
         parser.error("--no-remove-containers is only supported by stop.")
-    remove_containers = args.remove_containers is not False
 
     if args.verify and args.mode != "export":
         parser.error("--verify is only supported by export.")
@@ -3830,10 +4174,13 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
 
     if args.replace and args.mode != "import":
         parser.error("--replace is only supported by import.")
-    if args.replace and args.delete:
-        parser.error("--replace also replaces the models. Omit --delete.")
     if args.delete and args.mode != "import":
         parser.error("--delete is only supported by import, for the models type.")
+
+
+# Refuse the serving, test, clean, package and file options of other commands.
+def check_other_options(parser, args, operands: Operands) -> None:
+    integration = operands.integration
     if args.cpu and args.mode not in ("run", "restart", "status", "test") and integration != "systemd":
         parser.error("--cpu is only supported by run, restart, status, test and integration systemd.")
     if args.boot_mode is not None and integration != "systemd":
@@ -3857,13 +4204,16 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     if args.reset_version_counter and args.mode != "package":
         parser.error("--reset-version-counter is only supported by package.")
 
-    if args.models_file is not None and args.mode not in ("download", "model") and not editor_integration:
+    if args.models_file is not None and args.mode not in ("download", "model") and not operands.editor_integration:
         parser.error("--models-file is supported by download, model, integration continue and integration kilo.")
     if args.backup_dir is not None and args.mode not in TRANSFER_MODES:
         parser.error("--backup-dir is only supported by export and import.")
     if args.attach and args.mode not in COMPOSE_COMMANDS:
         parser.error("--attach is available for Compose commands.")
 
+
+# Apply --with-project and refuse --system with a project. True when a deployment option is given.
+def select_project_option(parser, args) -> bool:
     if args.with_project:
         if args.mode != "import":
             parser.error("--with-project is only supported by import.")
@@ -3873,102 +4223,106 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
 
     if args.system and (args.project_dir is not None or args.config_dir is not None):
         parser.error("--system selects the installed deployment. Omit --project-dir and --config-dir.")
-    unexpected = any(value is not None for value in (
+    return any(value is not None for value in (
         args.config_dir, args.namespace_name, args.models_file, args.backup_dir, args.archive,
         args.to, args.wait_timeout,
     ))
 
-    if args.mode in PROJECTLESS_COMMANDS and not (args.mode == "inspect" and inspect_path is None):
-        return projectless_command(args, parser, completion_command=completion_command, docs_name=docs_name,
-                                   inspect_path=inspect_path, unexpected=unexpected)
 
-    if args.mode == "test":
-        if args.dry_run or args.namespace_name is not None:
-            parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu, --badges and --check-deps.")
-        if args.system and not assets.debian_package() and assets.system_deployment_installed():
-            arguments = sys.argv[1:] if argv is None else argv
-            try:
-                return subprocess.run([str(assets.SYSTEM_LAUNCHER), *arguments], check=False).returncode
-            except OSError as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                return 1
-            except KeyboardInterrupt:
-                return 130
-        tests_project = assets.SYSTEM_TEST_SOURCE if system_mode else (args.project_dir or default_project()).resolve()
-        tests_dir = tests_project / TESTS_DIR
-        if not tests_dir.is_dir():
-            parser.error(f"No tests directory at {tests_dir}. "
-                         + project_hint())
-        if assets.debian_package() and not system_mode and (
-                (tests_project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
-                or (tests_project / setup.VENV_DIR).is_dir()):
-            return run_debian_checkout_test_command(tests_project, sys.argv[1:] if argv is None else argv)
+# The folder whose tests loaf test runs, or the exit status of the launcher that ran them instead.
+def tests_folder(parser, args, argv: Sequence[str] | None, system_mode: bool) -> Path | int:
+    if args.dry_run or args.namespace_name is not None:
+        parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu, --badges and --check-deps.")
+    if args.system and not assets.debian_package() and assets.system_deployment_installed():
+        arguments = sys.argv[1:] if argv is None else argv
+        try:
+            return subprocess.run([str(assets.SYSTEM_LAUNCHER), *arguments], check=False).returncode
+        except OSError as exc:
+            print(f"Error: {failure_text(exc)}", file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            return 130
+    tests_project = assets.SYSTEM_TEST_SOURCE if system_mode else (args.project_dir or default_project()).resolve()
+    tests_dir = tests_project / TESTS_DIR
+    if not tests_dir.is_dir():
+        parser.error(f"No tests directory at {tests_dir}. "
+                     + project_hint())
+    if assets.debian_package() and not system_mode and (
+            (tests_project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
+            or (tests_project / setup.VENV_DIR).is_dir()):
+        return run_debian_checkout_test_command(tests_project, sys.argv[1:] if argv is None else argv)
+    return tests_project
 
+
+# Replacing settings or guides needs the part named, so a plain setup never discards them.
+def check_setup_force(parser, args, setup_selection: Selection | None, system_mode: bool) -> None:
     if args.force and setup_selection is not None and (
             not setup_selection.operations or not setup_selection.operations[0][0]
             or (True, "all") in setup_selection.operations):
-        # Replacing settings or guides needs the part named, so a plain setup never discards them.
         parser.error("--force replaces only what the parts named on the command line would keep. Name the parts "
                      "instead of all, for example: loaf setup "
                      + ("docs" if system_mode else "config") + " --force")
 
-    adopt_backup = False
+
+# The project directory; an exit status when there is none, or when it belongs to another user (LCH-2).
+def resolve_project(parser, args, operands: Operands, system_mode: bool) -> Target | int:
     if system_mode:
         project_dir = assets.system_directories()[1]
         if not project_dir.is_dir():
             print(f"Error: The system deployment directory {project_dir} is missing. "
                   "Install the Debian package, or omit --system.", file=sys.stderr)
             return 1
-    else:
-        project_dir = (args.project_dir or default_project(args.mode)).resolve()
-        if problem := settings_folder_problem(project_dir, args.config_dir.resolve() if args.config_dir else None):
-            parser.error(problem)
-        # Setup and import make a backup folder they run in the project; other commands need a project.
-        adopt_backup = transfer.is_bundle(project_dir) and not args.verify
-        if adopt_backup and args.project_dir is None and assets.system_deployment_installed():
-            print(system_restore_hint(project_dir), file=sys.stderr)
-            return 2
-        if adopt_backup and args.mode not in (*INSTALL_MODES, "import"):
-            print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
-            return 2
-        owner = foreign_owner(project_dir)
-        # LCH-2
-        if owner is not None and not args.allow_root and not args.dry_run and args.mode not in READ_ONLY_COMMANDS \
-                and docker_command != "ps":
-            print(f"Error: {project_dir} belongs to UID {owner}. Run loaf as that user, a member of the docker group, "
-                  "or add --allow-root to let root create files there that the user cannot change.", file=sys.stderr)
-            return 1
+        return Target(system_mode, project_dir)
 
-    if args.mode in ("package", "clean"):
-        return package_or_clean_command(args, parser, project_dir=project_dir, system_mode=system_mode,
-                                        targets=targets, unexpected=unexpected)
+    project_dir = (args.project_dir or default_project(args.mode)).resolve()
+    if problem := settings_folder_problem(project_dir, args.config_dir.resolve() if args.config_dir else None):
+        parser.error(problem)
+    # Setup and import make a backup folder they run in the project; other commands need a project.
+    adopt_backup = transfer.is_bundle(project_dir) and not args.verify
+    if adopt_backup and args.project_dir is None and assets.system_deployment_installed():
+        print(system_restore_hint(project_dir), file=sys.stderr)
+        return 2
+    if adopt_backup and args.mode not in (*INSTALL_MODES, "import"):
+        print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
+        return 2
+    owner = foreign_owner(project_dir)
+    # LCH-2
+    if owner is not None and not args.allow_root and not args.dry_run and args.mode not in READ_ONLY_COMMANDS \
+            and operands.docker_command != "ps":
+        print(f"Error: {project_dir} belongs to UID {owner}. Run loaf as that user, a member of the docker group, "
+              "or add --allow-root to let root create files there that the user cannot change.", file=sys.stderr)
+        return 1
+    return Target(system_mode, project_dir, adopt_backup)
 
+
+# Find the settings layers, and the setup parts that apply to this kind of installation.
+def locate_settings(parser, args, operands: Operands, target: Target) -> None:
+    system_mode, project_dir = target.system_mode, target.project_dir
     # Every installation uses its own deployment files; the project holds settings and data.
-    defaults_dir = assets.config_dir()
+    target.defaults_dir = assets.config_dir()
     if system_mode:
         # The system deployment's own settings are its top layer.
-        config_dir = config.system_directory() or assets.system_directories()[0]
-        layer_dirs = config.layers(defaults_dir, config_dir)
+        target.config_dir = config.system_directory() or assets.system_directories()[0]
+        target.layer_dirs = config.layers(target.defaults_dir, target.config_dir)
     else:
-        config_dir = args.config_dir.resolve() if args.config_dir else project_dir / "config"
-        layer_dirs = ()
-    if args.config_dir is not None and not config_dir.is_dir() and args.mode not in INSTALL_MODES:
-        parser.error(f"Configuration directory does not exist: {config_dir}.")
+        target.config_dir = args.config_dir.resolve() if args.config_dir else project_dir / "config"
+        target.layer_dirs = ()
+    if args.config_dir is not None and not target.config_dir.is_dir() and args.mode not in INSTALL_MODES:
+        parser.error(f"Configuration directory does not exist: {target.config_dir}.")
 
     # Outside a source checkout, setup prepares a deployment: the standalone executable, or a wheel-installed loaf.
     source_checkout = (project_dir / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
-    standalone_setup = (args.mode in INSTALL_MODES and (setup.bundled_release() is not None or not source_checkout)
-                        and not system_mode)
-    setup_parts = ()
-    installation = "system" if system_mode else "standalone" if standalone_setup else "checkout"
-    if setup_selection is not None:
+    target.standalone_setup = (args.mode in INSTALL_MODES and (setup.bundled_release() is not None or not source_checkout)
+                               and not system_mode)
+    installation = "system" if system_mode else "standalone" if target.standalone_setup else "checkout"
+    if operands.setup_selection is not None:
         defaults = INSTALLATION_PARTS[installation]
         if source_checkout:
             # A source checkout carries its own guides.
             defaults = tuple(part for part in defaults if part != "docs")
         available = (*defaults, *NAMED_PARTS[installation])
-        setup_parts = setup_selection.resolve(defaults, aliases={"all": defaults})
-        if unavailable := [part for part in setup_parts if part not in available]:
+        target.setup_parts = operands.setup_selection.resolve(defaults, aliases={"all": defaults})
+        if unavailable := [part for part in target.setup_parts if part not in available]:
             hint = " It carries its own guides in docs/." if "docs" in unavailable and source_checkout else ""
             parser.error(f"setup {' '.join(unavailable)} does not apply to {INSTALLATION_NAMES[installation]}.{hint} "
                          f"Its parts are {', '.join(available)}.")
@@ -3976,112 +4330,190 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
             parser.error("The Debian package prepares the system deployment. Omit --archive, "
                          "or select a project with --project-dir.")
 
-    if args.repository_dir is not None and "apt-repository" not in setup_parts:
+    if args.repository_dir is not None and "apt-repository" not in target.setup_parts:
         parser.error("--repository-dir requires the setup part apt-repository.")
     if args.backup_dir is not None and args.archive is not None:
         parser.error("Use either --backup-dir or --archive.")
-    if args.archive is not None and args.mode != "import" and not (args.verify or removes_export or standalone_setup):
+    if args.archive is not None and args.mode != "import" and not (args.verify or operands.removes_export
+                                                                    or target.standalone_setup):
         parser.error("--archive is for standalone setup, import, export --verify or export --remove.")
 
-    archive = None
+
+# Load the settings, the namespace and the selected archive; an exit status when one cannot be read.
+def load_deployment(parser, args, operands: Operands, target: Target) -> Loaded | int:
+    config_dir = present(target.config_dir)
     try:
-        layer_dirs = layer_dirs or config.layers(defaults_dir, config_dir)
-        settings = config.load(*layer_dirs, system=system_mode)
+        target.layer_dirs = target.layer_dirs or config.layers(present(target.defaults_dir), config_dir)
+        settings = config.load(*target.layer_dirs, system=target.system_mode)
         namespace_name = settings.namespace_name if args.namespace_name is None else args.namespace_name
         namespace = config.namespace(namespace_name)
-        check_former_files(config_dir, namespace_name, selected=args.namespace_name is not None or args.mode in INSTALL_MODES)
+        check_former_files(config_dir, namespace_name,
+                           selected=args.namespace_name is not None or args.mode in INSTALL_MODES)
         # Once Luntu has started, its database decides; the files only supply what it does not hold (CFG-1).
-        stored = read_settings(args, project_dir, namespace, names)
+        stored = read_settings(args, target.project_dir, namespace, operands.names)
         if stored:
-            settings = config.load(*layer_dirs, system=system_mode, stored=stored)
-        if args.mode == "import" or args.verify or standalone_setup:
-            # An explicit archive, else the backup folder this runs in or from, else the newest backup.
-            selection = args.archive if args.archive is None or transfer.stream_source(args.archive) \
-                else args.archive.resolve()
-            if standalone_setup and selection is not None and transfer.stream_source(selection):
-                parser.error("Setup reads an export more than once. Save the piped archive to a file first.")
-            if selection is None and args.backup_dir is None:
-                selection = project_dir if adopt_backup else transfer.find_bundle(Path.cwd(), None)
-            if selection is None and (args.mode == "import" or args.verify):
-                backup_dir = (args.backup_dir or assets.storage_dir(project_dir) / settings.backup_dir).resolve()
-                selection = (transfer.latest_backup(backup_dir, namespace=namespace) if args.backup_dir is not None
-                             else transfer.latest_project_backup(project_dir, settings.backup_dir, namespace=namespace))
-                if selection is None:
-                    others = sorted(path for path in backup_dir.iterdir() if transfer.is_bundle(path)) \
-                        if backup_dir.is_dir() else []
-                    hint = (f"It holds exports of other namespaces. Select one with --archive, for example "
-                            f"--archive {display_command([str(others[-1])])}." if others
-                            else "Use --backup-dir or --archive.")
-                    raise transfer.TransferError(f"No export found in {backup_dir}. {hint}")
-            if selection is not None:
-                archive = transfer.open_archive(selection, minimum=settings.archive_version_min,
-                                                verify_launcher=not args.dry_run)
-                if args.namespace_name is None or args.namespace_name == archive.namespace_name:
-                    namespace_name = archive.namespace_name
-                    namespace = config.namespace(namespace_name)
+            settings = config.load(*target.layer_dirs, system=target.system_mode, stored=stored)
+        loaded = Loaded(settings, stored, namespace_name, namespace)
+        if args.mode == "import" or args.verify or target.standalone_setup:
+            open_selected_archive(parser, args, target, loaded)
 
-        selected = ()
-        groups = ()
         # Default export contents follow the [transfer] defaults and the services enabled in the loaded settings.
-        if args.mode == "export" and not args.verify and not removes_export:
-            terminal = settings.terminal_server_enabled and not args.no_terminal_server
-            mcpo_available = settings.mcpo_enabled and not args.no_mcpo
-            insight_available = any(insight.enabled(settings, name) for name in insight.DASHBOARDS)
-            # Named types take exactly those, and then every image group; -TYPE leaves out of the defaults.
-            from_defaults = not components.operations or not components.operations[0][0]
-            defaults = (transfer.default_export_types(
-                project_dir, settings, terminal=terminal, mcpo_enabled=mcpo_available,
-                insight_enabled=insight_available, training_enabled=training.enabled(settings))
-                if from_defaults else ())
-            groups = settings.default_images_included if from_defaults else config.TRANSFER_IMAGES
-            selected = transfer.expand_types(components, terminal_available=terminal,
-                                             mcpo_available=mcpo_available,
-                                             training_available=training.enabled(settings),
-                                             insight_available=insight_available,
-                                             defaults=defaults)
-            if args.no_terminal_server and "terminals" in selected:
-                parser.error("--no-terminal-server leaves out the terminals type. Omit one of them.")
-            if args.no_mcpo and "tools" in selected:
-                parser.error("--no-mcpo leaves out the tools type. Omit one of them.")
+        if args.mode == "export" and not args.verify and not operands.removes_export:
+            loaded.selected, loaded.groups = export_types(parser, args, present(operands.components), target.project_dir, settings)
         elif args.mode == "import":
             # Import always has an archive by now: a missing export ended above, also in dry runs.
-            selected = transfer.requested_types(archive, components)
-            transfer.check_settings_release(archive, selected)
-            if luntu.unreadable(project_dir, namespace) and {"config", "tools"} & set(selected):
+            archive = present(loaded.archive)
+            loaded.selected = transfer.requested_types(archive, operands.components)
+            transfer.check_settings_release(archive, loaded.selected)
+            if luntu.unreadable(target.project_dir, namespace) and {"config", "tools"} & set(loaded.selected):
                 raise transfer.TransferError(
                     "The config and tools types change settings, but the settings database of this deployment cannot be read. "
                     "Import or build the Luntu image first ('loaf import images' or 'loaf build luntu'), then import again.")
-        if archive is not None and args.namespace_name is not None and args.namespace_name != archive.namespace_name:
-            if not (args.mode == "import" and set(selected) <= set(transfer.PORTABLE_TYPES)):
-                raise transfer.TransferError(
-                    f"The export is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
-                    f"--namespace, or import only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
-        if archive is not None and args.mode == "import" and args.namespace_name is None \
-                and archive.namespace_name != settings.namespace_name \
-                and "config" not in selected and not set(selected) <= set(transfer.PORTABLE_TYPES):
-            # Without --namespace, volumes of a deployment must not land in the archive's namespace by surprise. The
-            # config type brings the archive's namespace into the project's settings, so it adopts it on purpose.
-            raise transfer.TransferError(
-                f"The export is of namespace {config.namespace(archive.namespace_name)}, but this project's namespace is "
-                f"{config.namespace(settings.namespace_name)}. Select the matching --namespace or project, or import only "
-                f"{', '.join(transfer.PORTABLE_TYPES)}.")
+        check_archive_namespace(args, loaded)
     except (OSError, transfer.TransferError, luntu.LuntuError, store.StoreError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
         return 1
     except config.ConfigError as exc:
         parser.error(str(exc))
     except ValueError as exc:
         parser.error(f"--namespace: {exc}.")
+    return loaded
 
-    if args.delete and not (args.mode == "import" and "models" in selected):
+
+# An explicit archive, else the backup folder this runs in or from, else the newest backup.
+def open_selected_archive(parser, args, target: Target, loaded: Loaded) -> None:
+    project_dir, settings = target.project_dir, loaded.settings
+    source = args.archive if args.archive is None or transfer.stream_source(args.archive) \
+        else args.archive.resolve()
+    if target.standalone_setup and source is not None and transfer.stream_source(source):
+        parser.error("Setup reads an export more than once. Save the piped archive to a file first.")
+    if source is None and args.backup_dir is None:
+        source = project_dir if target.adopt_backup else transfer.find_bundle(Path.cwd(), None)
+    if source is None and (args.mode == "import" or args.verify):
+        backup_dir = (args.backup_dir or assets.storage_dir(project_dir) / settings.backup_dir).resolve()
+        source = (transfer.latest_backup(backup_dir, namespace=loaded.namespace) if args.backup_dir is not None
+                  else transfer.latest_project_backup(project_dir, settings.backup_dir, namespace=loaded.namespace))
+        if source is None:
+            others = sorted(path for path in backup_dir.iterdir() if transfer.is_bundle(path)) \
+                if backup_dir.is_dir() else []
+            hint = (f"It holds exports of other namespaces. Select one with --archive, for example "
+                    f"--archive {display_command([str(others[-1])])}." if others
+                    else "Use --backup-dir or --archive.")
+            raise transfer.TransferError(f"No export found in {backup_dir}. {hint}")
+    if source is not None:
+        loaded.archive = transfer.open_archive(source, minimum=settings.archive_version_min,
+                                               verify_launcher=not args.dry_run)
+        if args.namespace_name is None or args.namespace_name == loaded.archive.namespace_name:
+            loaded.namespace_name = loaded.archive.namespace_name
+            loaded.namespace = config.namespace(loaded.namespace_name)
+        # Setup reads the archive only for its installers.
+        if not args.dry_run and (args.mode == "import" or args.verify or "installers" in loaded.archive.items):
+            unlock_archive(args, project_dir, loaded.namespace, loaded.archive)
+
+
+# Open an encrypted export before anything changes: with this deployment's own export password, else by asking (BAK-1).
+def unlock_archive(args, project_dir: Path, namespace: str, archive: transfer.Archive) -> None:
+    if transfer.unlocked(archive):
+        if args.password_stdin:
+            raise transfer.TransferError("This export is not encrypted. Omit --password-stdin.")
+        return
+    transfer.require_openssl()
+    if args.password_stdin:
+        try:
+            opened = transfer.unlock(archive, sys.stdin.readline().rstrip("\r\n"))
+        except UnicodeEncodeError:
+            opened = False
+        if not opened:
+            raise transfer.TransferError("This password does not open the export, or the export is damaged. Nothing changed.")
+        return
+    try:
+        own = luntu.export_password(project_dir, namespace)
+    except (luntu.LuntuError, store.StoreError, OSError):
+        # A host without a running Docker or without Luntu's image can still ask.
+        own = None
+    if own is not None and transfer.unlock(archive, own):
+        print("The export is encrypted. The export password of this deployment opens it.", file=sys.stderr, flush=True)
+        return
+    prompt = ("Export password, or the Luntu administrator's password of the deployment that made the export: "
+              if archive.manifest["encryption"]["luntu"] else "Export password of the deployment that made the export: ")
+    if not can_ask_password():
+        raise transfer.TransferError("This export is encrypted. Run loaf in a terminal to enter its password, or add "
+                                     "--password-stdin.")
+    for _ in range(3):
+        password = getpass(prompt)
+        if password and transfer.unlock(archive, password):
+            return
+        print("This password does not open the export, or the export is damaged.", file=sys.stderr, flush=True)
+    raise transfer.TransferError("The export was not opened. Nothing changed.")
+
+
+# getpass asks at the terminal itself, also when standard input is the archive.
+def can_ask_password() -> bool:
+    if sys.stdin.isatty():
+        return True
+    try:
+        with open("/dev/tty", "rb"):
+            return sys.stderr.isatty()
+    except OSError:
+        return False
+
+
+# The types and image groups that a new export holds.
+def export_types(parser, args, components: Selection, project_dir: Path,
+                 settings: config.Settings) -> tuple[Sequence[str], Sequence[str]]:
+    terminal = settings.terminal_server_enabled and not args.no_terminal_server
+    mcpo_available = settings.mcpo_enabled and not args.no_mcpo
+    insight_available = any(insight.enabled(settings, name) for name in insight.DASHBOARDS)
+    # Named types take exactly those, and then every image group; -TYPE leaves out of the defaults.
+    from_defaults = not components.operations or not components.operations[0][0]
+    defaults = (transfer.default_export_types(
+        project_dir, settings, terminal=terminal, mcpo_enabled=mcpo_available,
+        insight_enabled=insight_available, training_enabled=training.enabled(settings))
+        if from_defaults else ())
+    groups = settings.default_images_included if from_defaults else config.TRANSFER_IMAGES
+    selected = transfer.expand_types(components, terminal_available=terminal,
+                                     mcpo_available=mcpo_available,
+                                     source_available=transfer.checkout_paths(project_dir) is not None,
+                                     training_available=training.enabled(settings),
+                                     insight_available=insight_available,
+                                     defaults=defaults)
+    if args.no_terminal_server and "terminals" in selected:
+        parser.error("--no-terminal-server leaves out the terminals type. Omit one of them.")
+    if args.no_mcpo and "tools" in selected:
+        parser.error("--no-mcpo leaves out the tools type. Omit one of them.")
+    return selected, groups
+
+
+# An archive of another namespace transfers only the portable types, unless --namespace or config selects it.
+def check_archive_namespace(args, loaded: Loaded) -> None:
+    archive, selected = loaded.archive, loaded.selected
+    if archive is not None and args.namespace_name is not None and args.namespace_name != archive.namespace_name:
+        if not (args.mode == "import" and set(selected) <= set(transfer.PORTABLE_TYPES)):
+            raise transfer.TransferError(
+                f"The export is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
+                f"--namespace, or import only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
+    if archive is not None and args.mode == "import" and args.namespace_name is None \
+            and archive.namespace_name != loaded.settings.namespace_name \
+            and "config" not in selected and not set(selected) <= set(transfer.PORTABLE_TYPES):
+        # Without --namespace, volumes of a deployment must not land in the archive's namespace by surprise. The
+        # config type brings the archive's namespace into the project's settings, so it adopts it on purpose.
+        raise transfer.TransferError(
+            f"The export is of namespace {config.namespace(archive.namespace_name)}, but this project's namespace is "
+            f"{config.namespace(loaded.settings.namespace_name)}. Select the matching --namespace or project, or import only "
+            f"{', '.join(transfer.PORTABLE_TYPES)}.")
+
+
+# The checks that need the settings: import --delete, the download parts and the options that depend on services.
+def check_loaded_options(parser, args, operands: Operands, loaded: Loaded) -> None:
+    settings = loaded.settings
+    if args.delete and not (args.mode == "import" and "models" in loaded.selected):
         parser.error("--delete applies to the models type of import.")
-    download_parts = ()
     if args.mode == "download":
         defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()))
-        download_parts = download_selection.resolve(defaults)
-        if not download_parts:
+        loaded.download_parts = present(operands.download_selection).resolve(defaults)
+        if not loaded.download_parts:
             parser.error("No enabled download parts selected.")
-        if "mcpo" in download_parts and not settings.mcpo_enabled:
+        if "mcpo" in loaded.download_parts and not settings.mcpo_enabled:
             parser.error("The mcpo download part requires the MCP tools. Switch them on in Luntu under Configuration, General.")
 
     if args.wait_timeout is not None and args.mode not in ("run", "restart", "config"):
@@ -4090,86 +4522,92 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     if args.with_apt_repos and not settings.terminal_server_enabled:
         parser.error("--with-apt-repos applies to the terminal image, which builds only with the terminal server switched on.")
 
-    if stored and not args.dry_run and not args.verify \
-            and activity.recorded(args.mode, args.arguments):
-        journal.begin(project_dir, namespace, activity.title(sys.argv[1:] if argv is None else argv), verbose=args.verbose)
 
-    if args.mode == "docker":
-        override = args.config_dir.resolve() if args.config_dir is not None else None
-        with_containers = next_command(project_dir, override, args.namespace_name, "docker", "rm", "containers", *docker_types,
-                                       system=system_mode)
+# loaf docker ps, rm and prune.
+def run_docker_command(args, operands: Operands, target: Target, namespace: str, journal: activity.Journal) -> int:
+    project_dir, docker_types = target.project_dir, operands.docker_types
+    override = args.config_dir.resolve() if args.config_dir is not None else None
+    with_containers = next_command(project_dir, override, args.namespace_name, "docker", "rm", "containers", *docker_types,
+                                   system=target.system_mode)
+    try:
+        if operands.docker_names:
+            return remove_named_resources(operands.docker_names, namespace, project_dir, dry_run=args.dry_run,
+                                          force=args.force, verbose=args.verbose)
+        if operands.docker_command == "prune":
+            return prune_resources(namespace, project_dir, cache=args.cache, dry_run=args.dry_run,
+                                   force=args.force, verbose=args.verbose)
+        return docker_resources(present(operands.docker_command), docker_types, namespace, project_dir,
+                                dry_run=args.dry_run, force=args.force, verbose=args.verbose,
+                                with_containers=with_containers)
+    except subprocess.CalledProcessError as exc:
+        journal.error = "Docker refused the removal."
+        return command_failure(exc)
+    except (OSError, ValueError, AlreadyRunningError) as exc:
+        journal.error = str(exc)
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        # OUT-4
+        journal.error = "interrupted"
+        print("Interrupted.", file=sys.stderr)
+        return 130
+
+
+# loaf test: report the test dependencies, or run the suites in a child process.
+def run_tests(parser, args, target: Target, settings: config.Settings, tests_project: Path) -> int:
+    project_dir, system_mode = target.project_dir, target.system_mode
+    if args.check_deps:
+        namespace = config.namespace(settings.namespace_name)
+        python = testdeps.test_python(project_dir, system_mode)
+        return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=python),
+                                          verbose=args.verbose) else 1
+    # A child isolates suite imports. Require a nonempty suite on every
+    # supported Python version.
+    tests_dir = tests_project / TESTS_DIR
+    runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
+    log_file = runtime_dir / "test.log" if settings.log_file is None else assets.storage_dir(project_dir) / settings.log_file
+    python = Path(sys.executable)
+    if system_mode and setup.system_test_environment(project_dir).exists():
         try:
-            if docker_names:
-                return remove_named_resources(docker_names, namespace, project_dir, dry_run=args.dry_run,
-                                              force=args.force, verbose=args.verbose)
-            if docker_command == "prune":
-                return prune_resources(namespace, project_dir, cache=args.cache, dry_run=args.dry_run,
-                                       force=args.force, verbose=args.verbose)
-            return docker_resources(docker_command, docker_types, namespace, project_dir,
-                                    dry_run=args.dry_run, force=args.force, verbose=args.verbose,
-                                    with_containers=with_containers)
-        except subprocess.CalledProcessError as exc:
-            journal.error = "Docker refused the removal."
-            return command_failure(exc)
-        except (OSError, ValueError, AlreadyRunningError) as exc:
-            journal.error = str(exc)
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            # OUT-4
-            journal.error = "interrupted"
-            print("Interrupted.", file=sys.stderr)
-            return 130
-
-    if args.mode == "test":
-        if args.check_deps:
-            namespace = config.namespace(settings.namespace_name)
-            python = testdeps.test_python(project_dir, system_mode)
-            return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=python),
-                                              verbose=args.verbose) else 1
-        # A child isolates suite imports. Require a nonempty suite on every
-        # supported Python version.
-        runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
-        log_file = runtime_dir / "test.log" if settings.log_file is None else assets.storage_dir(project_dir) / settings.log_file
-        python = Path(sys.executable)
-        if system_mode and setup.system_test_environment(project_dir).exists():
-            try:
-                environment = setup.venv_python(setup.trusted_system_test_environment(project_dir))
-                if environment.is_file():
-                    python = environment
-            except (OSError, setup.SetupError) as exc:
-                print(f"Using system Python for the tests. {exc}", file=sys.stderr)
-        command = [str(python), "-IB", "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]), str(tests_dir),
-                   str(int(args.verbose)), str(int(args.badges)), str(runtime_dir),
-                   str(runtime_dir if system_mode else project_dir), str(log_file)]
-        env = dict(os.environ)
-        jobs = env.get("LOAF_TEST_JOBS")
-        if jobs is not None:
-            try:
-                jobs = config.positive_int(jobs)
-            except ValueError as exc:
-                parser.error(f"LOAF_TEST_JOBS: {exc}")
-        else:
-            jobs = settings.jobs
-        env["LOAF_TEST_JOBS"] = str(jobs)
-        for flag in config.TEST_FLAGS:
-            env.setdefault(flag.upper(), "1" if getattr(settings, flag) else "0")
-        # The GPU model workflow serves on the configured GPU runtime; exported variables take precedence.
-        for variable, value in (("GPU_BACKEND", settings.gpu_backend), ("GPU_PLATFORM", settings.gpu_platform),
-                                ("ROCDXG_DIR", str(settings.rocdxg_dir))):
-            env.setdefault(variable, value)
-        if args.cpu:
-            env.update(RUN_DOCKER_TESTS="1", RUN_CPU_TESTS="1", RUN_GPU_TESTS="0")
+            environment = setup.venv_python(setup.trusted_system_test_environment(project_dir))
+            if environment.is_file():
+                python = environment
+        except (OSError, setup.SetupError) as exc:
+            print(f"Using system Python for the tests. {exc}", file=sys.stderr)
+    command = [str(python), "-IB", "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]), str(tests_dir),
+               str(int(args.verbose)), str(int(args.badges)), str(runtime_dir),
+               str(runtime_dir if system_mode else project_dir), str(log_file)]
+    env = dict(os.environ)
+    jobs = env.get("LOAF_TEST_JOBS")
+    if jobs is not None:
         try:
-            # Tests never read the caller's terminal: a confirmation prompt would wait unseen behind captured output.
-            return subprocess.run(command, cwd=tests_project, stdin=subprocess.DEVNULL,
-                                  check=False, env=env).returncode
-        except OSError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-        except KeyboardInterrupt:
-            return 130
+            jobs = str(config.positive_int(jobs))
+        except ValueError as exc:
+            parser.error(f"LOAF_TEST_JOBS: {exc}")
+    else:
+        jobs = str(settings.jobs)
+    env["LOAF_TEST_JOBS"] = jobs
+    for flag in config.TEST_FLAGS:
+        env.setdefault(flag.upper(), "1" if getattr(settings, flag) else "0")
+    # The GPU model workflow serves on the configured GPU runtime; exported variables take precedence.
+    for variable, value in (("GPU_BACKEND", settings.gpu_backend), ("GPU_PLATFORM", settings.gpu_platform),
+                            ("ROCDXG_DIR", str(settings.rocdxg_dir))):
+        env.setdefault(variable, value)
+    if args.cpu:
+        env.update(RUN_DOCKER_TESTS="1", RUN_CPU_TESTS="1", RUN_GPU_TESTS="0")
+    try:
+        # Tests never read the caller's terminal: a confirmation prompt would wait unseen behind captured output.
+        return subprocess.run(command, cwd=tests_project, stdin=subprocess.DEVNULL,
+                              check=False, env=env).returncode
+    except OSError as exc:
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
+
+# Print the tether instructions or a reverse proxy configuration; None for other commands.
+def print_integration(parser, args, integration: str | None, settings: config.Settings) -> int | None:
     if integration == "tether":
         print(integrations.TETHER_INSTRUCTIONS, end="")
         return 0
@@ -4180,11 +4618,18 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
         print(integrations.reverse_proxy_config(integration, [(None, settings.webui_url(numeric_loopback=True), 443), *dashboards], notes),
               end="")
         return 0
+    return None
 
+
+# Refuse a folder without settings where the command needs a project, a missing CPU override and setup --namespace.
+def require_project(parser, args, argv: Sequence[str] | None, operands: Operands, target: Target,
+                    selected: Sequence[str]) -> None:
+    project_dir, config_dir = target.project_dir, present(target.config_dir)
     # Only the model and volume types stop and inspect Compose services.
     compose_types = {"models", *transfer.SERVICE_TYPES}
-    if not (editor_integration or args.verify or removes_export or (args.mode == "export" and not compose_types & set(selected))
-            or args.mode in (*INSTALL_MODES, "import") or system_mode or project_ready(project_dir, config_dir)):
+    if not (operands.editor_integration or args.verify or operands.removes_export
+            or (args.mode == "export" and not compose_types & set(selected))
+            or args.mode in (*INSTALL_MODES, "import") or target.system_mode or project_ready(project_dir, config_dir)):
         system = "--system"
         if args.project_dir is None and args.config_dir is None and assets.system_deployment_installed():
             original = sys.argv[1:] if argv is None else argv
@@ -4198,26 +4643,28 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
 
     if args.mode in INSTALL_MODES and args.namespace_name is not None:
         parser.error(f"{args.mode} prepares the checkout and host. Omit --namespace.")
-    override_dir = config_dir if args.config_dir is not None else None
-    scope = Scope(project_dir, config_dir, override_dir, tuple(layer_dirs), settings, namespace, namespace_name,
-                  system_mode)
+
+
+# Print the systemd unit or an editor configuration, else read what the commands need; a status when it printed.
+def prepare_inputs(parser, args, operands: Operands, scope: Scope, download_parts: Sequence[str]) -> Inputs | int:
+    project_dir, settings, layer_dirs = scope.project_dir, scope.settings, scope.layer_dirs
+    integration = operands.integration
     steps = []
-    # Dispatch the remaining modes; every earlier check only validated the inputs.
     try:
         if integration == "systemd":
             if sys.platform != "linux":
                 parser.error("integration systemd requires Linux.")
-            launcher = project_command(project_dir, override_dir, namespace_name, system=system_mode)
-            print(integrations.systemd_unit(project_dir, launcher, 0 if system_mode else os.getuid(), cpu=args.cpu,
+            launcher = project_command(project_dir, scope.override_dir, scope.namespace_name, system=scope.system_mode)
+            print(integrations.systemd_unit(project_dir, launcher, 0 if scope.system_mode else os.getuid(), cpu=args.cpu,
                                             mode=args.boot_mode or RUN_LAST), end="")
             return 0
 
         model_set = models.ModelSet()
         models_file = None
-        if editor_integration or "models" in download_parts:
+        if operands.editor_integration or "models" in download_parts:
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
             model_set = models.read(models_file)
-        if editor_integration:
+        if operands.editor_integration:
             if not model_set.chat:
                 parser.error(f"{models_file} has no [models.chat.<name>] entry to configure.")
             selected_models = ((model.ollama_name, model.ollama_name) for model in model_set.chat)
@@ -4233,154 +4680,143 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
             steps = plan("status") if args.mode == "status" else []
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
+    return Inputs(model_set, models_file, mcpo_path, timeout, steps)
 
-    if args.mode == "import" and not args.verify:
-        # Refuse what Docker's state already forbids, then show what the import changes and ask, before it creates
-        # or moves anything.
-        try:
-            # A replacing import stops the services that run, so only other containers can hold the volumes.
-            ours = [name for service in services.SERVICES for name in service.names] if args.replace else ()
-            if transfer.import_note(project_dir, namespace).is_file():
-                if args.dry_run:
-                    print("An earlier import was interrupted. A real run first puts back the data that it was replacing.\n")
-                else:
-                    with project_lock(project_dir):
-                        transfer.recover_import(project_dir, namespace)
-            if not args.dry_run:
-                with transfer.paused_services(ours):
-                    transfer.check_import(project_dir, archive, components, namespace=namespace, replace=args.replace)
-            print(transfer.import_review(
-                project_dir, namespace, archive, selected, config_dir=config_dir), flush=True)
-            if missing := transfer.missing_core_images(project_dir, namespace, archive, selected):
-                print(f"\nWarning: neither the archive nor this host has {', '.join(missing)}. The deployment cannot "
-                      "serve before you build them with loaf build or import an export that holds them.", flush=True)
-            if args.replace:
-                print(f"\nThe import replaces the current data of {', '.join(selected)}. {backups.replacement_text(selected)}\n"
-                      + ("Services that run stop for the import, Luntu too, and start again afterwards."
-                         if backups.stops_services(selected, restore=True) else "No service stops."), flush=True)
-        except (OSError, transfer.TransferError, AlreadyRunningError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-        if not args.dry_run and not confirm_transfer(args.yes):
+
+# Refuse what Docker's state already forbids, then show what the import changes and ask, before it creates or moves
+# anything. An exit status when the import ends here.
+def review_import(args, scope: Scope, operands: Operands, loaded: Loaded) -> int | None:
+    project_dir, namespace, archive, selected = scope.project_dir, scope.namespace, present(loaded.archive), loaded.selected
+    try:
+        # A replacing import stops the services that run, so only other containers can hold the volumes.
+        ours = [name for service in services.SERVICES for name in service.names] if args.replace else ()
+        if transfer.import_note(project_dir, namespace).is_file():
+            if args.dry_run:
+                print("An earlier import was interrupted. A real run first puts back the data that it was replacing.\n")
+            else:
+                with project_lock(project_dir):
+                    transfer.recover_import(project_dir, namespace)
+        if not args.dry_run:
+            with transfer.paused_services(ours):
+                transfer.check_import(project_dir, archive, operands.components, namespace=namespace, replace=args.replace)
+        print(transfer.import_review(
+            project_dir, namespace, archive, selected, config_dir=scope.config_dir), flush=True)
+        if missing := transfer.missing_core_images(project_dir, namespace, archive, selected):
+            print(f"\nWarning: neither the archive nor this host has {', '.join(missing)}. The deployment cannot "
+                  "serve before you build them with loaf build or import an export that holds them.", flush=True)
+        if args.replace:
+            replaced = ", ".join(kind for kind in selected if kind != "models")
+            print("\n" + (f"The import replaces the current data of {replaced}. " if replaced else "")
+                  + backups.replacement_text(selected) + "\n"
+                  + ("Services that run stop for the import, Luntu too, and start again afterwards."
+                     if backups.stops_services(selected, restore=True) else "No service stops."), flush=True)
+    except (OSError, transfer.TransferError, AlreadyRunningError) as exc:
+        print(f"Error: {failure_text(exc)}", file=sys.stderr)
+        return 1
+    if not args.dry_run and not confirm_transfer(args.yes):
+        return 1
+    return None
+
+
+# The command behind main. journal takes what Luntu's activity list shows of it.
+def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_code: str | None) -> int:
+    parser, args, requested_mode = parse_command_line(argv)
+    system_mode = selects_system(args)
+    if verify_code:
+        from . import signing
+
+        signature_project = (args.project_dir or default_project(args.mode)).resolve()
+        if not signing.check(verify_code, project=signature_project, config_dir=args.config_dir,
+                             system=system_mode):
             return 1
 
-    if args.mode in (*INSTALL_MODES, "import") and not args.dry_run and not system_mode:
+    # Parse and check the whole command line before anything is read from the project.
+    check_command_name(parser, args)
+    operands = parse_operands(parser, args, requested_mode)
+    if (code := help_or_version(parser, args, operands)) is not None:
+        return code
+    check_subcommands(parser, args, operands)
+    check_research_options(parser, args, operands)
+    check_docker_options(parser, args, operands)
+    check_transfer_options(parser, args, operands)
+    check_other_options(parser, args, operands)
+    unexpected = select_project_option(parser, args)
+
+    if args.mode in PROJECTLESS_COMMANDS and not (args.mode == "inspect" and operands.inspect_path is None):
+        return projectless_command(args, parser, completion_command=operands.completion_command,
+                                   docs_name=operands.docs_name, inspect_path=operands.inspect_path, unexpected=unexpected)
+    tests_project: Path | int | None = None
+    if args.mode == "test":
+        tests_project = tests_folder(parser, args, argv, system_mode)
+        if isinstance(tests_project, int):
+            return tests_project
+    check_setup_force(parser, args, operands.setup_selection, system_mode)
+
+    # Resolve the project, its settings and the archive; only reads happen up to the dispatch.
+    target = resolve_project(parser, args, operands, system_mode)
+    if isinstance(target, int):
+        return target
+    if args.mode in ("package", "clean"):
+        return package_or_clean_command(args, parser, project_dir=target.project_dir, system_mode=system_mode,
+                                        targets=operands.targets, unexpected=unexpected)
+    locate_settings(parser, args, operands, target)
+    loaded = load_deployment(parser, args, operands, target)
+    if isinstance(loaded, int):
+        return loaded
+    check_loaded_options(parser, args, operands, loaded)
+
+    if loaded.stored and not args.dry_run and not args.verify \
+            and activity.recorded(args.mode, args.arguments):
+        journal.begin(target.project_dir, loaded.namespace, activity.title(sys.argv[1:] if argv is None else argv),
+                      verbose=args.verbose)
+
+    if args.mode == "docker":
+        return run_docker_command(args, operands, target, loaded.namespace, journal)
+    if isinstance(tests_project, Path):
+        return run_tests(parser, args, target, loaded.settings, tests_project)
+    if (code := print_integration(parser, args, operands.integration, loaded.settings)) is not None:
+        return code
+
+    require_project(parser, args, argv, operands, target, loaded.selected)
+    override_dir = target.config_dir if args.config_dir is not None else None
+    scope = Scope(target.project_dir, present(target.config_dir), override_dir, tuple(target.layer_dirs), loaded.settings,
+                  loaded.namespace, loaded.namespace_name, system_mode)
+    # Dispatch the remaining modes; every earlier check only validated the inputs.
+    inputs = prepare_inputs(parser, args, operands, scope, loaded.download_parts)
+    if isinstance(inputs, int):
+        return inputs
+    if args.mode == "import" and not args.verify and (code := review_import(args, scope, operands, loaded)) is not None:
+        return code
+    return run_dispatched(args, scope, target, operands, loaded, inputs, journal)
+
+
+# Create the project, adopt the backup folder that it is, and run the command; failures end with their exit status.
+def run_dispatched(args, scope: Scope, target: Target, operands: Operands, loaded: Loaded, inputs: Inputs,
+                   journal: activity.Journal) -> int:
+    if args.mode in (*INSTALL_MODES, "import") and not args.dry_run and not target.system_mode:
         # Setup and import create a missing project directory, but only once every check has passed.
-        project_dir.mkdir(parents=True, exist_ok=True)
+        target.project_dir.mkdir(parents=True, exist_ok=True)
     # The backup folder that setup or import makes the project, at its location after the move.
     adopted = None
+    archive = loaded.archive
     try:
-        if adopt_backup:
+        if target.adopt_backup:
             # The first change: everything above only read and validated.
-            if args.dry_run:
-                if args.mode in INSTALL_MODES:
-                    print(f"Move the export to {assets.storage_dir(project_dir) / 'exports'} and make {project_dir} the project.")
-                    if assets.system_deployment_installed():
-                        print(system_restore_hint(project_dir))
-            else:
-                try:
-                    with project_lock(project_dir):
-                        moved = transfer.adopt_bundle(project_dir, keep_launcher=not assets.system_deployment_installed())
-                except OSError as exc:
-                    raise transfer.TransferError(
-                        f"Cannot make the export folder {project_dir} the project: {exc}. Copy the folder to a "
-                        "writable location, or run its loaf from the project directory.") from exc
-                print(f"Moved the export to {moved}. {project_dir} is the project now.", file=sys.stderr, flush=True)
-                adopted = moved
-                if archive is not None and archive.path.parent == project_dir:
-                    archive = transfer.open_archive(moved, minimum=settings.archive_version_min, verify_launcher=False)
+            adopted, archive = adopt_export(args, target.project_dir, loaded.settings, archive)
         # Setup and restore handle their own locking and run outside the shared plan.
         if args.mode in INSTALL_MODES:
-            named = {name for add, name in setup_selection.operations if add and name != "all"}
-            return setup_command(args, scope, setup_parts, named=named, archive=archive, adopted=adopted,
-                                 standalone=standalone_setup)
-
-        compose = Compose(project_dir, files=serving_files(settings, args.cpu), namespace=namespace, settings=settings,
-                          verbose=args.verbose, build_apt_sources=args.with_apt_repos, log_name=args.mode)
-        if args.mode == "config":
-            warn_unused_settings(config.unused_values(setting_texts(scope)))
-        if args.mode in ("run", "status", "secrets"):
-            warn_plain_secret_folders(scope)
-        if args.mode == "secrets":
-            return secrets_command(args, scope, compose, secret_operands)
-        if args.mode == "config":
-            return config_command(args, scope, compose, config_operands, timeout=timeout)
-        if args.mode in ("run", "restart"):
-            return start_command(args, scope, compose, names, timeout=timeout)
-        if args.mode == "stop":
-            return stop_command(args, scope, compose, names, remove_containers=remove_containers)
-        if args.mode in ("build", "upgrade"):
-            return build_command(args, scope, compose, names)
-        if args.mode == "research" and research_command in training.COMMANDS:
-            return training_command(args, scope, compose, research_command, research_operands)
-        if args.mode == "research" and research_command == "ui-account":
-            return research_ui_account(args, scope, research_operand)
-        if args.mode == "research" and research_command == "api":
-            return research_api(args, scope, research_operands)
-        if args.mode == "research" and research_command == "jobs":
-            return research_jobs(args, scope)
-        if args.mode == "research" and research_command in ("wait", "cancel"):
-            return (research_wait if research_command == "wait" else research_cancel)(args, scope, research_operand)
-        if args.mode == "research" and research_command == "keep":
-            return keep_command(args, scope, compose, *research_operands)
-        if args.mode == "research" and research_command == "list":
-            return research_list(args, scope, compose)
-
-        if args.mode == "activity":
-            return activity_command(args, scope)
-        if args.mode == "inspect":
-            return list_exports(scope)
-        if args.mode in TRANSFER_MODES:
-            if removes_export:
-                return remove_export(args, scope)
-            if args.verify:
-                if args.dry_run:
-                    print(transfer.report("Verification preview", ("Archive", archive.location),
-                                          ("Checks", "Member hashes, contents and image platforms")))
-                else:
-                    transfer.verify_backup(archive, namespace, sha256_hex=args.sha256)
-                return 0
-            if args.mode == "export":
-                return export_command(args, scope, compose=compose, selected=selected, steps=steps,
-                                      mcpo_path=mcpo_path, groups=groups)
-            if args.dry_run:
-                return import_preview(args, scope, archive=archive, selected=selected, adopt_backup=adopt_backup)
-            stops = args.replace and backups.stops_services(selected, restore=True)
-            with interrupts.handled(), services_stopped(args, scope, compose, stops, timeout=timeout):
-                return import_command(args, scope, archive=archive, components=components, adopted=adopted)
-
-        if args.mode == "model":
-            models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
-            if model_command == "list":
-                return model_list_command(scope, models_file)
-            if model_command == "import":
-                return model_import_command(args, scope, compose, models_file, model_operands[0])
-            if model_command == "download":
-                return model_download_command(args, scope, compose, model_operands[0])
-            if model_command == "rename":
-                return model_rename_command(args, scope, compose, *model_operands)
-            if model_command == "rm":
-                return model_remove_command(args, scope, compose, models_file, model_operands[0])
-            return model_export_command(args, scope, models_file, model_operands[0])
-
-        if args.mode == "status":
-            return status_command(args, scope, compose=compose, steps=steps)
-        # What remains is download.
-        require_online(settings)
-        if "models" in download_parts:
-            models_command(args, scope, compose, model_set, models_file, download=True)
-        if "mcpo" in download_parts:
-            prepare_tools(scope, compose, online=True, dry_run=args.dry_run)
-        if not args.dry_run:
-            print("Downloads complete. Next: " + scope_command(scope, "run", "chat"), flush=True)
+            named = {name for add, name in present(operands.setup_selection).operations if add and name != "all"}
+            return setup_command(args, scope, target.setup_parts, named=named, archive=archive, adopted=adopted,
+                                 standalone=target.standalone_setup)
+        return run_project_command(args, scope, target, operands, loaded, inputs, archive=archive, adopted=adopted)
     except subprocess.CalledProcessError as exc:
         journal.error = f"A Docker command failed (exit {exc.returncode})."
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,
             DockerQueryError, acceleration.AccelerationError, models.ModelError, training.TrainingError, luntu.LuntuError,
-            store.StoreError, accounts.AccountError, tarfile.TarError, EOFError, zlib.error) as exc:
-        journal.error = str(exc)
-        print(f"Error: {exc}", file=sys.stderr)
+            store.StoreError, accounts.AccountError, snapshots.SnapshotError, tarfile.TarError, EOFError, zlib.error) as exc:
+        journal.error = failure_text(exc)
+        print(f"Error: {journal.error}", file=sys.stderr)
         return 1
     except KeyboardInterrupt as exc:
         journal.error = "interrupted"
@@ -4388,6 +4824,134 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
         print("Interrupted.", file=sys.stderr)
         return 128 + getattr(exc, "number", 2)
 
+
+# Move the backup folder that the project is into its exports; the moved folder and the archive read from there.
+def adopt_export(args, project_dir: Path, settings: config.Settings,
+                 archive: transfer.Archive | None) -> tuple[Path | None, transfer.Archive | None]:
+    if args.dry_run:
+        if args.mode in INSTALL_MODES:
+            print(f"Move the export to {assets.storage_dir(project_dir) / 'exports'} and make {project_dir} the project.")
+            if assets.system_deployment_installed():
+                print(system_restore_hint(project_dir))
+        return None, archive
+    try:
+        with project_lock(project_dir):
+            moved = transfer.adopt_bundle(project_dir, keep_launcher=not assets.system_deployment_installed())
+    except OSError as exc:
+        raise transfer.TransferError(
+            f"Cannot make the export folder {project_dir} the project: {exc}. Copy the folder to a "
+            "writable location, or run its loaf from the project directory.") from exc
+    print(f"Moved the export to {moved}. {project_dir} is the project now.", file=sys.stderr, flush=True)
+    if archive is not None and archive.path.parent == project_dir:
+        archive = transfer.open_archive(moved, minimum=settings.archive_version_min, verify_launcher=False)
+    return moved, archive
+
+
+# Run a command on the deployment through its Compose project.
+def run_project_command(args, scope: Scope, target: Target, operands: Operands, loaded: Loaded, inputs: Inputs, *,
+                        archive: transfer.Archive | None, adopted: Path | None) -> int:
+    settings, timeout = loaded.settings, inputs.timeout
+    compose = Compose(target.project_dir, files=serving_files(settings, args.cpu), namespace=loaded.namespace,
+                      settings=settings, verbose=args.verbose, build_apt_sources=args.with_apt_repos, log_name=args.mode)
+    if args.mode == "config":
+        warn_unused_settings(config.unused_values(setting_texts(scope)))
+    if args.mode in ("run", "status", "secrets"):
+        warn_plain_secret_folders(scope)
+    if args.mode == "secrets":
+        return secrets_command(args, scope, compose, operands.secret_operands)
+    if args.mode == "config":
+        return config_command(args, scope, compose, operands.config_operands, timeout=timeout)
+    if args.mode in ("run", "restart"):
+        return start_command(args, scope, compose, operands.names, timeout=timeout)
+    if args.mode == "stop":
+        return stop_command(args, scope, compose, operands.names, remove_containers=args.remove_containers is not False)
+    if args.mode in ("build", "upgrade"):
+        return build_command(args, scope, compose, operands.names)
+    if args.mode == "research" and (code := run_research_command(args, scope, compose, operands)) is not None:
+        return code
+
+    if args.mode == "activity":
+        return activity_command(args, scope)
+    if args.mode == "inspect":
+        return list_exports(scope)
+    if args.mode in TRANSFER_MODES:
+        return run_transfer_command(args, scope, compose, operands, loaded, inputs, archive=archive, adopted=adopted,
+                                    adopt_backup=target.adopt_backup)
+    if args.mode == "model":
+        return run_model_command(args, scope, compose, operands, target.layer_dirs)
+
+    if args.mode == "status":
+        return status_command(args, scope, compose=compose, steps=inputs.steps)
+    # What remains is download.
+    require_online(settings)
+    if "models" in loaded.download_parts:
+        models_command(args, scope, compose, inputs.model_set, inputs.models_file, download=True)
+    if "mcpo" in loaded.download_parts:
+        prepare_tools(scope, compose, online=True, dry_run=args.dry_run)
+    if not args.dry_run:
+        print("Downloads complete. Next: " + scope_command(scope, "run", "chat"), flush=True)
     return 0
+
+
+# Dispatch a research command; None for one that this does not know.
+def run_research_command(args, scope: Scope, compose: Compose, operands: Operands) -> int | None:
+    command, operand, research_operands = operands.research_command, operands.research_operand, operands.research_operands
+    if command in training.COMMANDS:
+        return training_command(args, scope, compose, command, research_operands)
+    if command == "ui-account":
+        code = research_ui_account(args, scope, operand)
+        if operand is not None and code == 0:
+            snapshots.take_or_warn(scope)
+        return code
+    if command == "api":
+        return research_api(args, scope, research_operands)
+    if command == "jobs":
+        return research_jobs(args, scope)
+    if command in ("wait", "cancel"):
+        return (research_wait if command == "wait" else research_cancel)(args, scope, present(operand))
+    if command == "keep":
+        return keep_command(args, scope, compose, *research_operands)
+    if command == "list":
+        return research_list(args, scope, compose)
+    return None
+
+
+# Export, import, or verify or remove an export.
+def run_transfer_command(args, scope: Scope, compose: Compose, operands: Operands, loaded: Loaded, inputs: Inputs, *,
+                         archive: transfer.Archive | None, adopted: Path | None, adopt_backup: bool) -> int:
+    if operands.removes_export:
+        return remove_export(args, scope)
+    if args.verify:
+        if args.dry_run:
+            print(transfer.report("Verification preview", ("Archive", present(archive).location),
+                                  ("Checks", "Member hashes, contents and image platforms")))
+        else:
+            backups.verify(present(archive), scope.namespace, sha256_hex=args.sha256)
+        return 0
+    if args.mode == "export":
+        return export_command(args, scope, compose=compose, selected=loaded.selected, steps=inputs.steps,
+                              mcpo_path=inputs.mcpo_path, groups=loaded.groups)
+    if args.dry_run:
+        return import_preview(args, scope, archive=present(archive), selected=loaded.selected, adopt_backup=adopt_backup)
+    stops = args.replace and backups.stops_services(loaded.selected, restore=True)
+    with interrupts.handled(), services_stopped(args, scope, compose, stops, timeout=inputs.timeout):
+        return import_command(args, scope, archive=present(archive), components=operands.components, adopted=adopted)
+
+
+# loaf model list, import, download, rename, rm and export.
+def run_model_command(args, scope: Scope, compose: Compose, operands: Operands, layer_dirs: Sequence[Path]) -> int:
+    command, model_operands = operands.model_command, operands.model_operands
+    models_file = select_models_file(layer_dirs, args.models_file, scope.settings.models_file)
+    if command == "list":
+        return model_list_command(scope, models_file)
+    if command == "import":
+        return model_import_command(args, scope, compose, models_file, model_operands[0])
+    if command == "download":
+        return model_download_command(args, scope, compose, model_operands[0])
+    if command == "rename":
+        return model_rename_command(args, scope, compose, *model_operands)
+    if command == "rm":
+        return model_remove_command(args, scope, compose, models_file, model_operands[0])
+    return model_export_command(args, scope, models_file, model_operands[0])
 
 

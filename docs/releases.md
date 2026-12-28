@@ -5,7 +5,8 @@
 GitHub and Gitea create a draft release when you push a version tag.
 Each draft gets the `loaf` executable for Linux amd64, an optional Python
 wheel, the `loaf_<version>_all.deb` Debian package, the standalone
-`LICENSE.txt`, the release's `loaf-signing-key.pem`, and `SHA256SUMS`. The source code
+`LICENSE.txt`, the release's `loaf-signing-key.pem`, the inventory `loaf-sbom.cdx.json`,
+and `SHA256SUMS`. The source code
 of the tag is the archive that GitHub and Gitea offer with every release. The
 wheel and the Debian package carry the same standalone executable, which
 exports from them include.
@@ -14,7 +15,7 @@ exports from them include.
 
 ## Quick release
 
-Run from the checkout root on `main` to release `v0.15.0` to the `github` remote.
+Run from the checkout root on `main` to release `v0.16.0` to the `github` remote.
 For email privacy, update the current commit's author and committer email before
 the first push.
 
@@ -24,11 +25,12 @@ the first push.
 > number when settings load, so it follows the version automatically. Also update the
 > version examples in this guide.
 
-1. Review and stage tracked changes. Untracked installer caches stay out.
+1. Review and stage the changes, new files included. Git ignores the installer caches; check that the
+   untracked files (`??`) in the first list all belong to the release.
 
    ```bash
    git status --short
-   git add -u
+   git add -A
    git diff --cached --check
    git diff --cached --stat
    ```
@@ -36,7 +38,7 @@ the first push.
 2. Commit, push `main`, and preview the tag.
 
    ```bash
-   git commit -m "Prepare Local AI Ferry v0.15.0" &&
+   git commit -m "Prepare Local AI Ferry v0.16.0" &&
    git push -u github main &&
    python3 scripts/release.py --dry-run github
    ```
@@ -53,12 +55,38 @@ the first push.
    it with the GitHub CLI.
 
    ```bash
-   gh release view v0.15.0 --repo lfech/local-ai-ferry
-   gh release edit v0.15.0 --repo lfech/local-ai-ferry --draft=false
+   gh release view v0.16.0 --repo lfech/local-ai-ferry
+   gh release edit v0.16.0 --repo lfech/local-ai-ferry --draft=false
    ```
 
 [GitHub commit email guidance](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) ·
 [GitHub CLI reference](https://cli.github.com/manual/gh_release_edit)
+
+## Inventory and vulnerabilities
+
+`loaf-sbom.cdx.json` lists the pinned components of the release in the
+[CycloneDX](https://cyclonedx.org/) format: the locked Python and npm packages, the
+upstream images with their digests and the bundled Python runtime. Packages of the
+operating system inside the images are not in it; the image scan covers them.
+
+| Check | When | Result |
+| --- | --- | --- |
+| Dependabot | GitHub publishes an advisory | A pull request with the fixed version. Enable **Dependabot security updates** in the repository's security settings once |
+| Workflow **Vulnerability scan**, lock files | Weekly, by hand, and in a pull request that changes a pin | Fails on a critical vulnerability that has a fix |
+| Workflow **Vulnerability scan**, images | The same | A report in the run's summary; never fails |
+
+Before a release, start **Vulnerability scan** by hand and read both reports. Do not
+release while the lock file check fails. A critical finding without a fix belongs in the
+[dependency inventory](issues/dependencies.md) with the reason why the release goes ahead.
+
+An offline host gets its security updates like any other version: build or download the
+new release on a connected host, rebuild the images there, export, and import on the
+offline host ([Transfer](transfer.md)). To check an installed version, scan its
+inventory on a connected host with a current database:
+
+```bash
+grype sbom:loaf-sbom.cdx.json
+```
 
 ## Release signatures
 
@@ -82,7 +110,7 @@ Every release tag build publishes its public key as `loaf-signing-key.pem`,
 also listed in `SHA256SUMS`. Because each release has its own key, the
 default `[package] code_signature_key_url` uses `%RELEASE%`, which is
 replaced with the running release number when settings load, such as
-`https://github.com/lfech/local-ai-ferry/releases/download/v0.15.0/loaf-signing-key.pem`.
+`https://github.com/lfech/local-ai-ferry/releases/download/v0.16.0/loaf-signing-key.pem`.
 An installation therefore authenticates against the key of its own release,
 not a later one.
 
@@ -183,7 +211,7 @@ Berkeley DB license.
 ## Push a version tag
 
 1. Set the release version in [`python-package/pyproject.toml`](../python-package/pyproject.toml).
-   Commit it, run `loaf test`, and push the release commit through your usual
+   Commit it, run `RUN_RESEARCH_TESTS=1 loaf test`, and push the release commit through your usual
    branch workflow.
 2. From the checkout, run the release helper with Python 3.11 or newer and
    the Git remote you want to release to. It reads the package version from
@@ -203,7 +231,7 @@ Add `--dry-run` to preview the tag, commit, and destinations. Omit the remotes
 to create the tag locally. If a push fails, run the helper again with the
 remaining remotes from the same commit. It reuses the existing annotated tag
 and its original notes. You can also use the standard Git commands directly,
-such as `git tag -a v0.15.0` and `git push origin refs/tags/v0.15.0`.
+such as `git tag -a v0.16.0` and `git push origin refs/tags/v0.16.0`.
 
 Both release jobs run the small disconnected handoff with the executable
 they just built before attaching it to a draft. The destination image installs
@@ -330,7 +358,7 @@ uses the committed files. Use a separate output directory to keep the
 release checksums with those assets.
 
 ```bash
-bash scripts/build-release.sh v0.15.0 data/dist/release --full-licenses
+bash scripts/build-release.sh v0.16.0 data/dist/release --full-licenses
 (cd data/dist/release && sha256sum -c SHA256SUMS)
 ```
 
@@ -344,7 +372,7 @@ package's `Maintainer` field. The release workflows install the package in
 the disconnected handoff destination.
 
 ```bash
-bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.15.0-py3-none-any.whl data/dist/release
+bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.16.0-py3-none-any.whl data/dist/release
 ```
 
 To use the optional wheel with an existing Python installation, verify the
@@ -353,7 +381,7 @@ downloaded wheel against `SHA256SUMS`, then run:
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./local_ai_ferry-0.15.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./local_ai_ferry-0.16.0-py3-none-any.whl
 .venv/bin/loaf setup
 ```
 
@@ -361,7 +389,7 @@ For source-based development, download the release's source code archive, or
 check out the tag:
 
 ```bash
-git clone --branch v0.15.0 https://github.com/lfech/local-ai-ferry.git
+git clone --branch v0.16.0 https://github.com/lfech/local-ai-ferry.git
 ```
 
 [Debian package](installation.md#debian-package) · [Source setup](launcher.md) ·

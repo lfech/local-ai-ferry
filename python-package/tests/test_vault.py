@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from loaf import accounts, activity, cli, config, luntu, store
+from loaf import accounts, activity, cli, config, exportcrypt, luntu, store
 from tests import StockDefaultsTestCase, test_guard
 
 HAS_NACL = importlib.util.find_spec("nacl") is not None
@@ -125,6 +125,30 @@ class StoreTests(unittest.TestCase):
                          ("renewed-value-0123456789", "added-value-0123456789", VALUES["terminal-key"]))
         for service in ("openlit", "clickhouse"):
             self.assertEqual((self.root / "secrets" / service / "openlit-clickhouse").read_text(), "renewed-value-0123456789")
+
+    # BAK-1: the export password follows the account that it comes from, also while the secrets are encrypted.
+    def test_the_export_password_comes_from_an_administrator(self):
+        files = {**FILES, "export": {store.EXPORT_PASSWORD: store.EXPORT_PASSWORD}}
+        self.store.renew_secret(store.EXPORT_PASSWORD, "random-value", files)
+        self.store.seal("admin", PASSWORD)
+        copy = lambda: self.store.service_files("export")[store.EXPORT_PASSWORD]
+        self.store.add_account("vera", accounts.hash_password(PASSWORD), ["s.view"])
+        with self.assertRaises(store.WrongPassword):
+            self.store.derive_export_password("admin", "wrong-password-1", files)
+        with self.assertRaisesRegex(store.StoreError, "Only the password of an administrator"):
+            self.store.derive_export_password("vera", PASSWORD, files)
+        self.assertFalse(self.store.derive_export_password("admin", PASSWORD, files, follow=True))
+        self.assertEqual(copy(), "random-value")
+        self.assertTrue(self.store.derive_export_password("admin", PASSWORD, files))
+        self.assertEqual(copy(), exportcrypt.from_luntu_password(PASSWORD))
+        self.assertEqual(self.store.facts()[store.EXPORT_ACCOUNT], "admin")
+        self.store.change_password("admin", PASSWORD, "Another-Pass-1")
+        self.assertTrue(self.store.derive_export_password("admin", "Another-Pass-1", files, follow=True))
+        self.assertEqual(copy(), exportcrypt.from_luntu_password("Another-Pass-1"))
+        self.assertEqual(self.store.show_secrets("Another-Pass-1")[store.EXPORT_PASSWORD], copy())
+        # A new random value no longer belongs to an account.
+        self.store.renew_secret(store.EXPORT_PASSWORD, "random-again", files)
+        self.assertNotIn(store.EXPORT_ACCOUNT, self.store.facts())
 
     def test_a_failed_file_leaves_the_old_secret_in_both_places(self):
         self.store.seal("admin", PASSWORD)
@@ -249,108 +273,59 @@ class StoreTests(unittest.TestCase):
         self.assertIsNotNone(self.store.vault())
         self.assertEqual(len(self.store.audit_events()), 1)  # nothing was reopened for bob
 
-    def test_a_removed_or_dropped_account_reopens_the_secrets(self):
-        self.store.add_account("bob", accounts.hash_password(PASSWORD), list(accounts.ALL))
-        self.store.seal("bob", PASSWORD)
-        entries = [{"id": "admin", "name": "admin", "permissions": list(accounts.ALL)}]
-        before = self.state()
-        with self.assertRaises(store.StoreError):
-            self.store.restore_accounts(entries, accounts.NO_ACCOUNT)
-        self.assertEqual(self.state(), before)
-        self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)
-        self.assertEqual((self.store.vault(), self.store.secrets()["terminal-key"]), (None, VALUES["terminal-key"]))
+    def test_a_removed_account_reopens_the_secrets(self):
         self.store.seal("admin", PASSWORD)
         self.assertTrue(self.store.delete_account("admin", FILES))
-        self.assertEqual([(e["kind"], e["account"], e["target_name"], e["detail"]["reason"]) for e in self.store.audit_events()],
-                         [("secrets.open", "host", "admin", "account deleted"),
-                          ("secrets.open", "host", "bob", "account dropped by a restore")])
+        self.assertEqual([(e["kind"], e["target_name"], e["detail"]["reason"]) for e in self.store.audit_events()],
+                         [("secrets.open", "admin", "account deleted")])
         self.assertEqual(self.store.secrets(), {name: VALUES[name] for name in self.names()})
 
-    # Issue 31: a restore whose administrators have no password keeps the current ones until one of them gets one.
-    def test_a_restore_keeps_the_administrator_until_a_restored_one_has_a_password(self):
-        entries = [{"id": "admin-x", "name": "admin", "permissions": list(accounts.ALL)},
-                   {"id": "eve", "name": "eve", "permissions": ["r.view"]}]
-        answer = self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES, by="max (host)")
-        self.assertEqual(answer, {"held": [{"id": "admin", "name": "admin.kept"}]})
-        found = {row["id"]: row for row in self.store.accounts()}
-        self.assertEqual((found["admin"]["name"], found["admin"]["blocked"], found["admin-x"]["name"],
-                          found["admin-x"]["blocked"], found["eve"]["blocked"]),
-                         ("admin.kept", False, "admin", True, True))
-        self.assertTrue(accounts.verify_password(PASSWORD, self.store.sign_in("admin.kept")[1]))
-        self.assertEqual(self.store.held_administrators(), [{"id": "admin", "name": "admin.kept", "removed": True, "follows": None, "until": ["admin"]}])
-        held, = [e for e in self.store.audit_events() if e["kind"] == "accounts.held"]
-        self.assertEqual((held["account"], held["detail"]["held"]), ("max (host)", ["admin.kept"]))
-        # A password for a restored account that is no administrator, or for the kept one, releases nothing.
+    # An import never changes an administrator that exists, whatever it says about its ID or its name.
+    def test_a_merge_leaves_every_administrator_as_it_is(self):
+        self.store.add_account("boss", accounts.hash_password(PASSWORD), list(accounts.ALL))
+        before = self.store.accounts(), self.store.sign_in("admin"), self.store.sign_in("boss")
+        merged = self.store.merge_accounts([{"id": "admin", "name": "other", "permissions": ["r.view"]},
+                                            {"id": "boss", "name": "boss", "permissions": []}], accounts.NO_ACCOUNT, by="max (host)")
+        self.assertEqual(merged, {"added": [], "updated": [], "kept": ["admin", "boss"], "renamed": []})
+        self.assertEqual((self.store.accounts(), self.store.sign_in("admin"), self.store.sign_in("boss")), before)
+        event, = [e for e in self.store.audit_events() if e["kind"] == "accounts.merged"]
+        self.assertEqual((event["account"], event["detail"]["kept"]), ("max (host)", ["admin", "boss"]))
+
+    def test_a_merge_adds_and_updates_users_and_removes_nobody(self):
         hashed = accounts.hash_password(PASSWORD)
-        self.store.replace_password("eve", hashed, FILES, unblock=True)
-        self.store.change_password("admin", PASSWORD, "Another-Pass-1")
-        self.assertEqual(len(self.store.held_administrators()), 1)
-        self.store.replace_password("admin-x", hashed, FILES, unblock=True, by="max (host)")
-        self.assertEqual(([row["id"] for row in self.store.accounts()], self.store.held_administrators()),
-                         (["admin-x", "eve"], []))
-        self.assertIn("admin", json.loads(self.store.facts()["retired_accounts"]))
-        released = self.store.audit_events(1)[0]
-        self.assertEqual((released["kind"], released["account"], released["detail"]["removed"]),
-                         ("accounts.released", "max (host)", ["admin.kept"]))
+        for name in ("bob", "eve", "tom"):
+            self.store.add_account(name, hashed, ["r.view"])
+        merged = self.store.merge_accounts([
+            {"id": "bob", "name": "robert", "permissions": ["r.view", "r.run"]},
+            {"id": "eve", "name": "eve", "permissions": list(accounts.ALL)},
+            {"id": "admin-x", "name": "admin", "permissions": list(accounts.ALL)},
+            {"id": "new", "name": "new", "permissions": ["r.view"]}], accounts.NO_ACCOUNT)
+        self.assertEqual(merged, {"added": ["admin.imported", "new"], "updated": ["bob"], "kept": ["eve"],
+                                  "renamed": ["admin.imported"]})
+        found = {row["id"]: row for row in self.store.accounts()}
+        self.assertEqual(set(found), {"admin", "bob", "eve", "tom", "admin-x", "new"})
+        self.assertEqual((found["bob"]["name"], found["bob"]["permissions"], self.store.sign_in("bob")[1]),
+                         ("bob", ["r.run", "r.view"], hashed))
+        # Nobody who exists becomes an administrator by an import, and who is new cannot sign in yet.
+        self.assertEqual(found["eve"]["permissions"], ["r.view"])
+        self.assertEqual((found["admin-x"]["blocked"], found["new"]["blocked"], self.store.sign_in("new")[1]),
+                         (True, True, accounts.NO_ACCOUNT))
+        # The same import again changes nothing.
+        before = self.store.accounts()
+        self.store.merge_accounts([{"id": "bob", "name": "robert", "permissions": ["r.run", "r.view"]},
+                                   {"id": "new", "name": "new", "permissions": ["r.view"]}], accounts.NO_ACCOUNT)
+        self.assertEqual(self.store.accounts(), before)
 
-    # The hold names the restored administrators; a password ends it only together with lifting the block, in either order.
-    def test_a_blocked_restored_administrator_ends_the_hold_once_it_has_a_password_and_no_block(self):
-        entries = [{"id": "chief", "name": "chief", "permissions": list(accounts.ALL)}]
-        self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)
-        self.assertEqual(self.store.held_administrators()[0]["until"], ["chief"])
-        # Unblocked without a password: nobody can sign in as chief, the hold stays.
-        self.store.change_account("chief", {"blocked": False})
-        self.assertEqual(len(self.store.held_administrators()), 1)
-        self.store.change_account("chief", {"blocked": True})
-        # A password from the account panel keeps the block: the hold stays until the block is lifted.
-        self.store.replace_password("chief", accounts.hash_password(PASSWORD))
-        self.assertEqual(len(self.store.held_administrators()), 1)
-        self.store.change_account("chief", {"blocked": False})
-        self.assertEqual((self.store.held_administrators(), self.store.account("admin")), ([], None))
-
-    def test_a_kept_administrator_in_the_export_follows_it(self):
-        entries = [{"id": "admin", "name": "boss", "permissions": ["r.view"]},
-                   {"id": "new", "name": "new", "permissions": list(accounts.ALL)}]
-        self.assertEqual(self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)["held"],
-                         [{"id": "admin", "name": "admin"}])
-        self.assertEqual(self.store.account("admin")["permissions"], sorted(accounts.ALL))
-        self.assertEqual(self.store.held_administrators(),
-                         [{"id": "admin", "name": "admin", "removed": False, "follows": "boss", "until": ["new"]}])
-        self.store.replace_password("new", accounts.hash_password(PASSWORD), FILES, unblock=True)
-        kept = self.store.account("admin")
-        self.assertEqual((kept["name"], kept["permissions"], kept["blocked"]), ("boss", ["r.view"], False))
-        # A restore with a usable restored administrator keeps nobody.
-        self.assertEqual(self.store.restore_accounts([{"id": "new", "name": "new", "permissions": list(accounts.ALL)}],
-                                                     accounts.NO_ACCOUNT, FILES), {"held": []})
-        self.assertEqual([row["id"] for row in self.store.accounts()], ["new"])
-
-    def test_a_kept_administrator_that_encrypts_the_secrets_leaves_only_through_the_host(self):
+    def test_a_merge_brings_a_deleted_user_back_and_leaves_the_account_that_encrypts(self):
+        self.store.add_account("bob", accounts.hash_password(PASSWORD), ["r.view"])
+        self.store.delete_account("bob", FILES)
         self.store.seal("admin", PASSWORD)
-        entries = [{"id": "other", "name": "other", "permissions": list(accounts.ALL)}]
-        self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)
-        self.assertIsNotNone(self.store.vault())
-        # The guard has no service folders: the kept administrator stays, and says so in Activity.
-        self.store.replace_password("other", accounts.hash_password(PASSWORD), unblock=True)
-        self.assertIsNotNone(self.store.account("admin"))
-        self.assertEqual(self.store.held_administrators(),
-                         [{"id": "admin", "name": "admin", "removed": True, "follows": None, "until": ["other"]}])
-        self.assertEqual(self.store.audit_events(1)[0]["detail"]["kept"], ["admin"])
-        self.assertIsNotNone(self.store.vault())
-        self.assertTrue(self.store.delete_account("admin", FILES))
-        self.assertEqual((self.store.held_administrators(), self.store.vault()), ([], None))
-
-    # An administrator for the hold manages users: an export of an earlier release, which lacks newer permissions, counts.
-    def test_an_administrator_of_an_older_export_with_its_password_ends_no_hold(self):
-        older = [permission for permission in accounts.ALL if permission != "r.all.write"]
-        self.assertEqual(self.store.restore_accounts([{"id": "admin", "name": "admin", "permissions": older}],
-                                                     accounts.NO_ACCOUNT, FILES), {"held": []})
-        self.assertEqual(self.store.account("admin")["permissions"], sorted(older))
-        # One that does not manage users is no administrator for it, whatever else it holds.
-        self.store.add_account("bob", accounts.hash_password(PASSWORD), list(accounts.ALL))
-        entries = [{"id": "admin", "name": "admin", "permissions": [p for p in accounts.ALL if p != "x.users"]},
-                   {"id": "bob", "name": "bob", "permissions": ["r.view"]}]
-        self.assertEqual([entry["id"] for entry in self.store.restore_accounts(entries, accounts.NO_ACCOUNT, FILES)["held"]],
-                         ["admin", "bob"])
+        vault = self.store.vault()
+        self.store.merge_accounts([{"id": "bob", "name": "bob", "permissions": ["r.view"]},
+                                   {"id": "admin", "name": "admin", "permissions": []}], accounts.NO_ACCOUNT)
+        self.assertTrue(self.store.account("bob")["blocked"])
+        self.assertNotIn("bob", json.loads(self.store.facts()["retired_accounts"]))
+        self.assertEqual((self.store.vault(), self.store.account("admin")["permissions"]), (vault, sorted(accounts.ALL)))
 
     # A database of v0.13.1 has neither the vault table nor the marker.
     def test_an_older_database_is_extended(self):
@@ -492,6 +467,31 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         for value in (self.password, test_guard.GATE_KEY, "scrypt$"):
             self.assertNotIn(value, trail)
 
+    async def test_the_export_password_follows_the_own_password(self):
+        export = lambda: self.store.show_secrets(names=[store.EXPORT_PASSWORD]).get(store.EXPORT_PASSWORD)
+        await self.post("secrets/derive", {"password": "wrong"}, expect=400)
+        await self.post("secrets/derive", {"password": self.password}, account="viewer", expect=403)
+        await self.post("secrets/derive", {"password": self.password})
+        self.assertEqual(export(), exportcrypt.from_luntu_password(self.password))
+        row = next(entry for entry in await self.call("GET", "/system/secrets") if entry["id"] == store.EXPORT_PASSWORD)
+        self.assertEqual((row["derived"], row["renew"]), ("admin", True))
+        await self.post("password", {"current": self.password, "new": "Another-Pass-1"})
+        self.assertEqual(export(), exportcrypt.from_luntu_password("Another-Pass-1"))
+        trail = json.dumps([self.store.audit_events(), self.store.commands()])
+        for value in (self.password, "Another-Pass-1", export()):
+            self.assertNotIn(value, trail)
+
+    async def test_an_encrypted_export_opens_before_a_command(self):
+        archive = mock.Mock()
+        with mock.patch.multiple(test_guard.guard.backups, folder_of=mock.DEFAULT, archive_of=mock.Mock(return_value=archive),
+                                 unlock_own=mock.Mock(return_value=False)), \
+                mock.patch.object(test_guard.guard.transfer, "unlock", side_effect=lambda _, password: password == "right"):
+            self.assertEqual(await self.post("backups/one/unlock", {}, account="viewer"), {"unlocked": False})
+            await self.post("backups/one/unlock", {"password": "right"}, account="viewer", expect=403)
+            await self.post("backups/one/unlock", {"password": "wrong-value"}, expect=400)
+            self.assertEqual(await self.post("backups/one/unlock", {"password": "right"}), {"unlocked": True})
+        self.assertNotIn("wrong-value", json.dumps([self.store.audit_events(), self.store.commands()]))
+
     async def test_wrong_passwords_lock_the_check_for_a_minute(self):
         await self.post("secrets/seal", {"password": self.password})
         for _ in range(test_guard.guard.PASSWORD_FAILURES):
@@ -543,22 +543,18 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         self.store.add_account("bob", accounts.hash_password("Bobs-Password-1"), list(accounts.ALL))
         await self.post("secrets/seal", {"password": self.password})
         before, vault = (self.store.sign_in("admin"), self.store.account("admin")["permissions"]), self.store.vault()
+        names = [entry["name"] for entry in self.store.accounts()]
         prepared = Path(self.store.path()).with_name(store.ACCOUNTS_FILE)
         bob = {"id": "bob", "name": "bob", "permissions": list(accounts.ALL)}
         with mock.patch.object(luntu, "in_guard", return_value=True), mock.patch.object(luntu, "open_store", side_effect=lambda *_: self.helper()), \
                 mock.patch.object(luntu, "file_store", side_effect=AssertionError("a restore from Luntu reached the folders")):
-            for entries, said in (([bob], True), ([bob, {"id": "admin", "name": "admin", "permissions": []}], True),
-                                  ([bob, {"id": "admin", "name": "admin", "permissions": sorted(accounts.ALL)}], False)):
+            for entries in ([bob], [bob, {"id": "admin", "name": "admin", "permissions": []}], [{**bob, "name": "admin"}]):
                 prepared.write_text(json.dumps(entries))
-                with self.subTest(entries), redirect_stdout(io.StringIO()) as output:
+                with self.subTest(entries), redirect_stdout(io.StringIO()):
                     luntu.restore_accounts(Path("/"), "loaf")
-                self.assertEqual("Kept the account admin" in output.getvalue(), said)
                 self.assertEqual((self.store.sign_in("admin"), self.store.account("admin")["permissions"]), before)
                 self.assertEqual((self.store.vault(), self.store.secrets()), (vault, {}))
-            prepared.write_text(json.dumps([{**bob, "name": "admin"}]))
-            with self.assertRaisesRegex(luntu.LuntuError, "loaf import"):
-                luntu.restore_accounts(Path("/"), "loaf")
-        self.assertEqual([entry["name"] for entry in self.store.accounts()], ["admin", "bob"])
+        self.assertEqual([entry["name"] for entry in self.store.accounts()], names)
 
     async def test_an_older_hash_is_replaced_at_the_sign_in_without_ending_sessions(self):
         self.store.change_account("admin", {"hash": accounts.hash_password(self.password, n=2)})
@@ -593,6 +589,7 @@ class CommandTests(StockDefaultsTestCase):
                 mock.patch.object(cli, "running_services", side_effect=lambda _: set(self.running)), \
                 mock.patch.object(cli.Compose, "execute") as self.executed, \
                 mock.patch.object(cli, "start_luntu") as self.started, \
+                mock.patch.object(cli.snapshots, "take_or_warn") as self.copied, \
                 mock.patch.object(cli, "show_generated_password", side_effect=lambda *lines: output.write("\n".join(lines))), \
                 mock.patch("sys.stdin", source), redirect_stdout(output), redirect_stderr(error):
             status = cli.main(["--project-dir", str(self.project), *arguments])
@@ -676,7 +673,7 @@ class CommandTests(StockDefaultsTestCase):
             self.assertEqual(self.run_loaf("secrets", "renew", "luntu-gate-key", "--yes")[0], 0)
         self.started.assert_not_called()
         step = self.executed.call_args.args[0].arguments
-        self.assertTrue({"research-ui", "research-ui-gate", "luntu-runner", "--force-recreate"} <= set(step))
+        self.assertTrue({"luntu-ui", "luntu-gate", "luntu-runner", "--force-recreate"} <= set(step))
         self.assertNotIn("luntu-guard", step)
 
     def test_renew_refuses_an_older_insight_image_before_it_changes_the_secret(self):
@@ -725,6 +722,7 @@ class CommandTests(StockDefaultsTestCase):
         for change in (("--block",), ("--role", "Researcher"), ("--rename", "chief")):
             with self.subTest(change):
                 self.assertEqual(self.run_loaf("research", "ui-account", "admin", *change)[0], 0)
+                self.copied.assert_called_once()
                 self.assertEqual(self.store.show_secrets(PASSWORD), values)
         self.assertIn("Luntu account chief", self.run_loaf("secrets")[1])
         status, output, _ = self.run_loaf("research", "ui-account", "chief", "--remove", "--yes")

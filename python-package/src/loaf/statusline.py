@@ -24,6 +24,7 @@ import sys
 import tempfile
 from threading import Event, Thread
 from time import monotonic
+from typing import Any
 
 STATES = {"working": None, "ok": 32, "kept": 32, "skip": 33, "warn": 33, "fail": 31, "error": 31, "abort": 31}
 # A previous successful run must be at least this long before its duration is worth showing as an estimate.
@@ -259,7 +260,7 @@ class Steps:
     # Remember the requested log path and verbosity; the active path starts unset.
     def __init__(self, log_path: Path, *, verbose: bool = False):
         self.requested, self.verbose = log_path, verbose
-        self.path = None
+        self.path: Path | None = None
         self.timings_path = log_path.with_suffix(TIMINGS_SUFFIX)
         self.timings = load_timings(self.timings_path)
 
@@ -293,7 +294,7 @@ class Steps:
         save_timings(self.timings_path, self.timings)
 
     # Run a step, returning its state and converting accepted errors into a skip.
-    def run(self, description: str, action: Callable[[], object], *,
+    def run(self, description: str, action: Callable[[], Any], *,
             skip: Callable[[Exception], bool] = lambda _: False, show_progress: bool = False) -> str:
         """Return the step's state: ok, the result state that action returns, or skip when skip accepts its error.
 
@@ -317,7 +318,7 @@ class Steps:
         start = log.tell()
         results = _Results(log)
         estimate = self.timings.get(description)
-        timer = _Timer(description, out, estimate, (self.path, start) if show_progress else None) if tty else None
+        timer = _Timer(description, out, estimate, (self.path, start) if show_progress and self.path else None) if tty else None
         try:
             with timer or _nothing(), self._captured(log, results):
                 state = action()
@@ -449,6 +450,7 @@ class _Timer:
         # The build steps counted in the log up to offset, and the start of a line that was still being written.
         self.build, self.offset, self.rest = BuildSteps(), source[1] if source else 0, b""
 
+        self.descriptor: int | None
         try:
             self.descriptor = os.dup(stream.fileno())
         except (AttributeError, OSError, ValueError, io.UnsupportedOperation):
@@ -483,6 +485,8 @@ class _Timer:
         # The line must fit the terminal's width: a wrapped line could not be redrawn. A long description is cut
         # first, so the state stays visible; the progress detail fills what is left.
         self.detail = self.latest() or self.detail
+        if self.descriptor is None:
+            return
         try:
             columns = os.get_terminal_size(self.descriptor).columns
         except OSError:

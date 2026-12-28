@@ -32,19 +32,27 @@
 	<Modal label={q.title} onclose={() => close()}>
 		<div class="box" data-testid="confirm">
 			<div class="row"><h2 class="grow">{q.title}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="confirm-close" onclick={() => close()}><Icon name="close" /></button></div>
-			{#if q.replaces?.length}
-				<div class="reminder" data-testid="confirm-reminder">
-					<div class="reminder-head"><strong>Final reminder</strong><span class="small muted">These parts will be restored and replace the current data:</span></div>
-					<ul class="replaces" data-testid="confirm-replaces">
-						{#each q.replaces as part (part.label)}
-							<li><span class="grow">{part.label}</span>{#if part.size}<span class="mono size">{part.size}</span>{/if}</li>
+			{#if q.text}<p data-testid="confirm-text">{q.text}</p>{/if}
+			{#each q.lists ?? [] as list (list.title)}
+				<section data-testid="confirm-list" aria-label={list.title}>
+					<h3>{list.title}</h3>
+					{#if list.note}<div class="small muted">{list.note}</div>{/if}
+					<ul class="items">
+						{#each list.items as item (item.label)}
+							<li><span class="label">{item.label}</span><span class="small muted note">{item.note ?? ''}</span>{#if item.size}<span class="small muted size">{item.size}</span>{/if}</li>
 						{/each}
 					</ul>
-					<p class="small muted warning" data-testid="confirm-warning">{q.text}</p>
-				</div>
-			{:else}
-				<p>{q.text}</p>
+				</section>
+			{/each}
+			{#if q.facts?.length}
+				<dl data-testid="confirm-facts">
+					{#each q.facts as fact (fact.label)}<div><dt class="small muted">{fact.label}</dt><dd>{fact.value}</dd></div>{/each}
+				</dl>
 			{/if}
+			{#if q.points?.length}
+				<ul class="points small" data-testid="confirm-points">{#each q.points as point (point)}<li>{point}</li>{/each}</ul>
+			{/if}
+			{#if q.warning}<div class="warning small" data-testid="confirm-warning"><Icon name="alert" /><span>{q.warning}</span></div>{/if}
 			{#if q.restart}
 				<div class="small muted">Start it again on the host with</div>
 				<pre class="mono" data-testid="confirm-restart">{q.restart}</pre>
@@ -67,12 +75,22 @@
 <style>
 	.box { padding: 20px; display: grid; gap: 12px; }
 	p { margin: 0; white-space: pre-line; }
-	.reminder { display: grid; gap: 8px; background: var(--bg-sunk); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-	.reminder-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
-	.replaces { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-	.replaces li { display: flex; gap: 10px; align-items: baseline; background: var(--bg-card); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; }
-	.replaces .size { color: var(--muted); flex: none; }
-	.warning { margin: 0; }
+	section { display: grid; gap: 4px; }
+	h3 { margin: 0; font-size: 13px; }
+	.items { list-style: none; margin: 2px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 10px; }
+	.items li { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) auto; gap: 2px 12px; align-items: baseline; padding: 7px 12px; }
+	.items li + li { border-top: 1px solid var(--line); }
+	.size { white-space: nowrap; }
+	dl { margin: 0; display: grid; gap: 6px; }
+	dl div { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); gap: 2px 12px; align-items: baseline; }
+	dd { margin: 0; overflow-wrap: anywhere; }
+	.points { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+	.warning { display: flex; gap: 8px; align-items: flex-start; color: var(--warn); background: var(--bg-sunk); border-radius: 10px; padding: 9px 12px; }
+	@media (max-width: 520px) {
+		.items li { grid-template-columns: minmax(0, 1fr) auto; }
+		.items .note { grid-column: 1 / -1; grid-row: 2; }
+		.items .note:empty { display: none; }
+	}
 	pre { background: var(--bg-sunk); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 	summary { cursor: pointer; }
 	.end { justify-content: flex-end; }

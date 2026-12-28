@@ -4,7 +4,7 @@
 # the same, and allows that image and binds of those subfolders only; it sees the folder read-only at the same path to
 # refuse a subfolder that is a link.
 services:
-  research-ui:
+  luntu-ui:
     environment:
       LOAF_RESEARCH_UI_PREPARE: "true"
   luntu-runner:

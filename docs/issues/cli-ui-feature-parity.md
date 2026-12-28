@@ -37,7 +37,8 @@ the CLI reaches through `loaf research api`. Host installation and maintenance s
   `completion`, `integration` and `test`.
 - Transfer options that concern the host's files are CLI only: `--sha256`, an archive from standard input,
   `--with-project` and `import --delete`.
-- Luntu takes local model files and writes model exports only inside the project folder.
+- Luntu takes local model files from the project folder and writes model exports only below `data/model-exports`.
+- Only the host restores a source checkout (`loaf import source`): the command guard sees the project's code read-only.
 - The volume of the settings database cannot be deleted from either side's single-resource removal.
 
 ## Open author decisions

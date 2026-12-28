@@ -30,11 +30,21 @@ def host_actions(**effects):
         mocks = {name: stack.enter_context(patch.object(setup, name, side_effect=effects.get(name)))
                  for name in HOST_ACTIONS}
         stack.enter_context(patch.object(setup, "check_checkout"))
+        stack.enter_context(patch.object(setup, "nvidia_runtime_missing", return_value=False))
         yield mocks
 
 
 # Host setup probes and setup-part selection with every host change mocked out (SET-1, SET-2, SET-3, CFG-5, GEN-4).
 class SetupTests(StockDefaultsTestCase):
+    # The toolkit's package does not register its runtime, so loaf says how when Docker lacks it.
+    def test_a_missing_nvidia_runtime_is_found(self):
+        for code, output, missing in ((0, '{"runc": {}}', True), (0, '{"runc": {}, "nvidia": {}}', False), (1, "", False)):
+            with self.subTest(output=output), patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], code, output, "")):
+                self.assertEqual(setup.nvidia_runtime_missing(), missing)
+        with patch.object(setup.subprocess, "run", side_effect=FileNotFoundError("docker")):
+            self.assertFalse(setup.nvidia_runtime_missing())
+
     def setUp(self):
         stored = patch.object(luntu, "stored_settings", return_value=None)
         stored.start()

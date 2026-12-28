@@ -57,7 +57,7 @@ class SettingsTests(StockDefaultsTestCase):
                      "[luntu]\nenabled = sometimes", "[luntu]\nonline = true",
                      "[openlit]\ninclude_in_backup = true", "[online]\nollama_cloud = true",
                      "[openlit]\nretry_seconds = 2", "[openlit]\nport = 70000",
-                     "[research.unknown]\nenabled = true", "[tests]\nrun_research_tests = true",
+                     "[research.unknown]\nenabled = true",
                      "[insight.langfuse]\nenabled = false"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load(text + "\n")
@@ -101,9 +101,11 @@ class SettingsTests(StockDefaultsTestCase):
 
     # Overlay files follow the enabled sections and the sources folder.
     def test_overlays_follow_the_settings(self):
-        default = config.Settings()
+        default = config.Settings(online=False)
         self.assertEqual([path.name for path in insight.compose_files(default)],
                          ["compose.research-llm.yml", "compose.research-sources.yml"])
+        self.assertIn("compose.research-online.yml",
+                      [path.name for path in insight.compose_files(config.Settings())])
         self.assertFalse((DATA / "compose.research.yml").exists())
         self.assertTrue((DATA / "compose.research-llm.yml").is_file())
         no_sources = dataclasses.replace(default, research_ui_sources_dir=None)
@@ -204,7 +206,7 @@ class PlanTests(unittest.TestCase):
 
     # The internal Ollama network exists only while Luntu is configured, and only Ollama joins it.
     def test_the_research_network_overlay_follows_the_web_ui_setting(self):
-        names = lambda **settings: [path.name for path in insight.compose_files(config.Settings(**settings))]
+        names = lambda **settings: [path.name for path in insight.compose_files(config.Settings(online=False, **settings))]
         self.assertEqual(names(), ["compose.research-llm.yml", "compose.research-sources.yml"])
         self.assertEqual(names(research_ui_sources_dir=None), ["compose.research-llm.yml"])
         self.assertEqual(names(insight_telemetry_enabled=True, research_ui_sources_dir=None),
@@ -228,7 +230,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(stop.arguments, ("stop", "insight-openlit"))
         luntu_stop = services.stop_steps([services.SERVICE["luntu"]], remove_containers=True)[0]
         self.assertEqual(luntu_stop.profiles, ("luntu",))
-        self.assertEqual(luntu_stop.arguments[:4], ("rm", "--stop", "--force", "research-ui"))
+        self.assertEqual(luntu_stop.arguments[:4], ("rm", "--stop", "--force", "luntu-ui"))
         self.assertEqual(services.expand(["all"]), ("ollama", "webui", "terminal", "mcpo", "web-search", "runner",
                                                      "openlit", "clickhouse", "telemetry"))
 

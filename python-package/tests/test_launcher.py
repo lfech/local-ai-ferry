@@ -68,7 +68,7 @@ class PlanTests(unittest.TestCase):
         failure = subprocess.CalledProcessError(1, 'docker')
 
         for status, hint in ((1, True), (0, False)):
-            daemon = subprocess.CompletedProcess('docker version', status)
+            daemon = subprocess.CompletedProcess('docker version', status, '', '')
             with self.subTest(status=status), patch('loaf.cli.subprocess.run', side_effect=[failure, daemon]) as run, \
                     redirect_stderr(io.StringIO()) as stderr, self.assertRaises(subprocess.CalledProcessError):
                 compose.execute(step)

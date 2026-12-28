@@ -16,7 +16,6 @@ import re
 import subprocess
 import time
 from typing import Mapping, Sequence
-from urllib.parse import urlsplit
 
 from . import accounts, actor, config, luntu
 

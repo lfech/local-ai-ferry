@@ -331,7 +331,7 @@ const operate = {
 	},
 	'models.local': {
 		title: 'Local model file or folder',
-		text: 'Brings a model from the project folder of this computer into the deployment, or copies one out into a new or empty folder there.'
+		text: 'Brings a model from the project folder of this computer into the deployment, or copies one out into a new folder below data/model-exports there.'
 	},
 	'models.list': {
 		title: 'List of models',
@@ -345,7 +345,17 @@ const operate = {
 	'page.images': {
 		title: 'Images',
 		text: 'The programs that the services start from. Build makes a missing one, Upgrade fetches a newer base, Version pins another release.',
-		points: ['Building needs the internet.', 'A service has to be stopped before its image can be deleted.', 'Leftovers are parts of earlier builds that nothing uses.']
+		points: ['Building needs the internet: while loaf is offline, no image can be built.', 'A service has to be stopped before its image can be deleted.', 'Leftovers are parts of earlier builds that nothing uses.']
+	},
+	'images.setup': {
+		title: 'From images to running services',
+		text: 'Every service starts from an image, which loaf builds once on this computer. That needs the internet, so the deployment has to be online while it builds.',
+		points: ['The blue button is always the next step.', 'Only images of services that are switched on are built.', 'After the build everything also works offline.']
+	},
+	'images.variants': {
+		title: 'Variants of the MS-SWIFT worker',
+		text: 'The worker trains, exports and generates datasets. cuda-slim is the small one for NVIDIA GPUs, cuda is built on the complete vLLM image, and cpu works without a GPU.',
+		points: ['Switching to a variant that is built takes seconds and works offline. Another one is built first.', 'A variant that is not in use stays until you delete it.', 'Running jobs keep the variant that they started with.']
 	},
 	'images.options': {
 		title: 'Options for building',
@@ -362,7 +372,7 @@ const operate = {
 	'page.backups': {
 		title: 'Exports and backups',
 		text: 'An export is a folder with everything that you chose, for safety or to move to another computer. Restore puts its parts back.',
-		points: ['The services that write the chosen data stop meanwhile and start again.', 'Info shows what an export holds, and Verify checks its files.', 'A restore replaces the current data of the chosen parts.']
+		points: ['Say first what it is for: Transfer holds what can be fetched again, Local data what was made here, Full backup both. Then check or clear single parts.', 'An encrypted export opens with the saved export password or with one that you enter for it.', 'A restore replaces the current data of the chosen parts, but adds chat models. Services that use the data stop meanwhile.', 'Info shows what an export holds, and Verify checks its files.']
 	},
 	'page.activity': {
 		title: 'Activity',

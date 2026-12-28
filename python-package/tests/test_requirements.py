@@ -101,7 +101,7 @@ class RequirementContractTests(unittest.TestCase):
         self.assertRegex(compose, r"(?m)^  inference:\n(.*\n)*?    internal: true")
         self.assertRegex(service("ollama-offline"), r"networks: \[inference\]")
         self.assertNotIn("connected", service("open-webui"))
-        for name in ("research-ui", "luntu-runner"):
+        for name in ("luntu-ui", "luntu-runner"):
             self.assertNotRegex(service(name), r"networks:[^\n]*(web|connected)\b")
         # Every published port defaults to the loopback address (ACC-1: remote access is the administrator's choice).
         for published in re.findall(r'host_ip: "?\$?\{?[A-Z_]*:?-?([0-9.]+)\}?"?', compose):
@@ -119,7 +119,7 @@ class RequirementContractTests(unittest.TestCase):
 
     # REL-3: no research service reaches the chats volume or Open WebUI's database; no code path turns chats into datasets.
     def test_no_research_service_reads_chats(self):
-        for name in ("research-ui", "luntu-runner", "research-ui-gate", "research-worker"):
+        for name in ("luntu-ui", "luntu-runner", "luntu-gate", "research-worker"):
             with self.subTest(service=name):
                 self.assertNotRegex(service(name), r"\bchats\b")
         for path in sorted((DOCKER / "luntu").rglob("*.py")) + sorted((DOCKER / "swift").glob("*.py")):
@@ -135,7 +135,7 @@ class RequirementContractTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             match = destructive.search(text)
             self.assertIsNone(match, f"{path}: {match and match.group(0)}")
-        for name in ("research-ui", "luntu-runner", "research-ui-gate"):
+        for name in ("luntu-ui", "luntu-runner", "luntu-gate"):
             self.assertIsNone(destructive.search(service(name)), name)
             self.assertNotIn("research-llm", service(name))
         # Only the fixed measurement and export registration workers join research-llm.

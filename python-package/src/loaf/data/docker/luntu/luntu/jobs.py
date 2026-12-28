@@ -459,7 +459,7 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
         return errors + validate_evaluate(job)
     if kind == PROMOTE_TYPE:
         return errors + validate_promote(job)
-    command = TRAIN_TYPES.get(kind)
+    command = TRAIN_TYPES.get(str(kind))
     if command is None:
         return errors + [f"type must be one of {', '.join([*TRAIN_TYPES, DOWNLOAD_TYPE, PREPARE_TYPE, GENERATE_TYPE, EXPORT_TYPE, EVALUATE_TYPE, PROMOTE_TYPE])}"]
     model = job.get("model")
@@ -510,12 +510,17 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
     return errors
 
 
+def mapping(value) -> dict:
+    """The value when it is a dict, else an empty one: requests and old records hold anything."""
+    return value if isinstance(value, dict) else {}
+
+
 def validate_reference(job: dict) -> list[str]:
     """The reference adapter of a DPO or KTO step on a LoRA checkpoint: /ckpt/checkpoint-N (or the result placeholder)."""
     reference = job.get("reference")
     if reference is None:
         return []
-    arguments = job.get("arguments") if isinstance(job.get("arguments"), dict) else {}
+    arguments = mapping(job.get("arguments"))
     if job.get("type") != "train-rlhf" or arguments.get("rlhf_type", "dpo") not in REFERENCE_TYPES \
             or arguments.get("tuner_type", "lora") == "full":
         return ["a reference adapter applies only to DPO and KTO with LoRA"]
@@ -561,7 +566,7 @@ def located_inputs(job: dict) -> dict[str, str]:
     found = {}
     for value in values:
         path = SAMPLE_SUFFIX.sub("", value) if isinstance(value, str) else ""
-        if match := INPUT_FILE.fullmatch(path):
+        if INPUT_FILE.fullmatch(path):
             found[path] = path.replace("/datasets/accounts/", f"/datasets/accounts/{job['account']}/", 1)
         elif path.startswith(("/datasets/hub/", "/models/")):
             found[path] = path

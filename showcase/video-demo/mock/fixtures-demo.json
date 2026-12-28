@@ -1406,7 +1406,7 @@
 				"group": "Luntu",
 				"name": "Luntu and sign-in gate",
 				"info": "http://localhost:3002/luntu/ (reconnects by itself)",
-				"service": "research-ui",
+				"service": "luntu-ui",
 				"image": "luntu",
 				"self": true
 			}

@@ -121,7 +121,7 @@ def show(name: str | None) -> None:
         print(text, end="")
 
 
-def export(project: Path, *, force: bool = False) -> None:
+def export(project: Path, *, force: bool = False) -> str | None:
     """Write the guides for this release to docs/. An existing docs/ stays unless force replaces it.
 
     Guides that this release exported before stay as they are.

@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 try:  # The installed test suite of the Debian package has no PyYAML: the Compose model checks are skipped there.
     import yaml
@@ -44,7 +45,8 @@ FOREIGN = "d" * 64
 ENV = {"LOAF_NAMESPACE": NS, "LOAF_LUNTU_WORKER_IMAGE": WORKER, "LOAF_LUNTU_PREPARE_IMAGE": PREPARE,
        "LOAF_LUNTU_MODELS_VOLUME": f"{NS}-models-research", "LOAF_LUNTU_TRAINING_VOLUME": f"{NS}-models-training",
        "LOAF_LUNTU_DATASETS_VOLUME": f"{NS}-research-datasets", "LOAF_RESEARCH_ONLINE_NETWORK": f"{NS}_research-online",
-       "LOAF_LUNTU_SOURCES_HOST": SOURCES + "/", "LOAF_LUNTU_WORKER_MEMORY": str(8 << 30), "LOAF_LUNTU_WORKER_CPUS": "3"}
+       "LOAF_LUNTU_SOURCES_HOST": SOURCES + "/", "LOAF_LUNTU_WORKER_MEMORY": str(8 << 30), "LOAF_LUNTU_WORKER_CPUS": "3",
+       "LOAF_LUNTU_WORKERS_DIR": str(DATA / "docker/luntu/luntu/workers")}
 LIST = f"/v1.45/containers/json?all=1&filters=%7B%22label%22%3A+%5B%22loaf.luntu.job%22%2C+%22loaf.luntu.namespace%3D{NS}%22%5D%7D"
 # What Docker answers to the proxy's own checks.
 DOCKER = {f"/images/{IMAGE_ID}/json": {"RepoTags": [WORKER]}, f"/images/{OTHER_ID}/json": {"RepoTags": ["alpine:3"]},
@@ -98,6 +100,10 @@ def bodies():
              "export-register": template.export_register_body(cfg, export),
              "export-prepare": template.export_prepare_body(cfg, export),
              "promote": template.promote_helper_body(cfg, {"id": "r4", "type": "promote", "name": "x"}, "prepare"),
+             "rename": template.container_body(cfg, entrypoint="python3", command=["-I", "-c", template.source("models")],
+                                               mounts=[template.volume_mount(cfg.models_volume, "/models")],
+                                               labels={"loaf.luntu.job": "probe"}, env={"LOAF_LUNTU_MODELS": "{}"},
+                                               device_ids=()),
              "probe": template.container_body(cfg, entrypoint="python3", command=["-I", "-c", "1"], mounts=[],
                                               labels={"loaf.luntu.job": "probe"}, env={}, device_ids=None)}
     return found
@@ -322,15 +328,37 @@ class PolicyLimitTests(unittest.TestCase):
             with self.subTest(volume=volume, subpath=subpath, readonly=True):
                 create(self.mount(volume, subpath, readonly=True))
         for volume, subpath in ((models, "hub"), (datasets, "accounts/alice/d1"), (training, "ui/luntu/a/p/r"),
-                                (training, None), (models, None)):
+                                (training, "exports")):
             with self.subTest(volume=volume, subpath=subpath):
                 create(self.mount(volume, subpath))
-        for volume, subpath in ((datasets, None), (datasets, "accounts"), (datasets, "accounts/alice"),
+        for volume, subpath in ((models, None), (training, None), (datasets, None), (datasets, "accounts"), (datasets, "accounts/alice"),
                                 (datasets, "uploads/x"), (datasets, "accounts/alice/d1/sub"), (models, "tiny"),
                                 (models, "hub/x"), (training, "ui"), (training, "luntu"), (training, "exports/kept"),
                                 (training, "other")):
             with self.subTest(volume=volume, subpath=subpath, writable=True):
                 self.assertIn("does not write", self.refused(self.mount(volume, subpath)))
+
+    # The whole models volume goes only to the image's own rename and promotion scripts, exactly as they are.
+    def test_only_the_fixed_scripts_write_the_whole_models_volume(self):
+        for name in ("rename", "promote"):
+            create(bodies()[name])
+            cases = {"another script": lambda b, h: b["Cmd"].__setitem__(2, b["Cmd"][2] + "\n"),
+                     "without isolation": lambda b, h: b.update(Cmd=["-c", b["Cmd"][2]]),
+                     "another program": lambda b, h: b.update(Entrypoint=["sh"]),
+                     "no program": lambda b, h: b.pop("Entrypoint"),
+                     "another variable": lambda b, h: b["Env"].append("LD_PRELOAD=/models/x.so"),
+                     "a network": lambda b, h: h.update(NetworkMode=f"{NS}_research-online"),
+                     "another mount": lambda b, h: h["Mounts"].append(
+                         template.volume_mount(f"{NS}-research-datasets", "/usr/lib/python3", readonly=True)),
+                     "another target": lambda b, h: h["Mounts"][0].update(Target="/usr/lib")}
+            for case, change in cases.items():
+                body = copy.deepcopy(bodies()[name])
+                change(body, body["HostConfig"])
+                with self.subTest(name=name, case=case):
+                    self.assertIn("does not write", self.refused(body))
+        # A checkout without the scripts allows neither.
+        with self.assertRaises(Refused):
+            create(bodies()["rename"], policy=Policy.runner({**ENV, "LOAF_LUNTU_WORKERS_DIR": "/nonexistent"}))
 
     # F4: the template's limits are required and capped.
     def test_limits_are_required_and_capped(self):
@@ -450,7 +478,12 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.upstream = await asyncio.start_unix_server(self.docker, self.upstream_path)
         self.addAsyncCleanup(self.close, self.upstream)
         policy = Policy(NS, frozenset({WORKER}), frozenset(), frozenset({"none"}),
-                        routes=(Route("GET", "/_ping"), Route("POST", "/attach", upgrade=True)))
+                        routes=(Route("GET", "/_ping"), Route("POST", "/attach", upgrade=True),
+                                Route("POST", "/refuse", upgrade=True), Route("POST", "/load")))
+        # Only /load takes a chunked body, as docker image load sends it.
+        uploads = mock.patch.object(Policy, "uploads", lambda _, method, target: (method, target) == ("POST", "/load"))
+        uploads.start()
+        self.addCleanup(uploads.stop)
         self.proxy = dockerproxy.Proxy(policy, self.upstream_path)
         self.task = asyncio.ensure_future(dockerproxy.serve(self.proxy, self.listen))
         self.addCleanup(self.task.cancel)
@@ -464,17 +497,29 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         server.close()
         await server.wait_closed()
 
-    # A scripted Docker: answers a ping; an attach answers only after the client's input ended, like a container that
-    # prints after reading all of stdin.
+    # A scripted Docker: answers a ping; an attach switches at once and prints only after the client's input ended, like a
+    # container that reads all of stdin first; /refuse does not switch and keeps the connection open for more requests.
     async def docker(self, reader, writer):
         head = await reader.readuntil(b"\r\n\r\n")
         self.received += head
         if head.startswith(b"POST /attach"):
+            writer.write(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
+            await writer.drain()
             data = await reader.read()
             self.received += data
-            writer.write(b"HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n" + b"out:" + data)
+            writer.write(b"out:" + data)
+        elif head.startswith((b"POST /refuse", b"POST /load")):
+            if head.startswith(b"POST /refuse"):
+                writer.write(b"HTTP/1.1 409 Conflict\r\nContent-Length: 0\r\n\r\n")
+                await writer.drain()
+            self.received += await reader.read()
+            if head.startswith(b"POST /load"):
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
         else:
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK")
+            await writer.drain()
+            # Docker keeps the connection for the next request until the client ends it.
+            await reader.read()
         await writer.drain()
         writer.close()
 
@@ -513,13 +558,74 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(answer.startswith(b"HTTP/1.1 101 UPGRADED"), answer)
         self.assertTrue(answer.endswith(b"out:hello"), answer)
 
+    # After a refused switch, Docker would read the client's next bytes as requests that no policy has seen.
+    async def test_bytes_after_a_refused_switch_never_reach_docker(self):
+        answer = await self.exchange(b"POST /refuse HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n"
+                                     b"DELETE /containers/x HTTP/1.1\r\n\r\n")
+        self.assertTrue(answer.startswith(b"HTTP/1.1 409 "), answer)
+        self.assertNotIn(b"DELETE", bytes(self.received))
+
+    async def test_a_chunked_upload_is_forwarded_without_what_follows_it(self):
+        head = b"POST /load HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+        body = b"5\r\nhello\r\nA\r\n0123456789\r\n0\r\n\r\n"
+        answer = await self.exchange(head + body + b"DELETE /containers/x HTTP/1.1\r\n\r\n")
+        self.assertTrue(answer.startswith(b"HTTP/1.1 200 "), answer)
+        self.assertEqual(bytes(self.received), head + body)
+
+    async def test_chunks_that_could_smuggle_are_refused(self):
+        head = b"POST /load HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+        for body in (b"5;ext=1\r\nhello\r\n0\r\n\r\n", b"-1\r\n", b"0\r\nTrailer: x\r\n\r\n", b"5\r\nhel"):
+            with self.subTest(body=body):
+                answer = await self.exchange(head + body)
+                self.assertTrue(answer.startswith(b"HTTP/1.1 400 "), answer)
+        answer = await self.exchange(b"GET /_ping HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")
+        self.assertTrue(answer.startswith(b"HTTP/1.1 400 "), answer)
+
+    async def test_answers_to_earlier_requests_come_before_a_switch(self):
+        answer = await self.exchange(b"GET /_ping HTTP/1.1\r\n\r\nPOST /attach HTTP/1.1\r\nConnection: Upgrade\r\n"
+                                     b"Upgrade: tcp\r\n\r\nhello")
+        self.assertRegex(answer, rb"(?s)^HTTP/1.1 200 .*OKHTTP/1.1 101 UPGRADED.*out:hello$")
+
+    async def test_a_request_that_the_policy_cannot_read_is_refused(self):
+        with mock.patch.object(Policy, "decide", side_effect=AttributeError("'list' object has no attribute 'get'")):
+            answer = await self.exchange(b"GET /_ping HTTP/1.1\r\n\r\n", end_input=False)
+        self.assertTrue(answer.startswith(b"HTTP/1.1 403 "), answer)
+        self.assertEqual(bytes(self.received), b"")
+
+    # Started as compose.yml does: the policies of the other module must raise this module's refusal.
+    async def test_the_started_program_answers_a_refusal(self):
+        listen = os.path.join(self.folder, "started.sock")
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "loaf.dockerproxy", "--client", "terminal", "--listen", listen, "--upstream",
+            self.upstream_path, stderr=asyncio.subprocess.DEVNULL, env={**os.environ, "LOAF_NAMESPACE": NS})
+        try:
+            for _ in range(300):
+                try:
+                    reader, writer = await asyncio.open_unix_connection(listen)
+                    break
+                except OSError:
+                    await asyncio.sleep(0.01)
+            writer.write(b"GET /info HTTP/1.1\r\n\r\n")
+            answer = await asyncio.wait_for(reader.read(), 5)
+            writer.close()
+        finally:
+            process.terminate()
+            await process.wait()
+        self.assertTrue(answer.startswith(b"HTTP/1.1 403 "), answer)
+
     async def test_docker_out_of_reach_fails_closed(self):
         os.unlink(self.upstream_path)
         answer = await self.exchange(b"GET /_ping HTTP/1.1\r\n\r\n", end_input=False)
         self.assertTrue(answer.startswith(b"HTTP/1.1 502 "), answer)
 
 
-# RUI-10, SYS-6: the host's Docker socket and the proxy's socket in the Compose model.
+# The proxies: the client's service, the volume of the socket between them, and the policy.
+PROXIES = {"luntu-runner-proxy": ("luntu-runner", "luntu-runner-docker", "runner"),
+           "luntu-guard-proxy": ("luntu-guard", "luntu-guard-docker", "guard"),
+           "terminal-server-proxy": ("terminal-server", "terminal-server-docker", "terminal")}
+
+
+# RUI-10, SYS-6: the host's Docker socket and the proxies' sockets in the Compose model.
 @unittest.skipIf(yaml is None, "Install PyYAML to check the Compose model.")
 class ComposeModelTests(unittest.TestCase):
     @classmethod
@@ -531,34 +637,46 @@ class ComposeModelTests(unittest.TestCase):
         for mount in service.get("volumes", []):
             yield (mount.split(":")[0], False) if isinstance(mount, str) else (mount.get("source"), mount.get("read_only", False))
 
-    def test_only_the_proxy_guard_and_terminal_server_hold_the_raw_socket(self):
+    def test_only_the_proxies_hold_the_raw_socket(self):
         holders = {name for name, service in self.services.items()
                    if any(source == "/var/run/docker.sock" for source, _ in self.sources(service))}
-        # The guard and the terminal provisioner follow in the next cycle (Issue 32).
-        self.assertEqual(holders, {"luntu-runner-proxy", "luntu-guard", "terminal-server"})
+        self.assertEqual(holders, set(PROXIES))
+        # No overlay hands it out either.
+        for path in sorted(DATA.glob("compose.*.yml")):
+            with self.subTest(path=path.name):
+                self.assertNotIn("docker.sock", path.read_text(encoding="utf-8"))
 
-    def test_only_the_runner_reaches_the_proxy_socket_and_only_read_only(self):
-        users = {name: read_only for name, service in self.services.items()
-                 for source, read_only in self.sources(service) if source == "luntu-runner-docker"}
-        self.assertEqual(users, {"luntu-runner-proxy": False, "luntu-runner": True})
+    def test_only_its_client_reaches_a_proxy_socket_and_only_read_only(self):
+        for proxy, (client, volume, _) in PROXIES.items():
+            with self.subTest(proxy=proxy):
+                users = {name: read_only for name, service in self.services.items()
+                         for source, read_only in self.sources(service) if source == volume}
+                self.assertEqual(users, {proxy: False, client: True})
+                self.assertEqual(self.services[client]["depends_on"][proxy]["condition"], "service_healthy")
+        self.assertEqual(self.services["luntu-guard"]["environment"]["DOCKER_HOST"], f"unix://{dockerproxy.LISTEN}")
+        self.assertEqual(self.services["terminal-server"]["environment"]["LOAF_TERMINAL_DOCKER_SOCKET"], dockerproxy.LISTEN)
         runner = self.services["luntu-runner"]
         self.assertEqual(runner["environment"]["LOAF_LUNTU_DOCKER_SOCKET"], dockerproxy.LISTEN)
         self.assertEqual(runner["user"], "1000:1000")
         self.assertNotIn("cap_add", runner)
-        self.assertEqual(runner["depends_on"]["luntu-runner-proxy"]["condition"], "service_healthy")
 
-    def test_the_proxy_has_no_network_and_no_privilege(self):
-        proxy = self.services["luntu-runner-proxy"]
+    def test_a_proxy_has_no_network_and_no_privilege(self):
+        for name, (_, _, client) in PROXIES.items():
+            with self.subTest(proxy=name):
+                self.check_proxy(self.services[name], client)
+
+    def check_proxy(self, proxy, client):
         self.assertEqual(proxy["network_mode"], "none")
         self.assertNotIn("networks", proxy)
         self.assertNotIn("ports", proxy)
         self.assertTrue(proxy["read_only"])
         self.assertEqual(proxy["cap_drop"], ["ALL"])
-        self.assertNotIn("cap_add", proxy)
+        # The guard's proxy resolves links in folders that can belong to any user; it cannot write them.
+        self.assertEqual(proxy.get("cap_add"), ["DAC_READ_SEARCH"] if client == "guard" else None)
         self.assertEqual(proxy["security_opt"], ["no-new-privileges:true"])
         # Root owns the host's socket; group 1000 is the runner's, which opens the proxy's socket.
         self.assertEqual(proxy["user"], "0:1000")
-        self.assertEqual(proxy["command"], ["python3", "-m", "loaf.dockerproxy", "--client", "runner"])
+        self.assertEqual(proxy["command"], ["python3", "-m", "loaf.dockerproxy", "--client", client])
         self.assertEqual(proxy["environment"]["LOAF_DOCKER_PROXY_SOCKET"], dockerproxy.LISTEN)
         self.assertEqual(proxy["healthcheck"]["test"], ["CMD", "python3", "-m", "loaf.dockerproxy", "--ping"])
 

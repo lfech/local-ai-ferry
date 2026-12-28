@@ -4,7 +4,7 @@
 # creates the network and the hub/ folders of the research model and research datasets volumes that the download
 # workers write into before each start. The runner's socket proxy learns the network too, which it then allows.
 services:
-  research-ui:
+  luntu-ui:
     environment:
       LOAF_RESEARCH_UI_ONLINE: "true"
   luntu-runner:

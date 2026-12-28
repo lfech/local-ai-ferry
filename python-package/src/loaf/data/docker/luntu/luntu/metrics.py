@@ -41,7 +41,7 @@ def parse_metric(line: str) -> dict | None:
     step, _, maximum = str(raw["global_step/max_steps"]).partition("/")
     if not step.isdigit():
         return None
-    metric = {"step": int(step)}
+    metric: dict = {"step": int(step)}
     if maximum.isdigit() and int(maximum):
         metric["max_steps"] = int(maximum)
         metric["progress"] = min(1.0, int(step) / int(maximum))

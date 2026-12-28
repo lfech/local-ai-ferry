@@ -226,7 +226,7 @@
 			? await runCommand({ type: 'model.download', model: name })
 			: await confirmAction({
 				title: `Download ${name}?`, verb: 'Download', danger: false,
-				text: 'The download runs in the background. Jobs shows its progress. Luntu pins the current commit and checks every file against its SHA-256.',
+				text: 'The download runs in the background, and Jobs shows its progress. Every file is checked when it arrives.',
 				run: () => api.download('model', name)
 			});
 		if (ok) resetDownload();
@@ -327,14 +327,14 @@
 				</select>
 			</label>
 			<label class="field grow"><span>Destination path (new or empty folder)</span>
-				<input data-testid="local-export-path" bind:value={exportPath} placeholder="models/exported-model" title="Choose a new or empty folder inside the project folder."
+				<input data-testid="local-export-path" bind:value={exportPath} placeholder="exported-model" title="A new or empty folder inside the folder for model exports."
 					autocomplete="off" spellcheck="false"
 					onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void exportModel(); } }} />
 			</label>
 			<button class="btn" data-testid="local-export-start" disabled={!exportReady} onclick={exportModel}>Export</button>
 		</div>
 		{#if data?.local_root}
-			<p class="muted small" data-testid="local-model-note">Paths are inside the project folder <span class="mono">{data.local_root}</span>; relative paths start there.</p>
+			<p class="muted small" data-testid="local-model-note">Import from the project folder <span class="mono">{data.local_root}</span>, export to <span class="mono">{data.export_root}</span>; relative paths start there.</p>
 		{/if}
 	</div>
 	</Section>

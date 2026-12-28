@@ -25,6 +25,8 @@ jobs:
       RUN_GPU_TESTS: "0"
       RUN_TERMINAL_SERVER_TESTS: "0"
       RUN_CATALOG_TESTS: "0"
+      # Opt-in for loaf test on a developer's host; every push checks them.
+      RUN_RESEARCH_TESTS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,3 +78,37 @@ jobs:
           "$wheel_env/bin/loaf" download --dry-run
           "$wheel_env/bin/loaf" run offline --cpu --dry-run
           "$wheel_env/bin/loaf" integration tether
+
+  lint:
+    name: Lint and type check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      # The pinned tools come from the lint group in pyproject.toml, which the wheel does not depend on.
+      - name: Install Ruff and mypy
+        run: |
+          python -m venv "$RUNNER_TEMP/lint-venv"
+          "$RUNNER_TEMP/lint-venv/bin/python" -m pip install --group python-package/pyproject.toml:lint
+
+      # They read their scope and rules from pyproject.toml and mypy-containers.ini in python-package; each runs even if the other failed.
+      - name: Ruff
+        working-directory: python-package
+        run: '"$RUNNER_TEMP/lint-venv/bin/ruff" check --output-format github'
+
+      - name: mypy
+        if: ${{ !cancelled() }}
+        working-directory: python-package
+        run: '"$RUNNER_TEMP/lint-venv/bin/mypy"'
+
+      - name: mypy for the programs of the images
+        if: ${{ !cancelled() }}
+        working-directory: python-package
+        run: '"$RUNNER_TEMP/lint-venv/bin/mypy" --config-file mypy-containers.ini'

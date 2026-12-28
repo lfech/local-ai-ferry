@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import time
 from collections.abc import Callable
-from typing import Mapping, Sequence
+from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from . import acceleration, assets
@@ -31,6 +31,8 @@ DEFAULT_COMPRESSION_LEVEL = 4
 # Format 5 carries the settings of the settings database, and no secrets.
 ARCHIVE_VERSION = 5
 ARCHIVE_VERSION_MIN = 5
+# An export whose members are encrypted has a format of its own, so that an earlier loaf says what is wrong.
+ENCRYPTED_ARCHIVE_VERSION = 6
 # What an export without types takes: [transfer] default_volumes_included, default_images_included and
 # default_optional_parts. Each value is explained in config/luntu.ini.
 TRANSFER_VOLUMES = ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
@@ -47,7 +49,7 @@ VLLM_IMAGE = "vllm/vllm-openai:v0.34.0"
 VLLM_IMAGE_HASH = "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 SWIFT_IMAGE = "python:3.12-slim-trixie"
 SWIFT_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
-SWIFT_MODES = ("cuda", "cuda-slim", "cpu")
+SWIFT_MODES = ("cuda-slim", "cuda", "cpu")
 OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
 OPEN_TERMINAL_IMAGE_HASH = "e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d"
 # SearXNG is the optional keyless web search backend for Open WebUI.
@@ -89,7 +91,7 @@ SIGNING_KEY_URL = signing_key_url(assets.release_version())
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "run_browser_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
+    "run_mcpo_tests", "run_browser_tests", "run_research_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
 )
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
@@ -253,7 +255,7 @@ def npm_registry_value(value: str) -> str:
             or url.query or url.fragment or any(character.isspace() for character in value)):
         raise ValueError("expected an HTTP(S) npm registry URL without credentials, a query or a fragment")
 
-    url.port
+    _ = url.port  # Raises ValueError for an invalid port.
 
     return value.rstrip("/") + "/"
 
@@ -547,7 +549,7 @@ class Settings:
     # The Python base of the cpu and cuda-slim research workers; the Compose target is loaf-swift-<mode>.
     swift_image: str = setting("images", image_value, SWIFT_IMAGE)
     swift_image_hash: str = setting("images", image_hash_value, SWIFT_IMAGE_HASH)
-    swift_mode: str = setting("images", image_mode_value(SWIFT_MODES), "cuda", env="LOAF_INI_SWIFT_MODE")
+    swift_mode: str = setting("images", image_mode_value(SWIFT_MODES), "cuda-slim", env="LOAF_INI_SWIFT_MODE")
     terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE)
     terminal_server_image_hash: str = setting("images", image_hash_value, OPEN_TERMINAL_IMAGE_HASH)
 
@@ -579,16 +581,17 @@ class Settings:
                                                 env="LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC")
 
     # The one switch of the whole deployment: no service has an online setting of its own (CTL-4).
-    online: bool = setting("online", boolean_value, False, key="enabled")
+    online: bool = setting("online", boolean_value, True, key="enabled")
 
     backup_dir: Path = setting("transfer", path_value, Path("exports"))
     # An export without types takes these volumes, image groups and parts, as far as the deployment has them.
     default_volumes_included: tuple[str, ...] = setting(
-        "transfer", choice_list(TRANSFER_VOLUMES), tuple(name for name in TRANSFER_VOLUMES if name != "models-training"))
+        "transfer", choice_list(TRANSFER_VOLUMES), TRANSFER_VOLUMES)
     default_images_included: tuple[str, ...] = setting(
-        "transfer", choice_list(TRANSFER_IMAGES), tuple(name for name in TRANSFER_IMAGES if name != "swift"))
+        "transfer", choice_list(TRANSFER_IMAGES), TRANSFER_IMAGES)
     default_optional_parts: tuple[str, ...] = setting("transfer", choice_list(TRANSFER_PARTS), TRANSFER_PARTS)
     compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
+    encrypt_exports: bool = setting("transfer", boolean_value, False)
     archive_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION_MIN)
 
     terminal_server_enabled: bool = setting("open_terminal", boolean_value, False)
@@ -677,6 +680,7 @@ class Settings:
     run_terminal_server_tests: bool = setting("tests", boolean_value, False)
     run_mcpo_tests: bool = setting("tests", boolean_value, False)
     run_browser_tests: bool = setting("tests", boolean_value, False)
+    run_research_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)
@@ -755,7 +759,8 @@ def local_url(bind_address: str, port: int, *, numeric_loopback: bool = False) -
 # Build the parser table from the Settings fields and check the field names match their sections.
 def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
     """The parser of each configuration key by section, and the Settings field of each (section, key)."""
-    sections, fields = {}, {}
+    sections: dict[str, dict] = {}
+    fields: dict[tuple[str, str], str] = {}
     for field in dataclasses.fields(Settings):
         # Fields without a section have no configuration key.
         if "section" not in field.metadata:
@@ -913,8 +918,9 @@ def unused_values(texts: Mapping[str, str]) -> list[tuple[str, str, str, str]]:
         except ValueError:
             return text
 
-    return [(old, text, new, texts[new]) for old, text in sorted(texts.items())
-            if not is_known(old) and (new := current_name(old)) in texts and value(new, text) != value(new, texts[new])]
+    renamed = [(old, text, current_name(old)) for old, text in sorted(texts.items()) if not is_known(old)]
+    return [(old, text, new, texts[new]) for old, text, new in renamed
+            if new is not None and new in texts and value(new, text) != value(new, texts[new])]
 
 
 # The settings files of an earlier release in a folder, and the namespace that they select, or None without a choice.
@@ -969,7 +975,7 @@ def _stored_values(stored: Mapping[str, str]) -> dict:
 # Merge layers in order and run the cross-setting checks that need the final values (CFG-1, CFG-3).
 def load(*directories: Path, system: bool = False, stored: Mapping[str, str] | None = None) -> Settings:
     """Apply settings from each directory in order, starting with the built-ins, then those of the settings database."""
-    values = {}
+    values: dict[str, Any] = {}
     for directory in dict.fromkeys(directories):
         if system and directory == directories[-1]:
             if values.get("research_ui_sources_dir", SOURCES_DIR) == SOURCES_DIR:

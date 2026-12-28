@@ -67,7 +67,7 @@ class Filter:
     def _export(self, body: dict, user: dict, metadata: dict) -> None:
         # Read usage counts from the latest assistant turn.
         messages = body.get("messages") or []
-        answer = next((item for item in reversed(messages) if item.get("role") == "assistant"), {})
+        answer: dict = next((item for item in reversed(messages) if item.get("role") == "assistant"), {})
         usage = answer.get("usage") or {}
 
         # Resolve timing and anonymize the user id.

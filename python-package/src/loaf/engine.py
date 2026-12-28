@@ -9,12 +9,19 @@ from collections import defaultdict
 from contextlib import closing
 import http.client
 import json
+import os
 import socket
 from threading import Lock
 from time import monotonic
 from urllib.parse import quote, urlencode
 
 SOCKET = "/var/run/docker.sock"
+
+
+# The socket that the docker command line uses too: in the command guard, the one of its proxy.
+def socket_path(env=os.environ) -> str:
+    host = env.get("DOCKER_HOST", "")
+    return host.removeprefix("unix://") if host.startswith("unix://") else SOCKET
 
 
 class EngineError(RuntimeError):
@@ -35,8 +42,8 @@ class _Connection(http.client.HTTPConnection):
 class Engine:
     """Answers are kept for a moment, so that several open pages cost one question."""
 
-    def __init__(self, path: str = SOCKET):
-        self.path = path
+    def __init__(self, path: str | None = None):
+        self.path = path or socket_path()
         self.answers: dict[str, tuple[float, object]] = {}
         # One lock for each question: a slow one, such as the sizes of the volumes, does not hold up the others.
         self.locks: defaultdict[str, Lock] = defaultdict(Lock)

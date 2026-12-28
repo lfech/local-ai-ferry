@@ -1,14 +1,17 @@
-"""The Docker socket proxy of Luntu's job runner (RUI-10, Issue 32).
+"""The Docker socket proxies: one for each service that needs Docker (RUI-10, Issue 32).
 
 A service of the Luntu image without a network holds the host's Docker socket and listens on a unix socket in a volume
-that only the runner mounts. It reads the head of every request (method, target, headers and a body of at most 1 MiB),
-asks `decide` whether this client may make it, and forwards the bytes as they came; the answer goes back untouched.
-A refused request gets 403 and a JSON message, is logged, and ends the connection. Anything it cannot parse fails
-closed: bare line ends, chunked or oversized bodies, unknown container keys, an unreachable Docker.
+that only its one client mounts: Luntu's job runner, the command guard or the terminal server. It reads the head of
+every request (method, target, headers and a body of at most 1 MiB), asks the client's policy whether it may make it,
+and forwards the bytes as they came; the answer goes back untouched. A refused request gets 403 and a JSON message, is
+logged, and ends the connection. Anything it cannot parse fails closed: bare line ends, oversized bodies, chunked ones
+outside the policy's uploads, unknown container keys, an unreachable Docker. A request that switches protocols (attach,
+exec, BuildKit) gets a connection of its own, and its raw bytes flow only after Docker has switched.
 
 The runner's policy allows exactly the calls of luntu/dockerapi.py and, on container create, only bodies of its worker
 template (luntu/template.py): non-root, read-only root, no capabilities, `no-new-privileges`, no host namespace, the
 GPU as the only device, volumes of this deployment and at most one read-only bind of a `sources_dir` subfolder.
+The policies of the guard and the terminal server are in proxypolicies.py.
 Run: `python3 -m loaf.dockerproxy --client runner`; `--ping` checks the proxy from inside its container.
 """
 
@@ -16,7 +19,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import http.client
 import json
 import logging
@@ -25,7 +28,7 @@ import re
 import socket
 import stat
 import sys
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import parse_qsl, unquote
 
 UPSTREAM = "/var/run/docker.sock"
@@ -115,6 +118,21 @@ class Policy:
     # The worker's memory in bytes and CPUs, as luntu/template.py sets them; 0 for no limit, which then is not required.
     memory: int = 0
     cpus: float = 0.0
+    # The models volume, and the only scripts that may write all of it: a rename and a promotion move folders at its top.
+    # Each maps the exact script text to its one variable.
+    models: str = ""
+    scripts: dict[str, str] = field(default_factory=dict)
+
+    def decide(self, method: str, target: str, body: bytes, inspect, *, upgrade: bool = False) -> None:
+        decide(self, method, target, body, inspect, upgrade=upgrade)
+
+    # Whether a request may send a chunked body, which goes through unread; the runner's never do.
+    def uploads(self, method: str, target: str) -> bool:
+        return False
+
+    def describe(self) -> str:
+        return (f"images {sorted(self.images)}, volumes {sorted(self.volumes)}, networks {sorted(self.networks)}, "
+                f"sources {self.sources or '-'}")
 
     @classmethod
     def runner(cls, env=os.environ) -> "Policy":
@@ -132,16 +150,16 @@ class Policy:
         models, training, datasets = (env.get("LOAF_LUNTU_MODELS_VOLUME", f"{namespace}-models-research"),
                                       env.get("LOAF_LUNTU_TRAINING_VOLUME", f"{namespace}-models-training"),
                                       env.get("LOAF_LUNTU_DATASETS_VOLUME", f"{namespace}-research-datasets"))
-        # Exactly the writable mounts of luntu/template.py and runner.py: the models (renames and promotions), their
-        # hub/ and promotion staging; hub/ and one dataset of an account; the training volume (the export helper), a
-        # folder below ui/, exports/ and one pending export.
-        writes = ((models, ""), (models, "hub"), (models, r"\.promote-[^/]+"), (datasets, "hub"),
-                  (datasets, "accounts/[^/]+/[^/]+"), (training, ""), (training, "ui/.+"), (training, "exports"),
+        # Exactly the writable mounts of luntu/template.py and runner.py: hub/ of the models and promotion staging; hub/
+        # and one dataset of an account; a folder below ui/, exports/ and one pending export. The whole models volume
+        # goes only to the two scripts of `scripts`.
+        writes = ((models, "hub"), (models, r"\.promote-[^/]+"), (datasets, "hub"),
+                  (datasets, "accounts/[^/]+/[^/]+"), (training, "ui/.+"), (training, "exports"),
                   (training, r"exports/\.pending-[^/]+"))
         memory = int(env.get("LOAF_LUNTU_WORKER_MEMORY") or default_memory())
         cpus = float(env.get("LOAF_LUNTU_WORKER_CPUS") or max(1, (os.cpu_count() or 2) - 1))
         return cls(namespace, frozenset(images - {""}), frozenset(volumes - {""}), frozenset(networks - {""}), sources,
-                   writes=writes, memory=memory, cpus=cpus)
+                   writes=writes, memory=memory, cpus=cpus, models=models, scripts=model_scripts(env))
 
 
 def default_memory() -> int:
@@ -156,11 +174,33 @@ def default_memory() -> int:
     return 0
 
 
-POLICIES = {"runner": Policy.runner}
+# The scripts of the Luntu image that rename and promote models, as the image has them; none is allowed without the files.
+def model_scripts(env) -> dict[str, str]:
+    folder = env.get("LOAF_LUNTU_WORKERS_DIR") or "/opt/luntu/luntu/workers"
+    found = {}
+    for name, variable in (("models", "LOAF_LUNTU_MODELS"), ("promote", "LOAF_LUNTU_PROMOTE")):
+        try:
+            with open(f"{folder}/{name}.py", encoding="utf-8") as script:
+                found[script.read()] = variable
+        except FileNotFoundError:
+            LOG.warning("%s/%s.py is missing: its job is refused", folder, name)
+    return found
+
+
+# The policy of a client, by its name on the command line.
+def client_policy(client: str):
+    if client == "runner":
+        return Policy.runner()
+    from . import proxypolicies
+
+    return proxypolicies.GuardPolicy.from_env() if client == "guard" else proxypolicies.TerminalPolicy.from_env()
+
+
+CLIENTS = ("guard", "runner", "terminal")
 
 
 # --- The decision ---
-def decide(policy: Policy, method: str, target: str, body: bytes = b"", inspect: Callable[[str], dict | None] = None,
+def decide(policy: Policy, method: str, target: str, body: bytes = b"", inspect: Callable[[str], dict | None] | None = None,
            *, upgrade: bool = False) -> Route:
     """The route that allows this request, or Refused. `inspect(path)` answers a GET of the real Docker API: the JSON,
     or None for 404; it looks up the labels of a container and the tags of an image ID."""
@@ -198,8 +238,9 @@ def decide(policy: Policy, method: str, target: str, body: bytes = b"", inspect:
     return route
 
 
-def split_target(target: str) -> tuple[str, dict[str, str]]:
-    """The path without the API version, and the query; a path in any other than its plain form is refused."""
+def split_target(target: str, *, repeated: bool = False) -> tuple[str, dict]:
+    """The path without the API version, and the query; a path in any other than its plain form is refused. With repeated,
+    a query parameter may appear again, and each maps to the list of its values."""
     if not target.startswith("/") or "#" in target:
         raise Refused(f"the target {target[:80]!r} is not a plain path")
     path, _, raw = target.partition("?")
@@ -210,6 +251,8 @@ def split_target(target: str) -> tuple[str, dict[str, str]]:
         pairs = parse_qsl(raw, keep_blank_values=True, strict_parsing=True) if raw else []
     except ValueError:
         raise Refused("the query cannot be parsed") from None
+    if repeated:
+        return path, {key: [value for name, value in pairs if name == key] for key, _ in pairs}
     query = dict(pairs)
     if len(query) != len(pairs):
         raise Refused("a query parameter appears twice")
@@ -226,9 +269,10 @@ def owned(policy: Policy, container: str, inspect) -> None:
         raise Refused(f"the container {container[:12]} is not a worker of {policy.namespace}")
 
 
+# Docker ignores the case of keys and takes the last of two: a check of the first would miss the one that counts.
 def load_json(body: bytes) -> dict:
     def pairs(items):
-        if len({key for key, _ in items}) != len(items):
+        if len({key.casefold() for key, _ in items}) != len(items):
             raise Refused("a key appears twice in the body")
         return dict(items)
 
@@ -249,7 +293,7 @@ def only(value, allowed: set[str], where: str) -> dict:
         raise Refused(f"{where} must be an object")
     for key in value:
         if key not in allowed:
-            raise Refused(f"{where}.{key} is not part of the worker template" + (f": {NAMED[key]}" if key in NAMED else ""))
+            raise Refused(f"{where}.{key} is not allowed" + (f": {NAMED[key]}" if key in NAMED else ""))
     return value
 
 
@@ -285,7 +329,20 @@ def check_create(policy: Policy, spec: dict, inspect) -> None:
         raise Refused(f"a worker carries the labels {LABEL_WORKER}=1 and {LABEL_NAMESPACE}={policy.namespace}")
     if any(not key.startswith(LABEL_PREFIXES) for key in labels):
         raise Refused("a worker carries only labels of Luntu")
-    check_host(policy, only(spec["HostConfig"], HOST_KEYS, "HostConfig"))
+    check_host(policy, only(spec["HostConfig"], HOST_KEYS, "HostConfig"), whole=moves_models(policy, spec))
+
+
+# Whether the body is a rename or promotion exactly as Luntu's image has it: the fixed script, isolated from the
+# environment, without a network, and with the models volume as its only mount.
+def moves_models(policy: Policy, spec: dict) -> bool:
+    command, host = spec.get("Cmd") or [], spec["HostConfig"]
+    if spec.get("Entrypoint") != ["python3"] or len(command) != 3 or command[:2] != ["-I", "-c"]:
+        return False
+    variable = policy.scripts.get(command[2])
+    mounts = host.get("Mounts")
+    return (variable is not None and {item.partition("=")[0] for item in spec.get("Env") or []} <= {"HOME", variable}
+            and host.get("NetworkMode") == "none" and isinstance(mounts, list) and len(mounts) == 1
+            and isinstance(mounts[0], dict) and mounts[0].get("Target") == "/models")
 
 
 def check_image(policy: Policy, image, inspect) -> None:
@@ -298,7 +355,7 @@ def check_image(policy: Policy, image, inspect) -> None:
     raise Refused(f"the image {str(image)[:80]} is not a worker image")
 
 
-def check_host(policy: Policy, host: dict) -> None:
+def check_host(policy: Policy, host: dict, *, whole: bool = False) -> None:
     for key in ("ReadonlyRootfs", "CapDrop", "SecurityOpt", "NetworkMode"):
         if key not in host:
             raise Refused(f"HostConfig.{key} is missing")
@@ -318,7 +375,7 @@ def check_host(policy: Policy, host: dict) -> None:
         raise Refused("HostConfig.Mounts must be a short list")
     binds = 0
     for mount in mounts:
-        binds += check_mount(policy, only(mount, MOUNT_KEYS, "Mount"))
+        binds += check_mount(policy, only(mount, MOUNT_KEYS, "Mount"), whole=whole)
     if binds > 1:
         raise Refused("a worker binds at most one folder of the dataset sources")
     requests = host.get("DeviceRequests", [])
@@ -347,8 +404,8 @@ def check_limits(policy: Policy, host: dict) -> None:
     if not isinstance(tmpfs, dict):
         raise Refused("HostConfig.Tmpfs must map paths to options")
     for path, value in tmpfs.items():
-        sizes = [TMPFS_SIZE.fullmatch(option) for option in value.split(",")] if isinstance(value, str) else [None]
-        sizes = [size for size in sizes if size]
+        options = value.split(",") if isinstance(value, str) else []
+        sizes = [found for option in options if (found := TMPFS_SIZE.fullmatch(option))]
         if not isinstance(path, str) or not path.startswith("/") or len(sizes) != 1:
             raise Refused("HostConfig.Tmpfs maps a path to options with one size")
         size = int(sizes[0].group(1)) << {"": 0, "k": 10, "m": 20, "g": 30}[sizes[0].group(2)]
@@ -356,7 +413,7 @@ def check_limits(policy: Policy, host: dict) -> None:
             raise Refused(f"the scratch space {path[:40]} is larger than {MAX_TMPFS >> 30} GiB")
 
 
-def check_mount(policy: Policy, mount: dict) -> int:
+def check_mount(policy: Policy, mount: dict, *, whole: bool = False) -> int:
     """1 for the allowed bind of a sources subfolder, 0 for an allowed volume; anything else is refused."""
     target = mount.get("Target")
     if not isinstance(target, str) or not target.startswith("/") or target == "/" or "\0" in target:
@@ -373,7 +430,7 @@ def check_mount(policy: Policy, mount: dict) -> int:
         if "Subpath" in options and (not isinstance(subpath, str) or subpath.startswith("/") or "\0" in subpath
                                      or any(part in ("", ".", "..") for part in subpath.split("/"))):
             raise Refused(f"the subpath {str(subpath)[:80]!r} is not a plain folder of the volume")
-        if mount.get("ReadOnly") is not True and not any(
+        if mount.get("ReadOnly") is not True and not (whole and mount["Source"] == policy.models and not subpath) and not any(
                 volume == mount["Source"] and re.fullmatch(pattern, subpath) for volume, pattern in policy.writes):
             raise Refused(f"a worker does not write {mount['Source']}{'/' + subpath if subpath else ''}")
         return 0
@@ -419,13 +476,15 @@ class Request:
     headers: dict[str, str]
     head: bytes
     body: bytes
+    # A chunked upload that the policy allows: its body is still in the reader.
+    chunked: bool = False
 
     @property
     def upgrade(self) -> bool:
         return "upgrade" in self.headers or "upgrade" in self.headers.get("connection", "").lower()
 
 
-async def read_request(reader: asyncio.StreamReader) -> Request | None:
+async def read_request(reader: asyncio.StreamReader, uploads: Callable[[str, str], bool] | None = None) -> Request | None:
     """The next request, None when the client ends the connection between requests, or Refused (status 400, 413)."""
     try:
         head = await reader.readuntil(b"\r\n\r\n")
@@ -447,9 +506,14 @@ async def read_request(reader: asyncio.StreamReader) -> Request | None:
         if not colon or not TOKEN.fullmatch(name):
             raise Refused("a header line cannot be parsed", 400)
         key = name.decode("ascii").lower()
-        if key in headers:
+        # Buildx lists the methods of its session in one header each; no other header may repeat.
+        if key in headers and key != "x-docker-expose-session-grpc-method":
             raise Refused(f"the header {key} appears twice", 400)
         headers[key] = value.strip(b" \t").decode("latin-1")
+    if (uploads is not None and headers.get("transfer-encoding") == "chunked" and "content-length" not in headers
+            and "expect" not in headers and "upgrade" not in headers
+            and uploads(parts[0].decode("ascii"), parts[1].decode("ascii"))):
+        return Request(parts[0].decode("ascii"), parts[1].decode("ascii"), headers, head, b"", chunked=True)
     if "transfer-encoding" in headers or "expect" in headers:
         raise Refused("only bodies with a Content-Length are accepted", 400)
     length = headers.get("content-length", "0")
@@ -462,6 +526,29 @@ async def read_request(reader: asyncio.StreamReader) -> Request | None:
     except asyncio.IncompleteReadError:
         raise Refused("the connection ends inside a request body", 400) from None
     return Request(parts[0].decode("ascii"), parts[1].decode("ascii"), headers, head, body)
+
+
+async def forward_chunks(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Copy one chunked body and not a byte more, so that nothing after it passes unread."""
+    while True:
+        line = await reader.readuntil(b"\r\n")
+        if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}\r\n", line):
+            raise Refused("a chunk size cannot be parsed", 400)
+        writer.write(line)
+        left = int(line, 16) + 2
+        last = left == 2
+        while left:
+            data = await reader.read(min(left, 65536))
+            if not data:
+                raise Refused("the connection ends inside a chunked body", 400)
+            left -= len(data)
+            # Trailers would follow the last chunk: only the empty line that ends the body is accepted.
+            if last and not b"\r\n".startswith(data) and data != b"\n":
+                raise Refused("trailers after a chunked body are not accepted", 400)
+            writer.write(data)
+            await writer.drain()
+        if last:
+            return
 
 
 # --- The proxy ---
@@ -483,15 +570,20 @@ def answer(status: int, message: str) -> bytes:
             "Connection: close\r\n\r\n").encode() + body
 
 
-async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-    """Copy until the reader ends, then half-close the writer: the other direction keeps flowing (probe finding: closing
-    both sides at a client's end of input lost the container's output)."""
+async def copy(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
     try:
         while data := await reader.read(65536):
             writer.write(data)
             await writer.drain()
     except (ConnectionError, OSError):
         pass
+
+
+async def pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Copy until the reader ends, then half-close the writer: the other direction keeps flowing (probe finding: closing
+    both sides at a client's end of input lost the container's output)."""
+    try:
+        await copy(reader, writer)
     finally:
         half_close(writer)
 
@@ -509,6 +601,9 @@ def half_close(writer: asyncio.StreamWriter) -> None:
 class Proxy:
     def __init__(self, policy: Policy, upstream: str = UPSTREAM, *, name: str = "runner"):
         self.policy, self.upstream, self.name = policy, upstream, name
+        # The event loop refers to its tasks only weakly. Once a client half-closed, nothing else keeps its connection's
+        # task: the garbage collector ended it before Docker's answer arrived.
+        self.connections: set[asyncio.Task] = set()
 
     # A GET of the real API for decide(): the JSON, None for 404; any other answer refuses the request.
     def inspect(self, path: str) -> dict | None:
@@ -530,17 +625,47 @@ class Proxy:
         except ValueError:
             raise Refused("Docker's answer to a check is not JSON", 502) from None
 
+    # The policy's decision; a request that it cannot read, such as a list where Docker takes an object, is refused.
+    def decide(self, request: Request) -> None:
+        try:
+            self.policy.decide(request.method, request.target, request.body, self.inspect, upgrade=request.upgrade)
+        except (AttributeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            LOG.warning("the check of a request failed: %s: %s", type(exc).__name__, exc)
+            raise Refused("the request cannot be checked") from None
+
     async def handle(self, client_reader: asyncio.StreamReader, client_writer: asyncio.StreamWriter) -> None:
-        upstream_writer, relay = None, None
+        task = asyncio.current_task()
+        if task is not None:
+            self.connections.add(task)
+            task.add_done_callback(self.connections.discard)
+        upstream_writer: Any = None
+        relay, exclusive = None, asyncio.Event()
+
+        # Docker's answers; its end ends the client's side too, unless a request on a connection of its own follows.
+        async def answers(reader: asyncio.StreamReader) -> None:
+            await copy(reader, client_writer)
+            if not exclusive.is_set():
+                half_close(client_writer)
+
         try:
             while True:
                 request = None
                 try:
-                    request = await read_request(client_reader)
+                    request = await read_request(client_reader, self.policy.uploads)
                     if request is None:
                         break
-                    await asyncio.to_thread(decide, self.policy, request.method, request.target, request.body,
-                                            self.inspect, upgrade=request.upgrade)
+                    # Set before the decision takes its time: Docker can end the earlier connection meanwhile.
+                    if request.upgrade or request.chunked:
+                        exclusive.set()
+                    await asyncio.to_thread(self.decide, request)
+                    if request.upgrade or request.chunked:
+                        # Answers to earlier requests come first; then this request has Docker for itself, and the
+                        # client's connection ends with it.
+                        if relay is not None:
+                            half_close(upstream_writer)
+                            await relay
+                        await self.exclusive(request, client_reader, client_writer)
+                        return
                 except Refused as refused:
                     LOG.warning("refused %s %s %s: %s", self.name, request.method if request else "-",
                                 request.target[:200] if request else "-", refused.reason)
@@ -552,20 +677,12 @@ class Proxy:
                 if relay is None or relay.done():
                     if upstream_writer is not None:
                         upstream_writer.close()
-                    try:
-                        upstream_reader, upstream_writer = await asyncio.open_unix_connection(self.upstream)
-                    except OSError as exc:
-                        LOG.error("Docker cannot be reached at %s: %s", self.upstream, exc)
-                        client_writer.write(answer(502, "Docker cannot be reached"))
-                        await client_writer.drain()
+                    upstream_reader, upstream_writer = await self.connect(client_writer)
+                    if upstream_writer is None:
                         return
-                    relay = asyncio.ensure_future(pipe(upstream_reader, client_writer))
+                    relay = asyncio.ensure_future(answers(upstream_reader))
                 upstream_writer.write(request.head + request.body)
                 await upstream_writer.drain()
-                if request.upgrade:
-                    # A hijacked stream: raw bytes both ways from here; the client's end of input only half-closes.
-                    await pipe(client_reader, upstream_writer)
-                    break
             # The client sent all it will: Docker still answers what it has, then closes.
             if relay is not None:
                 half_close(upstream_writer)
@@ -579,6 +696,52 @@ class Proxy:
                 if writer is not None:
                     writer.close()
 
+    # A connection to Docker, or (None, None) after telling the client that there is none.
+    async def connect(self, client_writer: asyncio.StreamWriter):
+        try:
+            return await asyncio.open_unix_connection(self.upstream)
+        except OSError as exc:
+            LOG.error("Docker cannot be reached at %s: %s", self.upstream, exc)
+            client_writer.write(answer(502, "Docker cannot be reached"))
+            await client_writer.drain()
+            return None, None
+
+    # One request with a Docker connection of its own: a chunked upload, or a switch to a raw stream. The client's raw
+    # bytes flow only after Docker answered 101; after any other answer they could be requests that nobody checked.
+    async def exclusive(self, request: Request, client_reader: asyncio.StreamReader,
+                        client_writer: asyncio.StreamWriter) -> None:
+        upstream_reader, upstream_writer = await self.connect(client_writer)
+        if upstream_writer is None:
+            return
+        relay = None
+        try:
+            upstream_writer.write(request.head + request.body)
+            await upstream_writer.drain()
+            if request.chunked:
+                relay = asyncio.ensure_future(copy(upstream_reader, client_writer))
+                await forward_chunks(client_reader, upstream_writer)
+                half_close(upstream_writer)
+                await relay
+                return
+            try:
+                head = await upstream_reader.readuntil(b"\r\n\r\n")
+            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+                client_writer.write(answer(502, "Docker gave no answer"))
+                await client_writer.drain()
+                return
+            client_writer.write(head)
+            await client_writer.drain()
+            relay = asyncio.ensure_future(pipe(upstream_reader, client_writer))
+            if re.match(rb"HTTP/1\.[01] 101 ", head):
+                # The client's end of input only half-closes: the container's output still arrives.
+                await pipe(client_reader, upstream_writer)
+            else:
+                half_close(upstream_writer)
+            await relay
+        finally:
+            if relay is not None and not relay.done():
+                relay.cancel()
+            upstream_writer.close()
 
 async def serve(proxy: Proxy, listen: str) -> None:
     try:
@@ -592,9 +755,7 @@ async def serve(proxy: Proxy, listen: str) -> None:
         server = await asyncio.start_unix_server(proxy.handle, listen, limit=MAX_HEAD)
     finally:
         os.umask(previous)
-    policy = proxy.policy
-    LOG.info("forwarding %s calls from %s to %s; images %s, volumes %s, networks %s, sources %s", proxy.name, listen,
-             proxy.upstream, sorted(policy.images), sorted(policy.volumes), sorted(policy.networks), policy.sources or "-")
+    LOG.info("forwarding %s calls from %s to %s; %s", proxy.name, listen, proxy.upstream, proxy.policy.describe())
     async with server:
         await server.serve_forever()
 
@@ -612,7 +773,7 @@ def ping(listen: str) -> int:
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="python3 -m loaf.dockerproxy", description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--client", choices=sorted(POLICIES), default="runner")
+    parser.add_argument("--client", choices=CLIENTS, default="runner")
     parser.add_argument("--listen", default=os.environ.get("LOAF_DOCKER_PROXY_SOCKET", LISTEN))
     parser.add_argument("--upstream", default=os.environ.get("LOAF_DOCKER_PROXY_UPSTREAM", UPSTREAM))
     parser.add_argument("--ping", action="store_true", help="check the proxy socket and exit")
@@ -620,10 +781,13 @@ def main(argv=None) -> int:
     if args.ping:
         return ping(args.listen)
     logging.basicConfig(level=logging.INFO, stream=sys.stderr, format="%(asctime)s %(levelname)s %(message)s")
-    proxy = Proxy(POLICIES[args.client](), args.upstream, name=args.client)
+    proxy = Proxy(client_policy(args.client), args.upstream, name=args.client)
     asyncio.run(serve(proxy, args.listen))
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    # The policies import this module by its name: with the classes of a second copy, no refusal would be recognized.
+    from loaf.dockerproxy import main as start
+
+    sys.exit(start())

@@ -352,7 +352,7 @@ def apply_settings(environ, desired, db=None):
     # Mirror feature switches and web search settings that Open WebUI would otherwise seed once.
     if db is not None and sync:
         for key, value in feature_values(environ).items():
-            update_setting(db, key, value, lambda _: value)
+            update_setting(db, key, value, lambda _, value=value: value)
         if "ENABLE_API_KEYS" in environ:
             enabled = environ["ENABLE_API_KEYS"].lower() == "true"
             update_setting(db, API_KEYS_KEY, enabled, lambda _: enabled)
@@ -368,7 +368,7 @@ def apply_settings(environ, desired, db=None):
             "web.search.searxng_language": environ.get("SEARXNG_LANGUAGE", "all"),
             "web.search.result_count": search_count,
         }.items():
-            update_setting(db, key, value, lambda _: value)
+            update_setting(db, key, value, lambda _, value=value: value)
         # Without the per-request confirmation, keep the same disclosure as a WebUI banner.
         confirmation = environ.get("ENABLE_WEB_SEARCH_CONFIRMATION", "true").lower() == "true"
         banner = ({

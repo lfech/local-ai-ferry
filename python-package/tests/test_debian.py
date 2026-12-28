@@ -25,7 +25,23 @@ def check_debian_build_host():
         raise AssertionError(f"Install the Debian package build tools: {', '.join(missing)}.")
 
 
-# PKG-1, PKG-3, CFG-6
+# The upgrade checks start from a repack of the built package: a lower version whose packaged model list differs, so
+# that the upgrade must keep the administrator's edited conffile. The files are otherwise those of the new package.
+def previous_package(package: Path, target: Path) -> None:
+    root = target.with_suffix(".tree")
+    command(["dpkg-deb", "--raw-extract", str(package), str(root)])
+    control = root / "DEBIAN/control"
+    fields = control.read_text(encoding="utf-8").splitlines(keepends=True)
+    version, = (index for index, line in enumerate(fields) if line.startswith("Version: "))
+    fields[version] = f"{fields[version].rstrip()}~previous\n"
+    control.write_text("".join(fields), encoding="utf-8")
+    with (root / "etc/loaf/models.ini").open("a", encoding="utf-8") as models:
+        models.write("# The default of the previous package.\n")
+    command(["dpkg-deb", "--root-owner-group", "-Zxz", "--build", str(root), str(target)])
+    shutil.rmtree(root)
+
+
+# PKG-1, PKG-3, PKG-5, CFG-6
 @unittest.skipUnless(DOCKER_TESTS and shutil.which("dpkg-deb"), "Set RUN_DOCKER_TESTS=1 on a host with dpkg-deb.")
 class DebianPackageTests(unittest.TestCase):
     preconditions = (DOCKER_ENGINE, Precondition("Debian package build host", check_debian_build_host))
@@ -49,6 +65,8 @@ class DebianPackageTests(unittest.TestCase):
         package, = cls.output.glob("loaf_*_all.deb")
         shutil.copyfile(package, cls.output / "loaf.deb")
         cls.package = package
+        cls.previous = cls.output / "loaf-previous.deb"
+        previous_package(package, cls.previous)
 
     # Metadata, file list and conffiles must match the packaging contract.
     def test_control_fields_conffiles_and_files(self):
@@ -78,15 +96,27 @@ class DebianPackageTests(unittest.TestCase):
             expected.append("/etc/loaf/mcpo.json")
         self.assertEqual(conffiles.splitlines(), expected)
 
-    # Install and purge the package in clean Debian 12 and 13 containers.
+    # The repacked previous package is older and differs only in its control file and packaged model list.
+    def test_previous_package_is_older(self):
+        version = command(["dpkg-deb", "--field", str(self.package), "Version"]).strip()
+        self.assertEqual(command(["dpkg-deb", "--field", str(self.previous), "Version"]).strip(), f"{version}~previous")
+        subprocess.run(["dpkg", "--compare-versions", f"{version}~previous", "lt", version], check=True)
+        self.assertEqual(command(["dpkg-deb", "--contents", str(self.previous)]).count("\n"),
+                         command(["dpkg-deb", "--contents", str(self.package)]).count("\n"))
+
+    # Install, upgrade, remove, reinstall and purge the package in clean Debian 12 and 13 containers.
     def test_package_installs_runs_and_purges_on_debian_12_and_13(self):
+        # The host's Docker client, if it runs in the container, shows the message for an unreachable daemon.
+        client = shutil.which("docker")
+        mounts = ["--mount", f"type=bind,source={Path(client).resolve()},target=/opt/docker-cli/docker,readonly"] \
+            if client else []
         with ThreadPoolExecutor(max_workers=2) as workers:
             installs = {
                 image: workers.submit(command, [
                     "docker", "run", "--rm", "--pull", "missing",
                     "--mount", f"type=bind,source={self.output},target=/deb,readonly",
                     "--mount", f"type=bind,source={TESTS_DIR / 'debian_package_checks.sh'},target=/checks.sh,readonly",
-                    image, "sh", "/checks.sh",
+                    *mounts, image, "sh", "/checks.sh",
                 ], timeout=900)
                 for image in ("debian:12-slim", "debian:13-slim")
             }

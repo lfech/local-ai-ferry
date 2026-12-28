@@ -76,7 +76,8 @@ def context_limit(folder: str | Path) -> int | None:
         return None
     if not isinstance(config, dict):
         return None
-    text = config.get("text_config") if isinstance(config.get("text_config"), dict) else config
+    nested = config.get("text_config")
+    text = nested if isinstance(nested, dict) else config
     limit = text.get("max_position_embeddings")
     return limit if isinstance(limit, int) and not isinstance(limit, bool) and limit > 0 else None
 
@@ -87,7 +88,7 @@ def quantization_bits(arguments: Mapping[str, object]) -> int | None:
     if method not in ("bnb", "bitsandbytes"):
         return None
     try:
-        bits = int(arguments.get("quant_bits"))
+        bits = int(arguments.get("quant_bits"))  # type: ignore[call-overload]  # anything else is no number
     except (TypeError, ValueError):
         return None
     return bits if bits in QUANT_BITS else None
@@ -122,7 +123,7 @@ def static_mib(info: ModelInfo, method: str, dtype: str, lora_rank: int = 8, *,
     the packed width plus quantization metadata while the embeddings and the trainable adapter stay in the model dtype.
     """
     size = DTYPE_BYTES[dtype]
-    weights = info.params * size
+    weights: float = info.params * size
     if method == "lora" and quant_bits in QUANT_BITS:
         embeddings = info.vocab_size * info.hidden_size
         quantized = max(0, info.params - embeddings) * (quant_bits / 8) * QUANT_OVERHEAD

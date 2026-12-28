@@ -367,8 +367,10 @@ it the account's folders and serves every command as that user. Because
 `sudo` is a set-user-ID program, these containers run without Docker's
 `no-new-privileges` option; with `root = true`, set-user-ID programs grant no
 further privileges. Changing `root` replaces the chat containers at their next
-start; their packages go, their folders stay. Only the provisioner has the Docker
-socket. Each container has a writable root filesystem, a bounded temporary
+start; their packages go, their folders stay. Only the provisioner reaches Docker,
+through `terminal-server-proxy`: a service without a network that allows only
+chat containers, their networks and the user volume. It runs from the Luntu image,
+so `loaf build luntu` must have built that. Each container has a writable root filesystem, a bounded temporary
 filesystem at `/tmp`, its account's folder of the user volume at `/home/user`
 and an unpublished API on its own internal bridge. All these bridges share the
 address range `subnet`, so that Docker's default address pools, which hold about 30

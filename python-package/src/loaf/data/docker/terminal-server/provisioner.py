@@ -1519,7 +1519,7 @@ async def serve(*, allow_legacy_bridge=False):
 
     # Two clients: Docker over the socket, runner APIs over HTTP.
     async with (
-        ClientSession(connector=UnixConnector(path="/var/run/docker.sock"), timeout=ClientTimeout(total=15)) as engine,
+        ClientSession(connector=UnixConnector(path=os.environ["LOAF_TERMINAL_DOCKER_SOCKET"]), timeout=ClientTimeout(total=15)) as engine,
         ClientSession(auto_decompress=False, timeout=ClientTimeout(total=320, connect=5),
                       cookie_jar=DummyCookieJar(), trace_configs=[trace]) as runners,
     ):

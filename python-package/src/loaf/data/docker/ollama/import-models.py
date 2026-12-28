@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import NoReturn
 import urllib.error
 import urllib.request
 
@@ -32,7 +33,7 @@ OLLAMA = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_MODELS": "/oll
 
 
 # Stop with a message; nothing after a failed check is imported.
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
 

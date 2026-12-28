@@ -554,8 +554,9 @@ paths = list(map(Path, (".loaf-release", ".loaf-launcher.sha256", "LICENSE.txt",
 signing.sign_installation(bundle, bundle / signing.SIGNATURE_DIR, paths, key)
 PY
 
-# Concatenate the launcher and compressed payload into the executable.
-tar -cf - -C "$bundle" .loaf-release .loaf-launcher.sha256 .loaf-signature LICENSE.txt python python-licenses wheels |
+# Concatenate the launcher and compressed payload into the executable. Root owns the archived files, so that a root
+# user's runtime cache never belongs to the build account's user ID.
+tar --owner=0 --group=0 --numeric-owner -cf - -C "$bundle" .loaf-release .loaf-launcher.sha256 .loaf-signature LICENSE.txt python python-licenses wheels |
     gzip -9n > "$stage/payload.tar.gz"
 bundle_id=$(sha256sum "$stage/payload.tar.gz" | cut -d ' ' -f 1)
 sed "s/@BUNDLE_ID@/$bundle_id/g" "$stage/launcher.in" > "$dist/loaf"
@@ -663,14 +664,18 @@ if (( working_files )); then
     exit 0
 fi
 
+# The CycloneDX SBOM lists the lock files, pinned images and bundled runtime of this release.
+SOURCE_DATE_EPOCH="$epoch" "$python" -I "$source/scripts/inventory.py" sbom \
+    --python "$("$python" -I -c 'import platform; print(platform.python_version())')" --output "$dist/loaf-sbom.cdx.json"
+
 # Write checksums for every release asset.
 (
     cd "$dist"
 
-    sha256sum -- loaf LICENSE.txt *.whl *.deb loaf-signing-key.pem > SHA256SUMS
+    sha256sum -- loaf LICENSE.txt *.whl *.deb loaf-signing-key.pem loaf-sbom.cdx.json > SHA256SUMS
 )
 
 # Copy the complete asset set to the output directory.
 cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$dist/loaf-signing-key.pem" \
-    "$dist/SHA256SUMS" "$output/"
+    "$dist/loaf-sbom.cdx.json" "$dist/SHA256SUMS" "$output/"
 printf 'Release assets ready at %s\n' "$output"

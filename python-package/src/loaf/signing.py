@@ -165,7 +165,7 @@ def deployment_settings(*, project: Path, config_dir: Path | None, system: bool)
     """The settings of the deployment's own layers, which a changed installation cannot change."""
     try:
         if system:
-            layers = (config.system_directory() or assets.system_directories()[0],)
+            layers: tuple[Path, ...] = (config.system_directory() or assets.system_directories()[0],)
         else:
             layers = config.layers(assets.config_dir(), config_dir or project / "config")[1:]
 
@@ -179,10 +179,11 @@ def deployment_settings(*, project: Path, config_dir: Path | None, system: bool)
 def check(channel: str, *, project: Path, config_dir: Path | None, system: bool) -> bool:
     settings = deployment_settings(project=project, config_dir=config_dir, system=system)
     authentication = settings is not None and settings.package_code_signature == "authentication"
+    key = settings.package_code_signature_key_sha256 if settings is not None and authentication else None
     root, metadata = installation(channel)
 
     try:
-        verify_installation(root, metadata, settings.package_code_signature_key_sha256 if authentication else None)
+        verify_installation(root, metadata, key)
 
         if channel == "standalone":
             executable = os.environ.get("LOAF_RELEASE_EXECUTABLE")

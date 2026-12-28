@@ -1,20 +1,22 @@
-"""The backups of Luntu's System page (CTL-14): the export folders of `[transfer] backup_dir`, the checkbox tree of the
+"""The backups of Luntu's System page (CTL-14): the export folders of `[transfer] backup_dir`, the tree of the
 parts to save or restore, the safe name of a folder, and the pause that keeps Luntu away from the volumes while they
 are saved or replaced."""
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import threading
 import time
 from typing import Callable, Iterable, Mapping, Sequence
 
-from . import assets, config, insight, training, transfer
+from . import assets, config, insight, luntu, training, transfer
 
 # The folder of an export: the minute, the namespace name when there is one, and the bundle name.
 FOLDER = re.compile(r"[0-9]{8}-[0-9]{4}_(?:[A-Za-z0-9][A-Za-z0-9._-]*_)?" + re.escape(transfer.BUNDLE_NAME) + r"(?:-[0-9]+)?")
@@ -23,16 +25,28 @@ IMAGE_PREFIX = "image:"
 GROUP_LABELS = {"ollama": "Ollama", "open-webui": "Open WebUI", "open-terminal": "Terminal server", "mcpo": "MCP tools",
                 "web-search": "Web search", "swift": "Research worker", "insight": "Insight"}
 LABELS = {"config": "Settings", "installers": "Installers", "source": "Source checkout", "models": "Chat models",
-          "models-research": "Research models", "research-datasets": "Research datasets", "chats": "Chats",
-          "terminals": "Terminal files", "tools": "MCP tools", "models-training": "Trainings", "luntu": "Luntu",
-          "telemetry": "Telemetry"}
+          "models-research": "Research models", "research-datasets": "Datasets", "chats": "Chats",
+          "terminals": "Terminal files", "tools": "MCP tools", "models-training": "Trainings",
+          "luntu": "Accounts and projects", "telemetry": "Traces and metrics"}
 NOTES = {"config": "Configuration files and the settings of the database",
          "installers": "The cached installers for an offline setup", "source": "The loaf checkout",
-         "terminals": "Needs the chats that own the accounts", "luntu": "Projects, runs and account names, no passwords",
-         "telemetry": "Insight telemetry and dashboard data"}
-GROUPS = (("project", "Project", ("config", "installers", "source")),
-          ("volumes", "Volumes", ("models", "models-research", "research-datasets", "chats", "terminals", "tools",
-                                  "models-training", "luntu", "telemetry")))
+         "models": "Also the trained models that were published to Chat",
+         "research-datasets": "Downloaded and own ones, stored together", "chats": "With the accounts of Open WebUI",
+         "terminals": "Needs the chats that own the accounts", "models-training": "Runs, trained models and evaluations",
+         "luntu": "Account names, permissions, projects and runs, no passwords", "telemetry": "Insight's traces and dashboards"}
+# The parts by the question that decides what an export needs: can a part be fetched again, or does it exist only here?
+FETCHED, LOCAL = "fetched", "local"
+GROUPS = ((FETCHED, "docker-images", "Docker images", (IMAGES,)),
+          (FETCHED, "setup-files", "Installers and source", ("installers", "source")),
+          (FETCHED, "model-store", "Models", ("models", "models-research")),
+          (LOCAL, "luntu-data", "Luntu", ("config", "luntu")),
+          (LOCAL, "webui", "Open WebUI", ("chats", "terminals", "tools")),
+          (LOCAL, "research", "Research", ("models-training", "research-datasets")),
+          (LOCAL, "traces", "Traces and metrics", ("telemetry",)))
+# What a restore does with a part that is not simply replaced.
+EFFECTS = {"models": "adds its models, keeps the others", "source": "replaces files of the same name",
+           "luntu": "merges the accounts, replaces the rest"}
+MISSING = "Not in this export"
 # The seconds that Luntu has to pause or reopen, and that it counts as absent after.
 PAUSE_WAIT = 30.0
 PAUSE_SEEN = 5.0
@@ -45,8 +59,10 @@ class BackupError(ValueError):
 # --- The tree of parts ---
 def _leaf(identifier: str, label: str, *, available: bool = True, reason: str | None = None, default: bool = False,
           size: int | None = None, note: str | None = None, requires: Sequence[str] = ()) -> dict:
+    kind = IMAGES if identifier.startswith(IMAGE_PREFIX) else identifier
     leaf = {"id": identifier, "label": label, "available": available, "reason": None if available else reason,
-            "default": bool(default and available), "size": size}
+            "default": bool(default and available), "size": size, "stops": stops_services([kind], restore=False),
+            "purposes": [purpose for purpose in transfer.PURPOSES if kind in transfer.ALIASES[purpose]]}
     if note:
         leaf["note"] = note
     if requires:
@@ -54,8 +70,8 @@ def _leaf(identifier: str, label: str, *, available: bool = True, reason: str | 
     return leaf
 
 
-def _group(identifier: str, label: str, children: list[dict]) -> dict:
-    return {"id": identifier, "label": label, "children": children}
+def _group(origin: str, identifier: str, label: str, children: list[dict]) -> dict:
+    return {"id": identifier, "label": label, "origin": origin, "children": children}
 
 
 def services_of(settings: config.Settings) -> dict[str, bool]:
@@ -96,9 +112,8 @@ def create_part_sizes(scope) -> dict[str, int | None]:
     except Exception:
         pass
 
-    volume_kinds = [kind for identifier, _, kinds in GROUPS if identifier == "volumes" for kind in kinds]
     try:
-        stats = transfer.volume_stats(scope.project_dir, scope.namespace, volume_kinds)
+        stats = transfer.volume_stats(scope.project_dir, scope.namespace, transfer.VOLUME_TYPES)
         for kind, stat in stats.items():
             if isinstance(stat, Mapping) and isinstance(stat.get("bytes"), int):
                 sizes[kind] = stat["bytes"]
@@ -107,7 +122,7 @@ def create_part_sizes(scope) -> dict[str, int | None]:
     return sizes
 
 
-# The tree of a new backup, with the defaults of BAK-5.
+# The tree of a new export, with the defaults of BAK-5.
 def create_parts(scope, *, sizes: bool = False) -> list[dict]:
     settings, has = scope.settings, services_of(scope.settings)
     checkout = (scope.project_dir / ".git").is_dir() and shutil.which("git") is not None
@@ -117,22 +132,22 @@ def create_parts(scope, *, sizes: bool = False) -> list[dict]:
            "telemetry": (has["insight"], "Insight is off"),
            "source": (checkout, "Only a source checkout has a source"),
            **{kind: (has["training"], "Research is off") for kind in transfer.TRAINING_TYPES}}
-    groups = []
-    for identifier, label, kinds in GROUPS:
-        leaves = [_leaf(kind, LABELS[kind], available=off.get(kind, (True, None))[0], reason=off.get(kind, (True, None))[1],
-                        default=kind in defaults, note=NOTES.get(kind),
-                        requires=transfer.REQUIRED_TYPES.get(kind, ())) for kind in kinds]
-        groups.append(_group(identifier, label, leaves))
-        if identifier == "project":
-            tags = transfer.image_groups(settings, scope.namespace)
-            gone = {"open-terminal": (has["terminal"], "The terminal server is off"),
-                    "mcpo": (has["mcpo"], "The MCP tools are off"), "web-search": (has["web-search"], "Web search is off"),
-                    "swift": (has["training"], "Research is off"), "insight": (has["insight"], "Insight is off")}
-            images = [_leaf(IMAGE_PREFIX + name, GROUP_LABELS[name], available=gone.get(name, (True, None))[0],
-                            reason=gone.get(name, (True, None))[1], default=name in settings.default_images_included,
-                            note=", ".join(tags[name]))
-                      for name in config.TRANSFER_IMAGES]
-            groups.append(_group(IMAGES, "Images", images))
+    tags = transfer.image_groups(settings, scope.namespace)
+    gone = {"open-terminal": (has["terminal"], "The terminal server is off"),
+            "mcpo": (has["mcpo"], "The MCP tools are off"), "web-search": (has["web-search"], "Web search is off"),
+            "swift": (has["training"], "Research is off"), "insight": (has["insight"], "Insight is off")}
+
+    def parts(kind: str) -> list[dict]:
+        if kind == IMAGES:
+            return [_leaf(IMAGE_PREFIX + name, GROUP_LABELS[name], available=gone.get(name, (True, None))[0],
+                          reason=gone.get(name, (True, None))[1], default=name in settings.default_images_included,
+                          note=", ".join(tags[name])) for name in config.TRANSFER_IMAGES]
+        available, reason = off.get(kind, (True, None))
+        return [_leaf(kind, LABELS[kind], available=available, reason=reason, default=kind in defaults,
+                      note=NOTES.get(kind), requires=transfer.REQUIRED_TYPES.get(kind, ()))]
+
+    groups = [_group(origin, identifier, label, [leaf for kind in kinds for leaf in parts(kind)])
+              for origin, identifier, label, kinds in GROUPS]
     if sizes:
         measured = create_part_sizes(scope)
         for group in groups:
@@ -141,27 +156,31 @@ def create_parts(scope, *, sizes: bool = False) -> list[dict]:
     return groups
 
 
-# The tree of what a backup holds, every part checked.
-def restore_parts(manifest: Mapping) -> list[dict]:
+def restore_parts(manifest: Mapping, namespace: str | None = None) -> list[dict]:
+    """The same tree for a restore, with every part that the export holds checked and what the restore does with it. Into the
+    deployment `namespace`, an export of another one brings only the types that belong to no deployment (RST-5)."""
     items = {item["type"]: item for item in manifest.get("items", ())}
+    foreign = namespace is not None and config.namespace(manifest["deployment"]) != namespace
 
-    def size(kind: str) -> int:
+    def part(kind: str) -> dict:
+        # One images.tar holds every image group, and docker image load takes it whole.
+        images = kind == IMAGES
+        label, note = ("Docker images", None) if images else (LABELS[kind], NOTES.get(kind))
+        if kind not in items:
+            return _leaf(kind, label, available=False, reason=MISSING)
         item = items[kind]
-        return int(item.get("bytes", sum(member["size"] for member in item["members"])))
+        belongs = foreign and kind not in transfer.PORTABLE_TYPES
+        # The command guard sees the project's code read-only (RUI-10).
+        on_host = kind == "source" and luntu.in_guard()
+        leaf = _leaf(kind, label, default=True, available=not (belongs or on_host),
+                     reason="Restore it on the host: loaf import source" if on_host else "Belongs to the deployment that exported it",
+                     size=int(item.get("bytes", sum(member["size"] for member in item["members"]))),
+                     note=", ".join(item.get("images", ())) or None if images else note,
+                     requires=[need for need in transfer.REQUIRED_TYPES.get(kind, ()) if need in items])
+        return {**leaf, "stops": stops_services([kind], restore=True), "effect": EFFECTS.get(kind, "replaces"),
+                "replaces": kind != "models"}
 
-    groups = []
-    for identifier, label, kinds in GROUPS:
-        leaves = [_leaf(kind, LABELS[kind], default=True, size=size(kind), note=NOTES.get(kind),
-                        requires=[need for need in transfer.REQUIRED_TYPES.get(kind, ()) if need in items])
-                  for kind in kinds if kind in items]
-        if leaves:
-            groups.append(_group(identifier, label, leaves))
-        if identifier == "project" and IMAGES in items:
-            # One images.tar holds every group, and docker image load takes it whole.
-            tags = items[IMAGES].get("images", ())
-            groups.append(_group(IMAGES, "Images", [_leaf(IMAGES, "All saved images", default=True, size=size(IMAGES),
-                                                             note=", ".join(tags) or None)]))
-    return groups
+    return [_group(origin, identifier, label, [part(kind) for kind in kinds]) for origin, identifier, label, kinds in GROUPS]
 
 
 def leaves(tree: Iterable[Mapping]) -> dict[str, Mapping]:
@@ -260,6 +279,9 @@ def _archive_of(folder: Path) -> Path | None:
 def _created(manifest: Mapping | None, folder: Path) -> str:
     text = manifest.get("created") if manifest else None
     if isinstance(text, str):
+        # The command line writes local time and the guard UTC; the list compares the texts.
+        with suppress(ValueError):
+            return datetime.fromisoformat(text).astimezone(timezone.utc).isoformat()
         return text
     return datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc).isoformat()
 
@@ -291,6 +313,9 @@ def backup_details(manifest: Mapping, archive: Path | None) -> dict:
     return {
         "loaf": manifest.get("loaf"), "client": client if client in ("cli", "luntu") else None,
         "format": manifest.get("format"), "version": manifest.get("version"),
+        "encrypted": "encryption" in manifest,
+        # Whether the Luntu password that the export password came from opens it, too.
+        "from_luntu": bool((manifest.get("encryption") or {}).get("luntu")),
         "deployment": manifest.get("deployment"),
         "archive": archive.name if archive is not None else None,
         "archive_size": archive.stat().st_size if archive is not None and archive.is_file() else None,
@@ -305,7 +330,55 @@ def backup_details(manifest: Mapping, archive: Path | None) -> dict:
     }
 
 
-def entry(folder: Path, minimum: int) -> dict:
+# The exports that passed a check, beside the folders and not in them: a copy on another host has to be checked there.
+VERIFIED = ".verified.json"
+
+
+def _verified(directory: Path) -> dict:
+    try:
+        found = json.loads((directory / VERIFIED).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def verified_at(folder: Path, archive: Path | None) -> str | None:
+    """When the archive of a folder passed a complete check, or None. A changed archive has not passed it."""
+    mark = _verified(folder.parent).get(folder.name)
+    try:
+        if archive is None or not isinstance(mark, dict) or not isinstance(mark.get("time"), str):
+            return None
+        info = archive.stat()
+    except OSError:
+        return None
+    return mark["time"] if [mark.get("size"), mark.get("modified")] == [info.st_size, info.st_mtime_ns] else None
+
+
+def verify(archive: transfer.Archive, namespace: str, *, sha256_hex: str | None = None) -> None:
+    """Check a whole archive, and remember the result of an export folder for the list."""
+    before = None
+    with suppress(OSError):
+        before = archive.path.stat()
+    passed = False
+    try:
+        transfer.verify_backup(archive, namespace, sha256_hex=sha256_hex)
+        passed = True
+    finally:
+        folder = archive.path.parent
+        if before is not None and archive.stream is None and FOLDER.fullmatch(folder.name):
+            marks = {name: mark for name, mark in _verified(folder.parent).items()
+                     if name != folder.name and (folder.parent / name).is_dir()}
+            if passed:
+                marks[folder.name] = {"time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                                      "size": before.st_size, "modified": before.st_mtime_ns}
+            # A folder that cannot be written, such as one on a read-only disk, only keeps no mark.
+            with suppress(OSError):
+                draft = folder.parent / f"{VERIFIED}.{os.getpid()}"
+                draft.write_text(json.dumps(marks, indent=1), encoding="utf-8")
+                draft.replace(folder.parent / VERIFIED)
+
+
+def entry(folder: Path, minimum: int, namespace: str | None = None) -> dict:
     """One backup folder as the page lists it. Only loaf.json, the first member, is read, and nothing is hashed."""
     manifest = error = None
     archive = _archive_of(folder)
@@ -318,15 +391,16 @@ def entry(folder: Path, minimum: int) -> dict:
     return {"name": folder.name, "created": _created(manifest, folder), "size": folder_size(folder),
             "namespace": config.namespace(manifest["deployment"]) if manifest else "",
             "launcher": (folder / transfer.LAUNCHER).is_file() and not (folder / transfer.LAUNCHER).is_symlink(),
-            "parts": restore_parts(manifest) if manifest else [],
-            "details": backup_details(manifest, archive) if manifest else None, "error": error}
+            "parts": restore_parts(manifest, namespace) if manifest else [],
+            "details": backup_details(manifest, archive) if manifest else None, "error": error,
+            "verified": verified_at(folder, archive) if manifest else None}
 
 
-def scan(directory: Path, minimum: int) -> list[dict]:
+def scan(directory: Path, minimum: int, namespace: str | None = None) -> list[dict]:
     found = []
     for folder in directory.iterdir() if directory.is_dir() else ():
         if FOLDER.fullmatch(folder.name) and folder.is_dir() and not folder.is_symlink():
-            found.append(entry(folder, minimum))
+            found.append(entry(folder, minimum, namespace))
     return sorted(found, key=lambda item: (item["created"], item["name"]), reverse=True)
 
 
@@ -359,7 +433,8 @@ def inspect_path(selection: Path, minimum: int) -> dict:
         info.update({"archive_mtime": _iso(archive.stat().st_mtime),
                      "namespace": config.namespace(manifest["deployment"]),
                      "parts": restore_parts(manifest),
-                     "details": backup_details(manifest, archive), "error": None})
+                     "details": backup_details(manifest, archive), "error": None,
+                     "verified": verified_at(archive.parent, archive)})
         return info
     except BackupError:
         raise
@@ -393,7 +468,9 @@ def report_inspection(info: Mapping) -> str:
         ("Deployment", info.get("namespace") or "unknown"),
         ("Loaf version", details.get("loaf") or "unknown"),
         ("Format", str(details.get("version")) if details.get("version") is not None else "unknown"),
+        ("Encrypted", "yes, except its list of contents" if details.get("encrypted") else "no"),
         ("Launcher", "present" if info.get("launcher") else "absent"),
+        ("Verified", info.get("verified") or "not on this host"),
     ), "", "Parts"]
     items = details.get("items") or ()
     for item in items:
@@ -428,7 +505,8 @@ def launcher_available(scope) -> bool:
 def listing(scope, running: Mapping | None) -> dict:
     directory = backup_dir(scope)
     return {"dir": str(directory), "writable": writable(directory), "launcher": launcher_available(scope),
-            "parts": create_parts(scope), "backups": scan(directory, scope.settings.archive_version_min),
+            "encrypt": scope.settings.encrypt_exports, "parts": create_parts(scope),
+            "backups": scan(directory, scope.settings.archive_version_min, scope.namespace),
             "running": dict(running) if running else None}
 
 
@@ -452,17 +530,68 @@ def archive_of(folder: Path, minimum: int) -> transfer.Archive:
                                  verify_launcher=False)
 
 
+def unlock_own(scope, archive: transfer.Archive) -> bool:
+    """Open an encrypted export with this deployment's own export password. Returns whether it is open."""
+    if transfer.unlocked(archive):
+        return True
+    password = luntu.export_password(scope.project_dir, scope.namespace)
+    return password is not None and transfer.unlock(archive, password)
+
+
 # What a restore that replaces data tells before it is confirmed, on Luntu's page and for loaf import --replace.
-def replacement_text(kinds: Iterable[str]) -> str:
+def contents(kinds: Iterable[str], groups: Iterable[str] = ()) -> list[dict]:
+    """What a new export holds, for its confirmation: a row for each group of the dialog, what was made here first."""
+    kinds, lists = set(kinds), []
+    for origin, title in ((LOCAL, "Made here"), (FETCHED, "Downloaded or built")):
+        items = []
+        for _, _, label, members in (group for group in GROUPS if group[0] == origin):
+            names = [LABELS[kind] for kind in members if kind in kinds and kind != IMAGES]
+            if IMAGES in members and IMAGES in kinds:
+                names = [GROUP_LABELS[name] for name in groups]
+            if names:
+                items.append({"label": label, **({"note": ", ".join(names)} if names != [label] else {})})
+        if items:
+            lists.append({"title": title, "items": items})
+    return lists
+
+
+def _replaced(kinds: Iterable[str]) -> tuple[list[str], list[str]]:
+    """The types whose data comes back when a restore fails, and those that it replaces directly."""
     kinds = [kind for kind in transfer.TYPES if kind in set(kinds)]
     aside = [kind for kind in kinds if kind in transfer.MANAGED_VOLUMES or kind in transfer.SERVICE_TYPES]
-    direct = [kind for kind in kinds if kind not in aside]
+    return [kind for kind in aside if kind != "models"], [kind for kind in kinds if kind not in aside and kind != "models"]
+
+
+# What a restore does to the present data, for its confirmation: the parts by what happens to them.
+RESTORE_NOTES = {"luntu": "Other accounts are merged. The administrators and secrets of this deployment stay.",
+                 "source": "Only files of the same name"}
+
+
+def replacements(kinds: Iterable[str], tree: Mapping[str, Mapping]) -> list[dict]:
+    aside, direct = _replaced(kinds)
+
+    def item(kind: str) -> dict:
+        size = tree[kind].get("size") if kind in tree else None
+        return {"label": tree[kind]["label"] if kind in tree else LABELS.get(kind, "Docker images"),
+                **({"note": RESTORE_NOTES[kind]} if kind in RESTORE_NOTES else {}),
+                **({"size": transfer.format_bytes(size)} if isinstance(size, int) else {})}
+
+    return [{"title": title, "note": note, "items": [item(kind) for kind in chosen]} for title, note, chosen in (
+        ("Replaces your current data", "It comes back if the restore fails.", aside),
+        ("Replaces directly", "The present version does not come back if a later step fails.", direct),
+        ("Adds", "The models that you have stay.", [kind for kind in kinds if kind == "models"])) if chosen]
+
+
+def replacement_text(kinds: Iterable[str]) -> str:
+    kinds = set(kinds)
+    aside, direct = _replaced(kinds)
     return " ".join((
         *((f"The current data of {labels(aside)} is moved aside once the archive has been checked, and put back if the "
            "restore fails.",) if aside else ()),
         *((f"What the archive holds of {labels(direct)} replaces the present version directly. It is not put back if a "
            "later step fails.",) if direct else ()),
-        *(("The secrets of this deployment stay.",) if "luntu" in kinds else ())))
+        *(("The chat models of the archive are added; the others stay.",) if "models" in kinds else ()),
+        *(("The secrets and administrators of this deployment stay; the other accounts are merged.",) if "luntu" in kinds else ())))
 
 
 def delete_folder(scope, name: str) -> None:
@@ -471,6 +600,43 @@ def delete_folder(scope, name: str) -> None:
     hidden = folder.with_name(f".deleting-{folder.name}")
     folder.rename(hidden)
     shutil.rmtree(hidden)
+
+
+# --- The password of one export ---
+class EnteredPasswords:
+    """The passwords that were entered for one export each. Only the memory of the guard holds them: a command names one by
+    its reference, and the export takes it out."""
+    LIMIT = 16
+    SECONDS = 12 * 3600.0
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._lock = threading.Lock()
+        self._clock = clock
+        self._kept: dict[str, tuple[float, str]] = {}
+
+    def _forget(self, limit: int) -> None:
+        now = self._clock()
+        self._kept = dict([(reference, kept) for reference, kept in self._kept.items() if kept[0] > now][-limit:])
+
+    def keep(self, password: str) -> str:
+        reference = secrets.token_urlsafe(16)
+        with self._lock:
+            self._forget(self.LIMIT - 1)
+            self._kept[reference] = (self._clock() + self.SECONDS, password)
+        return reference
+
+    def holds(self, reference) -> bool:
+        with self._lock:
+            self._forget(self.LIMIT)
+            return isinstance(reference, str) and reference in self._kept
+
+    def take(self, reference) -> str | None:
+        with self._lock:
+            self._forget(self.LIMIT)
+            return self._kept.pop(reference, (0.0, None))[1] if isinstance(reference, str) else None
+
+
+ENTERED = EnteredPasswords()
 
 
 # --- The pause of Luntu ---

@@ -149,7 +149,19 @@ class TerminalServerDockerTests(unittest.TestCase):
         self.assertIn("Open Terminal workflows", text)
         self.assertIn("test_waits_for_terminal ... PASS", text)
         self.assertIn("test_waits_for_mcpo ... PASS", text)
-        self.assertIn("  OK (1 passed)", text)
+        self.assertIn("  MCPO workflow: OK (1 passed)", text)
+        self.assertIn("  Open Terminal workflows: OK (1 passed)", text)
+        self.assertIn("\nTotal\n  OK (2 passed)", text)
+
+    # A group with a switch runs only with it, although its tests carry no skip of their own.
+    def test_a_switched_off_group_is_skipped(self):
+        self.add("training", PASSING)
+        for value, expected in (("0", "Set RUN_RESEARCH_TESTS=1 for the tests of research and training."), ("1", "PASS")):
+            self.forget()
+            with patch.dict(os.environ, RUN_RESEARCH_TESTS=value):
+                code, text, _ = self.run_suite(verbose=2)
+            self.assertEqual(code, 0, text)
+            self.assertIn(expected, text)
 
     def test_parallel_results_merge_failures_skips_and_badges(self):
         self.add("mcpo", """\

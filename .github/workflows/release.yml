@@ -42,13 +42,14 @@ jobs:
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release/loaf" \
             --deb "$RUNNER_TEMP/loaf-release/"loaf_*_all.deb
 
-      - name: Attest the release binaries
+      - name: Attest the release binaries and the SBOM
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: |
             ${{ runner.temp }}/loaf-release/loaf
             ${{ runner.temp }}/loaf-release/loaf_*_all.deb
+            ${{ runner.temp }}/loaf-release/loaf-sbom.cdx.json
 
       # Update an existing draft, skip a published release, or create a new draft.
       - name: Attach assets to a draft release
@@ -59,7 +60,7 @@ jobs:
           cd "$RUNNER_TEMP/loaf-release"
           cp -- "$LOAF_PROVENANCE" loaf-provenance.jsonl
           assets=("$PWD/loaf" "$PWD/LICENSE.txt" "$PWD/"*.whl "$PWD/"*.deb
-                  "$PWD/loaf-signing-key.pem" "$PWD/SHA256SUMS" "$PWD/loaf-provenance.jsonl")
+                  "$PWD/loaf-signing-key.pem" "$PWD/loaf-sbom.cdx.json" "$PWD/SHA256SUMS" "$PWD/loaf-provenance.jsonl")
           if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             if [ "$draft" = true ]; then
               gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"

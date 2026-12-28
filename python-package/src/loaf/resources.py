@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import partial
 import json
 import shlex
 import subprocess
-import sys
 from typing import Collection, Mapping, Sequence
 
-from . import statusline, training, transfer
+from . import config, statusline, training, transfer
 
 
 KINDS = ("containers", "images", "volumes", "networks")
@@ -27,7 +27,9 @@ TERMINAL_VOLUME_CONTENT = "terminal user folders"
 # The sessions of Luntu's sign-in gate, which no archive carries.
 GATE_VOLUME = "research-ui-gate"
 # The socket of the runner's Docker proxy, which no archive carries either.
-RUNNER_DOCKER_VOLUME = "luntu-runner-docker"
+# The volumes that hold only the sockets of the Docker proxies.
+SOCKET_VOLUMES = {"luntu-runner-docker": "Job runner Docker access", "luntu-guard-docker": "Command guard Docker access",
+                  "terminal-server-docker": "Terminal server Docker access"}
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
 COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
 # Labels that the terminal provisioner sets on its own resources.
@@ -156,7 +158,7 @@ def containers(namespace: str) -> list[Resource]:
             purpose = "terminal"
         else:
             purpose = "compose"
-        found.append((not compose, name, Resource(name, (service, container_state(state), name),
+        found.append((not compose, name, Resource(name, (service or "", container_state(state), name),
                                                   compose and state["Running"], purpose=purpose)))
 
     return [resource for *_, resource in sorted(found)]
@@ -166,7 +168,8 @@ def containers(namespace: str) -> list[Resource]:
 def image_names(namespace: str) -> tuple[str, ...]:
     return (*transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
                                   include_insight=True),
-            training.image_name(namespace), training.prepare_image_name(namespace))
+            training.image_name(namespace), *(training.variant_image_name(namespace, variant) for variant in config.SWIFT_MODES),
+            training.prepare_image_name(namespace))
 
 
 # List the expected images of this deployment that are present locally.
@@ -195,7 +198,7 @@ def volumes(namespace: str) -> list[Resource]:
                 "models-training": "Research training outputs", "luntu": "Luntu state"}.get(
                 kind, f"Insight data ({kind})")
     expected[f"{namespace}-{GATE_VOLUME}"] = "Luntu sign-ins"
-    expected[f"{namespace}-{RUNNER_DOCKER_VOLUME}"] = "Job runner Docker access"
+    expected.update({f"{namespace}-{key}": content for key, content in SOCKET_VOLUMES.items()})
     listed = {}
 
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
@@ -222,8 +225,8 @@ def networks(namespace: str) -> list[Resource]:
                 purpose = "terminal-host" if record["Internal"] else "terminal-connected"
             else:
                 purpose = "terminal-workspace"
-        found.append((not compose, name, Resource(name, (purpose, "yes" if record["Internal"] else "no", name),
-                                                  purpose=purpose)))
+        found.append((not compose, name, Resource(name, (purpose or "", "yes" if record["Internal"] else "no", name),
+                                                  purpose=purpose or "")))
 
     return [resource for *_, resource in sorted(found)]
 
@@ -262,7 +265,7 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-tools",
              *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys),
-             f"{namespace}-{GATE_VOLUME}", f"{namespace}-{RUNNER_DOCKER_VOLUME}"]),
+             f"{namespace}-{GATE_VOLUME}", *(f"{namespace}-{key}" for key in SOCKET_VOLUMES)]),
         "images": "Remove the images " + ", ".join(image_names(namespace)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
@@ -308,7 +311,7 @@ def leftovers(namespace: str) -> dict[str, list[Resource]]:
 def prune(namespace: str, found: Mapping[str, Sequence[Resource]], *, cache: bool, verbose: bool, status: statusline.Steps) -> None:
     for kind, noun in (("containers", "container"), ("networks", "network")):
         if names := [resource.name for resource in found[kind]]:
-            status.run(f"Remove {quantity(len(names), noun)}", lambda: run([noun, "rm", *names], verbose=verbose))
+            status.run(f"Remove {quantity(len(names), noun)}", partial(run, [noun, "rm", *names], verbose=verbose))
     if found["images"]:
         status.run(f"Remove {quantity(len(found['images']), 'untagged image')}", lambda: run(
             ["image", "prune", "--force", "--filter", f"label={transfer.COMPOSE_PROJECT_LABEL}={namespace}"], verbose=verbose))
@@ -357,10 +360,10 @@ def remove_selected(chosen: Mapping[str, Sequence[Resource]], *, verbose: bool, 
         if names := [resource.name for resource in chosen.get(kind, ())]:
             if running := [resource.name for resource in chosen[kind] if resource.service_running]:
                 status.run(f"Stop {quantity(len(running), 'service container')}",
-                           lambda: run(["container", "stop", *running], verbose=verbose))
+                           partial(run, ["container", "stop", *running], verbose=verbose))
             noun = kind.removesuffix("s")
             status.run(f"Remove {quantity(len(names), noun)}",
-                       lambda: run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
+                       partial(run, [noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
     return sum(map(len, chosen.values()))
 
 
@@ -389,7 +392,7 @@ def remove(namespace: str, kinds: Sequence[str], *, verbose: bool, status: statu
             running = [resource.name for resource in containers(namespace) if resource.service_running]
             if running:
                 status.run(f"Stop {quantity(len(running), 'service container')}",
-                           lambda: run(["container", "stop", *running], verbose=verbose))
+                           partial(run, ["container", "stop", *running], verbose=verbose))
 
         resources = COLLECTORS[kind](namespace)
         if not resources:
@@ -398,7 +401,7 @@ def remove(namespace: str, kinds: Sequence[str], *, verbose: bool, status: statu
         noun = kind.removesuffix("s")
         names = [resource.name for resource in resources]
         status.run(f"Remove {quantity(len(resources), noun)}",
-                   lambda: run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
+                   partial(run, [noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
         removed += len(resources)
 
     return removed

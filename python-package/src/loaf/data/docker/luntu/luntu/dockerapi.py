@@ -2,6 +2,7 @@
 
 import json
 import struct
+from typing import Any
 from urllib.parse import quote
 
 from aiohttp import ClientSession, ClientTimeout, UnixConnector
@@ -18,7 +19,9 @@ class DockerError(Exception):
 
 def demux(data: bytes) -> tuple[str, str]:
     """The standard output and error text of a non-TTY log stream: frames of an 8-byte header and the payload."""
-    out, err, position = [], [], 0
+    out: list[bytes] = []
+    err: list[bytes] = []
+    position = 0
     while position + 8 <= len(data):
         stream, size = struct.unpack(">BxxxI", data[position:position + 8])
         payload = data[position + 8:position + 8 + size]
@@ -36,7 +39,7 @@ class Docker:
 
     # `timeout` is the whole request's limit in seconds; None keeps the session's, 0 waits without a limit.
     async def request(self, method: str, path: str, *, body=None, params=None, raw=False, timeout=None):
-        options = {"timeout": ClientTimeout(total=timeout or None)} if timeout is not None else {}
+        options: dict[str, Any] = {"timeout": ClientTimeout(total=timeout or None)} if timeout is not None else {}
         async with self.session.request(method, API + path, json=body, params=params, **options) as response:
             data = await response.read()
             if response.status >= 400:

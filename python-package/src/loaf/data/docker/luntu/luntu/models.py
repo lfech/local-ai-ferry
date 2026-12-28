@@ -54,7 +54,7 @@ def describe(folder: Path, root: Path) -> dict:
 
 def fingerprint(folder: Path) -> tuple:
     """Changes with the files that decide a model's type and chat template."""
-    changed = []
+    changed: list[int | None] = []
     for name in ("config.json", "tokenizer_config.json", "chat_template.jinja"):
         try:
             changed.append((folder / name).stat().st_mtime_ns)

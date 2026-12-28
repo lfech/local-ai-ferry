@@ -273,8 +273,8 @@ class RecoveryTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name)
         self.note = transfer.import_note(self.project, "t")
-        self.assertEqual(self.note, self.project / "data/.loaf-import-t.json")
-        self.note.parent.mkdir()
+        self.assertEqual(self.note, self.project / "data/state/.loaf-import-t.json")
+        self.note.parent.mkdir(parents=True)
         self.note.write_text(json.dumps({"stash": "s", "volumes": [["t-a", []], ["t-b", ["x"]]], "created": ["t-c"]}))
         self.calls = {}
         for name, value in (("existing_volume", {"Name": "v"}), ("require_helper_image", None), ("_wait_for_helpers", None),

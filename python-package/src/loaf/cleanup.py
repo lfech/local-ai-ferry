@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import zlib
 
-from . import assets, config, locks, luntu, setup, transfer
+from . import assets, config, locks, setup, transfer
 
 
 STAGING_PREFIXES = (".loaf-backup-", ".loaf-restore-", ".loaf-toolkit-", ".loaf-badges-", ".loaf-bootstrap-",
@@ -230,7 +230,7 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
             targets.add(runtime)
 
         protected = protected_files(project, system_config) if targets else set()
-        planned = []
+        planned: list[Path] = []
         caches = {project / name for name in OFFLINE_ONLY_PATHS} | {setup.data_path(project, setup.INSTALL_CACHE)}
         runtime_downloads = setup.PYTHON_RUNTIME_DIR.relative_to(setup.INSTALL_CACHE)
 

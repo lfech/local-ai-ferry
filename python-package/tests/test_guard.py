@@ -373,12 +373,12 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         summary = await self.call("GET", "/system/summary", account="nobody")
         self.assertTrue(summary["guard"])
         self.assertIsNone(summary["command"])
-        self.assertEqual((summary["online"], summary["mode"]), (False, "offline"))
+        self.assertEqual((summary["online"], summary["mode"]), (True, "online"))
         for field in ("online", "mode", "chat", "insight", "research", "models", "command", "guard"):
             self.assertIn(field, summary)
 
         overview = await self.call("GET", "/system/overview", account="viewer")
-        self.assertFalse(overview["online"])
+        self.assertTrue(overview["online"])
         self.assertEqual({card["label"] for card in overview["cards"]},
                          {"Running", "Images", "Volumes", "Free disk"})
         self.assertTrue(overview["groups"])
@@ -412,6 +412,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         denied = await self.call("GET", "/system/images/leftovers", account="nobody", expect=403)
         self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
 
+        self.store.save({"online.enabled": "false"})
         offline = await self.call("POST", "/system/images/digest", account="operator",
                                   body={"reference": "ollama/ollama:0.80.0"}, expect=409)
         self.assertEqual(offline["error"], "loaf is offline: looking up a version needs the internet.")
@@ -564,19 +565,6 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.store.add_audit("sign-in", "typed-secret", {"name": "typed-secret", "result": "failed"})
         hidden = (await self.call("GET", "/system/audit?limit=1", account="viewer"))[0]
         self.assertNotIn("typed-secret", json.dumps(hidden))
-
-    # Issue 31: the account panel shows which administrator a restore kept and what follows a password.
-    async def test_the_accounts_answer_marks_held_administrators(self):
-        listed = {row["id"]: row for row in await self.call("GET", "/accounts", account="admin")}
-        self.assertEqual({row["held"] for row in listed.values()}, {False})
-        self.assertNotIn("held_until", listed["admin"])
-        entries = [{"id": "chief", "name": "chief", "permissions": list(accounts.ALL)},
-                   {"id": "admin", "name": "admin", "permissions": ["r.view"]}]
-        self.store.restore_accounts(entries, accounts.NO_ACCOUNT)
-        listed = {row["id"]: row for row in await self.call("GET", "/accounts", account="admin")}
-        self.assertEqual({key: listed["admin"][key] for key in ("held", "held_until", "held_removed", "held_name")},
-                         {"held": True, "held_until": ["chief"], "held_removed": False, "held_name": "admin"})
-        self.assertFalse(listed["chief"]["held"])
 
     # Issue 33: the names of research owners for r.all, and the record of a change of another account's research.
     async def test_research_owners_and_changes_for_another_account(self):
@@ -748,13 +736,14 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(interrupts.requested())
 
     async def test_a_start_of_the_guard_undoes_an_interrupted_restore_first(self):
+        self.assertTrue(self.guard._recovered.wait(10))  # its own thread checks too
         with mock.patch.object(transfer, "recover_import") as recover:
             self.guard._undo_interrupted_restore()
             recover.assert_not_called()
             self.assertEqual(self.store.commands(), [])
             scope = self.runtime.scope()
             note = transfer.import_note(scope.project_dir, scope.namespace)
-            note.parent.mkdir(exist_ok=True)
+            note.parent.mkdir(parents=True, exist_ok=True)
             note.write_text("{}")
             self.guard._undo_interrupted_restore()
             recover.side_effect = transfer.TransferError("in use")

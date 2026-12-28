@@ -219,7 +219,7 @@ def dashboards_notes(settings: config.Settings) -> list[tuple[str, str]]:
 
 # Select the Compose overlays of the insight services.
 def compose_files(settings: config.Settings) -> tuple[Path, ...]:
-    files = ()
+    files: tuple[Path, ...] = ()
     if enabled(settings, "telemetry"):
         files += (assets.DATA_DIR / "compose.insight-telemetry.yml",)
     # The measurement and model workers reach the serving Ollama over an internal network.

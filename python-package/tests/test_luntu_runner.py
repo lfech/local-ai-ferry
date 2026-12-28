@@ -790,7 +790,8 @@ class TemplateTests(unittest.TestCase):
                              {"loaf.luntu.job": job["id"], "loaf.luntu.type": "export"})
         mounts = prepare["HostConfig"]["Mounts"]
         self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"]) for m in mounts],
-                         [("/runs", "loaf-rx-models-training", None, False)])
+                         [("/runs/ui", "loaf-rx-models-training", {"Subpath": "ui"}, True),
+                          ("/runs/exports", "loaf-rx-models-training", {"Subpath": "exports"}, False)])
         env = json.loads(next(e for e in prepare["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))[len("LOAF_LUNTU_EXPORT="):])
         self.assertEqual(env, {"action": "prepare", "root": "/runs/exports", "pending": f".pending-{folder}",
                                "folder": folder, "checkpoint": job["checkpoint"], "quantization": "Q8_0"})
@@ -1630,7 +1631,7 @@ class DetectWorkerTests(unittest.TestCase):
 # --- Queue, retries, cancellation and HTTP, against a scripted Docker ---
 if HAS_AIOHTTP:
     from aiohttp.test_utils import TestClient, TestServer
-    from luntu import runner as runner_module
+    from luntu import dockerapi, runner as runner_module
 
 KEY = "k" * 40
 ACTOR_KEY = b"a" * 32
@@ -2098,6 +2099,63 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         cached = list(Path(self.runner.config.state).glob("schema-*.json"))
         self.assertEqual(len(cached), 1)
 
+    async def test_a_failed_gpu_probe_says_what_to_do(self):
+        await self.start(FakeDocker(), gpus="all")
+        for problem, text in (("Docker answered 404: No such image: loaf/swift:latest", "worker image is not built"),
+                              ('could not select device driver "nvidia" with capabilities: [[gpu]]', "nvidia-ctk runtime configure")):
+            self.runner.gpu_answer = None
+            with self.subTest(problem), mock.patch.object(self.runner, "probe", side_effect=RuntimeError(problem)):
+                info = await self.runner.gpu_info()
+                self.assertEqual((info["mode"], info["gpus"]), ("gpu", []))
+                self.assertIn(text, info["error"])
+
+    async def test_many_callers_share_one_gpu_probe(self):
+        gpus = [{"index": 0, "name": "A", "total_mib": 100, "free_mib": 90}]
+        await self.start(FakeDocker(gpus=gpus), gpus="all")
+        gate, calls, probe = asyncio.Event(), [], self.runner.probe
+
+        async def slow(*args, **kwargs):
+            calls.append(args)
+            await gate.wait()
+            return await probe(*args, **kwargs)
+
+        with mock.patch.object(self.runner, "probe", slow):
+            waiting = [asyncio.ensure_future(self.runner.gpu_info()) for _ in range(20)]
+            await asyncio.sleep(0)
+            waiting.pop(0).cancel()  # a page that is closed does not end the probe of the others
+            await asyncio.sleep(0)
+            gate.set()
+            answers = await asyncio.gather(*waiting)
+            self.assertEqual(len(calls), 1)
+            self.assertTrue(all(answer["gpus"] == gpus for answer in answers))
+
+    async def test_pages_wait_after_a_slow_or_failed_gpu_probe_and_jobs_do_not(self):
+        await self.start(FakeDocker(), gpus="all")
+        with mock.patch.object(self.runner, "probe", side_effect=TimeoutError()) as probe, \
+                mock.patch.object(runner_module, "time") as time_module:
+            clock = time_module.monotonic
+            clock.side_effect = [0, 60]  # the probe takes a minute
+            self.assertIn("did not finish in time", (await self.runner.gpu_info())["error"])
+            clock.side_effect = None
+            clock.return_value = 170
+            self.assertIn("did not finish in time", (await self.runner.gpu_info())["error"])
+            self.assertEqual(probe.call_count, 1)
+            await self.runner.gpu_info(fresh=True)
+            self.assertEqual(probe.call_count, 2)
+
+    async def test_leftover_probes_are_removed_before_the_next_probe(self):
+        await self.start(FakeDocker(), gpus="all")
+        left = [{"Id": "late", "Names": ["/loaf-rx-luntu-probe-1"]}, {"Id": "used", "Names": ["/loaf-rx-luntu-probe-2"]}]
+        self.runner.probes.add("loaf-rx-luntu-probe-2")
+        with mock.patch.object(self.docker, "create", side_effect=TimeoutError()), self.assertRaises(TimeoutError):
+            await self.runner.probe(["-c", "1"])
+        with mock.patch.object(self.docker, "list", return_value=left) as listed:
+            await self.runner.probe(["-c", "1"])
+            await self.runner.probe(["-c", "1"])
+        listed.assert_called_once_with(f"{template.LABEL_JOB}=probe", f"{template.LABEL_NAMESPACE}=loaf-rx")
+        self.assertIn("late", self.docker.removed)
+        self.assertNotIn("used", self.docker.removed)
+
     async def test_the_gpu_probe_reports_assigned_indices(self):
         gpus = [{"index": 0, "name": "A", "total_mib": 100, "free_mib": 90}, {"index": 1, "name": "B", "total_mib": 100,
                                                                               "free_mib": 80}]
@@ -2175,7 +2233,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         request = json.loads(next(e for e in discard["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))
                              [len("LOAF_LUNTU_EXPORT="):])
         self.assertEqual((request["action"], request["root"]), ("discard", "/runs/exports"))
-        self.assertEqual(discard["HostConfig"]["Mounts"][0]["Target"], "/runs")
+        self.assertEqual(discard["HostConfig"]["Mounts"][0]["Target"], "/runs/ui")
         self.assertEqual(sorted(self.docker.removed), sorted(i for i, _, _ in self.docker.created))
 
     async def test_a_refused_registration_fails_the_export_and_keeps_a_finished_pending_folder(self):
@@ -2598,10 +2656,10 @@ class WaitingStepTests(unittest.IsolatedAsyncioTestCase):
 
         async def create(name, body):
             if broken["on"] and name.endswith("-queued"):
-                raise runner_module.DockerError(500, "no space left")
+                raise dockerapi.DockerError(500, "no space left")
             return await real(name, body)
         docker.create = create
-        with self.assertRaises(runner_module.DockerError):
+        with self.assertRaises(dockerapi.DockerError):
             await runner.submit(train_job())
         self.assertEqual((runner.jobs, docker.trainings()), ({}, []))
         with mock.patch.object(runner_module, "RELEASE_RETRY_SECONDS", 0.02):
@@ -2957,7 +3015,7 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_docker_errors_are_502(self):
         async def broken(*args, **kwargs):
-            raise runner_module.DockerError(500, "boom")
+            raise dockerapi.DockerError(500, "boom")
         self.docker.image_id = broken
         response = await self.client.get("/schema/sft", headers=self.AUTH)
         self.assertEqual(response.status, 502)
@@ -2970,7 +3028,6 @@ class DockerClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self):
         from aiohttp import web
-        from luntu import dockerapi
         self.folder = tempfile.mkdtemp(prefix="luntu-docker-")
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
 

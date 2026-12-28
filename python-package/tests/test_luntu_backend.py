@@ -24,7 +24,7 @@ import loaf.actor  # noqa: E402
 
 LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
-from luntu import datasets, jobs, models, privileges, recipes, signing  # noqa: E402
+from luntu import datasets, jobs, models, privileges, recipes, runmeta, signing  # noqa: E402
 from luntu.store import Store  # noqa: E402
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
@@ -339,7 +339,7 @@ class EvaluationMetricTests(unittest.TestCase):
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the Luntu API tests.")
 class CompareLabelTests(unittest.TestCase):
     def test_the_comparison_names_models_and_checkpoints_without_worker_paths(self):
-        label = app_module.model_label
+        label = backend.model_label
         self.assertEqual([label(v) for v in ("/models/qwen05", "/models/hub/Qwen3-0.6B",
                                              "/runs/luntu/admin/p1/r2/checkpoint-3", "/runs/luntu/admin/p1/r2/v0/checkpoint-7",
                                              "@result", None, "")],
@@ -491,8 +491,7 @@ class DropRootTests(unittest.TestCase):
 if HAS_AIOHTTP:
     from aiohttp import FormData, web
     from aiohttp.test_utils import TestClient, TestServer
-    from luntu import app as app_module
-    from luntu import control as control_module
+    from luntu import app as app_module, backend, background, common, control as control_module, planning
 
     GUARD_KEY = "guard-key-0123456789abcdef"
     # What the guard says about the encryption of the secrets.
@@ -756,7 +755,7 @@ class FakeRunner:
     async def call(self, method, path, body=None, timeout=None):
         self.calls.append((method, path))
         if self.down or (self.down_for_jobs and path == "/jobs"):
-            raise app_module.RunnerUnavailable("the runner is not reachable: down")
+            raise common.RunnerUnavailable("the runner is not reachable: down")
         if method == "GET" and path.startswith("/hub/models"):
             self.hub_calls.append(path)
             return self.hub_response or (200, self.hub_models)
@@ -832,7 +831,7 @@ class RunnerClientTests(unittest.IsolatedAsyncioTestCase):
         server = TestServer(server_app)
         await server.start_server()
         self.addAsyncCleanup(server.close)
-        runner = app_module.Runner(f"http://127.0.0.1:{server.port}", RUNNER_KEY)
+        runner = common.Runner(f"http://127.0.0.1:{server.port}", RUNNER_KEY)
         self.addAsyncCleanup(runner.close)
         token = control_module.actor_token.set("signed-actor-token")
         try:
@@ -886,14 +885,14 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.fake_guard.close)
         guard_key = self.folder / "luntu-guard-key"
         guard_key.write_text(GUARD_KEY, encoding="utf-8")
-        settings = app_module.Settings(**{name: str(self.folder / name) for name in
+        settings = common.Settings(**{name: str(self.folder / name) for name in
                                           ("state", "runs", "models", "datasets", "sources", "web")},
                                        online=self.online, poll_seconds=0.05,
                                        guard_url=self.fake_guard.url, guard_key_file=str(guard_key))
         self.runner = FakeRunner()
         command_guard = control_module.Guard(settings.guard_url, settings.guard_key_file)
         self.addAsyncCleanup(command_guard.close)
-        self.luntu = app_module.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY,
+        self.luntu = backend.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY,
                                       guard=command_guard)
         self.addCleanup(self.luntu.store.close)
         self.client = TestClient(TestServer(app_module.make_app(self.luntu)))
@@ -1033,7 +1032,7 @@ class BackupPauseTests(ApiTestCase):
 
     async def test_a_pause_answers_503_closes_the_ledger_and_reopens_it(self):
         project = await self.project()
-        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        watcher = asyncio.ensure_future(background.watch_pause(self.luntu, interval=0.02))
         self.addCleanup(watcher.cancel)
         self.fake_guard.pause = {"paused": True, "title": "Restoring x", "progress": "Replacing"}
         await self.until(lambda: {"paused": True} in self.fake_guard.acks)
@@ -1055,14 +1054,14 @@ class BackupPauseTests(ApiTestCase):
                             for c in self.fake_guard.requests if c["path"] in ("/pause", "/pause/ack")))
 
         self.fake_guard.pause = {"paused": False}
-        with mock.patch.object(app_module, "reindex", wraps=app_module.reindex) as reindex:
+        with mock.patch.object(background, "reindex", wraps=background.reindex) as reindex:
             await self.until(lambda: {"paused": False} in self.fake_guard.acks)
             reindex.assert_called_once()
         self.assertIsNone(self.luntu.paused)
         self.assertEqual([entry["id"] for entry in await self.get("projects")], [project["id"]])
 
     async def test_requests_in_flight_delay_the_acknowledgement(self):
-        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        watcher = asyncio.ensure_future(background.watch_pause(self.luntu, interval=0.02))
         self.addCleanup(watcher.cancel)
         self.luntu.busy += 1
         self.fake_guard.pause = {"paused": True, "title": "t", "progress": None}
@@ -1073,7 +1072,7 @@ class BackupPauseTests(ApiTestCase):
         await self.until(lambda: {"paused": True} in self.fake_guard.acks)
 
     async def test_an_ended_pause_that_never_closed_the_ledger_leaves_it_open(self):
-        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        watcher = asyncio.ensure_future(background.watch_pause(self.luntu, interval=0.02))
         self.addCleanup(watcher.cancel)
         self.luntu.busy += 1
         self.fake_guard.pause = {"paused": True, "title": "t", "progress": None}
@@ -1084,12 +1083,12 @@ class BackupPauseTests(ApiTestCase):
         self.assertEqual(await self.get("projects"), [])
 
     async def test_a_failing_reindex_still_reopens_the_ledger_and_ends_the_pause(self):
-        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        watcher = asyncio.ensure_future(background.watch_pause(self.luntu, interval=0.02))
         self.addCleanup(watcher.cancel)
         self.fake_guard.pause = {"paused": True, "title": "Restoring x", "progress": None}
         await self.until(lambda: {"paused": True} in self.fake_guard.acks)
         self.fake_guard.pause = {"paused": False}
-        with mock.patch.object(app_module, "reindex", side_effect=RuntimeError("bad index")):
+        with mock.patch.object(background, "reindex", side_effect=RuntimeError("bad index")):
             await self.until(lambda: {"paused": False} in self.fake_guard.acks)
         self.assertIsNone(self.luntu.paused)
         self.assertEqual(await self.get("projects"), [])
@@ -1253,7 +1252,7 @@ class ProjectTests(ApiTestCase):
         self.assertTrue((self.folder / "runs" / "luntu" / "alice" / project["id"]).is_dir())
         detail = await self.get(f"runs/{run['id']}")
         self.assertEqual((detail["project"], detail["status"]), (None, "succeeded"))
-        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(background.reindex(self.luntu), 0)
         self.assertEqual(self.luntu.store.projects("alice"), [])
         self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
 
@@ -1276,7 +1275,7 @@ class ProjectTests(ApiTestCase):
         self.assertIsNotNone(self.luntu.store.run("alice", unused["id"]))
         self.assertTrue(folder.is_dir())
         self.assertTrue(unused_folder.is_dir())
-        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(background.reindex(self.luntu), 0)
         self.assertIsNone(self.luntu.store.project("alice", project["id"]))
         self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [other["id"]])
 
@@ -1284,7 +1283,7 @@ class ProjectTests(ApiTestCase):
         project, run = await self.finished_run()
         folder = self.luntu.run_folder("alice", project["id"], run["id"])
         await self.api("DELETE", f"runs/{run['id']}", expect=200)
-        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(background.reindex(self.luntu), 0)
         self.assertIsNone(self.luntu.store.run("alice", run["id"]))
         self.assertTrue(folder.is_dir())
         # An old folder without a ledger row also does not resurrect a training the account deleted.
@@ -1293,7 +1292,7 @@ class ProjectTests(ApiTestCase):
         self.finish_run(started)
         await self.api("DELETE", f"projects/{project['id']}", expect=200)
         self.luntu.store.db.execute("DELETE FROM runs")
-        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(background.reindex(self.luntu), 0)
         self.assertEqual(self.luntu.store.projects("alice"), [])
         self.assertEqual(self.luntu.store.runs("alice"), [])
 
@@ -1596,7 +1595,7 @@ class SourceFolderTests(ApiTestCase):
                                            "sha256": "0" * 64, "type": "vhd", "source": "repo"}])
         (folder / "report.json").write_text(json.dumps({"rows": 1, "files": {"total": 2}}), encoding="utf-8")
         self.runner.statuses[answer["id"]] = job_status("succeeded", type="prepare")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         datasets_now = self.luntu.store.datasets("alice", project["id"])
         self.assertEqual([(d["name"], d["rows"], d["format"], d["origin"]) for d in datasets_now],
                          [("repo-corpus", 1, "text", "prepare")])
@@ -1609,7 +1608,7 @@ class SourceFolderTests(ApiTestCase):
         progress = {"prepare_progress": {"phase": "convert", "done": 1, "total": 2}}
         self.runner.log = ["collected 3 entries", json.dumps(progress)]
         self.runner.statuses[answer["id"]] = job_status("running", type="prepare", progress=0.475, phase="Converting documents")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         run = await self.get(f"runs/{answer['id']}")
         self.assertEqual((run["status"], run["progress"], run["phase"]), ("running", 0.475, "Converting documents"))
         listed = {item["name"]: item for item in await self.get("sources")}
@@ -1627,13 +1626,13 @@ class SourceFolderTests(ApiTestCase):
     async def test_a_prepare_without_progress_lines_has_no_bar_and_a_finished_one_drops_its_phase(self):
         answer = await self.post("sources/repo/prepare", {}, expect=201)
         self.runner.statuses[answer["id"]] = job_status("running", type="prepare")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         run = await self.get(f"runs/{answer['id']}")
         self.assertIsNone(run["progress"])
         self.assertNotIn("phase", run)
         self.luntu.phases[answer["id"]] = "Cleaning"
         self.runner.statuses[answer["id"]] = job_status("failed", type="prepare", error="boom")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertNotIn(answer["id"], self.luntu.phases)
 
     async def test_a_failed_or_cancelled_prepare_leaves_no_dataset(self):
@@ -1641,7 +1640,7 @@ class SourceFolderTests(ApiTestCase):
         folder = self.luntu.dataset_folder("alice", answer["dataset"])
         write_jsonl(folder, "data.jsonl", [{"text": "partial"}])  # no report.json: the worker did not finish
         self.runner.statuses[answer["id"]] = job_status("failed", type="prepare", error="boom")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertFalse(folder.exists())
         self.assertEqual(self.luntu.store.datasets("alice"), [])
         self.assertEqual((await self.get(f"runs/{answer['id']}"))["status"], "failed")
@@ -1723,6 +1722,10 @@ class ArchiveSourceTests(ApiTestCase):
         job = self.runner.jobs[-1]
         self.assertEqual((job["type"], job["source"], job["source_volume"]), ("prepare", "papers", True))
         self.assertEqual(started["id"], job["id"])
+        # A repeat reads the uploaded source as well, not a folder of the host.
+        self.luntu.store.update_run(job["id"], status="failed")
+        await self.post(f"runs/{job['id']}/repeat", {}, expect=201)
+        self.assertEqual((self.runner.jobs[-1]["source"], self.runner.jobs[-1].get("source_volume")), ("papers", True))
 
         bad = FormData()
         bad.add_field("name", "unsafe")
@@ -1739,7 +1742,7 @@ class ArchiveSourceTests(ApiTestCase):
                 tar.addfile(info)
         corrupt = whole[:30] + bytes(byte ^ 0xFF for byte in whole[30:60]) + whole[60:]
         for label, data in (("truncated", whole[:len(whole) // 2]), ("corrupt", corrupt), ("folders", folders.getvalue())):
-            with self.subTest(label), mock.patch.object(app_module, "MAX_SOURCE_FILES", 10):
+            with self.subTest(label), mock.patch.object(common, "MAX_SOURCE_FILES", 10):
                 broken = FormData()
                 broken.add_field("name", "broken")
                 broken.add_field("file", data, filename="broken.tar.gz", content_type="application/gzip")
@@ -1792,7 +1795,7 @@ class GenerateTests(ApiTestCase):
         write_jsonl(folder, "data.jsonl", [{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}])
         (folder / "report.json").write_text(json.dumps({"rows": 1}), encoding="utf-8")
         self.runner.statuses[answer["id"]] = job_status("succeeded", type="generate")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         rows = {d["id"]: (d["name"], d["rows"], d["format"], d["origin"]) for d in self.luntu.store.datasets("alice", project["id"])}
         self.assertEqual(rows[answer["dataset"]], ("generated-qa", 1, "messages", "generate"))
         self.assertEqual(rows[source["id"]], ("corpus", 1, "text", "upload"))
@@ -1817,7 +1820,7 @@ class GenerateTests(ApiTestCase):
         folder = self.luntu.dataset_folder("alice", answer["dataset"])
         write_jsonl(folder, "data.jsonl", [{"text": "partial"}])
         self.runner.statuses[answer["id"]] = job_status("failed", type="generate", error="boom")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertFalse(folder.exists())
         self.assertEqual({d["id"] for d in self.luntu.store.datasets("alice", project["id"])},
                          {messages["id"], text["id"]})
@@ -1989,12 +1992,12 @@ class ModelApiTests(ApiTestCase):
         # The job's phase and success come from the runner.
         self.runner.statuses[created["id"]] = job_status("running", type="promote", progress=0.3,
                                                           phase="Merging into a research model")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         active = await self.get(f"runs/{created['id']}")
         self.assertEqual((active["status"], active["progress"], active["phase"]),
                          ("running", 0.3, "Merging into a research model"))
         self.runner.statuses[created["id"]] = job_status("succeeded", type="promote", progress=1.0)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         done = await self.get(f"runs/{created['id']}")
         self.assertEqual((done["status"], done["progress"], "phase" in done), ("succeeded", 1.0, False))
 
@@ -2837,15 +2840,15 @@ class TrainingWorkflowTests(ApiTestCase):
     async def test_a_decided_chat_template_needs_no_choice(self):
         for decided, matches, text in (("chat_template", ["qwen2_5"], "same prompts"), ("registry", None, "assigns"),
                                        ("configuration", None, "configuration")):
-            found = app_module.plan_template(None, None, {"model_type": "qwen2", "template": "qwen2_5", "matches": matches,
+            found = planning.plan_template(None, None, {"model_type": "qwen2", "template": "qwen2_5", "matches": matches,
                                                           "decided_by": decided, "choices": ["qwen2_5", "qwen"]})
             self.assertEqual((found["value"], found["needed"], found["choices"]), ("qwen2_5", False, ["qwen2_5", "qwen"]))
             self.assertIn(text, found["reason"])
             self.assertNotIn("differs", found["reason"])
-        self.assertIn("plain text", app_module.plan_template(None, None, {"template": "dummy"})["reason"])
-        unknown = app_module.plan_template(None, None, {})
+        self.assertIn("plain text", planning.plan_template(None, None, {"template": "dummy"})["reason"])
+        unknown = planning.plan_template(None, None, {})
         self.assertEqual((unknown["value"], unknown["needed"]), (None, False))
-        changed = app_module.plan_template("qwen", "qwen2_5", {"matches": ["qwen2_5"]})
+        changed = planning.plan_template("qwen", "qwen2_5", {"matches": ["qwen2_5"]})
         self.assertIn("was trained with qwen2_5", changed["reason"])
 
     # T2
@@ -3024,7 +3027,7 @@ class TrainingWorkflowTests(ApiTestCase):
         (folder / "checkpoint-4" / "adapter_config.json").write_text("{}")
         self.runner.statuses[second["id"]] = job_status("running", result={
             "run": first["id"], "checkpoint": "checkpoint-4", "rule": "last", "step": 4, "metric": None, "value": None})
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         current = self.luntu.store.run("alice", second["id"])
         self.assertEqual((current["arguments"]["adapters"], current["arguments"]["ref_adapters"]),
                          (["/ckpt/checkpoint-4"], ["/ckpt/checkpoint-4"]))
@@ -3108,7 +3111,7 @@ class TrainingWorkflowTests(ApiTestCase):
     async def test_an_account_that_may_not_run_loses_its_waiting_steps(self):
         project, dataset = await self.dataset()
         _, _, second = await self.waiting_step(project, dataset)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual(self.runner.withdrawn, [])
         permissions = self.fake_guard.accounts["alice"]["permissions"]
         for change, word in (({"permissions": [p for p in permissions if p != "r.run"]}, "r.run"),
@@ -3307,14 +3310,14 @@ class TrainingWorkflowTests(ApiTestCase):
         self.assertEqual((self.luntu.store.project("alice", project["id"])["name"],
                           self.luntu.store.dataset("alice", dataset)["name"], self.fake_guard.on_behalf),
                          (project["name"], dataset_name, []))
-        self.assertEqual(app_module.runmeta.get(self.luntu.store, run["id"])["notes"], "")
+        self.assertEqual(runmeta.get(self.luntu.store, run["id"])["notes"], "")
         # r.all.write without the job permission starts nothing.
         jobs_before = len(self.runner.jobs)
         await self.api("POST", f"runs/{run['id']}/repeat", "lister", json_body={}, expect=403)
         self.assertEqual(len(self.runner.jobs), jobs_before)
         # With it, changes act for the owner and Activity names both.
         await self.api("PATCH", f"runs/{run['id']}", "manager", json_body={"notes": "checked"}, expect=200)
-        self.assertEqual(app_module.runmeta.get(self.luntu.store, run["id"])["notes"], "checked")
+        self.assertEqual(runmeta.get(self.luntu.store, run["id"])["notes"], "checked")
         renamed = await self.post(f"projects/{project['id']}/rename", {"name": "renamed"}, "manager", expect=200)
         self.assertEqual(renamed["name"], "renamed")
         repeated = await self.post(f"runs/{run['id']}/repeat", {}, "manager", expect=201)
@@ -3378,11 +3381,11 @@ class SyncTests(ApiTestCase):
     async def test_the_ledger_follows_the_runner(self):
         run = await self.start()
         self.runner.statuses[run["id"]] = job_status("running", attempts=[{"attempt": 1, "oom": True}], attempt=1)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         current = await self.get(f"runs/{run['id']}")
         self.assertEqual((current["status"], current["attempts"], current["attempt_list"][0]["oom"]), ("running", 1, True))
         self.runner.statuses[run["id"]] = job_status("failed", error="ValueError: x", exit_code=1)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         failed = await self.get(f"runs/{run['id']}")
         self.assertEqual((failed["status"], failed["error"]), ("failed", "ValueError: x"))
         self.assertEqual(self.luntu.store.active_runs(), [])
@@ -3394,7 +3397,7 @@ class SyncTests(ApiTestCase):
         live = await self.get(f"runs/{run['id']}")
         self.assertEqual((live["progress"], live["last_loss"]), (0.25, 11.93))
         self.runner.statuses[run["id"]] = job_status("succeeded")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         done = await self.get(f"runs/{run['id']}")
         self.assertEqual((done["status"], done["progress"], done["last_loss"]), ("succeeded", 1.0, 11.93))
 
@@ -3410,7 +3413,7 @@ class SyncTests(ApiTestCase):
         self.runner.statuses[first["id"]] = job_status("succeeded")
         self.runner.statuses[second["id"]] = job_status("queued", result={
             "run": first["id"], "checkpoint": "checkpoint-2", "rule": "best", "step": 2, "metric": "loss", "value": 1.5})
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         current = await self.get(f"runs/{second['id']}")
         path = f"/runs/luntu/alice/{project['id']}/{first['id']}/checkpoint-2"
         self.assertEqual((current["status"], current["model"]), ("queued", path))
@@ -3418,7 +3421,7 @@ class SyncTests(ApiTestCase):
                          (path, "best", "eval loss"))
         third = await self.post("runs", self.plan_body(project, upload["id"], model="@result", after=first["id"]),
                                 expect=201)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         lost = await self.get(f"runs/{third['id']}")
         self.assertEqual(lost["status"], "cancelled")
         self.assertIn("lost the waiting step", lost["error"])
@@ -3427,7 +3430,7 @@ class SyncTests(ApiTestCase):
         ok, bad = await self.start(), await self.start()
         folder = self.luntu.run_folder("alice", ok["project"], ok["id"])
         (folder / "manifest.json").write_text(json.dumps({"exit_code": 0}))
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual(self.luntu.store.run("alice", ok["id"])["status"], "succeeded")
         lost = self.luntu.store.run("alice", bad["id"])
         self.assertEqual((lost["status"], lost["error"]), ("failed", "the runner lost the job"))
@@ -3435,7 +3438,7 @@ class SyncTests(ApiTestCase):
     async def test_an_unreachable_runner_changes_nothing(self):
         run = await self.start()
         self.runner.down = True
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "queued")
 
 
@@ -3448,20 +3451,20 @@ class SyncTests(ApiTestCase):
     async def test_export_jobs_sync_phase_progress_and_terminal_status(self):
         project, export = await self.start_export()
         self.runner.statuses[export["id"]] = job_status("running", type="export", progress=0.3, phase="Converting to GGUF")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         live = await self.get(f"runs/{export['id']}")
         self.assertEqual((live["status"], live["progress"], live["phase"], live["name"], live["checkpoint"]),
                          ("running", 0.3, "Converting to GGUF", "tiny-pcb:latest",
                           live["checkpoint"]))
         self.assertTrue(live["checkpoint"].endswith("/checkpoint-4"))
         self.runner.statuses[export["id"]] = job_status("succeeded", type="export", progress=1.0)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         done = await self.get(f"runs/{export['id']}")
         self.assertEqual((done["status"], done["progress"], "phase" in done), ("succeeded", 1.0, False))
         self.assertNotIn(export["id"], self.luntu.phases)
         _, failed = await self.start_export(name="broken:v1")
         self.runner.statuses[failed["id"]] = job_status("failed", type="export", error="conversion broke", exit_code=1)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         answer = await self.get(f"runs/{failed['id']}")
         self.assertEqual((answer["status"], answer["error"], "phase" in answer), ("failed", "conversion broke", False))
         self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"] / failed["id"]).exists())
@@ -3469,7 +3472,7 @@ class SyncTests(ApiTestCase):
 
     async def test_a_forgotten_export_job_fails_without_a_manifest_folder(self):
         project, export = await self.start_export(name="lost:v1")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         lost = await self.get(f"runs/{export['id']}")
         self.assertEqual((lost["status"], lost["error"]), ("failed", "the runner lost the job"))
         folder = self.folder / "runs" / "luntu" / "alice" / project["id"] / export["id"]
@@ -3494,7 +3497,7 @@ class ReindexTests(ApiTestCase):
 
     async def test_the_datasets_and_runs_of_restored_volumes_are_listed(self):
         project, upload, run = await self.lose_the_ledger()
-        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual(background.reindex(self.luntu), 2)
         self.assertEqual([(d["id"], d["rows"], d["format"], d["valid"], d["project"]) for d in self.luntu.store.datasets("alice")],
                          [(upload["id"], upload["rows"], upload["format"], 1, None)])
         self.assertIn(upload["id"], [d["id"] for d in await self.get("datasets")])
@@ -3506,7 +3509,7 @@ class ReindexTests(ApiTestCase):
         self.assertTrue(restored["checkpoints"])
         self.assertEqual([p["id"] for p in await self.get("projects")], [project["id"]])
         # A second pass finds nothing to add, and other accounts see none of it.
-        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(background.reindex(self.luntu), 0)
         self.fake_guard.accounts["bob"]["permissions"].remove("r.all")
         self.assertEqual((await self.get("runs", account="bob"), self.luntu.store.datasets("bob")), ([], []))
 
@@ -3526,13 +3529,13 @@ class ReindexTests(ApiTestCase):
         copy = folder.parent / "rcopy0123456"
         shutil.copytree(folder, copy)
         (copy / "manifest.json").write_text(json.dumps({**manifest, "job": "rother0123456"}), encoding="utf-8")
-        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual(background.reindex(self.luntu), 2)
         self.assertEqual([d["id"] for d in self.luntu.store.datasets("alice")], [upload["id"]])
         self.assertEqual([r["id"] for r in await self.get("runs")], [run["id"]])
         self.assertEqual(self.luntu.store.datasets("bob"), [])
         # What the ledger knows keeps its own values.
         self.luntu.store.update_run(run["id"], title="Mine", status="failed")
-        app_module.reindex(self.luntu)
+        background.reindex(self.luntu)
         self.assertEqual((await self.get(f"runs/{run['id']}"))["title"], "Mine")
 
     async def test_malformed_dataset_records_do_not_abort_later_ones(self):
@@ -3549,7 +3552,7 @@ class ReindexTests(ApiTestCase):
         shutil.copytree(mine, later)
         (later / "dataset.json").write_text(json.dumps({**record, "id": "dzzzzzzzzzzz"}), encoding="utf-8")
         shutil.rmtree(mine)
-        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual(background.reindex(self.luntu), 2)
         self.assertEqual([d["id"] for d in self.luntu.store.datasets("alice")], ["dzzzzzzzzzzz"])
         self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
 
@@ -3565,7 +3568,7 @@ class ReindexTests(ApiTestCase):
         later = folder.parent / "rzzzzzzzzzzz"
         later.mkdir()
         (later / "manifest.json").write_text(json.dumps({**manifest, "job": "rzzzzzzzzzzz"}), encoding="utf-8")
-        self.assertEqual(app_module.reindex(self.luntu), 3)
+        self.assertEqual(background.reindex(self.luntu), 3)
         self.assertEqual({r["id"] for r in self.luntu.store.runs("alice")}, {run["id"], "rzzzzzzzzzzz"})
         self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [project["id"]])
 
@@ -3591,7 +3594,7 @@ class ReindexTests(ApiTestCase):
             json.dumps(worker_manifest(project["id"], "rsymlink01234", upload["id"])), encoding="utf-8")
         (self.luntu.run_folder("alice", project["id"], run["id"]).parent / "rsymlink01234").symlink_to(
             linked_run, target_is_directory=True)
-        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual(background.reindex(self.luntu), 2)
         self.assertEqual([d["id"] for d in self.luntu.store.datasets("alice")], [upload["id"]])
         self.assertEqual(self.luntu.store.datasets("zaccount"), [])
         self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [project["id"]])
@@ -3804,14 +3807,14 @@ class WorkerFileTests(ApiTestCase):
             await asyncio.sleep(0.01)
             if self.luntu.store.active_runs():
                 break
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual([r["status"] for r in self.luntu.store.active_runs()], ["queued"])
         slow.hold.set()
         run = await start
         self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "queued")
         self.assertEqual((len(slow.jobs), self.luntu.submitting), (1, set()))
         # Once it is submitted, a runner that forgot it still counts as a loss.
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "failed")
 
     async def test_a_refused_submission_forgets_the_run_and_the_submitting_mark(self):
@@ -3824,7 +3827,7 @@ class WorkerFileTests(ApiTestCase):
     async def test_a_failed_run_without_a_worker_manifest_gets_one_from_luntu(self):
         run, folder = await self.new_run()
         self.runner.statuses[run["id"]] = job_status("failed", error="host memory ran out", exit_code=137)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual((manifest["written_by"], manifest["status"], manifest["error"], manifest["exit_code"]),
                          ("luntu", "failed", "host memory ran out", 137))
@@ -3836,7 +3839,7 @@ class WorkerFileTests(ApiTestCase):
         run, folder = await self.new_run()
         (folder / "manifest.json").write_text('{"exit_code": 1, "format": 1}', encoding="utf-8")
         self.runner.statuses[run["id"]] = job_status("failed", error="x", exit_code=1)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual((folder / "manifest.json").read_text(encoding="utf-8"), '{"exit_code": 1, "format": 1}')
         # Nor is a link followed to overwrite another file.
         target = self.folder / "state" / "target.txt"
@@ -3844,13 +3847,13 @@ class WorkerFileTests(ApiTestCase):
         other, other_folder = await self.new_run("bob")
         (other_folder / "manifest.json").symlink_to(target)
         self.runner.statuses[other["id"]] = job_status("cancelled", exit_code=143)
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertEqual(target.read_text(encoding="utf-8"), "keep")
 
     async def test_a_succeeded_run_gets_no_failure_manifest(self):
         run, folder = await self.new_run()
         self.runner.statuses[run["id"]] = job_status("succeeded")
-        await app_module.sync_runs(self.luntu)
+        await background.sync_runs(self.luntu)
         self.assertFalse((folder / "manifest.json").exists())
 
     async def test_an_oversized_form_field_is_refused_and_leaves_nothing(self):

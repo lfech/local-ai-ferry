@@ -2,8 +2,9 @@
 # llama.cpp tools (MIT): MS-SWIFT 4.6.2 (Apache-2.0) trains, evaluates and exports a research model to GGUF.
 # VLLM_IMAGE ([images] vllm_image) is the base of the GPU target with vLLM preinstalled; SWIFT_IMAGE ([images]
 # swift_image) is the Python base of the targets that install their own packages:
-#   --target loaf-swift-cuda  (the default, last stage) vLLM 0.34.0 (Apache-2.0), on VLLM_IMAGE, for GPUs
-#   --target loaf-swift-cuda-slim  vLLM 0.34.0 and CUDA 13.0 PyTorch from wheels on SWIFT_IMAGE, for GPUs, without the vLLM image
+#   --target loaf-swift-cuda  (the last stage) vLLM 0.34.0 (Apache-2.0), on VLLM_IMAGE, for GPUs
+#   --target loaf-swift-cuda-slim  vLLM 0.34.0 and CUDA 13.0 PyTorch from wheels on SWIFT_IMAGE, for GPUs, without the vLLM image;
+#                                  the default of [images] swift_mode
 #   --target loaf-swift-cpu   the CPU-only PyTorch build, without vLLM and CUDA, on SWIFT_IMAGE (RES-4)
 ARG VLLM_IMAGE=vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
 ARG SWIFT_IMAGE=python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016

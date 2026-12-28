@@ -1,7 +1,7 @@
 """Prepare, discard and finish the pending export folder of one export job.
 
 The input is the JSON in LOAF_LUNTU_EXPORT. The helper runs without network and without a GPU; the training volume is
-mounted at /runs (or the exports subfolder at /exports for finish), and it never touches ui/, the models or any other
+mounted at /runs/exports, beside ui/ read-only (or at /exports for finish), and it never touches ui/, the models or any other
 export folder than the job's own pending and final folder (RUI-17, EXP-5).
 """
 

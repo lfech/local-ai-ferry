@@ -8,21 +8,21 @@ a time (FIFO); downloads, when enabled, run in a lane of their own. Arguments al
 
 import asyncio
 from dataclasses import dataclass, field
-import hmac
 import json
 import logging
 import os
 from pathlib import Path
-import re
 import signal
 import time
 
 from aiohttp import web
 
-from loaf import actor
+from loaf.typed import present
+
 
 from . import autobatch, jobs, metrics
-from .dockerapi import Docker, DockerError
+from .dockerapi import Docker
+from .runner_api import make_app
 from .template import (LABEL_ACCOUNT, LABEL_JOB, LABEL_NAMESPACE, LABEL_PARKED, LABEL_QUEUED, LABEL_RESULT, LABEL_TYPE, Config,
                        container_body, download_body, parked_body,
                        evaluate_body, export_convert_body, export_discard_body, export_finish_body,
@@ -34,8 +34,6 @@ LOG = logging.getLogger("luntu.runner")
 PORT = 8090
 SWIFT_FOLDER = "/opt/loaf-swift"
 ACTIVE = ("waiting", "queued", "running", "retrying")
-# The permission that starts a job type, which also cancels the account's own job of that type.
-CANCEL_PERMISSIONS = {jobs.DOWNLOAD_TYPE: "m.download", jobs.EXPORT_TYPE: "r.publish"}
 # What the runner asks the worker image whether it holds: optional packages that recipes need (T1).
 PACKAGES = ("bitsandbytes",)
 PACKAGES_PROBE = ("import importlib.metadata as m, json\nfound = {}\nfor name in %r:\n    try:\n"
@@ -45,11 +43,11 @@ MAX_LOG_LINES = 2000
 # The grace period of `docker stop`: the worker passes SIGTERM to all its processes, so a longer wait only delays a hang.
 STOP_SECONDS = 10
 GPU_CACHE_SECONDS = 5
-FINGERPRINT = re.compile(r"[0-9a-f]{1,64}")
+# The longest pause between two GPU probes for the pages, however slow the computer is.
+GPU_PAUSE_SECONDS = 120
 KEEP_FINISHED_SECONDS = 3600
 # How long a waiting step rests after a temporary problem (no worker image yet, Docker busy) before the next look.
 RELEASE_RETRY_SECONDS = 30
-RESEARCH_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 
 
 class Cancelled(Exception):
@@ -122,10 +120,16 @@ class Runner:
     def __init__(self, config: Config, docker: Docker, key: str, actor_key: bytes = b""):
         self.config, self.docker, self.key, self.actor_key = config, docker, key, actor_key
         self.jobs: dict[str, Job] = {}
-        self.queues = {"train": asyncio.Queue(), "download": asyncio.Queue()}
+        self.queues: dict[str, asyncio.Queue[Job]] = {"train": asyncio.Queue(), "download": asyncio.Queue()}
         self.schemas: dict[str, dict] = {}
         self.schema_lock = asyncio.Lock()
-        self.gpu_cache: tuple[float, list] | None = None
+        # The last GPU probe: when it ended, the GPUs, the error, and the pause before the pages may cause another one.
+        self.gpu_answer: tuple[float, list, str | None] | None = None
+        self.gpu_pause: float = GPU_CACHE_SECONDS
+        self.gpu_probe: asyncio.Task | None = None
+        # The probe containers in use, and whether the removal of an earlier one failed.
+        self.probes: set[str] = set()
+        self.untidy = False
         self.models_cache: tuple[str, dict] | None = None
         self.image_id: str | None = None
         self.tasks: list[asyncio.Task] = []
@@ -142,8 +146,12 @@ class Runner:
                               env=dict(env or {}), labels={LABEL_JOB: "probe", LABEL_TYPE: "probe"},
                               device_ids=device_ids, network=network, tmpfs="1g", user=user)
         name = f"{self.config.namespace}-luntu-probe-{os.urandom(4).hex()}"
-        container = await self.docker.create(name, body)
+        if self.untidy:
+            await self.remove_leftover_probes()
+        self.probes.add(name)
+        container = None
         try:
+            container = await self.docker.create(name, body)
             await self.docker.start(container)
             code = await asyncio.wait_for(self.docker.wait(container), timeout)
             out, err = await self.docker.logs(container)
@@ -152,7 +160,25 @@ class Runner:
             return out
         finally:
             # Bug 8: a cancelled request or a stopping runner must not cancel the removal and leave the probe behind.
-            await self.remove_quietly(container)
+            # A creation that ran out of time can still leave a container with this name: Docker finishes it later.
+            self.probes.discard(name)
+            if container is None:
+                self.untidy = True
+            else:
+                await self.remove_quietly(container)
+
+    async def remove_leftover_probes(self):
+        """Remove the probe containers of this namespace that no probe uses: a busy Docker did not remove them in time."""
+        self.untidy = False
+        try:
+            found = await self.docker.list(f"{LABEL_JOB}=probe", f"{LABEL_NAMESPACE}={self.config.namespace}")
+        except Exception as exc:
+            LOG.info("listing the leftover probes failed: %s", exc)
+            self.untidy = True
+            return
+        for item in found:
+            if not self.probes & {name.lstrip("/") for name in item["Names"]}:
+                await self.remove_quietly(item["Id"])
 
     async def remove_quietly(self, container: str):
         """Remove a container even when the calling task is being cancelled; a failure is only logged."""
@@ -162,11 +188,13 @@ class Runner:
         except asyncio.CancelledError:
             try:
                 await asyncio.wait_for(asyncio.shield(task), 30)
-            except Exception as exc:  # the probe is removed at the next start at the latest
-                LOG.info("removing %s failed: %s", container, exc)
+            except Exception as exc:
+                LOG.info("removing %s failed: %s", container, exc or type(exc).__name__)
+                self.untidy = True
             raise
         except Exception as exc:
-            LOG.info("removing %s failed: %s", container, exc)
+            LOG.info("removing %s failed: %s", container, exc or type(exc).__name__)
+            self.untidy = True
 
     async def get_image_id(self) -> str:
         if not self.image_id:
@@ -216,23 +244,45 @@ class Runner:
     async def field_index(self) -> dict[str, dict]:
         return {command: jobs.schema_index(await self.schema(command)) for command in ("pt", "sft", "rlhf")}
 
-    async def gpu_info(self) -> dict:
+    async def gpu_info(self, *, fresh: bool = False) -> dict:
+        """The GPUs and the queue. Each probe is a container that loads torch, so there is only one at a time and all
+        callers share its answer. After a slow or failed probe the pages wait longer for the next one; `fresh` is for a
+        job that is about to start and does not wait."""
         busy = {"running": sum(j.status in ("running", "retrying") for j in self.jobs.values()),
                 "queued": sum(j.status == "queued" for j in self.jobs.values())}
         if self.config.cpu_mode:
             return {"mode": "cpu", "gpus": [], **busy}
-        if not self.gpu_cache or time.monotonic() - self.gpu_cache[0] > GPU_CACHE_SECONDS:
-            try:
-                found = last_json_line(await self.probe(["-I", "-c", source("gpu_probe")],
-                                                        device_ids=self.config.device_ids, timeout=120))
-                assigned = self.config.device_ids
-                for position, gpu in enumerate(found):
-                    gpu["index"] = assigned[position] if assigned and position < len(assigned) else gpu["index"]
-                self.gpu_cache = (time.monotonic(), found)
-            except Exception as exc:  # a failed probe must not hide the queue
-                LOG.warning("GPU probe failed: %s", exc)
-                return {"mode": "gpu", "gpus": [], "error": str(exc)[:300], **busy}
-        return {"mode": "gpu", "gpus": self.gpu_cache[1], **busy}
+        answer = self.gpu_answer
+        pause = GPU_CACHE_SECONDS if fresh else self.gpu_pause
+        if not answer or (fresh and answer[2]) or time.monotonic() - answer[0] > pause:
+            if not self.gpu_probe or self.gpu_probe.done():
+                self.gpu_probe = asyncio.ensure_future(self.probe_gpus())
+            # A caller that gives up must not end the probe that others wait for.
+            await asyncio.shield(self.gpu_probe)
+            answer = self.gpu_answer
+        assert answer
+        return {"mode": "gpu", "gpus": answer[1], **({"error": answer[2]} if answer[2] else {}), **busy}
+
+    async def probe_gpus(self):
+        started = time.monotonic()
+        found, error = [], None
+        try:
+            found = last_json_line(await self.probe(["-I", "-c", source("gpu_probe")],
+                                                    device_ids=self.config.device_ids, timeout=120))
+            assigned = self.config.device_ids
+            for position, gpu in enumerate(found):
+                gpu["index"] = assigned[position] if assigned and position < len(assigned) else gpu["index"]
+        except Exception as exc:  # a failed probe must not hide the queue
+            LOG.warning("GPU probe failed: %s", exc or type(exc).__name__)
+            error = str(exc)[:300] or "The GPU check did not finish in time. The computer may be very busy."
+            if "No such image" in error:
+                error = "The MS-SWIFT worker image is not built, so the GPUs were not checked."
+            elif "could not select device driver" in error or "unknown or invalid runtime" in error:
+                error = ("Docker has no NVIDIA runtime. On the host, run 'sudo nvidia-ctk runtime configure "
+                         "--runtime=docker', then 'sudo systemctl restart docker'.")
+        ended = time.monotonic()
+        self.gpu_answer = (ended, found if not error else [], error)
+        self.gpu_pause = min(max(GPU_CACHE_SECONDS, 4 * (ended - started)), GPU_PAUSE_SECONDS)
 
     async def model_types(self, fingerprint: str) -> dict:
         if not self.models_cache or self.models_cache[0] != fingerprint:
@@ -515,7 +565,7 @@ class Runner:
                     "reason": "settings of the job", "estimate_mib": None, "fits": True}
         info = autobatch.ModelInfo.from_dict(request["model"])
         overrides = {key: request[key] for key in ("nproc", "per_device_batch", "grad_accum") if request.get(key)}
-        method = autobatch.profile(jobs.TRAIN_TYPES.get(spec.get("type")), jobs.swift_arguments(spec))
+        method = autobatch.profile(jobs.TRAIN_TYPES[spec["type"]], jobs.swift_arguments(spec))
         return autobatch.plan(
             info, method="full" if arguments.get("tuner_type") == "full" else "lora",
             dtype=str(arguments.get("torch_dtype") or ("float32" if not available else info.dtype)),
@@ -591,9 +641,9 @@ class Runner:
     async def run_train(self, job: Job):
         spec = job.spec
         image_id = await self.get_image_id()
-        gpus = await self.gpu_info()
+        gpus = await self.gpu_info(fresh=True)
         if not self.config.cpu_mode and not gpus["gpus"]:
-            gpus = await self.gpu_info()  # one more probe: a busy driver often answers the second time
+            gpus = await self.gpu_info(fresh=True)  # one more probe: a busy driver often answers the second time
         if not self.config.cpu_mode and not gpus["gpus"]:
             return self.finish(job, "failed", f"no GPU available: {gpus.get('error') or 'the probe found none'}"[:300])
         batch = self.batch_for(job, gpus)
@@ -613,7 +663,7 @@ class Runner:
                 return self.finish(job, "cancelled")
             job.status = "running"
             body = train_body(self.config, spec, batch, attempt, job.attempts, image_id)
-            guard = {}
+            guard: dict = {}
             code, text, killed = await self.run_container(
                 job, f"{self.config.namespace}-luntu-{job.id}-{attempt}", body,
                 memory_guard_mib=guard_limit, guard=guard)
@@ -643,7 +693,7 @@ class Runner:
         """A data-preparation job queues with the training jobs, so that it never shares a GPU with one. It uses the
         assigned GPUs when the probe finds any, and the CPU otherwise."""
         job.status = "running"
-        gpus = await self.gpu_info()
+        gpus = await self.gpu_info(fresh=True)
         body = prepare_body(self.config, job.spec, gpu=bool(gpus["gpus"]) and not self.config.cpu_mode)
         code, _, killed = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-1", body, follow_log=True)
         job.exit_code = code
@@ -954,7 +1004,7 @@ class Runner:
             return None
 
     async def watch(self, job: Job):
-        container = job.container
+        container = present(job.container)
         code = await self.docker.wait(container)
         await self.docker.remove(container)
         job.exit_code, job.container = code, None
@@ -962,291 +1012,6 @@ class Runner:
         if status == "succeeded" and job.spec.get("type") == jobs.EXPORT_TYPE:
             job.progress = 1.0
         self.finish(job, status)
-
-
-# --- HTTP ---
-def make_app(runner: Runner) -> web.Application:
-    @web.middleware
-    async def authenticate(request, handler):
-        if request.path != "/health":
-            supplied = request.headers.get("Authorization", "")
-            if not hmac.compare_digest(supplied.encode(), f"Bearer {runner.key}".encode()):
-                return web.json_response({"error": "unauthorized"}, status=401)
-        return await handler(request)
-
-    def require_actor(request, *allowed_permissions):
-        claims = actor.verify(runner.actor_key, request.headers.get(actor.ACTOR_HEADER))
-        if claims is None:
-            return web.json_response({"error": "unauthorized"}, status=401)
-        if any(permission not in claims["permissions"] for permission in allowed_permissions):
-            return web.json_response({"error": "forbidden"}, status=403)
-        return claims
-
-    def acts_for(claims, account) -> bool:
-        """A job of the signed-in account, or of another one for an account that changes all research (Issue 33)."""
-        return account == claims["account"] or (
-            isinstance(account, str) and {"r.all", "r.all.write"} <= set(claims["permissions"]))
-
-    def research_model_path(value):
-        if not isinstance(value, str):
-            return None
-        hub = value.startswith("hub/")
-        name = value[4:] if hub else value
-        if not RESEARCH_MODEL_NAME.fullmatch(name) or name == "hub":
-            return None
-        return hub, name
-
-    def find(request) -> Job:
-        job = runner.jobs.get(request.match_info["id"])
-        if job is None:
-            raise web.HTTPNotFound(text=json.dumps({"error": "no such job"}), content_type="application/json")
-        return job
-
-    async def health(request):
-        return web.json_response({"ok": True})
-
-    async def post_job(request):
-        try:
-            spec = await request.json()
-        except ValueError:
-            return web.json_response({"error": "the body is not JSON", "errors": ["the body is not JSON"]}, status=400)
-        if not isinstance(spec, dict):
-            errors = ["the job must be an object"]
-            return web.json_response({"error": "; ".join(errors), "errors": errors}, status=400)
-        kind = spec.get("type")
-        required = "m.download" if kind == jobs.DOWNLOAD_TYPE else "r.publish" if kind == jobs.EXPORT_TYPE else "r.run"
-        claims = require_actor(request, required)
-        if not isinstance(claims, dict):
-            return claims
-        if not acts_for(claims, spec.get("account")):
-            return web.json_response({"error": "not your account"}, status=403)
-        if spec.get("admin") and "x.users" not in (claims.get("permissions") or ()):
-            return web.json_response({"error": "admin export replacement needs x.users"}, status=403)
-        job, errors = await runner.submit(spec)
-        if errors:
-            return web.json_response({"error": "; ".join(errors), "errors": errors}, status=400)
-        return web.json_response(job.public(), status=202)
-
-    async def get_job(request):
-        return web.json_response(find(request).public())
-
-    async def cancel_job(request):
-        claims = require_actor(request)
-        if not isinstance(claims, dict):
-            return claims
-        if not {"r.run", *CANCEL_PERMISSIONS.values()} & set(claims["permissions"]):
-            return web.json_response({"error": "forbidden"}, status=403)
-        job = find(request)
-        # Whoever may start a job type may cancel their own job of that type.
-        if CANCEL_PERMISSIONS.get(job.spec.get("type"), "r.run") not in claims["permissions"]:
-            return web.json_response({"error": "forbidden"}, status=403)
-        if not acts_for(claims, job.spec.get("account")):
-            return web.json_response({"error": "not your account"}, status=403)
-        await runner.cancel(job)
-        return web.json_response(job.public())
-
-    async def withdraw_job(request):
-        """Luntu ends a step that still waits when its account may not run it any more. No actor token exists then, so
-        the runner key is enough; the route ends nothing that has started."""
-        job = find(request)
-        try:
-            reason = (await request.json()).get("reason")
-        except (ValueError, AttributeError):
-            return web.json_response({"error": "the body must be an object"}, status=400)
-        if job.status != "waiting":
-            return web.json_response({"error": f"the job is {job.status}, not waiting"}, status=409)
-        await runner.cancel(job, str(reason)[:300] if reason else None)
-        return web.json_response(job.public())
-
-    async def job_log(request):
-        job = find(request)
-        offset = int(request.query.get("offset", "0")) if request.query.get("offset", "0").isdigit() else 0
-        return web.json_response({"lines": job.lines[offset:], "next": len(job.lines), "status": job.status})
-
-    async def gpus(request):
-        info = await runner.gpu_info()
-        try:
-            first = Path("/proc/stat").read_text().splitlines()[0].split()
-            await asyncio.sleep(0.1)
-            second = Path("/proc/stat").read_text().splitlines()[0].split()
-            a = [int(value) for value in first[1:9]]
-            b = [int(value) for value in second[1:9]]
-            total = sum(b) - sum(a)
-            idle = (b[3] + b[4]) - (a[3] + a[4])
-            if total > 0:
-                info["cpu"] = round(100 * (1 - idle / total), 1)
-            memory = {}
-            for line in Path("/proc/meminfo").read_text().splitlines():
-                name, _, value = line.partition(":")
-                if name in ("MemTotal", "MemAvailable"):
-                    memory[name] = int(value.strip().split()[0]) // 1024
-            if "MemTotal" in memory and "MemAvailable" in memory:
-                info["memory_total_mib"] = memory["MemTotal"]
-                info["memory_used_percent"] = round(100 * (1 - memory["MemAvailable"] / memory["MemTotal"]), 1)
-        except (OSError, ValueError, IndexError, ZeroDivisionError):
-            pass
-        return web.json_response(info)
-
-    async def schema(request):
-        try:
-            return web.json_response(await runner.schema(request.match_info["command"]))
-        except KeyError:
-            return web.json_response({"error": "the command is pt, sft or rlhf"}, status=404)
-
-    async def models(request):
-        fingerprint = request.query.get("fingerprint", "")
-        if not FINGERPRINT.fullmatch(fingerprint):
-            return web.json_response({"error": "fingerprint must be hex"}, status=400)
-        return web.json_response(await runner.model_types(fingerprint))
-
-    async def ollama_models(request):
-        try:
-            answer = await runner.ollama_models()
-        except Exception as exc:
-            LOG.warning("Ollama model list failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the model list failed"}, status=502)
-        return web.json_response({"models": answer})
-
-    async def hub_models(request):
-        claims = require_actor(request, "m.download")
-        if not isinstance(claims, dict):
-            return claims
-        kind = request.query.get("kind", "chat")
-        query = request.query.get("q", "").strip()
-        if kind not in ("chat", "research"):
-            return web.json_response({"error": "kind must be chat or research"}, status=400)
-        if not 1 <= len(query) <= 100 or any(ord(char) < 32 for char in query):
-            return web.json_response({"error": "q must be text of 1 to 100 characters"}, status=400)
-        if not runner.config.online or not runner.config.online_network:
-            return web.json_response({"error": "downloads are not enabled ([online] enabled = false)"}, status=403)
-        try:
-            answer = await runner.hub_lookup({"action": "search", "kind": kind, "query": query})
-        except Exception as exc:
-            LOG.warning("Hugging Face search failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the Hugging Face search failed"}, status=502)
-        return web.json_response(answer)
-
-    async def hub_files(request):
-        claims = require_actor(request, "m.download")
-        if not isinstance(claims, dict):
-            return claims
-        kind = request.query.get("kind", "chat")
-        repository = request.query.get("repository", "")
-        if kind not in ("chat", "research"):
-            return web.json_response({"error": "kind must be chat or research"}, status=400)
-        if not jobs.REPOSITORY.fullmatch(repository):
-            return web.json_response({"error": "repository must be owner/name"}, status=400)
-        if not runner.config.online or not runner.config.online_network:
-            return web.json_response({"error": "downloads are not enabled ([online] enabled = false)"}, status=403)
-        try:
-            answer = await runner.hub_lookup({"action": "files", "kind": kind, "repository": repository})
-        except Exception as exc:
-            LOG.warning("Hugging Face file lookup failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the Hugging Face lookup failed"}, status=502)
-        return web.json_response(answer)
-
-    async def rename_research_model(request):
-        claims = require_actor(request, "m.edit")
-        if not isinstance(claims, dict):
-            return claims
-        try:
-            data = await request.json()
-        except ValueError:
-            return web.json_response({"error": "the body is not JSON"}, status=400)
-        if not isinstance(data, dict):
-            return web.json_response({"error": "the body must be an object"}, status=400)
-        old, new = research_model_path(data.get("old")), research_model_path(data.get("new"))
-        if old is None or new is None or old[0] != new[0]:
-            return web.json_response({"error": "old and new must be NAME or hub/NAME within the same folder"}, status=400)
-        old_path = f"hub/{old[1]}" if old[0] else old[1]
-        new_path = f"hub/{new[1]}" if new[0] else new[1]
-        try:
-            answer = await runner.rename_research_model(old_path, new_path)
-        except Exception as exc:
-            LOG.warning("Research model rename failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the rename failed"}, status=502)
-        return web.json_response(answer)
-
-    async def ollama_delete(request):
-        claims = require_actor(request, "m.edit")
-        if not isinstance(claims, dict):
-            return claims
-        try:
-            data = await request.json()
-        except ValueError:
-            return web.json_response({"error": "the body is not JSON"}, status=400)
-        if not isinstance(data, dict):
-            return web.json_response({"error": "the body must be an object"}, status=400)
-        name = jobs.export_name(data.get("name"))
-        if name is None:
-            return web.json_response({"error": "name must be a valid Ollama model name"}, status=400)
-        try:
-            answer = await runner.ollama_delete(name)
-        except Exception as exc:
-            LOG.warning("Ollama delete failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the delete failed"}, status=502)
-        return web.json_response(answer)
-
-    async def ollama_rename(request):
-        claims = require_actor(request, "m.edit")
-        if not isinstance(claims, dict):
-            return claims
-        try:
-            data = await request.json()
-        except ValueError:
-            return web.json_response({"error": "the body is not JSON"}, status=400)
-        if not isinstance(data, dict):
-            return web.json_response({"error": "the body must be an object"}, status=400)
-        name, new_name = jobs.export_name(data.get("name")), jobs.export_name(data.get("new"))
-        if name is None or new_name is None:
-            return web.json_response({"error": "name and new must be valid Ollama model names"}, status=400)
-        try:
-            answer = await runner.ollama_rename(name, new_name)
-        except Exception as exc:
-            LOG.warning("Ollama rename failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the rename failed"}, status=502)
-        return web.json_response(answer)
-
-    async def export_check(request):
-        claims = require_actor(request, "r.publish")
-        if not isinstance(claims, dict):
-            return claims
-        try:
-            data = await request.json()
-        except ValueError:
-            return web.json_response({"error": "the body is not JSON"}, status=400)
-        if not isinstance(data, dict):
-            return web.json_response({"error": "the body must be an object"}, status=400)
-        name = jobs.export_name(data.get("name"))
-        if name is None:
-            return web.json_response({"error": "name must be a valid Ollama model name, such as model:latest"}, status=400)
-        try:
-            answer = await runner.check_export(name)
-        except Exception as exc:
-            LOG.warning("export check failed: %s", exc)
-            return web.json_response({"error": str(exc)[:400] or "the export check failed"}, status=502)
-        return web.json_response(answer)
-
-    @web.middleware
-    async def errors(request, handler):
-        try:
-            return await handler(request)
-        except web.HTTPException:
-            raise
-        except (DockerError, RuntimeError, OSError, asyncio.TimeoutError) as exc:
-            LOG.warning("%s %s: %s", request.method, request.path, exc)
-            return web.json_response({"error": f"the runner could not reach Docker: {exc}"[:400]}, status=502)
-
-    app = web.Application(middlewares=[authenticate, errors], client_max_size=1 << 20)
-    app.add_routes([web.get("/health", health), web.post("/jobs", post_job), web.get("/jobs/{id}", get_job),
-                    web.post("/jobs/{id}/cancel", cancel_job),
-                    web.post("/jobs/{id}/withdraw", withdraw_job), web.get("/jobs/{id}/log", job_log),
-                    web.get("/gpus", gpus), web.get("/schema/{command}", schema), web.get("/models", models),
-                    web.get("/ollama/models", ollama_models), web.get("/hub/models", hub_models),
-                    web.get("/hub/files", hub_files), web.post("/models/rename", rename_research_model),
-                    web.post("/ollama/delete", ollama_delete),
-                    web.post("/ollama/rename", ollama_rename), web.post("/export/check", export_check)])
-    return app
 
 
 async def serve(config: Config):

@@ -104,4 +104,5 @@ def indexes(files: dict[str, str], path: Path, problem: str) -> tuple[tuple[str,
 
     if result.returncode:
         raise ConfigError(f"Terminal server APT source file {path} {problem}.")
-    return tuple(tuple(line.split("\t")) for line in result.stdout.splitlines())
+    rows = (line.split("\t") for line in result.stdout.splitlines())
+    return tuple((kind, uri, suite, component) for kind, uri, suite, component in rows)

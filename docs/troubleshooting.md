@@ -14,6 +14,14 @@ Docker examples use the container names of the default namespace `loaf`;
 On a preparation host without NVIDIA GPU access, run `loaf status --cpu` and
 start with `loaf run offline --cpu` or `loaf run online --cpu`.
 
+`Docker has no NVIDIA runtime` or `could not select device driver "nvidia"` means that the toolkit is installed but not
+registered in Docker. Register it on the host; restarting Docker stops the running containers for a moment:
+
+```bash
+sudo nvidia-ctk runtime configure --runtime=docker
+sudo systemctl restart docker
+```
+
 In WSL2, use a Windows NVIDIA driver with WSL2 support. For both native Debian
 and Debian in WSL2, configure the NVIDIA Container Toolkit on the Docker Engine
 host.
@@ -208,10 +216,15 @@ Avoid manual commands that start multiple Ollama services on the shared volume.
 After interruption, completed downloads/exports remain and you can resume the
 same mode. See [failure behavior](launcher.md#failure-and-concurrency-behavior).
 
-If Debian reports a Docker socket permission error after a group membership
-change, check the session's [Docker access](debian.md#docker-access). The same
-applies when `restart` or `stop PROFILE` reports that Docker could not report
-which services run.
+## Docker refuses the account
+
+| Message | What to do |
+| --- | --- |
+| `This session may not use Docker yet` | The account was added to the group `docker` after this session started. Run `newgrp docker` in the terminal, or log out and in. An editor's terminal keeps the old groups until the editor's server restarts; on WSL, `wsl --shutdown` in Windows does it and stops everything in WSL. |
+| `is not in the group docker` | `sudo usermod -aG docker ACCOUNT`, then start a new session. Members control the whole host. |
+| `Docker is not running` | `sudo systemctl start docker`, or check `DOCKER_HOST` and `docker context ls`. |
+
+`id -nG` shows the groups of the current session. [Docker access](debian.md#docker-access)
 
 ## Lost Luntu administrator password
 
@@ -226,6 +239,7 @@ with the new password and encrypt them again. [Encrypt the secrets](configuratio
 | `The image loaf/luntu:… is missing` | `loaf build luntu`, or load the images with `loaf import images`. Until then only the commands that repair or inspect work, with the shipped defaults. [Settings](cli-help.md#config) |
 | `The image loaf/luntu:… is older than this loaf` | `loaf build luntu`, then `loaf run` |
 | `The image loaf/insight-openlit:… is older than this loaf` | `loaf build openlit`, then `loaf run` |
+| `loaf is offline: no image can be built` | Go online in Luntu's Overview or with `loaf run online`, build, and go back offline if you like. On a host without internet, load the images with `loaf import images` |
 | `Luntu still runs in the containers of an earlier release` | `loaf run luntu` |
 
 A missing or older image of Luntu, OpenLIT or the research worker is also reported as a warning by `loaf status` and `loaf run`;

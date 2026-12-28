@@ -91,7 +91,7 @@ def convert_documents(entries: list[dict], source: str, scratch: Path) -> tuple[
         done = set()
         with subprocess.Popen([DOCLING_PYTHON, str(HERE / "convert_docling.py"), str(jobs), str(output)],
                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as process:
-            for line in process.stdout:
+            for line in process.stdout or ():
                 try:
                     result = json.loads(line)
                 except ValueError:
@@ -197,7 +197,7 @@ def main() -> None:
         for item in cleaned:
             if item["path"] in code_files:
                 item["text"] = corpus.with_path_line(item["path"], item["text"])
-        remaining = {}
+        remaining: dict = {}
         for item in cleaned:
             remaining[item["path"]] = remaining.get(item["path"], 0) + 1
         for entry in entries:

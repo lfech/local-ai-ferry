@@ -34,9 +34,10 @@ and `loaf research ui-account NAME` adds more.
 ## Enable research
 
 `[luntu] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
-and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 27 GB, uses the GPUs)
-builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
-`swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. Luntu is described [below](#luntu-the-research-web-ui).
+and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda-slim` (default, 9.3 GB, uses the GPUs)
+installs pinned vLLM wheels on `swift_image`; `cuda` (26.8 GB) builds on the complete `vllm_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it.
+Every variant that you build stays until you delete it. Luntu's Images page lists the variants with their sizes, switches
+between them and deletes them one by one; a switch to a built variant needs no build and no internet. Luntu is described [below](#luntu-the-research-web-ui).
 The training volume is the `models-training` export type; the worker image belongs to the `swift` image group.
 [Configuration](configuration.md#settings-and-shipped-defaults)
 
@@ -138,10 +139,17 @@ registration worker on `research-llm` (see [Export a checkpoint](#export-a-check
 
 | Part | Network | Sees |
 | --- | --- | --- |
-| `research-ui-gate` | Published on `127.0.0.1` at `[luntu] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
-| `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts or the settings database. |
+| `luntu-gate` | Published on `127.0.0.1` at `[luntu] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
+| `luntu-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts or the settings database. |
 | `luntu-runner` | Its own network to Luntu | Its key and actor key, the state volume read-only, the GPUs, and the socket of its Docker proxy. It runs as Luntu's user without capabilities. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
-| `luntu-runner-proxy` | None | The host's Docker socket, and its own socket in a volume that only the runner mounts. It forwards only the Docker calls of the runner (worker images, its own workers, create, start, wait, stop, logs, remove) and refuses, with 403 in the runner's log and its own, any container outside the worker template: privileged, a host namespace, a capability, a device other than the GPU, a volume of another deployment or a write outside the template's folders, missing or larger limits (memory, CPUs, processes, memory scratch space), a bind other than one real subfolder of the sources folder read-only (it sees that folder read-only and refuses links), root, another image; it lists only this deployment's workers. It fails closed. |
+| `luntu-runner-proxy` | None | The host's Docker socket, and its own socket in a volume that only the runner mounts. It forwards only the Docker calls of the runner (worker images, its own workers, create, start, wait, stop, logs, remove) and refuses, with 403 in the runner's log and its own, any container outside the worker template: privileged, a host namespace, a capability, a device other than the GPU, a volume of another deployment or a write outside the template's folders, missing or larger limits (memory, CPUs, processes, memory scratch space), a bind other than one real subfolder of the sources folder read-only (it sees that folder read-only and refuses links), root, another image; it lists only this deployment's workers. Only the image's own rename and promotion scripts may write the whole models volume. It fails closed. |
+| `luntu-guard` | Its own network to Luntu and the gate | The settings database, its three keys, the project, settings and backup folders, and the socket of its Docker proxy. |
+| `luntu-guard-proxy` | None | The host's Docker socket, the guard's folders read-only to refuse links out of them, and its own socket in a volume that only the guard mounts. It allows only this deployment's containers, images, volumes and networks. |
+
+The guard's proxy takes its folders and storage settings from the last start on the host. After you change
+`[luntu] sources_dir`, `[transfer] backup_dir` or `[open_terminal] volume_driver` or `volume_options`, run
+`loaf run luntu` on the host once. Until then, Luntu's commands that need the new value fail with this hint. Luntu never
+starts the terminal server with an APT path outside the project: run `loaf run terminal` on the host.
 
 ### Storage
 
@@ -180,7 +188,8 @@ The accounts live in the settings database of Luntu's volume with a name, permis
 every password and shows it once; only the first password of `admin` is stored, and `loaf secrets -v` shows it until
 the account changes it. Passwords have 12 to 256 characters and at least three of lower-case letters, upper-case
 letters, digits and symbols. A new password signs the account out. A session lasts 12 hours, or until `/luntu/logout`.
-Exports carry no password or hash; give the accounts new passwords after an import.
+Exports carry no password or hash. An import never changes an existing administrator and merges the other accounts; new
+ones wait blocked for a password. [Rules](transfer.md#accounts-in-an-import)
 
 Luntu also asks the administrator to write the password of `admin` down and to enter it once more, which encrypts the
 deployment's other secrets with it. From then on that account's password opens them; replacing it without the old one
@@ -302,9 +311,12 @@ System pages cover the remaining host controls without the terminal: **Overview 
 between GPU and CPU (or shows when Configuration forces CPU) and **Clean up** removes stopped Compose service
 containers and unused Compose networks while keeping terminal chats, their files, active/worker jobs and reserved
 research networks;
+**Overview** and **Images** show a card while a service that is switched on has no image. Its one button is the next step:
+*Go online*, *Build images*, *Start all services*. A service without an image has *Build image* in place of *Start*.
+While loaf is offline no image can be built: the card says so, and the build, upgrade and rebuild buttons are off.
 **Images** has per-row Upgrade plus No cache and Use configured APT sources (Open Terminal) build flags; **Models** has
-a folded *Local model file or folder* section whose paths stay inside the project folder and whose export destination must be
-a new or empty folder; **Exports** Info refreshes through the inspect path and offers Verify between Close and Restore.
+a folded *Local model file or folder* section that imports from the project folder and exports to a new or empty folder below
+`data/model-exports`; **Exports** Info refreshes through the inspect path and offers Verify between Close and Restore.
 
 ### Checkpoints and evaluation
 
@@ -619,7 +631,7 @@ questions and answers, accuracy for multiple choice; the worker image carries NL
 Transfer settings and images with the research data for disconnected use. The `models-research`,
 `research-datasets` and `models-training` types carry the safetensors models, the datasets, and Luntu's runs with the
 exports; the `luntu` type carries its ledger and belongs to its deployment ([Storage](#storage)). Luntu's System → Backups page creates, restores and deletes such exports and pauses Luntu while its own data is restored ([Backups in Luntu](transfer.md#backups-in-luntu)). The worker image is in the `swift`
-group of `images`, which the default selection leaves out. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
+group of `images`. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
 
 Archives of the removed live research controller, with its `research` and `research-runs` types, are imported with the
 release that created them. [Upgrade](upgrade.md#remove-the-research-controller)

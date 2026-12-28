@@ -2,6 +2,8 @@
 
 from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime
+import errno
+import gc
 import grp
 import gzip
 from hashlib import sha256
@@ -20,12 +22,14 @@ import tarfile
 from tempfile import TemporaryDirectory
 import threading
 from time import sleep
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, config, docs, insight, luntu, setup, training, transfer
+from loaf import assets, cli, config, docs, exportcrypt, insight, luntu, setup, training, transfer
 from loaf.progress import Progress, StageProgress, wait_status
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
+from tests.test_exportcrypt import cheap
 
 
 # Build a tar archive in memory; a None value adds a directory entry.
@@ -119,6 +123,9 @@ class TransferTests(StockDefaultsTestCase):
         stored_patch = patch.object(luntu, "stored_settings", side_effect=stored)
         stored_patch.start()
         self.addCleanup(stored_patch.stop)
+        accounts_patch = patch.object(luntu, "open_store", return_value=SimpleNamespace(accounts=lambda: []))
+        accounts_patch.start()
+        self.addCleanup(accounts_patch.stop)
         store_patch = patch.object(luntu, "has_store",
                                    side_effect=lambda project, namespace: self.has_store)
         store_patch.start()
@@ -537,6 +544,16 @@ class TransferTests(StockDefaultsTestCase):
                                         project=self.root / "third project"), 0)
         self.assertNotIn(users, self.volumes)
 
+    # The account list is a file inside the volume's archive, not a member of the export itself (CFG-5).
+    def test_the_account_list_is_found_inside_the_volume_archive(self):
+        for name, expected in (("data/settings/accounts.json", True), ("./data/settings/accounts.json", True),
+                               ("data/ledger/luntu.db", False)):
+            with self.subTest(name=name):
+                path = self.root / "luntu.tar"
+                with tarfile.open(path, "w") as volume:
+                    volume.addfile(tarfile.TarInfo(name))
+                self.assertIs(transfer.holds_accounts(path), expected)
+
     # Without a user volume, terminals saves no terminal type and restore creates no terminal volume.
     def test_terminal_backup_without_a_user_volume_saves_no_terminal_type(self):
         self.settings.write_text("[open_terminal]\nenabled = true\n", encoding="utf-8")
@@ -611,12 +628,12 @@ class TransferTests(StockDefaultsTestCase):
     def test_config_links_stay_links_and_verify_runs_the_restore_checks(self):
         examples = self.project / "config/model-examples"
         examples.mkdir()
-        (examples / "models.8gb.ini").write_text("[models.chat.b]\nmodel_gguf = hf.co/a/b:Q4_K_M\n", encoding="utf-8")
-        (self.project / "config/models.ini").symlink_to("model-examples/models.8gb.ini")
+        (examples / "8gb.ini").write_text("[models.chat.b]\nmodel_gguf = hf.co/a/b:Q4_K_M\n", encoding="utf-8")
+        (self.project / "config/models.ini").symlink_to("model-examples/8gb.ini")
         self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
             link = settings.getmember("config/models.ini")
-            self.assertEqual((link.issym(), link.linkname), (True, "model-examples/models.8gb.ini"))
+            self.assertEqual((link.issym(), link.linkname), (True, "model-examples/8gb.ini"))
         # Verify streams every member through restore's checks without a temporary copy.
         with patch("loaf.transfer.TemporaryDirectory", side_effect=AssertionError("verify staged a member")):
             self.assertEqual(self.invoke("export", "--verify", "--archive", str(self.bundle), custom=False), 0,
@@ -629,7 +646,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("import", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
         restored = self.destination / "config/models.ini"
-        self.assertEqual(os.readlink(restored), "model-examples/models.8gb.ini")
+        self.assertEqual(os.readlink(restored), "model-examples/8gb.ini")
         self.assertEqual(restored.read_text(encoding="utf-8"), "[models.chat.b]\nmodel_gguf = hf.co/a/b:Q4_K_M\n")
         # The restored settings make the directory a project that uses this loaf's Docker project, without a link.
         self.assertFalse((self.destination / "docker-project").exists())
@@ -1222,6 +1239,162 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse([name for name in names if ".loaf-download-" in name])
 
     # Changed, old or newer archives fail before Docker or the project is touched.
+    # BAK-1: loaf.json stays readable, everything else needs the export password.
+    def test_encrypted_exports_open_only_with_their_password(self):
+        cheap(self)
+        # Small blocks, so that damage can lie behind the first one, which tells whether the password is right.
+        blocks = patch.multiple(exportcrypt, BLOCK=256, FRAME=4 + 256 + exportcrypt.TAG)
+        blocks.start()
+        self.addCleanup(blocks.stop)
+        self.addCleanup(transfer._KEYS.clear)
+
+        def own(password):
+            return patch("loaf.luntu.export_password", return_value=password)
+
+        def attempt(code, *arguments, password=None, typed=None):
+            transfer._KEYS.clear()
+            self.docker_calls.clear()
+            with own(password), patch("loaf.cli.getpass", side_effect=typed or []) as asked, \
+                    patch("loaf.cli.can_ask_password", return_value=typed is not None):
+                self.assertEqual(self.invoke(*arguments, "--archive", str(self.bundle), custom=False,
+                                             project=self.destination), code, self.progress.getvalue())
+            return asked.call_count
+
+        with own(None):
+            self.assertEqual(self.invoke("export", "project", "images", "--encrypt"), 1)
+        self.assertIn("no export password yet", self.progress.getvalue())
+        with own("the-password"):
+            self.assertEqual(self.invoke("export", "project", "images", "--encrypt"), 0, self.progress.getvalue())
+        self.assertIn("nobody can open the export", self.output.getvalue())
+        self.assertNotIn("the-password", self.output.getvalue() + self.progress.getvalue())
+        original = self.archive.read_bytes()
+        manifest = transfer.read_manifest(self.archive, 5)
+        self.assertEqual((manifest["version"], manifest["encryption"]["luntu"]), (6, False))
+
+        # This deployment's own password opens it; without one loaf asks, at most three times.
+        self.assertEqual(attempt(0, "export", "--verify", password="the-password"), 0)
+        self.assertIn("Encrypted", self.output.getvalue())
+        self.assertEqual(attempt(0, "export", "--verify", password="other", typed=["wrong", "the-password"]), 2)
+        self.assertEqual(attempt(1, "import", typed=["a", "b", "c", "the-password"]), 3)
+        self.assertEqual(attempt(1, "import"), 0)
+        self.assertIn("add --password-stdin", self.progress.getvalue())
+        self.assertFalse((self.destination / "config").exists())
+
+        # Changed contents, a changed loaf.json and a shortened file change nothing here.
+        damaged = bytearray(original)
+        damaged[-100] ^= 1
+        for content, message in ((bytes(damaged), "truncated or damaged"), (original[:-50], "truncated or damaged")):
+            self.archive.write_bytes(content)
+            attempt(1, "import", password="the-password")
+            self.assertIn(message, self.progress.getvalue())
+            self.assertFalse((self.destination / "config").exists())
+        data = transfer.zlib.decompressobj(wbits=31)
+        plain = data.decompress(original) + data.flush()
+        self.archive.write_bytes(gzip.compress(plain.replace(b"\n}", b" }", 1), 1) + data.unused_data)
+        self.assertEqual(attempt(1, "import", password="the-password", typed=["x", "y", "z"]), 3)
+        self.archive.write_bytes(original)
+        attempt(0, "import", password="the-password")
+        self.assertTrue((self.destination / "config").exists())
+
+    def test_an_entered_password_encrypts_one_export(self):
+        cheap(self)
+        self.addCleanup(transfer._KEYS.clear)
+        password = "Entered-Password-1"
+
+        def export(typed, *options):
+            with patch("loaf.luntu.export_password", side_effect=AssertionError("the saved password")), \
+                    patch("sys.stdin", io.StringIO(typed)):
+                return self.invoke("export", "project", "--password-stdin", *options)
+
+        # A password that breaks the rule, or none, saves nothing.
+        for typed, message in (("short\n", "12 to 256 characters"), ("", "12 to 256 characters"),
+                               ("onlylowercaseletters\n", "at least three of")):
+            self.assertEqual(export(typed), 1)
+            self.assertIn(message, self.progress.getvalue())
+            self.assertFalse(self.archive.exists())
+        self.assertEqual(export("", "--dry-run"), 0, self.progress.getvalue())
+        self.assertIn("The entered password encrypts everything but loaf.json", self.output.getvalue())
+        self.assertEqual(export(password + "\n"), 0, self.progress.getvalue())
+        self.assertIn("loaf does not keep the entered password", self.output.getvalue())
+        self.assertNotIn(password, self.output.getvalue() + self.progress.getvalue())
+        transfer._KEYS.clear()
+        with patch("sys.stdin", io.StringIO(password + "\n")):
+            self.assertEqual(self.invoke("import", "--password-stdin", "--archive", str(self.bundle), custom=False,
+                                         project=self.destination), 0, self.progress.getvalue())
+        self.assertTrue((self.destination / "config").exists())
+
+    def test_a_terminal_asks_twice_for_the_password_of_an_export(self):
+        cheap(self)
+        self.addCleanup(transfer._KEYS.clear)
+        for answers, code in ((["Entered-Password-1", "Entered-Password-2"], 1), (["Entered-Password-1"] * 2, 0)):
+            with patch("loaf.cli.getpass", side_effect=answers) as asked:
+                self.assertEqual(self.invoke("export", "project", "--password-stdin", terminal=True), code, self.progress.getvalue())
+            self.assertEqual(asked.call_count, 2)
+            self.assertEqual("The two passwords differ" in self.progress.getvalue(), code == 1)
+        self.assertTrue(transfer.unlock(transfer.open_archive(self.archive), "Entered-Password-1"))
+
+    # BAK-4: what an export is for names its types; services that are off and a missing checkout leave theirs out.
+    def test_the_purposes_of_an_export_name_its_types(self):
+        everything = {"mcpo_available": True, "insight_available": True, "training_available": True}
+        transferred = transfer.expand_types(["transfer"], **everything)
+        local = transfer.expand_types(["local"], **everything)
+        self.assertEqual(transferred, ("source", "installers", "images", "models", "models-research", "research-datasets"))
+        self.assertEqual(local, ("config", "research-datasets", "chats", "terminals", "tools", "models-training", "luntu", "telemetry"))
+        self.assertEqual(transfer.expand_types(["backup"], **everything), transfer.TYPES)
+        self.assertEqual(set(transferred) | set(local), set(transfer.TYPES))
+        self.assertEqual(transfer.expand_types(["backup"], terminal_available=False, source_available=False),
+                         ("config", "installers", "images", "models", "models-research", "chats", "luntu"))
+        self.assertEqual(transfer.expand_types(["source"], source_available=False), ("source",))
+        self.assertEqual(transfer.expand_types(["transfer", "-images"], source_available=False),
+                         ("installers", "models", "models-research"))
+        # An import takes what the archive holds of them.
+        archive = transfer.Archive("x", {"items": [{"type": kind, "members": []} for kind in ("config", "models", "chats")]})
+        self.assertEqual(transfer.requested_types(archive, ["local"]), ("config", "chats"))
+        self.assertEqual(transfer.requested_types(archive, ["transfer"]), ("models",))
+        self.assertEqual(transfer.requested_types(archive, ["backup"]), ("config", "models", "chats"))
+
+    def test_the_luntu_password_opens_exports_whose_password_comes_from_it(self):
+        cheap(self)
+        self.addCleanup(transfer._KEYS.clear)
+        with patch("loaf.luntu.export_password", return_value=exportcrypt.from_luntu_password("Luntu-Password-1")):
+            self.assertEqual(self.invoke("export", "project", "--encrypt"), 0, self.progress.getvalue())
+        archive = transfer.open_archive(self.archive)
+        self.assertFalse(transfer.unlock(archive, "Luntu-Password-2"))
+        # What the export shows to write down opens it like any entered password.
+        self.assertTrue(transfer.unlock(archive, exportcrypt.from_luntu_password("Luntu-Password-1")))
+        transfer._KEYS.clear()
+        self.assertTrue(transfer.unlock(archive, "Luntu-Password-1"))
+        transfer.verify_backup(archive, config.DEPLOYMENT)
+        # A pipe is read once: the password is tried on the block that the import reads next.
+        with self.archive.open("rb") as raw:
+            transfer._KEYS.clear()
+            head = transfer.read_head(raw, 5, "pipe")
+            piped = transfer.Archive(transfer.STDIN, head.manifest, stream=transfer.ArchiveStream(transfer.HashingReader(raw), head))
+            self.assertFalse(transfer.unlock(piped, "wrong"))
+            self.assertTrue(transfer.unlock(piped, "Luntu-Password-1"))
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                transfer.verify_backup(piped, config.DEPLOYMENT)
+
+    # A saved export password is shown once, on a terminal only: a pipe or a log would keep it.
+    def test_the_export_password_shows_on_a_terminal_only(self):
+        derived = exportcrypt.from_luntu_password("Luntu-Password-1")
+        for password, terminal in ((derived, True), ("generated", True), (derived, False)):
+            shown = io.StringIO()
+            with redirect_stdout(shown), patch("sys.stdin.isatty", return_value=True), \
+                    patch.object(shown, "isatty", return_value=terminal):
+                cli.show_export_password(password)
+            self.assertEqual(password in shown.getvalue(), terminal)
+            self.assertEqual("write it down now" in shown.getvalue(), terminal)
+            self.assertEqual("Luntu password" in shown.getvalue(), terminal and password == derived)
+        # An export calls it for the saved password and never for an entered one.
+        cheap(self)
+        self.addCleanup(transfer._KEYS.clear)
+        with patch("loaf.luntu.export_password", return_value=derived), patch("loaf.cli.show_export_password") as show:
+            self.assertEqual(self.invoke("export", "project"), 0, self.progress.getvalue())
+            show.assert_not_called()
+            self.assertEqual(self.invoke("export", "project", "--encrypt"), 0, self.progress.getvalue())
+            show.assert_called_once_with(derived)
+
     def test_changed_old_or_newer_archives_fail_before_any_change(self):
         self.assertEqual(self.invoke("export", "project", "images"), 0, self.progress.getvalue())
         members = read_members(self.archive)
@@ -1269,8 +1442,10 @@ class TransferTests(StockDefaultsTestCase):
             ("old format", [("project.tar", b""), ("sha256.json", b"{}")], "does not begin with loaf.json"),
             ("older format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 4}).encode())],
              "uses archive format 4"),
-            ("newer format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 6}).encode())],
-             "uses archive format 6"),
+            ("newer format", [(transfer.MANIFEST, json.dumps({**manifest, "version": 7}).encode())],
+             "uses archive format 7"),
+            ("unknown encryption", [(transfer.MANIFEST, json.dumps({**manifest, "version": 6, "encryption": {"cipher": "x"}}).encode())],
+             "uses an encryption that this loaf does not read"),
             ("unknown type", [(transfer.MANIFEST, json.dumps({**manifest, "items": [
                 {"type": "notes", "members": [{"path": "notes.tar", "size": 0, "sha256": "0" * 64}]}]}).encode())],
              "unexpected item 'notes'"),
@@ -1310,6 +1485,7 @@ class TransferTests(StockDefaultsTestCase):
             patch.object(setup, "prepare_configuration") as prepared,
             patch.object(setup, "prepare_docker") as docker,
             patch.object(setup, "install_toolkit") as toolkit,
+            patch.object(setup, "nvidia_runtime_missing", return_value=False),
             patch("loaf.cli.assets.system_deployment_installed", return_value=False),
         ):
             for arguments in (("status",), (None,)):
@@ -1634,6 +1810,15 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("import", "--delete", project=self.destination), 0, self.progress.getvalue())
         importer, = [call for call in self.docker_calls if transfer.IMPORT_MODELS in call]
         self.assertEqual(importer[-2:], ["loaf-model-import", "--delete-delay"])
+        # --replace alone adds the models, also from Luntu: a trained model that only this host has must not go.
+        self.docker_calls.clear()
+        self.assertEqual(self.invoke("import", "--replace", project=self.destination), 0, self.progress.getvalue())
+        importer, = [call for call in self.docker_calls if transfer.IMPORT_MODELS in call]
+        self.assertEqual(importer[-1], transfer.IMPORT_MODELS)
+        self.assertIn("The chat models of the archive are added; the others stay.", self.output.getvalue())
+        self.assertNotIn("replaces the current data", self.output.getvalue())
+        self.docker_calls.clear()
+        self.assertEqual(self.invoke("import", "--delete", project=self.destination), 0, self.progress.getvalue())
         self.assertFalse([call for call in self.docker_calls if call[:2] == ["docker", "compose"]])
         self.assertTrue(self.output.getvalue().rstrip().endswith(" run"), self.output.getvalue())
 
@@ -1834,21 +2019,22 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("  Contents    config, chats\n", self.output.getvalue())
         self.assertEqual(self.invoke("export", "--dry-run", "-config"), 1) if False else None
 
-    def test_shipped_defaults_leave_out_the_swift_image_and_the_training_volume(self):
+    def test_shipped_defaults_take_the_swift_image_and_the_training_volume(self):
         shipped = config.Settings()
         self.assertEqual(shipped.default_volumes_included, ("models", "models-research", "research-datasets", "chats",
-                                                            "terminals", "tools", "luntu", "telemetry"))
+                                                            "terminals", "tools", "models-training", "luntu",
+                                                            "telemetry"))
         self.assertEqual(shipped.default_images_included, ("ollama", "open-webui", "open-terminal", "mcpo",
-                                                           "web-search", "insight"))
+                                                           "web-search", "swift", "insight"))
         self.assertEqual(shipped.default_optional_parts, ("source", "config", "installers"))
         self.assertEqual(sorted(config.TRANSFER_VOLUMES), sorted(transfer.VOLUME_TYPES))
         self.settings.write_text("[luntu]\nenabled = true\n", encoding="utf-8")
         worker = "loaf/swift:latest"
         self.assertEqual(self.invoke("export", "--dry-run"), 0, self.progress.getvalue())
-        self.assertNotIn("models-training", self.output.getvalue())
+        self.assertIn("models-training", self.output.getvalue())
         self.assertEqual(self.invoke("export"), 0, self.progress.getvalue())
-        self.assertNotIn(worker, next(item for item in self.manifest()["items"] if item["type"] == "images")["images"])
-        self.assertNotIn("models-training", [item["type"] for item in self.manifest()["items"]])
+        self.assertIn(worker, next(item for item in self.manifest()["items"] if item["type"] == "images")["images"])
+        self.assertIn("models-training", [item["type"] for item in self.manifest()["items"]])
 
         # Named types take what is named: images then holds every image group the deployment has.
         self.clock.now.return_value = datetime(2026, 11, 20, 16, 0)
@@ -2474,6 +2660,29 @@ class ArchiveValidationTests(unittest.TestCase):
                       ("python-package/pyproject.toml", "file", b""))
         with self.assertRaisesRegex(transfer.TransferError, "Checkout link leaves the checkout"):
             transfer.stage_checkout(self.path, self.root / "checkout")
+
+
+class FailedArchiveTests(unittest.TestCase):
+    """A disk that is full at the first byte gives its own error and no second one when Python discards the gzip writer."""
+
+    def test_a_full_disk_is_the_only_error(self):
+        cheap(self)
+        original = transfer.HashingWriter.write
+        for password in (None, "Entered-Password-1"):
+            ignored, calls = [], []
+
+            def write(writer, data):
+                calls.append(data)
+                if len(calls) == 1:
+                    raise OSError(errno.ENOSPC, "No space left on device")
+                return original(writer, data)
+
+            with self.subTest(encrypted=password is not None), TemporaryDirectory() as name, \
+                    patch.object(sys, "unraisablehook", ignored.append), patch.object(transfer.HashingWriter, "write", write):
+                with self.assertRaisesRegex(OSError, "No space left"):
+                    transfer.write_archive(Path(name), Path(name, "x.tar.gz"), {"items": []}, 1, password=password)
+                gc.collect()
+                self.assertEqual([str(problem.exc_value) for problem in ignored], [])
 
 
 # Config exports keep the secrets folder out, whatever its files are called (CFG-5).

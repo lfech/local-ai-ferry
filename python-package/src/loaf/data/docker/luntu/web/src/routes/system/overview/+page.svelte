@@ -2,6 +2,7 @@
 	import { app, can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
 	import Loading from '../../../lib/Loading.svelte';
+	import SetupImages from '../../../lib/SetupImages.svelte';
 	import Working from '../../../lib/Working.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { system, type Overview, type ServiceRow } from '../../../lib/system';
@@ -17,6 +18,11 @@
 	const servingCpu = $derived(data?.cpu === true);
 	const cpuOnly = $derived(data?.ollama_mode === 'cpu');
 	const mayMode = $derived(can('s.mode'));
+	// Everything is built, and chat waits for its first start.
+	const idle = $derived.by(() => {
+		const chat = data?.groups.find((g) => g.id === 'chat')?.services ?? [];
+		return chat.some((r) => r.start) && !chat.some((r) => r.stop);
+	});
 	const info = (r: ServiceRow) => r.reason ?? r.info;
 	const toggle = (r: ServiceRow) => runCommand({ type: r.start ? 'service.start' : 'service.stop', service: r.id });
 </script>
@@ -29,6 +35,7 @@
 	{/snippet}
 
 	{#if data}
+		<SetupImages missing={data.images.missing} building={data.images.building} {online} {idle} />
 		{#if data.cards.length}
 			<div class="cards">
 				{#each data.cards as c}<div class="card"><div class="small muted">{c.label}</div><strong>{c.value}</strong></div>{/each}
@@ -78,7 +85,13 @@
 									<td class="muted small info">{#if r.url && !r.reason}<a href={r.url} target="_blank" rel="noopener">{info(r)}</a>{:else}{info(r)}{/if}</td>
 									<td>
 										<div class="btns">
+											{#if r.state === 'missing'}
+												<button class="btn" data-testid="service-build" disabled={!can('s.images') || !online || !r.build}
+													title={!online ? 'loaf is offline: no image can be built' : undefined}
+													onclick={() => runCommand({ type: 'image.build', image: r.image })}>{r.build ? 'Build image' : 'Building...'}</button>
+											{:else}
 											<button class="btn" data-testid="service-toggle" disabled={!mayServices || !(r.start || r.stop)} onclick={() => toggle(r)}>{r.start ? 'Start' : 'Stop'}</button>
+											{/if}
 											<button class="btn" data-testid="service-recreate" disabled={!mayServices || !r.recreate} onclick={() => runCommand({ type: 'service.recreate', service: r.id })}>Recreate</button>
 										</div>
 									</td>

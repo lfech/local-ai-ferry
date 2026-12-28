@@ -194,7 +194,7 @@ class GateAccountTests(unittest.TestCase):
 
     def test_compose_gives_the_gate_the_guard_and_its_key_only(self):
         text = (assets.DATA_DIR / "compose.yml").read_text(encoding="utf-8")
-        gate = text.split("  research-ui-gate:\n")[1].split("\n  research-worker:")[0]
+        gate = text.split("  luntu-gate:\n")[1].split("\n  research-worker:")[0]
         self.assertIn("cap_drop: [ALL]", gate)
         self.assertNotIn("cap_add", gate)
         self.assertNotIn('"0:0"', gate)

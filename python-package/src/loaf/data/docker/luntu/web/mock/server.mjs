@@ -1,5 +1,5 @@
 // Development only: serves build/ and a fake /api from mock/fixtures.json on http://127.0.0.1:8787.
-// Mirrors the routes and shapes of docker/luntu/luntu/app.py (ids are strings, errors are {error}). Not part of the build and never shipped. Usage: npm run build && npm run mock  (MOCK_ONLINE=0 turns downloads off, MOCK_LOGIN=1 adds the gate sign-in stub)
+// Mirrors the routes and shapes of docker/luntu/luntu/routes_*.py (ids are strings, errors are {error}). Not part of the build and never shipped. Usage: npm run build && npm run mock  (MOCK_ONLINE=0 turns downloads off, MOCK_LOGIN=1 adds the gate sign-in stub)
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -218,7 +218,7 @@ const schema = {
 	}))
 };
 
-// The worker's path of a dataset, as app.py hands it to the job (below /datasets).
+// The worker's path of a dataset, as planning.py hands it to the job (below /datasets).
 const workerPath = (d) => (d.source === 'samples' ? `/datasets/samples/${d.name}` : d.source === 'downloads' ? `/datasets/hub/${d.name}` : `/datasets/accounts/${d.id}/data.jsonl`);
 
 function plan(b) {
@@ -358,7 +358,7 @@ function events(req, res, id) {
 	req.on('close', () => clearInterval(t));
 }
 
-// As control.research_permission and acting() of app.py: the permission of a change, and the account that it is made for.
+// As control.research_permission and acting() of handlers.py: the permission of a change, and the account that it is made for.
 // Returns a refusal, or null; what a change makes then belongs to that account.
 function research(m, path, [a, b, c], body, me, res) {
 	const has = (id) => me.permissions.includes(id);
@@ -439,7 +439,6 @@ http.createServer(async (req, res) => {
 	const [, , a, b, c, d] = inner.split('/');
 	const m = req.method;
 	// The browser walk starts each pass from the fixtures again.
-	if (a === 'mock' && b === 'restored') return (system.restored(), json(res, {}));
 	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
 	if (a === 'mock' && b === 'scale') return (scale(fx, fx.system), json(res, {}));
 	if (a === 'restore-status') return json(res, system.restoreStatus());

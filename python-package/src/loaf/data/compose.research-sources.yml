@@ -3,7 +3,7 @@
 # one dataset source. Training workers never mount it: an import copies JSONL files into the research datasets volume
 # first, and only the prepare worker (compose.research-prepare.yml) reads one subfolder, read-only.
 services:
-  research-ui:
+  luntu-ui:
     volumes:
       - type: bind
         source: ${LOAF_RESEARCH_SOURCES_DIR:?}
@@ -11,6 +11,14 @@ services:
         read_only: true
   # The guard checks that the folder exists before it starts Luntu again.
   luntu-guard:
+    volumes:
+      - type: bind
+        source: ${LOAF_RESEARCH_SOURCES_DIR:?}
+        target: ${LOAF_RESEARCH_SOURCES_DIR:?}
+        read_only: true
+  luntu-guard-proxy:
+    environment:
+      LOAF_GUARD_SOURCES: ${LOAF_RESEARCH_SOURCES_DIR:?}
     volumes:
       - type: bind
         source: ${LOAF_RESEARCH_SOURCES_DIR:?}

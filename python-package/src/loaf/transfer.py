@@ -6,9 +6,11 @@ from configparser import ConfigParser, Error as INIError
 from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext, suppress
 from dataclasses import dataclass
 from datetime import datetime
+import errno
 import gzip
 from hashlib import sha256
 import io
+from io import BufferedReader
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -22,17 +24,18 @@ import tarfile
 from tempfile import TemporaryDirectory, TemporaryFile
 import time
 from time import monotonic
-from typing import Callable, Iterable, Sequence
+from typing import Any, Callable, Container, Iterable, Sequence, cast
 import zlib
 
-from . import activity, assets, config, docs, insight, interrupts, locks, luntu, mcpo, packagelocks, training, websearch
+from . import activity, assets, config, docs, exportcrypt, insight, interrupts, locks, luntu, mcpo, packagelocks, training, websearch
 from .progress import Progress, StageProgress, TrackedStream, format_bytes
 from .selection import Selection
+from .typed import member_data, present
 from .setup import (
     INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_VENV_DEB_DIR, PYTHON_WHEEL_DIR,
     TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD, TOOLKIT_DIR,
     TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
-    prepare_python_wheels, toolkit_files,
+    make_directory, prepare_python_wheels, toolkit_files,
 )
 
 
@@ -42,6 +45,8 @@ MANIFEST = "loaf.json"
 # --archive - reads the archive from standard input.
 STDIN = Path("-")
 MANIFEST_LIMIT = 1024 * 1024
+# How much of an archive is read at once to find loaf.json.
+HEAD_CHUNK = 16384
 BUNDLE_NAME = "local-ai-ferry"
 # An export folder of any release: YYYYMMDD-HHMM_[NAME_]local-ai-ferry[-N].
 EXPORT_FOLDER = re.compile(r"[0-9]{8}-[0-9]{4}_(?:.+_)?" + re.escape(BUNDLE_NAME) + r"(?:-[0-9]+)?")
@@ -65,7 +70,13 @@ TYPES = ("source", "config", "installers", "images", "models", "models-research"
          "terminals", "tools", "models-training", "luntu", "telemetry")
 ALIASES = {"project": ("config", "installers"),
            "volumes": ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
-                 "luntu")}
+                 "luntu"),
+           # What an export is for: supply another host, take along what was made here, or restore the deployment. The
+           # datasets are in both, because downloaded and own ones share a volume.
+           "transfer": ("source", "installers", "images", "models", "models-research", "research-datasets"),
+           "local": ("config", "research-datasets", "chats", "terminals", "tools", "models-training", "luntu", "telemetry"),
+           "backup": TYPES}
+PURPOSES = ("transfer", "local", "backup")
 REQUIRED_TYPES = {"terminals": ("chats",)}
 # Types without namespaced Docker resources or settings can restore into another namespace (RST-5).
 PORTABLE_TYPES = ("source", "installers", "models", "models-research", "research-datasets", "models-training")
@@ -330,7 +341,7 @@ set -eu
 cd /volume
 rm -rf -- "$1" "$1.done"
 """
-# The folders that services mount from a volume as a subpath, by volume key (compose.yml: research-ui and luntu-runner).
+# The folders that services mount from a volume as a subpath, by volume key (compose.yml: luntu-ui and luntu-runner).
 SUBPATH_MOUNTS = {"models-training": ("ui",)}
 
 # The luntu volume also holds the settings database and secrets, so its restore adds to what is there.
@@ -413,21 +424,21 @@ def type_selection(names) -> Selection:
                                 "release that created them.")
     try:
         return Selection(names, TYPES, label="archive type", aliases=ALIASES,
-                         unknown=f"Unknown archive type {{name}}. Use {', '.join(TYPES)}, project or volumes.")
+                         unknown=f"Unknown archive type {{name}}. Use {', '.join(TYPES)}, or a group: {', '.join(ALIASES)}.")
     except ValueError as exc:
         raise TransferError(str(exc)) from exc
 
 
 # Drop alias members for disabled services while keeping explicitly named types (BAK-4).
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
-                 insight_available: bool = False,
-                 training_available: bool = False, defaults=()) -> tuple[str, ...]:
+                 insight_available: bool = False, training_available: bool = False, source_available: bool = True,
+                 defaults=()) -> tuple[str, ...]:
     """Resolve archive types and aliases. The terminals type needs the chats data that owns its accounts.
 
-    An alias leaves out the types of disabled services; a named type stays.
+    An alias leaves out the types of disabled services, and the source where there is no checkout; a named type stays.
     """
-    unavailable = {kind for kind, available in (("terminals", terminal_available), ("tools", mcpo_available))
-                   if not available}
+    unavailable = {kind for kind, available in (("terminals", terminal_available), ("tools", mcpo_available),
+                                                ("source", source_available)) if not available}
     unavailable |= set() if insight_available else set(INSIGHT_TYPES)
     unavailable |= set() if training_available else set(TRAINING_TYPES)
     selection = names if isinstance(names, Selection) else type_selection(names)
@@ -702,6 +713,11 @@ class Archive:
     def skip_web_search(self) -> bool:
         return self.manifest.get("skip_web_search") is True
 
+    # Whether the members need the export password; loaf.json never does.
+    @property
+    def encrypted(self) -> bool:
+        return "encryption" in self.manifest
+
     # Index manifest items by type for ordered restore and verification.
     @property
     def items(self) -> dict[str, dict]:
@@ -728,7 +744,13 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
     version = data.get("version")
     if type(version) is not int:
         raise invalid("missing format version.")
-    if not minimum <= version <= ARCHIVE_VERSION:
+    if version == config.ENCRYPTED_ARCHIVE_VERSION:
+        if not exportcrypt.check_header(data.get("encryption")):
+            raise TransferError(f"{name} uses an encryption that this loaf does not read. Import it with the loaf release "
+                                "that created it.")
+    elif "encryption" in data:
+        raise invalid("unexpected encryption.")
+    elif not minimum <= version <= ARCHIVE_VERSION:
         accepted = str(ARCHIVE_VERSION) if minimum == ARCHIVE_VERSION else f"{minimum} to {ARCHIVE_VERSION}"
         raise TransferError(
             f"{name} uses archive format {version}. This loaf accepts format {accepted}, limited by "
@@ -803,19 +825,6 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
     return data
 
 
-# Read the manifest header before streaming any payload.
-def manifest_member(members: tarfile.TarFile, label: str) -> bytes:
-    """Read the first member, which lists the archive's types before any payload."""
-    member = members.next()
-    if member is None or member.name != MANIFEST or not member.isfile() or member.size > MANIFEST_LIMIT:
-        raise TransferError(
-            f"{label} does not begin with {MANIFEST}. Archives from loaf releases before format "
-            f"{ARCHIVE_VERSION} need the loaf release that created them; their export folder contains it.")
-
-    with members.extractfile(member) as payload:
-        return payload.read()
-
-
 # Turn manifest bytes into a validated mapping with one error style.
 def parse_manifest(data: bytes, minimum: int, label: str) -> dict:
     try:
@@ -830,13 +839,149 @@ def read_manifest(path: Path, minimum: int) -> dict:
     if path.is_symlink() or not path.is_file():
         raise TransferError(f"Export archive not found: {path}. Use --backup-dir or --archive to locate it.")
 
-    try:
-        with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as members:
-            data = manifest_member(members, path.name)
-    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
-        raise TransferError(f"{path.name} is truncated or damaged: {exc}") from exc
+    with path.open("rb") as raw:
+        return read_head(raw, minimum, path.name).manifest
 
-    return parse_manifest(data, minimum, path.name)
+
+class Continued:
+    """A stream that first repeats bytes which were read from it already."""
+
+    def __init__(self, seen: bytes, stream) -> None:
+        self.seen = seen
+        self.stream = stream
+
+    def read(self, size: int = -1) -> bytes:
+        if not self.seen:
+            return self.stream.read(size)
+        data = self.seen if size < 0 else self.seen[:size]
+        self.seen = self.seen[len(data):]
+        return data + self.stream.read() if size < 0 else data
+
+    # The next bytes, which stay in the stream.
+    def peek(self, size: int) -> bytes:
+        while len(self.seen) < size and (data := self.stream.read(size - len(self.seen))):
+            self.seen += data
+        return self.seen[:size]
+
+
+@dataclass
+class Head:
+    """The start of an archive: loaf.json with its exact bytes, and the stream of what follows. For an encrypted archive
+    that is the encrypted data, otherwise the archive from its first byte."""
+    manifest: dict
+    data: bytes
+    body: Continued
+
+    # Encrypted archives with the same loaf.json have the same key.
+    @property
+    def fingerprint(self) -> str:
+        return sha256(self.data).hexdigest()
+
+
+def read_head(raw, minimum: int, label: str) -> Head:
+    """Read loaf.json, which lists the archive's types before any payload, and no more of the stream than needed."""
+    decompressor = zlib.decompressobj(wbits=31)
+    seen, content = bytearray(), bytearray()
+
+    def fill(size: int) -> None:
+        while len(content) < size and not decompressor.eof:
+            chunk = decompressor.unconsumed_tail
+            if not chunk:
+                chunk = raw.read(HEAD_CHUNK)
+                if not chunk:
+                    raise EOFError("Compressed file ended before the end-of-stream marker was reached")
+                seen.extend(chunk)
+            content.extend(decompressor.decompress(chunk, size - len(content)))
+
+    try:
+        fill(tarfile.BLOCKSIZE)
+        try:
+            member = tarfile.TarInfo.frombuf(bytes(content[:tarfile.BLOCKSIZE]), tarfile.ENCODING, "surrogateescape")
+        except tarfile.EOFHeaderError:  # type: ignore[attr-defined]  # an empty tar
+            member = None
+        if member is None or member.name != MANIFEST or not member.isfile() or member.size > MANIFEST_LIMIT:
+            raise TransferError(
+                f"{label} does not begin with {MANIFEST}. Archives from loaf releases before format "
+                f"{ARCHIVE_VERSION} need the loaf release that created them; their export folder contains it.")
+        end = tarfile.BLOCKSIZE + member.size
+        fill(end)
+        data = bytes(content[tarfile.BLOCKSIZE:end])
+        if len(data) != member.size:
+            raise EOFError(f"{MANIFEST} ends early")
+        manifest = parse_manifest(data, minimum, label)
+        if "encryption" not in manifest:
+            return Head(manifest, data, Continued(bytes(seen), raw))
+        # Only the padding of the small tar may follow loaf.json in the readable part.
+        fill(end + 2 * tarfile.RECORDSIZE)
+        if not decompressor.eof or any(content[end:]):
+            raise TransferError(f"{label} is damaged: something follows {MANIFEST} in its readable part.")
+        return Head(manifest, data, Continued(decompressor.unused_data, raw))
+    except (EOFError, zlib.error, tarfile.TarError) as exc:
+        raise TransferError(f"{label} is truncated or damaged: {exc}") from exc
+
+
+# The keys of the encrypted archives that this process opened, by the fingerprint of their loaf.json. They stay in memory.
+_KEYS: dict[str, exportcrypt.Keys] = {}
+
+
+@contextmanager
+def _head_of(archive: Archive):
+    if archive.stream is not None:
+        yield archive.stream.head
+        return
+    with archive.path.open("rb") as raw:
+        yield read_head(raw, config.ARCHIVE_VERSION_MIN, archive.name)
+
+
+def require_openssl() -> None:
+    try:
+        exportcrypt.openssl()
+    except exportcrypt.EncryptionError as exc:
+        raise TransferError(str(exc)) from exc
+
+
+def unlocked(archive: Archive) -> bool:
+    """Whether the archive needs no password, or needs none any more."""
+    if not archive.encrypted:
+        return True
+    with _head_of(archive) as head:
+        return head.fingerprint in _KEYS
+
+
+def unlock(archive: Archive, password: str) -> bool:
+    """Try an export password, or the Luntu password when the export password was derived from one, on the first block of an
+    encrypted archive. This process keeps the key of an archive that opened."""
+    if unlocked(archive):
+        return True
+    from_luntu = archive.manifest["encryption"]["luntu"] and not password.startswith(exportcrypt.FROM_LUNTU)
+    candidates = (password, *((exportcrypt.from_luntu_password(password),) if from_luntu else ()))
+    try:
+        with _head_of(archive) as head:
+            block = head.body.peek(exportcrypt.FRAME)
+            for candidate in candidates:
+                keys = exportcrypt.derive(candidate, head.data)
+                if exportcrypt.opens(io.BytesIO(block), keys):
+                    _KEYS[head.fingerprint] = keys
+                    return True
+    except (EOFError, exportcrypt.EncryptionError) as exc:
+        raise TransferError(f"{archive.name} is truncated or damaged: {exc}") from exc
+    return False
+
+
+# Open the tar with the members behind the head of an archive.
+def _open_members(stack: ExitStack, head: Head, label: str) -> tuple[Any, tarfile.TarFile]:
+    body: Any = head.body
+    if "encryption" in head.manifest:
+        keys = _KEYS.get(head.fingerprint)
+        if keys is None:
+            raise TransferError(f"{label} is encrypted and needs its export password.")
+        body = exportcrypt.Reader(head.body, keys)
+        stack.callback(body.discard)
+    compressed = stack.enter_context(gzip.GzipFile(fileobj=body, mode="rb"))
+    members = stack.enter_context(tarfile.open(fileobj=compressed, mode="r|"))
+    if body is head.body:
+        members.next()
+    return compressed, members
 
 
 # Keep a one-shot pipe open after the manifest so unpack can continue.
@@ -844,8 +989,7 @@ def read_manifest(path: Path, minimum: int) -> dict:
 class ArchiveStream:
     """A piped archive, which unpack reads on after loaf.json because a pipe can be read only once."""
     raw: HashingReader
-    compressed: gzip.GzipFile
-    members: tarfile.TarFile
+    head: Head
     used: bool = False
 
 
@@ -867,15 +1011,8 @@ def stream_source(selection: Path) -> bool:
 def open_stream(selection: Path, minimum: int) -> Archive:
     label = "standard input" if selection == STDIN else selection.name
     raw = HashingReader(sys.stdin.buffer if selection == STDIN else selection.open("rb"))
-
-    try:
-        compressed = gzip.GzipFile(fileobj=raw, mode="rb")
-        members = tarfile.open(fileobj=compressed, mode="r|")
-        data = manifest_member(members, label)
-    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
-        raise TransferError(f"{label} is truncated or damaged: {exc}") from exc
-
-    return Archive(selection, parse_manifest(data, minimum, label), stream=ArchiveStream(raw, compressed, members))
+    head = read_head(raw, minimum, label)
+    return Archive(selection, head.manifest, stream=ArchiveStream(raw, head))
 
 
 # Record the launcher exactly as loaf.json will describe it.
@@ -964,7 +1101,7 @@ def check_member(name: str, stream):
     """
     try:
         if name == "images.tar":
-            identities = {}
+            identities: dict = {}
             platforms = saved_image_tags(stream, name, identities=identities)
             if retired := next((tag for tag in platforms if tag.partition(":")[0] in RETIRED_IMAGES), None):
                 raise TransferError(f"The export contains the retired image {retired}. Import it with the loaf "
@@ -1004,6 +1141,12 @@ def check_member(name: str, stream):
 def luntu_path(name: PurePosixPath) -> bool:
     paths = [PurePosixPath(path) for path in (*LUNTU_PATHS, LUNTU_ACCOUNTS)]
     return any(name.is_relative_to(path) or path.is_relative_to(name) for path in paths)
+
+
+# Whether the archived volume of Luntu holds the list of its accounts. An export of a deployment that never ran has none.
+def holds_accounts(path: Path) -> bool:
+    with tarfile.open(path) as volume:
+        return any(PurePosixPath(member.name) == PurePosixPath(LUNTU_ACCOUNTS) for member in volume)
 
 
 # The settings without the former names that v0.13.0 and v0.13.1 saved beside the current ones. An archive with only the
@@ -1065,15 +1208,15 @@ def unpack(archive: Archive, staging: Path | None, select: set[str], *, sha256_h
         with ExitStack() as stack:
             if archive.stream is None:
                 raw = HashingReader(stack.enter_context(archive.path.open("rb")))
-                compressed = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb"))
-                members = stack.enter_context(tarfile.open(fileobj=compressed, mode="r|"))
-                if json.loads(manifest_member(members, archive.name)) != archive.manifest:
+                head = read_head(raw, config.ARCHIVE_VERSION_MIN, archive.name)
+                if head.manifest != archive.manifest:
                     raise TransferError(f"{archive.name} changed while it was read.")
             elif archive.stream.used:
                 raise TransferError(f"{archive.name} is a pipe, which loaf can read only once.")
             else:
                 archive.stream.used = True
-                raw, compressed, members = archive.stream.raw, archive.stream.compressed, archive.stream.members
+                raw, head = archive.stream.raw, archive.stream.head
+            compressed, members = _open_members(stack, head, archive.name)
 
             # Iterating the archive would yield the manifest again.
             while (member := members.next()) is not None:
@@ -1083,20 +1226,20 @@ def unpack(archive: Archive, staging: Path | None, select: set[str], *, sha256_h
                     raise TransferError(f"Size mismatch for {member.name} in {archive.name}.")
 
                 # Stage only selected members, but check every member.
-                stage = member.name in select
-                if stage:
-                    (staging / member.name).parent.mkdir(parents=True, exist_ok=True)
-                target = (staging / member.name).open("xb") if stage else nullcontext()
+                staged = staging / member.name if staging is not None and member.name in select else None
+                if staged is not None:
+                    staged.parent.mkdir(parents=True, exist_ok=True)
+                target = staged.open("xb") if staged is not None else nullcontext()
                 with (
                     target as output,
-                    Progress(f"  {'Unpack' if stage else 'Check'} {member.name}", member.size,
+                    Progress(f"  {'Unpack' if staged is not None else 'Check'} {member.name}", member.size,
                              on_advance=on_advance) as progress,
-                    members.extractfile(member) as payload,
+                    member_data(members, member) as payload,
                 ):
                     reader = HashingReader(payload, progress, output)
                     try:
                         # Settings that stay in the archive need no more than their hash.
-                        checked = stage or not select or member.name != SETTINGS
+                        checked = staged is not None or not select or member.name != SETTINGS
                         if checked and (result := check_member(member.name, reader)) is not None:
                             results[member.name] = result
                     except FormerSettings as problem:
@@ -1120,13 +1263,13 @@ def unpack(archive: Archive, staging: Path | None, select: set[str], *, sha256_h
                     raise TransferError(f"SHA-256 verification failed for {member.name}.")
                 seen.add(member.name)
 
-            # Read to EOF so gzip checks its checksum before Docker state can change.
+            # Read to EOF so gzip checks its checksum, and the decryption its last block, before Docker state can change.
             while compressed.read(COPY_BUFFER):
                 pass
             # Bytes after the gzip stream belong to the file, too.
             while raw.read(COPY_BUFFER):
                 pass
-    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
+    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError, exportcrypt.EncryptionError) as exc:
         raise TransferError(f"{archive.name} is truncated or damaged: {exc}") from exc
 
     # Missing members are a structural failure, not just an incomplete restore.
@@ -1169,21 +1312,39 @@ class HashingWriter:
     def flush(self) -> None:
         self.output.flush()
 
+    # An exit callback: a gzip writer that failed at its header is not closed, and writes its end when Python discards it.
+    # By then the file is closed, which would print a second error below the real one.
+    def forget_failed(self, kind, *_) -> None:
+        if kind is not None:
+            self.output = io.BytesIO()
+
 
 # Publish the manifest first, then compress members in manifest order (BAK-2).
 def write_archive(staging: Path, pending: Path, manifest: dict, compression_level: int, *,
-                  on_advance: Callable[[int], None] | None = None) -> str:
-    """Write the gzip-compressed archive, loaf.json first, and return the SHA-256 of the archive file."""
+                  on_advance: Callable[[int], None] | None = None, password: str | None = None) -> str:
+    """Write the gzip-compressed archive, loaf.json first, and return the SHA-256 of the archive file. A password encrypts
+    everything after loaf.json."""
     data = (json.dumps(manifest, indent=2) + "\n").encode()
 
     with pending.open("wb") as raw:
         hashed = HashingWriter(raw)
-        with (gzip.GzipFile(pending.name, "wb", compression_level, hashed) as compressed,
-              tarfile.open(fileobj=compressed, mode="w", copybufsize=COPY_BUFFER) as archive):
-            # The manifest comes first so a reader learns the types before any payload.
-            entry = tarfile.TarInfo(MANIFEST)
-            entry.size, entry.mode, entry.mtime = len(data), 0o600, int(datetime.now().timestamp())
-            archive.addfile(entry, io.BytesIO(data))
+        # The manifest comes first so a reader learns the types before any payload.
+        entry = tarfile.TarInfo(MANIFEST)
+        entry.size, entry.mode, entry.mtime = len(data), 0o600, int(datetime.now().timestamp())
+        with ExitStack() as stack:
+            stack.push(hashed.forget_failed)
+            output: Any = hashed
+            if password is not None:
+                with (gzip.GzipFile(pending.name, "wb", compression_level, hashed) as compressed,
+                      tarfile.open(fileobj=compressed, mode="w") as archive):
+                    archive.addfile(entry, io.BytesIO(data))
+                output = exportcrypt.Writer(hashed, exportcrypt.derive(password, data))
+                stack.callback(output.discard)
+            compressed = stack.enter_context(gzip.GzipFile("" if password else pending.name, "wb", compression_level, output))
+            archive = stack.enter_context(
+                tarfile.open(fileobj=compressed, mode="w", copybufsize=COPY_BUFFER))  # type: ignore[call-overload]
+            if password is None:
+                archive.addfile(entry, io.BytesIO(data))
 
             for item in manifest["items"]:
                 for member in item["members"]:
@@ -1191,6 +1352,10 @@ def write_archive(staging: Path, pending: Path, manifest: dict, compression_leve
                     with (Progress(f"  Compress {member['path']}", entry.size, on_advance=on_advance) as progress,
                           (staging / member["path"]).open("rb") as payload):
                         archive.addfile(entry, TrackedStream(payload, progress))
+            if password is not None:
+                archive.close()
+                compressed.close()
+                output.finish()
 
     return hashed.digest.hexdigest()
 
@@ -1229,7 +1394,7 @@ class SmallFiles:
         if self.size > SMALL_FILES_LIMIT:
             raise TransferError(f"{self.label} holds more small files than loaf checks "
                                 f"({SMALL_FILES_LIMIT // 2 ** 20} MiB).")
-        with archive.extractfile(member) as payload:
+        with member_data(archive, member) as payload:
             self.files[posixpath.normpath(member.name)] = payload.read()
 
     # Normalize names because tar paths may contain redundant separators.
@@ -1341,7 +1506,8 @@ def write_tar(destination: Path, label: str, entries, *, filter=None,
               on_advance: Callable[[int], None] | None = None) -> None:
     with Progress(f"  {label}", on_advance=on_advance) as progress, destination.open("wb") as output:
         stream = TrackedStream(output, progress)
-        with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER, copybufsize=COPY_BUFFER) as archive:
+        with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER,  # type: ignore[call-overload]
+                          copybufsize=COPY_BUFFER) as archive:
             for path, name in entries:
                 archive.add(path, arcname=name, recursive=False, filter=filter)
 
@@ -1497,7 +1663,7 @@ def source_entries(project: Path, backup_dir: Path | None = None) -> list[tuple[
                    if folder != Path(".") and is_bundle(project / folder)}
     root = project.resolve()
     if backup_dir is not None and root in (folder := backup_dir.resolve()).parents:
-        kept = checkout_paths(project, untracked=False)
+        kept = checkout_paths(project, untracked=False) or set()
         paths = {path for path in paths if path in kept or not path.is_relative_to(folder.relative_to(root))}
     project_parts = CHECKOUT_RESERVED_PATHS | {"config", ".venv", ".test-artifacts"}
 
@@ -1559,7 +1725,7 @@ def stage_files(source: Path, target: Path, prefix: str) -> None:
             if member.issym():
                 destination.symlink_to(member.linkname)
                 continue
-            with destination.open("xb") as output, archive.extractfile(member) as payload:
+            with destination.open("xb") as output, member_data(archive, member) as payload:
                 shutil.copyfileobj(payload, output, length=COPY_BUFFER)
 
 
@@ -1585,6 +1751,23 @@ def project_file_targets(source: Path, target: Path) -> list[tuple[Path, Path]]:
     return files
 
 
+# Without this a power loss, or a USB stick pulled after the command ended, can leave a new name on an empty file.
+def flush_to_disk(path: Path) -> None:
+    """Write a file's content, or a folder's names, to the disk before the next step relies on it."""
+    if os.name == "nt":
+        # Windows flushes only handles that are open for writing, and no folders.
+        return
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    except OSError as exc:
+        # Some network and FUSE file systems do not know the call; an I/O error still fails.
+        if exc.errno not in (errno.EINVAL, errno.ENOTSUP, errno.ENOSYS):
+            raise
+    finally:
+        os.close(descriptor)
+
+
 # Publish files atomically and create missing parents with the right group.
 def publish_project_files(files: list[tuple[Path, Path]], group: int | None = None) -> None:
     """Publish restored files owner-only, or readable by the group that shares the system deployment."""
@@ -1601,8 +1784,8 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
                 directory.chmod(0o750)
 
         # Build the replacement beside the destination so rename is atomic.
-        with TemporaryDirectory(dir=destination.parent, prefix=".loaf-restore-") as directory:
-            replacement = Path(directory) / destination.name
+        with TemporaryDirectory(dir=destination.parent, prefix=".loaf-restore-") as folder:
+            replacement = Path(folder) / destination.name
             if source.is_symlink():
                 replacement.symlink_to(os.readlink(source))
             else:
@@ -1610,7 +1793,9 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
                 if group is not None:
                     os.chown(replacement, -1, group)
                 replacement.chmod(0o600 if group is None else 0o640)
+                flush_to_disk(replacement)
             replacement.replace(destination)
+        flush_to_disk(destination.parent)
 
 
 # Compute the effective settings of a restore and pin values that the destination must keep.
@@ -1670,7 +1855,7 @@ def stage_checkout(source: Path, checkout: Path) -> None:
                 # Validation requires a previously extracted regular file.
                 os.link(checkout / PurePosixPath(member.linkname), target)
             else:
-                with target.open("xb") as output, archive.extractfile(member) as payload:
+                with target.open("xb") as output, member_data(archive, member) as payload:
                     shutil.copyfileobj(payload, output, COPY_BUFFER)
                 target.chmod(member.mode & 0o777)
 
@@ -1868,22 +2053,20 @@ def _say(text: str) -> None:
 # The note in the data folder names the volumes that a replacing import changes, for as long as it runs. A start and the next
 # import find it after a power failure and put the data back.
 def import_note(project: Path, namespace: str) -> Path:
-    return assets.storage_dir(project) / f".loaf-import-{namespace}.json"
+    name = f".loaf-import-{namespace}.json"
+    # loaf 0.15 kept the note beside the data folders.
+    earlier = assets.storage_dir(project) / name
+    return earlier if earlier.is_file() else assets.storage_dir(project) / assets.STATE_FOLDER / name
 
 
 def _write_note(path: Path, content: dict) -> None:
-    path.parent.mkdir(exist_ok=True)
+    make_directory(path.parent)
     pending = path.with_name(path.name + ".new")
     with pending.open("w", encoding="utf-8") as output:
         json.dump(content, output)
-        output.flush()
-        os.fsync(output.fileno())
+    flush_to_disk(pending)
     pending.replace(path)
-    descriptor = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    flush_to_disk(path.parent)
 
 
 @contextmanager
@@ -1945,8 +2128,8 @@ def recover_import(project: Path, namespace: str,
         complete = any(f"{stash}.done" in _stashes(project, namespace, name) for name, _ in volumes)
         with interrupts.held():
             for name, paths in volumes:
-                held = luntu_lock is not None and name == luntu.volume_name(namespace)
-                with luntu_lock() if held else nullcontext():
+                with (luntu_lock() if luntu_lock is not None and name == luntu.volume_name(namespace)
+                      else nullcontext()):
                     if complete:
                         drop_volume(project, namespace, name, stash)
                     else:
@@ -1981,16 +2164,20 @@ def refuse_leftovers(project: Path, namespace: str, volumes: Sequence[str]) -> N
 
 # Roll back only volumes created by this restore.
 @contextmanager
-def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Sequence[str], *, replaced: bool = False):
-    """Remove the created volumes when the block fails; volumes that existed before the restore stay as they are."""
+def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Sequence[str], *, replaced: bool = False,
+                              kept: Container[str] = ()):
+    """Remove the created volumes when the block fails; volumes that existed before the restore stay as they are. kept
+    names the replaced volumes whose earlier data could not be put back, which the block reported already."""
     try:
         yield
     except BaseException:
         _say("Import failed. Roll back the volumes this import created.")
 
         for name in created:
-            if existing_volume(project, name) is None:
-                continue
+            # Without an answer from Docker, the removal below reports why the volume stays.
+            with suppress(OSError, subprocess.CalledProcessError):
+                if existing_volume(project, name) is None:
+                    continue
             result = subprocess.run(["docker", "volume", "rm", name], cwd=project, capture_output=True, text=True)
             detail = (result.stderr or "").strip().splitlines()
             _say(f"  Removed {name}." if result.returncode == 0 else
@@ -1998,7 +2185,7 @@ def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Se
                  f"Remove it with 'docker volume rm {name}' before the next import.")
 
         for name in targets:
-            if name not in created:
+            if name not in created and name not in kept:
                 if replaced:
                     print(f"  {name} was put back as it was before the import.", file=sys.stderr, flush=True)
                 else:
@@ -2094,14 +2281,14 @@ def docker_archive(project: Path, command: list[str], path: Path, label: str, *,
 
                 if send:
                     try:
-                        with process.stdin as pipe:
+                        with present(process.stdin) as pipe:
                             copy_payload(payload.read, pipe, progress)
                     except BrokenPipeError:
                         # Docker can reject an archive before reading stdin.
                         # Let its exit status and diagnostics explain why.
                         pass
                 else:
-                    with process.stdout as pipe:
+                    with cast(BufferedReader, process.stdout) as pipe:
                         # Report available pipe data without waiting for a full buffer.
                         copy_payload(pipe.read1, payload, progress)
 
@@ -2126,7 +2313,7 @@ def docker_stream(project: Path, command: list[str], label: str):
                 subprocess.Popen(command, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=log) as process,
             ):
-                with process.stdout as pipe:
+                with cast(BufferedReader, process.stdout) as pipe:
                     yield TrackedStream(pipe, progress)
                     # A tar reader stops at its end marker; the helper must still be able to finish writing.
                     copy_payload(pipe.read1, None, progress)
@@ -2201,7 +2388,7 @@ def check_backup_modelfiles(project: Path, models: Path, staging: Path, namespac
                 problems.append(f"{path}: expected a regular Modelfile.")
                 continue
             try:
-                with snapshot.extractfile(member) as recipe:
+                with member_data(snapshot, member) as recipe:
                     commands, parameters = modelfile_definition(recipe.read())
             except ValueError as exc:
                 problems.append(f"{path}: {exc}")
@@ -2239,7 +2426,7 @@ def check_backup_modelfiles(project: Path, models: Path, staging: Path, namespac
                     problems.append(f"{prefix / name}: Ollama could not read the current registration.")
                     continue
                 try:
-                    with definitions.extractfile(cached[name]) as recipe:
+                    with member_data(definitions, cached[name]) as recipe:
                         current_definition = modelfile_definition(recipe.read())
                 except ValueError as exc:
                     problems.append(f"{prefix / name}: could not compare the current Ollama definition ({exc}).")
@@ -2271,7 +2458,7 @@ def saved_image_tags(source, label: str | None = None, *, identities: dict | Non
             small.add(images, member)
 
     try:
-        platforms = {}
+        platforms: dict = {}
         for image in json.loads(small["manifest.json"]):
             packed_config = small[image["Config"]]
             platform = json.loads(packed_config)
@@ -2766,12 +2953,12 @@ def probe_backup_rate(compression_level: int) -> float:
 
             restored = root / "probe.bin"
             started = monotonic()
-            with probe_archive.open("rb") as raw, \
-                    gzip.GzipFile(fileobj=raw, mode="rb") as compressed, \
+            with probe_archive.open("rb") as packed, \
+                    gzip.GzipFile(fileobj=packed, mode="rb") as compressed, \
                     tarfile.open(fileobj=compressed, mode="r|") as archive:
                 for member in archive:
                     if member.isfile():
-                        with archive.extractfile(member) as source, restored.open("wb") as target:
+                        with member_data(archive, member) as source, restored.open("wb") as target:
                             while block := source.read(COPY_BUFFER):
                                 target.write(block)
             extract_time = monotonic() - started
@@ -2779,6 +2966,195 @@ def probe_backup_rate(compression_level: int) -> float:
             return (2 * size) / elapsed if elapsed > 0 else 0.0
     except (OSError, EOFError, tarfile.TarError, zlib.error):
         return 0.0
+
+
+# Plan the stages of an export with sizes measured up front, for the total ETA of a small probe backup and extract.
+def _export_progress(project: Path, destination: Path, types: tuple[str, ...], images: tuple[str, ...], *,
+                     namespace: str, config_dir: Path, mcpo_definition: Path | None, compression_level: int,
+                     on_progress: Callable[[str], None] | None
+                     ) -> tuple[StageProgress | None, dict[str, int], dict[str, dict | None] | None]:
+    """The tracker, the position of each stage and the planned image details; no tracker without on_progress. Stage
+    sizes are corrected once the staged member files are known."""
+    if on_progress is None:
+        return None, {}, None
+    want_files = bool({"source", "config", "installers"} & set(types))
+    want_images = "images" in types
+    want_volumes = bool({"models", *SERVICE_TYPES, *RESEARCH_TYPES} & set(types))
+    details_planned = None
+    files_total = 0
+    if want_files:
+        for estimate in (
+            (lambda: entry_stats(source_entries(project, destination.parent))["bytes"]) if "source" in types else None,
+            (lambda: entry_stats(config_entries(config_dir, mcpo_definition=mcpo_definition))["bytes"])
+            if "config" in types else None,
+            (lambda: entry_stats(installer_entries(project, prepare_wheels=False, warn=False))["bytes"])
+            if "installers" in types else None,
+        ):
+            if estimate is not None:
+                try:
+                    files_total += estimate()
+                except Exception:
+                    pass
+    images_total = 0
+    if want_images:
+        try:
+            details_planned = image_details(project, images)
+            images_total = sum((info or {}).get("size", 0) for info in details_planned.values())
+        except Exception:
+            images_total = 0
+    volume_total = 0
+    if want_volumes:
+        try:
+            volume_kinds = tuple(kind for kind in types
+                                 if kind in {"models", *SERVICE_TYPES, *RESEARCH_TYPES})
+            for measured in volume_stats(project, namespace, volume_kinds).values():
+                volume_total += (measured or {}).get("bytes", 0)
+        except Exception:
+            volume_total = 0
+    stages: list = []
+    stage_index = {}
+    if want_files:
+        stage_index["files"] = len(stages)
+        stages.append(("Collect project files", files_total))
+    if want_images:
+        stage_index["images"] = len(stages)
+        stages.append(("Save Docker images", images_total))
+    if want_volumes:
+        stage_index["volumes"] = len(stages)
+        stages.append(("Save Docker volumes", volume_total))
+    stage_index["archive"] = len(stages)
+    stages.append(("Write export archive", files_total + images_total + volume_total))
+    return StageProgress(stages, probe_backup_rate(compression_level), on_progress), stage_index, details_planned
+
+
+# Stage the checkout, config and installer files of an export.
+def _export_project_files(project: Path, staging: Path, add: Callable[..., None], types: tuple[str, ...], *,
+                          backup_dir: Path, config_dir: Path, mcpo_definition: Path | None, stored: dict | None,
+                          namespace: str, system: bool, advance: Callable[[int], None] | None) -> None:
+    if "source" in types:
+        archive_source(project, staging / "source.tar", backup_dir=backup_dir, on_advance=advance)
+        add("source", "source.tar", **tar_stats(staging / "source.tar"))
+    if "config" in types:
+        archive_config(config_dir, staging / "config.tar", mcpo_definition=mcpo_definition, on_advance=advance)
+        if stored is not None:
+            (staging / SETTINGS).parent.mkdir()
+            # A database that began with an earlier release still holds the settings' former names.
+            text = luntu.settings_text(namespace, {name: value for name, value in stored.items()
+                                                   if config.is_known(name)})
+            (staging / SETTINGS).write_text(text, encoding="utf-8")
+            if advance is not None:
+                advance(len(text.encode("utf-8")))
+        add("config", "config.tar", *((SETTINGS,) if stored is not None else ()), **tar_stats(staging / "config.tar"))
+    if "installers" in types:
+        print("  Collecting cached installers…", file=sys.stderr, flush=True)
+        archive_installers(project, staging / "installers.tar", prepare_wheels=not system, on_advance=advance)
+        add("installers", "installers.tar", **tar_stats(staging / "installers.tar"))
+
+
+# Save the selected image tags with the identities that the review shows.
+def _export_images(project: Path, staging: Path, add: Callable[..., None], images: tuple[str, ...],
+                   details_planned: dict[str, dict | None] | None, *, advance: Callable[[int], None] | None) -> None:
+    if not images:
+        raise TransferError("No images selected. List image groups in [transfer] default_images_included.")
+    details = details_planned if details_planned is not None else image_details(project, images)
+    docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar",
+                   on_advance=advance)
+    add("images", "images.tar", images=list(images), image_details={
+        image: info for image, info in details.items() if info is not None})
+
+
+# Stage the volumes of an export in the fixed type order, after the services that write them were prepared.
+def _export_volumes(project: Path, staging: Path, add: Callable[..., None], types: tuple[str, ...], *, namespace: str,
+                    definition: dict | None, has_store: bool, advance: Callable[[int], None] | None) -> None:
+    if "models" in types:
+        docker_archive(project, model_volume_command(project, namespace), staging / "models.tar", "Save models.tar",
+                       on_advance=advance)
+        validate_model_archive(staging / "models.tar")
+        for problem in check_backup_modelfiles(project, staging / "models.tar", staging, namespace):
+            print(f"Warning: {problem}", file=sys.stderr, flush=True)
+        add("models", "models.tar", **tar_stats(staging / "models.tar"))
+
+    # WebUI data is archived with ownership checks and the transfer image.
+    if "chats" in types:
+        webui = next(name for name, role in volume_names(namespace).items() if role == "chats")
+        require_inactive_volume(project, webui)
+        # A deployment that never started WebUI saves an empty volume.
+        ensure_compose_volume(project, namespace, "chats")
+        # CodeQL py/clear-text-storage-sensitive-data: a backup intentionally
+        # carries WebUI data such as API keys; only loaf's own terminal key stays out.
+        # The archive is published owner/group-readable and is documented as
+        # sensitive; encrypt it if it leaves a trusted host.
+        save_service_volumes(project, namespace, "chats", {webui: "webui"}, staging / "chats.tar", on_advance=advance)
+        add("chats", "chats.tar", **tar_stats(staging / "chats.tar"))
+
+    # A deployment whose terminal server never started has no user folders to save.
+    if "terminals" in types:
+        if terminal_volume_exists(project, namespace):
+            (staging / "terminals").mkdir()
+            users = terminal_volume(namespace)
+            require_inactive_volume(project, users)
+            docker_archive(project, volume_command(namespace=namespace, volumes={users: "users"}),
+                           staging / TERMINAL_VOLUME, f"Save {TERMINAL_VOLUME}", on_advance=advance)
+            add("terminals", TERMINAL_VOLUME, **tar_stats(staging / TERMINAL_VOLUME))
+        else:
+            print("  There are no terminal user folders yet; the export has no terminals type.", file=sys.stderr, flush=True)
+    if definition is not None:
+        volume = mcpo.volume_name(namespace)
+        require_inactive_volume(project, volume)
+        (staging / MCPO_DEFINITION).parent.mkdir()
+        (staging / MCPO_DEFINITION).write_bytes(mcpo.json_bytes(definition))
+        docker_archive(project, volume_command(namespace=namespace, volumes={volume: "mcpo"}),
+                       staging / "tools.tar", "Save tools.tar", on_advance=advance)
+        with (staging / "tools.tar").open("rb") as payload:
+            validate_mcpo_payload(payload)
+        add("tools", "tools.tar", MCPO_DEFINITION, **tar_stats(staging / "tools.tar"))
+
+    # Managed volumes follow the same validation.
+    for kind, keys in MANAGED_VOLUMES.items():
+        if kind not in types:
+            continue
+        volumes = {f"{namespace}-{key}": directory for key, directory in keys.items()}
+        for key, volume in zip(keys, volumes):
+            # Databases and training data are saved only while no service writes them.
+            require_inactive_volume(project, volume)
+            ensure_compose_volume(project, namespace, key)
+        if kind in SERVICE_DATABASES:
+            save_service_volumes(project, namespace, kind, volumes, staging / f"{kind}.tar", on_advance=advance)
+            add(kind, f"{kind}.tar", **tar_stats(staging / f"{kind}.tar"))
+            continue
+        paths = (*LUNTU_PATHS, *((LUNTU_ACCOUNTS,) if has_store else ())) if kind == "luntu" else ()
+        docker_archive(project, volume_command(namespace=namespace, volumes=volumes, paths=paths),
+                       staging / f"{kind}.tar", f"Save {kind}.tar", on_advance=advance)
+        add(kind, f"{kind}.tar", **tar_stats(staging / f"{kind}.tar"))
+
+
+# Publish by rename so a failed backup leaves the previous one intact.
+def _publish_export(staging: Path, destination: Path, manifest: dict, compression_level: int, *,
+                    advance: Callable[[int], None] | None, password: str | None = None) -> str:
+    """Write the archive beside its destination and rename it into place; returns its SHA-256."""
+    with TemporaryDirectory(prefix=".loaf-backup-", dir=destination.parent) as publish:
+        pending = Path(publish) / destination.name
+        try:
+            digest = write_archive(staging, pending, manifest, compression_level, on_advance=advance, password=password)
+        except exportcrypt.EncryptionError as exc:
+            raise TransferError(str(exc)) from exc
+        pending.chmod(file_modes(destination.parent)[0])
+        flush_to_disk(pending)
+        pending.replace(destination)
+        flush_to_disk(destination.parent)
+    return digest
+
+
+# One stage of the progress line around a block. Without a tracker, or without this stage, the block just runs; a block
+# that fails leaves its stage unfinished.
+@contextmanager
+def _stage(tracker: StageProgress | None, stages: dict[str, int], name: str):
+    if tracker is None or name not in stages:
+        yield
+        return
+    tracker.start(stages[name])
+    yield
+    tracker.finish(stages[name])
 
 
 # Build one validated archive from staged member tars (BAK-1, BAK-5, BAK-6).
@@ -2802,14 +3178,15 @@ def backup(
     system: bool = False,
     on_progress: Callable[[str], None] | None = None,
     client: str = "cli",
+    password: str | None = None,
 ) -> str:
     """Write one archive: loaf.json first, then the members of each selected type.
 
     skip_terminal_server leaves out the terminals type and records that in loaf.json, so import disables the
     terminal server. images are the tags that the images type saves. Every item records its file count and size,
     and the images their identities, for the review that export and import show. on_progress receives the stage
-    and data-size progress with the total ETA from a small probe backup and extract. Returns the SHA-256 of the
-    archive file.
+    and data-size progress with the total ETA from a small probe backup and extract. A password encrypts
+    everything but loaf.json. Returns the SHA-256 of the archive file.
     """
 
     config_dir = config_dir or project / "config"
@@ -2829,56 +3206,9 @@ def backup(
     want_files = bool({"source", "config", "installers"} & set(types))
     want_images = "images" in types
     want_volumes = bool({"models", *SERVICE_TYPES, *RESEARCH_TYPES} & set(types))
-
-    # The total ETA uses a small probe backup and extract for its speed. Stage sizes are measured up front and
-    # corrected once the staged member files are known.
-    tracker = None
-    details_planned = None
-    if on_progress is not None:
-        files_total = 0
-        if want_files:
-            for estimate in (
-                (lambda: entry_stats(source_entries(project, destination.parent))["bytes"]) if "source" in types else None,
-                (lambda: entry_stats(config_entries(config_dir, mcpo_definition=mcpo_definition))["bytes"])
-                if "config" in types else None,
-                (lambda: entry_stats(installer_entries(project, prepare_wheels=False, warn=False))["bytes"])
-                if "installers" in types else None,
-            ):
-                if estimate is not None:
-                    try:
-                        files_total += estimate()
-                    except Exception:
-                        pass
-        images_total = 0
-        if want_images:
-            try:
-                details_planned = image_details(project, images)
-                images_total = sum((info or {}).get("size", 0) for info in details_planned.values())
-            except Exception:
-                images_total = 0
-        volume_total = 0
-        if want_volumes:
-            try:
-                volume_kinds = tuple(kind for kind in types
-                                     if kind in {"models", *SERVICE_TYPES, *RESEARCH_TYPES})
-                for stat in volume_stats(project, namespace, volume_kinds).values():
-                    volume_total += (stat or {}).get("bytes", 0)
-            except Exception:
-                volume_total = 0
-        stages = []
-        stage_index = {}
-        if want_files:
-            stage_index["files"] = len(stages)
-            stages.append(("Collect project files", files_total))
-        if want_images:
-            stage_index["images"] = len(stages)
-            stages.append(("Save Docker images", images_total))
-        if want_volumes:
-            stage_index["volumes"] = len(stages)
-            stages.append(("Save Docker volumes", volume_total))
-        stage_index["archive"] = len(stages)
-        stages.append(("Write export archive", files_total + images_total + volume_total))
-        tracker = StageProgress(stages, probe_backup_rate(compression_level), on_progress)
+    tracker, stage_index, details_planned = _export_progress(
+        project, destination, types, images, namespace=namespace, config_dir=config_dir,
+        mcpo_definition=mcpo_definition, compression_level=compression_level, on_progress=on_progress)
 
     items = []
     with TemporaryDirectory(prefix="loaf-backup-", dir=assets.disk_temp_dir()) as folder:
@@ -2892,126 +3222,41 @@ def backup(
         # Collect checkout, config and installer files under one heading.
         if want_files:
             print("\nCollect project files", file=sys.stderr, flush=True)
-            if tracker is not None:
-                tracker.start(stage_index["files"])
-        if "source" in types:
-            archive_source(project, staging / "source.tar", backup_dir=destination.parent, on_advance=advance)
-            add("source", "source.tar", **tar_stats(staging / "source.tar"))
-        if "config" in types:
-            archive_config(config_dir, staging / "config.tar", mcpo_definition=mcpo_definition, on_advance=advance)
-            if stored is not None:
-                (staging / SETTINGS).parent.mkdir()
-                # A database that began with an earlier release still holds the settings' former names.
-                text = luntu.settings_text(namespace, {name: value for name, value in stored.items()
-                                                       if config.is_known(name)})
-                (staging / SETTINGS).write_text(text, encoding="utf-8")
-                if advance is not None:
-                    advance(len(text.encode("utf-8")))
-            add("config", "config.tar", *((SETTINGS,) if stored is not None else ()), **tar_stats(staging / "config.tar"))
-        if "installers" in types:
-            print("  Collecting cached installers…", file=sys.stderr, flush=True)
-            archive_installers(project, staging / "installers.tar", prepare_wheels=not system, on_advance=advance)
-            add("installers", "installers.tar", **tar_stats(staging / "installers.tar"))
-        if tracker is not None and want_files:
-            tracker.finish(stage_index["files"])
+        with _stage(tracker, stage_index, "files"):
+            _export_project_files(project, staging, add, types, backup_dir=destination.parent, config_dir=config_dir,
+                                  mcpo_definition=mcpo_definition, stored=stored, namespace=namespace, system=system,
+                                  advance=advance)
 
         # The archive records the exact list of saved images and what identifies each of them.
         if want_images:
             print("\nSave Docker images", file=sys.stderr, flush=True)
-            if tracker is not None:
-                tracker.start(stage_index["images"])
-            if not images:
-                raise TransferError("No images selected. List image groups in [transfer] default_images_included.")
-            details = details_planned if details_planned is not None else image_details(project, images)
-            docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar",
-                           on_advance=advance)
-            add("images", "images.tar", images=list(images), image_details={
-                image: info for image, info in details.items() if info is not None})
-            if tracker is not None:
-                tracker.finish(stage_index["images"])
+            with _stage(tracker, stage_index, "images"):
+                _export_images(project, staging, add, images, details_planned, advance=advance)
 
         # Volumes need stopped services unless the model store uses its snapshot path.
         has_store = "luntu" in types and luntu.has_store(project, namespace)
         if want_volumes:
             print("\nSave Docker volumes", file=sys.stderr, flush=True)
-            if tracker is not None:
-                tracker.start(stage_index["volumes"])
-            print("  Preparing services for the export…", file=sys.stderr, flush=True)
-            prepare_services()
-            # Export the passwordless account list after Luntu stopped, so the database is quiet while it reads.
-            if has_store:
-                luntu.open_store(project, namespace).export_accounts()
-        if "models" in types:
-            docker_archive(project, model_volume_command(project, namespace), staging / "models.tar", "Save models.tar",
-                           on_advance=advance)
-            validate_model_archive(staging / "models.tar")
-            for problem in check_backup_modelfiles(project, staging / "models.tar", staging, namespace):
-                print(f"Warning: {problem}", file=sys.stderr, flush=True)
-            add("models", "models.tar", **tar_stats(staging / "models.tar"))
-
-        # WebUI data is archived with ownership checks and the transfer image.
-        if "chats" in types:
-            webui = next(name for name, role in volume_names(namespace).items() if role == "chats")
-            require_inactive_volume(project, webui)
-            # A deployment that never started WebUI saves an empty volume.
-            ensure_compose_volume(project, namespace, "chats")
-            # CodeQL py/clear-text-storage-sensitive-data: a backup intentionally
-            # carries WebUI data such as API keys; only loaf's own terminal key stays out.
-            # The archive is published owner/group-readable and is documented as
-            # sensitive; encrypt it if it leaves a trusted host.
-            save_service_volumes(project, namespace, "chats", {webui: "webui"}, staging / "chats.tar", on_advance=advance)
-            add("chats", "chats.tar", **tar_stats(staging / "chats.tar"))
-
-        # A deployment whose terminal server never started has no user folders to save.
-        if "terminals" in types:
-            if terminal_volume_exists(project, namespace):
-                (staging / "terminals").mkdir()
-                users = terminal_volume(namespace)
-                require_inactive_volume(project, users)
-                docker_archive(project, volume_command(namespace=namespace, volumes={users: "users"}),
-                               staging / TERMINAL_VOLUME, f"Save {TERMINAL_VOLUME}", on_advance=advance)
-                add("terminals", TERMINAL_VOLUME, **tar_stats(staging / TERMINAL_VOLUME))
-            else:
-                print("  There are no terminal user folders yet; the export has no terminals type.", file=sys.stderr, flush=True)
-        if definition is not None:
-            volume = mcpo.volume_name(namespace)
-            require_inactive_volume(project, volume)
-            (staging / MCPO_DEFINITION).parent.mkdir()
-            (staging / MCPO_DEFINITION).write_bytes(mcpo.json_bytes(definition))
-            docker_archive(project, volume_command(namespace=namespace, volumes={volume: "mcpo"}),
-                           staging / "tools.tar", "Save tools.tar", on_advance=advance)
-            with (staging / "tools.tar").open("rb") as payload:
-                validate_mcpo_payload(payload)
-            add("tools", "tools.tar", MCPO_DEFINITION, **tar_stats(staging / "tools.tar"))
-
-        # Managed volumes follow the same validation.
-        for kind, keys in MANAGED_VOLUMES.items():
-            if kind not in types:
-                continue
-            volumes = {f"{namespace}-{key}": directory for key, directory in keys.items()}
-            for key, volume in zip(keys, volumes):
-                # Databases and training data are saved only while no service writes them.
-                require_inactive_volume(project, volume)
-                ensure_compose_volume(project, namespace, key)
-            if kind in SERVICE_DATABASES:
-                save_service_volumes(project, namespace, kind, volumes, staging / f"{kind}.tar", on_advance=advance)
-                add(kind, f"{kind}.tar", **tar_stats(staging / f"{kind}.tar"))
-                continue
-            paths = (*LUNTU_PATHS, *((LUNTU_ACCOUNTS,) if has_store else ())) if kind == "luntu" else ()
-            docker_archive(project, volume_command(namespace=namespace, volumes=volumes, paths=paths),
-                           staging / f"{kind}.tar", f"Save {kind}.tar", on_advance=advance)
-            add(kind, f"{kind}.tar", **tar_stats(staging / f"{kind}.tar"))
-        if tracker is not None and want_volumes:
-            tracker.finish(stage_index["volumes"])
+        with _stage(tracker, stage_index, "volumes"):
+            if want_volumes:
+                print("  Preparing services for the export…", file=sys.stderr, flush=True)
+                prepare_services()
+                # Export the passwordless account list after Luntu stopped, so the database is quiet while it reads.
+                if has_store:
+                    luntu.open_store(project, namespace).export_accounts()
+            _export_volumes(project, staging, add, types, namespace=namespace, definition=definition,
+                            has_store=has_store, advance=advance)
 
         # The manifest is the archive's contract; write it after all payloads pass.
         manifest = {
-            "format": ARCHIVE_FORMAT, "version": ARCHIVE_VERSION, "created": datetime.now().astimezone().isoformat(),
+            "format": ARCHIVE_FORMAT, "version": config.ENCRYPTED_ARCHIVE_VERSION if password else ARCHIVE_VERSION,
+            "created": datetime.now().astimezone().isoformat(),
             "loaf": assets.release_version(), "client": client, "deployment": namespace_name,
             **({"skip_terminal_server": True} if skip_terminal_server else {}),
             **({"skip_mcpo": True} if skip_mcpo else {}),
             **({"skip_web_search": True} if skip_web_search else {}),
-            **({"launcher": launcher} if launcher is not None else {}), "items": items,
+            **({"launcher": launcher} if launcher is not None else {}),
+            **({"encryption": exportcrypt.header(password)} if password else {}), "items": items,
         }
         # Publish only after all payloads are complete, preserving any old backup
         # if a command fails or the operation is interrupted.
@@ -3020,16 +3265,9 @@ def backup(
             archive_bytes = sum((staging / member["path"]).stat().st_size
                                 for item in items for member in item["members"])
             tracker.set_total(stage_index["archive"], archive_bytes)
-            tracker.start(stage_index["archive"])
-
-        # Publish by rename so a failed backup leaves the previous one intact.
-        with TemporaryDirectory(prefix=".loaf-backup-", dir=destination.parent) as publish:
-            pending = Path(publish) / destination.name
-            digest = write_archive(staging, pending, manifest, compression_level, on_advance=advance)
-            pending.chmod(file_modes(destination.parent)[0])
-            pending.replace(destination)
+        with _stage(tracker, stage_index, "archive"):
+            digest = _publish_export(staging, destination, manifest, compression_level, advance=advance, password=password)
         if tracker is not None:
-            tracker.finish(stage_index["archive"])
             tracker.done()
 
     return digest
@@ -3067,12 +3305,14 @@ def backup_bundle(project: Path, destination: Path, prepare_services: Callable[[
         if executable is not None:
             shutil.copyfile(executable, copy)
             copy.chmod(runnable)
+            flush_to_disk(copy)
             launcher = launcher_record(copy)
 
         archive = bundle / f"{destination.name}.tar.gz"
         digest = backup(project, archive, prepare_services, namespace=config.namespace(namespace_name),
                         namespace_name=namespace_name, launcher=launcher, **options)
         bundle.rename(destination)
+        flush_to_disk(destination.parent)
 
     hashes = {str(destination / archive.name): digest}
     if launcher is not None:
@@ -3126,7 +3366,7 @@ def volume_stats(project: Path, namespace: str, kinds: Sequence[str]) -> dict[st
     try:
         present = [volume for volume in dict.fromkeys(name for sources in wanted.values() for name, _ in sources)
                    if existing_volume(project, volume) is not None]
-        paths = {}
+        paths: dict = {}
         for volume in present:
             for kind, sources in wanted.items():
                 for name, folders in sources:
@@ -3157,7 +3397,7 @@ def volume_stats(project: Path, namespace: str, kinds: Sequence[str]) -> dict[st
 # Read what identifies each local image: its ID, size and layer count.
 def image_details(project: Path, images: Sequence[str]) -> dict[str, dict | None]:
     """The identity of each image on this host: {} for an image that is missing, None when Docker cannot tell."""
-    details = {}
+    details: dict[str, dict | None] = {}
 
     for image in images:
         try:
@@ -3324,8 +3564,8 @@ def import_review(project: Path, namespace: str, archive: "Archive", requested: 
 
     if "images" in requested:
         item = recorded["images"]
-        current = image_details(cwd, item.get("images", ()))
-        rows += [("images", tag, image_text(current[tag]), recorded_image(item, tag)) for tag in item.get("images", ())]
+        present = image_details(cwd, item.get("images", ()))
+        rows += [("images", tag, image_text(present[tag]), recorded_image(item, tag)) for tag in item.get("images", ())]
 
     kinds = [kind for kind in requested if kind in VOLUME_TYPES]
     stats = volume_stats(cwd, namespace, kinds) if kinds else {}
@@ -3359,6 +3599,7 @@ def verify_backup(archive: Archive, namespace: str, *, sha256_hex: str | None = 
 
     manifest = archive.manifest
     print(report("Archive verified", ("Archive", archive.location), ("Format", str(manifest["version"])),
+                 ("Encrypted", "yes, opened with its export password" if archive.encrypted else "no"),
                  ("Created", manifest.get("created", "unknown")), ("Loaf version", manifest.get("loaf", "unknown")),
                  ("Deployment", config.namespace(archive.namespace_name))))
     if archive.executable is not None:
@@ -3536,6 +3777,266 @@ def check_import(project: Path, archive: Archive, types, *, namespace: str, repl
     import_targets(existing, archive, requested_types(archive, types), namespace, replace=replace)
 
 
+# Plan the stages of an import with the member sizes of loaf.json, for the total ETA of a small probe backup and extract.
+def _import_progress(items: dict[str, dict], requested: tuple[str, ...], settings: config.Settings,
+                     on_progress: Callable[[str], None] | None) -> tuple[StageProgress | None, dict[str, int]]:
+    """The tracker and the position of each stage; no tracker without on_progress."""
+    if on_progress is None:
+        return None, {}
+
+    def member_bytes(kinds: Iterable[str]) -> int:
+        return sum(member["size"] for kind in kinds for member in items[kind]["members"])
+
+    project_kinds = [kind for kind in ("source", "config", "installers") if kind in requested]
+    volume_kinds = [kind for kind in requested if kind in {"models", *MANAGED_VOLUMES, *SERVICE_TYPES}]
+    stages: list = []
+    stage_index: dict[str, int] = {}
+    stage_index["check"] = len(stages)
+    stages.append(("Check export archive", sum(member["size"] for item in items.values()
+                                               for member in item["members"])))
+    if project_kinds:
+        stage_index["files"] = len(stages)
+        stages.append(("Import project files", member_bytes(project_kinds)))
+    if "images" in requested:
+        stage_index["images"] = len(stages)
+        stages.append(("Load Docker images", member_bytes(["images"])))
+    if volume_kinds:
+        stage_index["volumes"] = len(stages)
+        stages.append(("Import volumes and data", member_bytes(volume_kinds)))
+    return StageProgress(stages, probe_backup_rate(settings.compression_level), on_progress), stage_index
+
+
+# The project files of an import, staged and checked, and the settings that they make.
+@dataclass
+class _StagedFiles:
+    checkout: Path
+    checkout_entries: list[tuple[Path, Path]]
+    config_targets: list[tuple[Path, Path]]
+    installer_targets: list[tuple[Path, Path]]
+    stored: dict[str, str] | None
+    restored_settings: config.Settings | None
+    settings: config.Settings
+
+
+# Stage the checkout, config and installer files and compute the effective settings, before any project file changes.
+def _stage_import_files(project: Path, archive: Archive, requested: tuple[str, ...], namespace: str, staging: Path,
+                        checked: dict, stack: ExitStack, *, settings: config.Settings, config_dir: Path,
+                        configuration: tuple[tuple[Path, ...], Path, str] | None, restores_mcpo: bool,
+                        system: bool) -> _StagedFiles:
+    checkout_staging = staging
+
+    # The checkout must be on the project's filesystem for atomic renames.
+    if "source" in requested:
+        # Publishing the checkout and its rollback copies uses atomic renames.
+        if staging.stat().st_dev != project.stat().st_dev:
+            checkout_staging = Path(stack.enter_context(TemporaryDirectory(prefix=".loaf-restore-", dir=assets.staging_dir(project))))
+        stage_checkout(staging / "source.tar", checkout_staging / "checkout")
+
+    files = staging / "files"
+    restored_settings = stored = None
+    if "config" in requested:
+        stage_files(staging / "config.tar", files, "config")
+
+    # MCPO needs its definition beside the restored settings.
+    if restores_mcpo:
+        definition = files / "config" / mcpo.DEFINITION
+        definition.parent.mkdir(parents=True, exist_ok=True)
+        definition.unlink(missing_ok=True)
+        shutil.copyfile(staging / MCPO_DEFINITION, definition)
+
+    # Compute effective settings before publishing any project file.
+    if ("config" in requested and configuration is not None) or restores_mcpo:
+        lower, _, namespace_name = configuration or ((), config_dir, archive.namespace_name)
+        stored = (checked.get(SETTINGS) if "config" in requested else None) or luntu.stored_settings(project, namespace)
+        stored = dict(stored or {})
+        settings = restored_settings = stage_configuration(
+            files / "config", lower, config_dir, namespace_name, stored,
+            disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
+            disable_mcpo=archive.skip_mcpo, disable_web_search=archive.skip_web_search, system=system)
+
+    if "installers" in requested:
+        stage_files(staging / "installers.tar", files, INSTALLER_ARCHIVE_ROOT.as_posix())
+    checkout_entries = checkout_targets(checkout_staging / "checkout", project) if "source" in requested else []
+    config_targets = project_file_targets(files / "config", config_dir)
+    cache = data_path(project, INSTALL_CACHE)
+    installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, cache)
+    return _StagedFiles(checkout_staging, checkout_entries, config_targets, installer_targets, stored, restored_settings,
+                        settings)
+
+
+# Publish project files before Docker state changes; the settings go to the database or to the seed it starts from.
+def _say_import_files(staged: _StagedFiles) -> None:
+    parts = ((staged.checkout_entries, "Apply source checkout"),
+             (staged.config_targets, "Apply settings and configuration files"),
+             (staged.installer_targets, "Import cached installers"))
+    if any(files for files, _ in parts):
+        print("\nImport project files", file=sys.stderr, flush=True)
+    for files, text in parts:
+        if files:
+            print(f"  {text}", file=sys.stderr, flush=True)
+
+
+def _publish_import_files(project: Path, staged: _StagedFiles, namespace: str, *, config_dir: Path, system: bool,
+                          database_lock: AbstractContextManager | None) -> None:
+    publish_checkout(staged.checkout_entries, staged.checkout / "replaced")
+    publish_project_files(staged.config_targets, config_dir.stat().st_gid if system else None)
+    publish_project_files(staged.installer_targets, project.stat().st_gid if system else None)
+    stored = staged.stored
+    if stored:
+        if luntu.has_store(project, namespace):
+            with database_lock if database_lock is not None else nullcontext():
+                luntu.save_settings(project, namespace, stored)
+        else:
+            seed = config_dir / config.LUNTU_CONFIG_NAME
+            seed.parent.mkdir(parents=True, exist_ok=True)
+            pending = seed.with_name(f".{seed.name}.{os.getpid()}.new")
+            try:
+                pending.write_text(luntu.settings_text(namespace, stored), encoding="utf-8")
+                pending.chmod(0o600 if not system else 0o640)
+                pending.replace(seed)
+            finally:
+                pending.unlink(missing_ok=True)
+            luntu.clear_settings_cache(project, namespace)
+
+
+# The volumes that a replacing import moved aside into a hidden folder of each, to put them back when it fails.
+class _MovedAside:
+    def __init__(self, project: Path, namespace: str, stash: str) -> None:
+        self.project, self.namespace, self.stash = project, namespace, stash
+        self.stashed: list[tuple[str, tuple[str, ...]]] = []
+        # The replaced volumes whose earlier data stays in their hidden folder after a failure.
+        self.kept: list[str] = []
+        # The state of the import's note, which put_back keeps when something is left to recover.
+        self.note: dict = {}
+
+    # A signal waits until the data of a volume is completely moved.
+    def set_aside(self, name: str, paths: tuple[str, ...]) -> None:
+        self.stashed.append((name, paths))
+        with interrupts.held():
+            stash_volume(self.project, self.namespace, name, self.stash, paths)
+        interrupts.check()
+
+    def put_back(self, name: str, paths: tuple[str, ...]) -> None:
+        try:
+            rollback_volume(self.project, self.namespace, name, self.stash, paths)
+        except Exception as problem:
+            self.note["keep"] = True
+            self.kept.append(name)
+            _say(f"  Could not put {name} back: {problem}. Its previous contents remain in {name} as {self.stash}. The "
+                 "next start or import tries again.")
+
+
+# Write the archived volumes in dependency order; Luntu's own volume is moved aside only while Luntu is held back.
+def _write_volumes(project: Path, namespace: str, requested: tuple[str, ...], targets: ImportTargets, staging: Path,
+                   aside: _MovedAside, replaced: list[tuple[str, tuple[str, ...]]], *, luntu_paths: tuple[str, ...],
+                   model_command: list[str] | None, replace: bool, settings: config.Settings, users_options: dict,
+                   restores_accounts: bool, had_store: bool, luntu_lock: Callable[[], AbstractContextManager] | None,
+                   database_lock: AbstractContextManager | None, advance: Callable[[int], None] | None) -> None:
+    webui, users, mcpo_volume = targets.webui, targets.users, targets.mcpo_volume
+    if model_command is not None:
+        ensure_compose_volume(project, namespace, "models")
+        docker_archive(project, model_command, staging / "models.tar", "Import models.tar", send=True,
+                       on_advance=advance)
+    if "chats" in requested:
+        ensure_compose_volume(project, namespace, "chats")
+        docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={webui: "webui"}),
+                       staging / "chats.tar", "Import chats.tar", send=True, on_advance=advance)
+        if targets.drop_connection or targets.drop_mcpo:
+            drop_webui_connections(project, namespace, webui,
+                                   ("terminal",) * targets.drop_connection + ("mcpo",) * targets.drop_mcpo)
+    if "terminals" in requested:
+        create_labeled_volume(project, users, terminal_volume_labels(namespace),
+                              settings.terminal_server_volume_driver, users_options)
+        docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
+                       staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True, on_advance=advance)
+    if targets.restores_mcpo:
+        ensure_compose_volume(project, namespace, "tools")
+        volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
+        check_mcpo_volume(volume, namespace)
+        docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
+                       staging / "tools.tar", "Import tools.tar", send=True, on_advance=advance)
+
+    luntu_name = luntu.volume_name(namespace)
+    for kind, volumes in targets.managed_targets.items():
+        for key in MANAGED_VOLUMES[kind]:
+            ensure_compose_volume(project, namespace, key)
+        if kind != "luntu":
+            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes,
+                                                   skip=SECRET_PATHS.get(kind, ())),
+                           staging / f"{kind}.tar", f"Import {kind}.tar", send=True, on_advance=advance)
+            continue
+        # The only critical section for Luntu's database: hold Luntu back while its own volume and
+        # settings database are replaced, and put the volume back inside the lock if that fails.
+        with luntu_lock() if luntu_lock is not None else nullcontext():
+            try:
+                if (luntu_name, luntu_paths) in replaced:
+                    aside.set_aside(luntu_name, luntu_paths)
+                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes,
+                                                       merge=replace),
+                               staging / f"{kind}.tar", f"Import {kind}.tar", send=True, on_advance=advance)
+                # A live settings database gets the archived accounts; the secrets stay (CFG-5).
+                if restores_accounts and had_store:
+                    with database_lock if database_lock is not None else nullcontext():
+                        luntu.restore_accounts(project, namespace, activity.host_account())
+            except BaseException:
+                with interrupts.held():
+                    if (luntu_name, luntu_paths) in aside.stashed:
+                        aside.put_back(luntu_name, luntu_paths)
+                        aside.stashed.remove((luntu_name, luntu_paths))
+                raise
+
+
+# Replace the volumes: move their data aside, write the archive, then mark every volume complete before any old data
+# goes. A failure puts the old data back and removes the volumes that this import created.
+def _import_volumes(project: Path, namespace: str, requested: tuple[str, ...], targets: ImportTargets, staging: Path, *,
+                    replace: bool, restores_accounts: bool, **options) -> None:
+    luntu_name = luntu.volume_name(namespace)
+    luntu_paths = LUNTU_FOLDERS if restores_accounts else ("ledger",)
+    aside = _MovedAside(project, namespace, STASH_PREFIX + os.urandom(6).hex())
+    created_volumes, target_volumes = targets.created_volumes, targets.target_volumes
+    replaced: list[tuple[str, tuple[str, ...]]] = [
+        (name, luntu_paths if name == luntu_name else ()) for name in target_volumes
+        if name not in created_volumes] if replace else []
+
+    noted: AbstractContextManager[dict] = (noted_import(project, namespace, aside.stash, replaced, created_volumes)
+                                           if replaced else nullcontext({}))
+    with (noted as note,
+          remove_volumes_on_failure(project, created_volumes, target_volumes, replaced=replace, kept=aside.kept)):
+        aside.note = note
+        try:
+            # Only now, after every check, the data that the archive replaces is moved aside. Luntu's own
+            # volume is held back only around its restore below.
+            for name, paths in replaced:
+                if name != luntu_name:
+                    aside.set_aside(name, paths)
+            _write_volumes(project, namespace, requested, targets, staging, aside, replaced, luntu_paths=luntu_paths,
+                           replace=replace, restores_accounts=restores_accounts, **options)
+            interrupts.check()
+            # From the first mark on, the import counts as complete, also for recover_import.
+            with interrupts.held():
+                for index, (name, _) in enumerate(aside.stashed):
+                    try:
+                        commit_volume(project, namespace, name, aside.stash)
+                    except (OSError, subprocess.CalledProcessError):
+                        if index == 0:
+                            raise
+        except BaseException:
+            with interrupts.held():
+                if aside.stashed:
+                    _say("Import failed. Put the replaced volumes back.")
+                for name, paths in reversed(aside.stashed):
+                    aside.put_back(name, paths)
+            raise
+        with interrupts.held():
+            for name, _ in aside.stashed:
+                try:
+                    drop_volume(project, namespace, name, aside.stash)
+                except (OSError, subprocess.CalledProcessError) as problem:
+                    note["keep"] = True
+                    _say(f"  The replaced data in {name} could not be removed: {problem}. The next start or import "
+                         "tries again.")
+
+
 # Apply a verified archive in dependency order, rolling back new volumes (RST-3, RST-6).
 def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection | None = None, *,
             namespace: str = config.DEPLOYMENT,
@@ -3551,14 +4052,13 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     the database go to its copy in the project, from which Luntu's next start fills a new database, and into the database
     when there is one. A backup made with --no-terminal-server restores the terminal server disabled and without loaf's saved WebUI connection.
     With sha256_hex, restore changes nothing unless the archive file has that SHA-256. With replace, volumes that hold
-    data are moved aside first, the models too, and the luntu type replaces only its ledger and exported accounts.
+    data are moved aside first, and the luntu type replaces only its ledger and exported accounts. The chat models are
+    added to the present ones in any case; with delete, those that the archive lacks go.
     luntu_lock, when given, holds Luntu back while its own database is written; database_lock guards that write itself.
     """
     items = archive.items
     requested = requested_types(archive, types)
-    restores_accounts = "luntu" in requested and LUNTU_ACCOUNTS in {
-        member["path"] for member in items["luntu"]["members"]}
-    had_store = luntu.has_store(project, namespace) if restores_accounts else False
+    had_store = luntu.has_store(project, namespace) if "luntu" in requested else False
     settings = settings or config.Settings()
     config_dir = configuration[1] if configuration else project / "config"
     project.mkdir(parents=True, exist_ok=True)
@@ -3566,49 +4066,22 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     recover_import(project, namespace, luntu_lock)
     # Docker checks that need only loaf.json run before the archive is read, which can take long.
     targets = import_targets(project, archive, requested, namespace, replace=replace)
-    webui, users, existing_users = targets.webui, targets.users, targets.existing_users
-    managed_targets, created_managed = targets.managed_targets, targets.created_managed
-    created_volumes, target_volumes = targets.created_volumes, targets.target_volumes
-    mcpo_volume, restores_mcpo = targets.mcpo_volume, targets.restores_mcpo
-    drop_connection, drop_mcpo = targets.drop_connection, targets.drop_mcpo
     if replace:
-        refuse_leftovers(project, namespace, [name for name in target_volumes if name not in created_volumes])
-    model_command = model_volume_command(project, namespace, restore=True, delete=delete or replace) if "models" in requested else None
+        refuse_leftovers(project, namespace, [name for name in targets.target_volumes
+                                              if name not in targets.created_volumes])
+    model_command = model_volume_command(project, namespace, restore=True, delete=delete) if "models" in requested else None
 
-    tracker = None
-    if on_progress is not None:
-        def member_bytes(kinds: Iterable[str]) -> int:
-            return sum(member["size"] for kind in kinds for member in items[kind]["members"])
-
-        project_kinds = [kind for kind in ("source", "config", "installers") if kind in requested]
-        volume_kinds = [kind for kind in requested if kind in {"models", *MANAGED_VOLUMES, *SERVICE_TYPES}]
-        stages, stage_index = [], {}
-        stage_index["check"] = len(stages)
-        stages.append(("Check export archive", sum(member["size"] for item in items.values()
-                                                   for member in item["members"])))
-        if project_kinds:
-            stage_index["files"] = len(stages)
-            stages.append(("Import project files", member_bytes(project_kinds)))
-        if "images" in requested:
-            stage_index["images"] = len(stages)
-            stages.append(("Load Docker images", member_bytes(["images"])))
-        if volume_kinds:
-            stage_index["volumes"] = len(stages)
-            stages.append(("Import volumes and data", member_bytes(volume_kinds)))
-        tracker = StageProgress(stages, probe_backup_rate(settings.compression_level), on_progress)
-
+    tracker, stage_index = _import_progress(items, requested, settings, on_progress)
     advance = tracker.advance if tracker is not None else None
 
     # Stage extraction and publication in one ExitStack so failures unwind.
     with ExitStack() as stack:
         staging = Path(stack.enter_context(TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir())))
         print(report("Check export archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
-        if tracker is not None:
-            tracker.start(stage_index["check"])
-        checked = unpack(archive, staging, {member["path"] for kind in requested for member in items[kind]["members"]},
-                         sha256_hex=sha256_hex, on_advance=advance)[0]
-        if tracker is not None:
-            tracker.finish(stage_index["check"])
+        with _stage(tracker, stage_index, "check"):
+            checked = unpack(archive, staging, {member["path"] for kind in requested for member in items[kind]["members"]},
+                             sha256_hex=sha256_hex, on_advance=advance)[0]
+        restores_accounts = "luntu" in requested and holds_accounts(staging / "luntu.tar")
         if tracker is not None and "files" in stage_index:
             tracker.start(stage_index["files"])
 
@@ -3617,207 +4090,43 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo,
                              skip_web_search=archive.skip_web_search)
         mcpo_images = check_mcpo_members(checked, namespace)
-        if restores_mcpo:
+        if targets.restores_mcpo:
             check_mcpo_image(project, namespace, mcpo_images,
                              checked["images.tar"][1] if "images" in requested else None)
 
-        checkout_staging = staging
-
-        # The checkout must be on the project's filesystem for atomic renames.
-        if "source" in requested:
-            # Publishing the checkout and its rollback copies uses atomic renames.
-            if staging.stat().st_dev != project.stat().st_dev:
-                checkout_staging = Path(stack.enter_context(TemporaryDirectory(prefix=".loaf-restore-", dir=assets.staging_dir(project))))
-            stage_checkout(staging / "source.tar", checkout_staging / "checkout")
-
-        files = staging / "files"
-        restored_settings = stored = None
-        if "config" in requested:
-            stage_files(staging / "config.tar", files, "config")
-
-        # MCPO needs its definition beside the restored settings.
-        if restores_mcpo:
-            definition = files / "config" / mcpo.DEFINITION
-            definition.parent.mkdir(parents=True, exist_ok=True)
-            definition.unlink(missing_ok=True)
-            shutil.copyfile(staging / MCPO_DEFINITION, definition)
-
-        # Compute effective settings before publishing any project file.
-        if ("config" in requested and configuration is not None) or restores_mcpo:
-            lower, _, namespace_name = configuration or ((), config_dir, archive.namespace_name)
-            stored = (checked.get(SETTINGS) if "config" in requested else None) or luntu.stored_settings(project, namespace)
-            stored = dict(stored or {})
-            settings = restored_settings = stage_configuration(
-                files / "config", lower, config_dir, namespace_name, stored,
-                disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
-                disable_mcpo=archive.skip_mcpo, disable_web_search=archive.skip_web_search, system=system)
-
-        if "installers" in requested:
-            stage_files(staging / "installers.tar", files, INSTALLER_ARCHIVE_ROOT.as_posix())
-        checkout_entries = checkout_targets(checkout_staging / "checkout", project) if "source" in requested else []
-        config_targets = project_file_targets(files / "config", config_dir)
-        cache = data_path(project, INSTALL_CACHE)
-        installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, cache)
+        staged = _stage_import_files(project, archive, requested, namespace, staging, checked, stack, settings=settings,
+                                     config_dir=config_dir, configuration=configuration,
+                                     restores_mcpo=targets.restores_mcpo, system=system)
+        settings = staged.settings
         # The restored settings decide the user volume's storage.
         users_options = json.loads(settings.terminal_server_volume_options)
-        if existing_users is not None:
-            check_volume_settings(existing_users, terminal_volume_labels(namespace),
+        if targets.existing_users is not None:
+            check_volume_settings(targets.existing_users, terminal_volume_labels(namespace),
                                   settings.terminal_server_volume_driver, users_options)
-        if checkout_entries or config_targets or installer_targets:
-            print("\nImport project files", file=sys.stderr, flush=True)
-            if checkout_entries:
-                print("  Apply source checkout", file=sys.stderr, flush=True)
-            if config_targets:
-                print("  Apply settings and configuration files", file=sys.stderr, flush=True)
-            if installer_targets:
-                print("  Import cached installers", file=sys.stderr, flush=True)
-
-        # Publish project files before Docker state changes.
-        publish_checkout(checkout_entries, checkout_staging / "replaced")
-        publish_project_files(config_targets, config_dir.stat().st_gid if system else None)
-        publish_project_files(installer_targets, project.stat().st_gid if system else None)
-        if stored:
-            if luntu.has_store(project, namespace):
-                with database_lock if database_lock is not None else nullcontext():
-                    luntu.save_settings(project, namespace, stored)
-            else:
-                seed = config_dir / config.LUNTU_CONFIG_NAME
-                seed.parent.mkdir(parents=True, exist_ok=True)
-                pending = seed.with_name(f".{seed.name}.{os.getpid()}.new")
-                try:
-                    pending.write_text(luntu.settings_text(namespace, stored), encoding="utf-8")
-                    pending.chmod(0o600 if not system else 0o640)
-                    pending.replace(seed)
-                finally:
-                    pending.unlink(missing_ok=True)
-                luntu.clear_settings_cache(project, namespace)
+        _say_import_files(staged)
+        _publish_import_files(project, staged, namespace, config_dir=config_dir, system=system,
+                              database_lock=database_lock)
         if tracker is not None and "files" in stage_index:
             if advance is not None:
-                advance(tracker.stages[stage_index["files"]]["total"])
+                advance(tracker.stages[stage_index["files"]]["total"])  # type: ignore[arg-type]  # each row mixes types
             tracker.finish(stage_index["files"])
 
         # Then load images and restore volumes in dependency order.
         if "images" in requested:
             print("\nLoad Docker images", file=sys.stderr, flush=True)
-            if tracker is not None:
-                tracker.start(stage_index["images"])
-            docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True,
-                           on_advance=advance)
-            if tracker is not None:
-                tracker.finish(stage_index["images"])
+            with _stage(tracker, stage_index, "images"):
+                docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True,
+                               on_advance=advance)
         if {"models", *MANAGED_VOLUMES, *SERVICE_TYPES} & set(requested):
             print("\nImport volumes and runtime data", file=sys.stderr, flush=True)
-            if tracker is not None:
-                tracker.start(stage_index["volumes"])
 
         # Every volume that this import creates is removed again if a later step fails.
-        stashed: list[tuple[str, tuple[str, ...]]] = []
-        luntu_name = luntu.volume_name(namespace)
-        luntu_paths = LUNTU_FOLDERS if restores_accounts else ("ledger",)
-        stash = STASH_PREFIX + os.urandom(6).hex()
-        replaced = [(name, luntu_paths if name == luntu_name else ()) for name in target_volumes
-                    if name not in created_volumes] if replace else []
-
-        # A signal waits until the data of a volume is completely moved.
-        def set_aside(name: str, paths: tuple[str, ...]) -> None:
-            stashed.append((name, paths))
-            with interrupts.held():
-                stash_volume(project, namespace, name, stash, paths)
-            interrupts.check()
-
-        def put_back(name: str, paths: tuple[str, ...]) -> None:
-            try:
-                rollback_volume(project, namespace, name, stash, paths)
-            except Exception as problem:
-                note["keep"] = True
-                _say(f"  Could not put {name} back: {problem}. Its previous contents remain in {name} as {stash}. The "
-                     "next start or import tries again.")
-
-        with (noted_import(project, namespace, stash, replaced, created_volumes) if replaced else nullcontext({}) as note,
-              remove_volumes_on_failure(project, created_volumes, target_volumes, replaced=replace)):
-            try:
-                # Only now, after every check, the data that the archive replaces is moved aside. Luntu's own
-                # volume is held back only around its restore below.
-                for name, paths in replaced:
-                    if name != luntu_name:
-                        set_aside(name, paths)
-                if model_command is not None:
-                    ensure_compose_volume(project, namespace, "models")
-                    docker_archive(project, model_command, staging / "models.tar", "Import models.tar", send=True,
-                                   on_advance=advance)
-                if "chats" in requested:
-                    ensure_compose_volume(project, namespace, "chats")
-                    docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={webui: "webui"}),
-                                   staging / "chats.tar", "Import chats.tar", send=True, on_advance=advance)
-                    if drop_connection or drop_mcpo:
-                        drop_webui_connections(project, namespace, webui,
-                                               ("terminal",) * drop_connection + ("mcpo",) * drop_mcpo)
-                if "terminals" in requested:
-                    create_labeled_volume(project, users, terminal_volume_labels(namespace),
-                                          settings.terminal_server_volume_driver, users_options)
-                    docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
-                                   staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True, on_advance=advance)
-                if restores_mcpo:
-                    ensure_compose_volume(project, namespace, "tools")
-                    volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
-                    check_mcpo_volume(volume, namespace)
-                    docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
-                                   staging / "tools.tar", "Import tools.tar", send=True, on_advance=advance)
-
-                for kind, volumes in managed_targets.items():
-                    for key in MANAGED_VOLUMES[kind]:
-                        ensure_compose_volume(project, namespace, key)
-                    if kind != "luntu":
-                        docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes,
-                                                               skip=SECRET_PATHS.get(kind, ())),
-                                       staging / f"{kind}.tar", f"Import {kind}.tar", send=True, on_advance=advance)
-                        continue
-                    # The only critical section for Luntu's database: hold Luntu back while its own volume and
-                    # settings database are replaced, and put the volume back inside the lock if that fails.
-                    with luntu_lock() if luntu_lock is not None else nullcontext():
-                        try:
-                            if (luntu_name, luntu_paths) in replaced:
-                                set_aside(luntu_name, luntu_paths)
-                            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes,
-                                                                   merge=replace),
-                                           staging / f"{kind}.tar", f"Import {kind}.tar", send=True, on_advance=advance)
-                            # A live settings database gets the archived accounts; the secrets stay (CFG-5).
-                            if restores_accounts and had_store:
-                                with database_lock if database_lock is not None else nullcontext():
-                                    luntu.restore_accounts(project, namespace, activity.host_account())
-                        except BaseException:
-                            with interrupts.held():
-                                if (luntu_name, luntu_paths) in stashed:
-                                    put_back(luntu_name, luntu_paths)
-                                    stashed.remove((luntu_name, luntu_paths))
-                            raise
-                interrupts.check()
-                # From the first mark on, the import counts as complete, also for recover_import.
-                with interrupts.held():
-                    for index, (name, _) in enumerate(stashed):
-                        try:
-                            commit_volume(project, namespace, name, stash)
-                        except (OSError, subprocess.CalledProcessError):
-                            if index == 0:
-                                raise
-            except BaseException:
-                with interrupts.held():
-                    if stashed:
-                        _say("Import failed. Put the replaced volumes back.")
-                    for name, paths in reversed(stashed):
-                        put_back(name, paths)
-                raise
-            with interrupts.held():
-                for name, _ in stashed:
-                    try:
-                        drop_volume(project, namespace, name, stash)
-                    except (OSError, subprocess.CalledProcessError) as problem:
-                        note["keep"] = True
-                        _say(f"  The replaced data in {name} could not be removed: {problem}. The next start or import "
-                             "tries again.")
-        if tracker is not None and "volumes" in stage_index:
-            tracker.finish(stage_index["volumes"])
+        with _stage(tracker, stage_index, "volumes"):
+            _import_volumes(project, namespace, requested, targets, staging, replace=replace,
+                            restores_accounts=restores_accounts, model_command=model_command, settings=settings,
+                            users_options=users_options, had_store=had_store, luntu_lock=luntu_lock,
+                            database_lock=database_lock, advance=advance)
         if tracker is not None:
             tracker.done()
 
-    return RestoredBackup(requested, restored_settings)
+    return RestoredBackup(requested, staged.restored_settings)

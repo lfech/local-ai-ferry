@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from loaf import accounts, activity, cli, config, interrupts, luntu, resources, store, training, transfer
+from loaf import accounts, activity, cli, config, dockeraccess, interrupts, luntu, resources, store, training, transfer
 from tests import StockDefaultsTestCase
 
 ADMIN = {"id": "admin", "name": "admin", "permissions": list(accounts.ALL), "blocked": False}
@@ -82,7 +82,7 @@ class StopTests(unittest.TestCase):
                                  Mock(), ["luntu"], remove_containers=True)
             step, = executed.call_args.args[1]
             self.assertIn("luntu-runner", step.arguments)
-            self.assertIn("research-ui", step.arguments)
+            self.assertIn("luntu-ui", step.arguments)
             self.assertIs(executed.call_args.kwargs["dry_run"], dry_run)
             if not dry_run:
                 self.assertIn("Job runner, Luntu: stopped and the containers removed.", output.getvalue())
@@ -451,6 +451,16 @@ class FormerReleaseTests(HostCase):
             self.assertEqual(build.call_count, 2)
         self.database.add_command.assert_not_called()
 
+    # Without Docker, build and docker stop at the one explanation; a preview goes on.
+    def test_build_stops_when_docker_refuses_the_account(self):
+        error = luntu.DockerUnreachable("This session may not use Docker yet.")
+        with patch.object(luntu, "stored_settings", side_effect=error), patch.object(cli, "build_command", return_value=0) as build:
+            code, _, errors = self.invoke("build")
+            self.assertEqual((code, errors.count("may not use Docker")), (1, 1))
+            self.assertNotIn("defaults", errors)
+            build.assert_not_called()
+            self.assertEqual(self.invoke("build", "--dry-run")[0], 0)
+
     def test_a_silent_docker_daemon_is_no_missing_database(self):
         real = luntu_volume_exists
         for code, output, expected in ((0, "loaf-luntu\n", True), (0, "loaf-luntu-copy\n", False), (0, "", False)):
@@ -458,7 +468,7 @@ class FormerReleaseTests(HostCase):
                 self.assertEqual(real(self.project, "loaf"), expected)
         with patch.object(luntu.subprocess, "run",
                           return_value=subprocess.CompletedProcess([], 1, "", "Cannot connect to the Docker daemon")), \
-                self.assertRaisesRegex(luntu.DockerUnreachable, "Cannot connect"):
+                self.assertRaisesRegex(luntu.DockerUnreachable, "Docker is not running"):
             real(self.project, "loaf")
         with patch.object(luntu.subprocess, "run", side_effect=FileNotFoundError):
             self.assertFalse(real(self.project, "loaf"))
@@ -481,6 +491,37 @@ class FormerReleaseTests(HostCase):
             transfer.read_settings(b"[webui]\nport = 9999\n")
         with self.assertRaises(transfer.TransferError):
             transfer.read_settings(b"[unheard]\nport = 9999\n")
+
+
+class DockerAccessTests(unittest.TestCase):
+    OLD = ('permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: '
+           'Head "http://%2Fvar%2Frun%2Fdocker.sock/_ping": dial unix /var/run/docker.sock: connect: permission denied')
+    NEW = "permission denied while trying to connect to the docker API at unix:///var/run/docker.sock"
+
+    def explain(self, error, *, group="docker", members=(), wsl=False):
+        account = SimpleNamespace(pw_name="ada", pw_gid=1000)
+        with patch.object(dockeraccess.os, "stat", return_value=SimpleNamespace(st_gid=103)), \
+                patch.object(dockeraccess.grp, "getgrgid",
+                             return_value=SimpleNamespace(gr_name=group, gr_gid=103, gr_mem=list(members))), \
+                patch.object(dockeraccess.pwd, "getpwuid", return_value=account), \
+                patch.object(dockeraccess, "on_wsl", return_value=wsl):
+            return dockeraccess.problem(error)
+
+    def test_a_refused_socket_says_what_to_do(self):
+        for error in (self.OLD, self.NEW):
+            with self.subTest(error):
+                text = self.explain(error, members=["ada"])
+                self.assertIn("ada is in the group docker, but the session started", text)
+                self.assertIn("newgrp docker", text)
+                self.assertNotIn("usermod", text)
+                self.assertNotIn("wsl", text)
+                self.assertIn("sudo usermod -aG docker ada", self.explain(error))
+        self.assertIn("wsl --shutdown", self.explain(self.OLD, members=["ada"], wsl=True))
+        self.assertIn("belongs to the group root", self.explain(self.OLD, group="root"))
+
+    def test_other_errors_keep_their_text(self):
+        self.assertIn("systemctl start docker", self.explain("Cannot connect to the Docker daemon at unix:///x. Is it running?"))
+        self.assertIsNone(self.explain("open /srv/file: permission denied"))
 
 
 luntu_volume_exists = luntu.volume_exists
@@ -604,9 +645,8 @@ class ExportFolderTests(HostCase):
             self.assertEqual(self.invoke(*arguments, "--yes")[0], 0)
             self.assertEqual(delete.call_args.args[1], self.export.name)
 
-    def test_replace_is_an_import_option_without_delete(self):
+    def test_replace_is_an_import_option(self):
         self.assertIn("only supported by import", self.invoke("export", "--replace")[2])
-        self.assertIn("Omit --delete", self.invoke("import", "models", "--replace", "--delete")[2])
 
 
 class ReplacingImportTests(HostCase):

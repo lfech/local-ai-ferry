@@ -1354,13 +1354,12 @@ class BackupTypeTests(unittest.TestCase):
         self.assertIn("models-training", transfer.ALIASES["volumes"])
         with tempfile.TemporaryDirectory() as folder:
             wanted = dict(terminal=False, mcpo_enabled=False, insight_enabled=False)
-            # The shipped defaults leave the training volume out, even when the worker is on.
+            # The shipped defaults take the training volume when the worker is on; a list without it leaves it out.
             shipped = config.Settings()
-            off = transfer.default_export_types(Path(folder), shipped, training_enabled=True, **wanted)
-            listed = dataclasses.replace(shipped, default_volumes_included=(*shipped.default_volumes_included,
-                                                                            "models-training"))
-            on = transfer.default_export_types(Path(folder), listed, training_enabled=True, **wanted)
-            disabled = transfer.default_export_types(Path(folder), listed, training_enabled=False, **wanted)
+            unlisted = dataclasses.replace(shipped, default_volumes_included=("models",))
+            off = transfer.default_export_types(Path(folder), unlisted, training_enabled=True, **wanted)
+            on = transfer.default_export_types(Path(folder), shipped, training_enabled=True, **wanted)
+            disabled = transfer.default_export_types(Path(folder), shipped, training_enabled=False, **wanted)
         self.assertNotIn("models-training", off)
         self.assertIn("models-training", on)
         self.assertNotIn("models-training", disabled)

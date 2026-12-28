@@ -8,9 +8,9 @@ import os
 import re
 import socket
 import subprocess
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from . import acceleration, assets, config, insight, luntu, mcpo, statusline, testdeps, training, transfer, websearch
+from . import acceleration, assets, config, insight, luntu, mcpo, setup, statusline, testdeps, training, transfer, websearch
 from .deployment import LUNTU_PROFILE, PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -77,7 +77,7 @@ def check_gpu(compose: Compose, image: str) -> str:
             "--gpus", "all", "--entrypoint", "timeout", image, "10s", "nvidia-smi", "-L",
         ))
     except subprocess.SubprocessError as exc:
-        raise ValueError(unavailable) from exc
+        raise ValueError(setup.NVIDIA_RUNTIME_HINT if setup.nvidia_runtime_missing() else unavailable) from exc
 
     if not any(line.startswith("GPU ") for line in devices.splitlines()):
         raise ValueError(unavailable)
@@ -215,7 +215,7 @@ def check_ports(compose: Compose, services: dict, containers: list[dict]) -> str
 
 
 # With --verbose, status shows the details of every check; otherwise only those of warnings and failures.
-DETAILS = {"verbose": False}
+DETAILS: dict[str, int] = {"verbose": False}
 STATES = {"OK": "ok", "WARN": "warn", "FAIL": "fail", "SKIP": "skip"}
 
 
@@ -332,7 +332,7 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
 
     # Optional services are reported even when disabled, so stale images never go unnoticed.
     terminal_image = transfer.image_names(compose.namespace, include_terminal=True)[-1]
-    optional = (
+    optional: tuple[tuple[bool, str, str], ...] = (
         (compose.settings.terminal_server_enabled, terminal_image, "terminal server"),
         (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
@@ -565,7 +565,7 @@ def _report(compose: Compose, cpu: bool, pool: ThreadPoolExecutor) -> bool:
     present = sorted(backend_images & available)
     rocm = not cpu and compose.settings.gpu_backend == "rocm"
     helper = next(iter(present), None)
-    late = {
+    late: dict[str, Any] = {
         "gpu": {} if cpu or rocm else {image: pool.submit(check_gpu, compose, image) for image in present},
         "volumes": {} if helper is None else {
             volume: pool.submit(check_volume, compose, helper, volume, models=role == "models")
@@ -582,7 +582,7 @@ def _report(compose: Compose, cpu: bool, pool: ThreadPoolExecutor) -> bool:
     _insight_report(compose, reporter, early["containers"].result)
 
     # The test-suite table reuses the results already gathered above where possible.
-    testdeps.print_suites(verbose=compose.verbose, statuses=testdeps.check(
+    testdeps.print_suites(verbose=bool(compose.verbose), statuses=testdeps.check(
         compose.namespace, compose.settings, images=images[1], docker=True, docker_major=docker_major,
         gpu=reporter.gpu, python=testdeps.test_python(compose.project_dir, assets.debian_package()),
     ))

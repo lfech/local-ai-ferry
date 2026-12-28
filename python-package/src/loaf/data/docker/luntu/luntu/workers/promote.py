@@ -12,12 +12,13 @@ import posixpath
 import re
 import shutil
 import sys
+from typing import NoReturn
 
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 STAGING = re.compile(r"\.promote-[a-z0-9][a-z0-9._-]{0,63}")
 
 
-def fail(message: str):
+def fail(message: str) -> NoReturn:
     print(f"error: {' '.join(str(message).split())}", file=sys.stderr)
     sys.exit(1)
 

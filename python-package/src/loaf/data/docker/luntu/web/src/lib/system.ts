@@ -18,12 +18,6 @@ export interface Account {
 	me?: boolean;
 	last_admin?: boolean;
 	encrypts?: boolean; // its password encrypts the secrets: only the host can replace it, and the account stays
-	// An administrator that a restore kept until one of the restored ones (held_until) has a password. Then it is removed, or
-	// becomes the account of the restored list that is named held_name.
-	held?: boolean;
-	held_until?: string[];
-	held_removed?: boolean;
-	held_name?: string | null;
 	password?: string; // only in the answer that creates the account or renews its password
 }
 
@@ -51,7 +45,10 @@ export interface Preview {
 	title: string; text: string; docker: string[]; verb: string; danger: boolean; reconnects: boolean;
 	stops_luntu?: boolean; // the command stops Luntu itself: the page stays unavailable until restart runs on the host
 	restart?: string;
-	replaces?: { label: string; size: string | null }[]; // the parts that a restore will replace
+	lists?: { title: string; note?: string; items: { label: string; note?: string; size?: string }[] }[]; // what the command takes or changes
+	facts?: { label: string; value: string }[];
+	points?: string[]; // what else happens, one short sentence each
+	warning?: string; // the one thing to know before confirming
 }
 /** An entry of the audit trail: sign-ins and changes of accounts, passwords and secrets. New kinds may appear. */
 export interface AuditEvent { id: number; time: string; kind: string; account: string | null; detail: Record<string, unknown>; account_name?: string | null; target_name?: string | null; redacted?: boolean }
@@ -80,12 +77,15 @@ export interface ServiceRow {
 	state: string;
 	label: string;
 	reason: string | null;
+	image: string; // the image it starts from
+	build: boolean; // the image is missing, and nothing builds it yet
 	start: boolean;
 	stop: boolean;
 	recreate: boolean;
 }
 export interface Overview {
 	online: boolean;
+	images: { missing: string[]; building: string[] }; // names of the images that the enabled services still need
 	cards: { label: string; value: string }[];
 	groups: { id: string; title: string; services: ServiceRow[] }[];
 	cpu?: boolean;
@@ -132,6 +132,18 @@ export interface ImageRow {
 	needed: boolean;
 	delete: boolean;
 	reason: string | null;
+	variants?: ImageVariant[]; // the MS-SWIFT worker: one is in use, the others keep a tag of their own
+}
+export interface ImageVariant {
+	id: string;
+	note: string;
+	active: boolean;
+	state: 'ready' | 'missing' | 'building';
+	ready: boolean; // built from the base that the settings name, so a switch needs no build
+	size: number | null;
+	time: string | null;
+	delete: boolean;
+	reason: string | null;
 }
 export interface Images {
 	images: ImageRow[];
@@ -158,7 +170,7 @@ export interface VolumeRow {
 	delete: boolean;
 	reason: string | null;
 }
-export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null; sealed?: boolean }
+export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null; sealed?: boolean; /** Of the export password: the account whose password it comes from. */ derived?: string | null }
 export interface ModelRow { name: string; path?: string; source: string; size: number | null; time: string | null; default: boolean }
 export interface SystemModels {
 	chat: ModelRow[];
@@ -167,6 +179,8 @@ export interface SystemModels {
 	online: boolean;
 	error: string | null;
 	local_root?: string;
+	/** The folder that takes models exported as files; the guard cannot write elsewhere in the project. */
+	export_root?: string;
 }
 export interface ExportMeasurement {
 	score: number;
@@ -194,9 +208,14 @@ export interface SystemExports {
 }
 
 /** A part of a backup (CTL-14): a group with children, or a part to check. */
+export type PurposeId = 'transfer' | 'local' | 'backup';
 export interface BackupNode {
 	id: string;
 	label: string;
+	/** Of a group: whether its parts can be fetched again or exist only here. */ origin?: 'fetched' | 'local';
+	purposes?: PurposeId[];
+	/** Whether the services stop for it. */ stops?: boolean;
+	/** What a restore does with it, and whether that replaces the present data. */ effect?: string; replaces?: boolean;
 	note?: string;
 	children?: BackupNode[];
 	available?: boolean;
@@ -213,17 +232,20 @@ export interface BackupItem {
 export interface BackupDetails {
 	loaf: string | null; client: 'cli' | 'luntu' | null; format: string | null; version: number | null; deployment: string | null;
 	archive: string | null; archive_size: number | null; launcher: { size: number; sha256: string } | null;
+	encrypted: boolean; /** The Luntu password of its administrator opens it too. */ from_luntu: boolean;
 	skip_terminal_server: boolean; skip_mcpo: boolean; skip_web_search: boolean;
 	files: number; bytes: number; items: BackupItem[];
 }
 export interface Backup {
 	name: string; created: string | null; size: number | null; namespace: string; launcher: boolean;
 	parts: BackupNode[]; details: BackupDetails | null; error: string | null;
+	/** When this archive passed a complete check on this host. */ verified?: string | null;
 }
 export interface Backups {
 	dir: string;
 	writable: boolean;
 	launcher: boolean;
+	/** The setting that new exports are encrypted. */ encrypt: boolean;
 	parts: BackupNode[];
 	backups: Backup[];
 	running: null | { id: string; type: string; title: string; progress: string | null };
@@ -254,6 +276,7 @@ export const system = {
 	commandDetail: (id: string) => get<CommandEntry>(`system/commands/${q(id)}`),
 	overview: () => get<Overview>('system/overview'),
 	config: () => get<Config>('system/config'),
+	configFile: () => get<{ name: string; text: string }>('system/config/file'),
 	checkConfig: (changes: Record<string, string>) => post<ConfigCheck>('system/config/check', { changes }),
 	images: () => get<Images>('system/images'),
 	leftovers: () => get<Leftovers>('system/images/leftovers'),
@@ -264,6 +287,13 @@ export const system = {
 	showSecret: (id: string, password?: string) =>
 		post<{ value: string }>(`system/secrets/${q(id)}/show`, password === undefined ? undefined : { password }),
 	sealSecrets: (password: string) => post<{ secrets: SecretState }>('system/secrets/seal', { password }),
+	/** Makes the export password from the password of the signed-in administrator. */
+	deriveExportPassword: (password: string) => post<{ ok: true }>('system/secrets/derive', { password }),
+	/** Without a password, loaf tries the export password of this deployment. */
+	unlockBackup: (name: string, password?: string) =>
+		post<{ unlocked: boolean }>(`system/backups/${q(name)}/unlock`, password === undefined ? {} : { password }),
+	/** Gives the guard the password for the next export; the export command names it by the reference. */
+	enterExportPassword: (password: string) => post<{ entered: string }>('system/backups/password', { password }),
 	models: () => get<SystemModels>('system/models'),
 	exports: () => get<SystemExports>('system/exports'),
 	backups: () => get<Backups>('system/backups'),

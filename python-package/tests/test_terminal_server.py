@@ -32,7 +32,7 @@ from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
     DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, FixtureCompose, PROJECT_IMAGES,
     command, compose_command, docker_server_version, local_image_precondition, poll_fixture_health,
-    provide_terminal_key,
+    TEST_LUNTU_IMAGE, provide_terminal_key,
 )
 
 try:
@@ -1211,9 +1211,15 @@ def check_terminal_scripts():
 class TerminalServerDockerTests(unittest.TestCase):
     image = TEST_TERMINAL_IMAGE
     preconditions = (
-        DOCKER_COMPOSE, DOCKER_ENGINE_26, *PROJECT_IMAGES[1:],
+        DOCKER_COMPOSE, DOCKER_ENGINE_26, *PROJECT_IMAGES[1:], local_image_precondition(TEST_LUNTU_IMAGE),
         Precondition("Open Terminal scripts match the checkout", check_terminal_scripts, (TERMINAL_IMAGE_CHECK,)),
     )
+
+    # The fixture's own tags of the terminal image and of the Luntu image, which runs the server's Docker proxy.
+    def tag_images(self, namespace, terminal):
+        for original, tag in ((self.image, terminal), (TEST_LUNTU_IMAGE, f"loaf/luntu:{config.namespace_name(namespace)}")):
+            command(["docker", "image", "tag", original, tag])
+            self.addCleanup(command, ["docker", "image", "rm", tag])
 
     # Run a Python script inside the terminal-server control container.
     @staticmethod
@@ -1256,8 +1262,7 @@ class TerminalServerDockerTests(unittest.TestCase):
         project_name = f"loaf-test-apt-{uuid4().hex}"
         image = transfer.image_names(project_name, include_terminal=True)[-1]
         webui = f"{project_name}-chats"
-        command(["docker", "image", "tag", self.image, image])
-        self.addCleanup(command, ["docker", "image", "rm", image])
+        self.tag_images(project_name, image)
         self.addCleanup(self.remove_terminal_assets, project_name)
         with TemporaryDirectory() as temporary:
             project = Path(temporary)
@@ -1411,8 +1416,7 @@ with urlopen(request, timeout=45) as response:
         for keep_defaults in (False, True):
             namespace = f"loaf-test-network-{uuid4().hex}"
             image = transfer.image_names(namespace, include_terminal=True)[-1]
-            command(["docker", "image", "tag", self.image, image])
-            self.addCleanup(command, ["docker", "image", "rm", image])
+            self.tag_images(namespace, image)
             self.addCleanup(self.remove_terminal_assets, namespace)
             modes.append((keep_defaults, namespace))
 
@@ -1462,8 +1466,7 @@ with urlopen(request, timeout=45) as response:
             self.skipTest("dpkg-deb is required to create the local APT fixture.")
         namespace = f"loaf-test-host-{uuid4().hex}"
         image = transfer.image_names(namespace, include_terminal=True)[-1]
-        command(["docker", "image", "tag", self.image, image])
-        self.addCleanup(command, ["docker", "image", "rm", image])
+        self.tag_images(namespace, image)
         self.addCleanup(self.remove_terminal_assets, namespace)
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -1513,7 +1516,7 @@ with urlopen(request, timeout=45) as response:
         namespace = config.namespace(name)
         *images, image = transfer.image_names(namespace, include_terminal=True)
         for original, tag in (*zip(DEFAULT_IMAGES, images), (self.image, image),
-                              ("loaf/luntu:latest", f"loaf/luntu:{config.namespace_name(namespace)}")):
+                              (TEST_LUNTU_IMAGE, f"loaf/luntu:{config.namespace_name(namespace)}")):
             command(["docker", "image", "tag", original, tag])
             self.addCleanup(command, ["docker", "image", "rm", tag])
         self.addCleanup(self.remove_terminal_assets, namespace)
@@ -1594,8 +1597,7 @@ with urlopen(request, timeout=45) as response:
         self.bridge_options()
         project_name = f"loaf-test-runtime-{uuid4().hex}"
         image = transfer.image_names(project_name, include_terminal=True)[-1]
-        command(["docker", "image", "tag", self.image, image])
-        self.addCleanup(command, ["docker", "image", "rm", image])
+        self.tag_images(project_name, image)
         self.addCleanup(self.remove_terminal_assets, project_name)
         with TemporaryDirectory() as temporary:
             project = Path(temporary)
@@ -1773,9 +1775,12 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
 
             # Use the packaged services with disposable data and a closed network.
             # This test exercises the WebUI connection without starting inference.
-            services = {name: original["services"][name] for name in (webui, "terminal-server")}
+            services = {name: original["services"][name] for name in (
+                webui, "terminal-server", "terminal-server-proxy")}
             poll_fixture_health(services)
             services["terminal-server"]["image"] = self.image
+            services["terminal-server-proxy"]["image"] = TEST_LUNTU_IMAGE
+            services["terminal-server-proxy"]["environment"].update(LOAF_NAMESPACE=project, LOAF_TERMINAL_IMAGE=self.image)
             if not bridge_options:
                 services["terminal-server"]["working_dir"] = "/opt/loaf-terminal"
                 services["terminal-server"]["entrypoint"] = [
@@ -1800,7 +1805,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             fixture = {
                 "services": services,
                 "networks": networks,
-                "volumes": {name: {"name": f"{project}-{name}"} for name in ("chats", "luntu")},
+                "volumes": {name: {"name": f"{project}-{name}"} for name in ("chats", "luntu", "terminal-server-docker")},
                 "secrets": original["secrets"],
             }
             path = folder / "compose.json"

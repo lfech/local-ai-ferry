@@ -58,7 +58,8 @@ SERVICES = (
     Service("webui", "Open WebUI", CHAT, "open-webui", "webui", online="open-webui-online",
             setting="openwebui.enabled", enabled=lambda settings: settings.webui_enabled),
     Service("terminal", "Terminal server", CHAT, deployment.TERMINAL_SERVICE, "terminal", profile=deployment.TERMINAL_PROFILE,
-            setting="open_terminal.enabled", enabled=lambda settings: settings.terminal_server_enabled, depends="webui"),
+            setting="open_terminal.enabled", enabled=lambda settings: settings.terminal_server_enabled, depends="webui",
+            also=(deployment.TERMINAL_PROXY_SERVICE,)),
     Service("mcpo", "MCP tools", CHAT, mcpo.SERVICE, "mcpo", profile=mcpo.PROFILE, setting="mcpo.enabled",
             enabled=lambda settings: settings.mcpo_enabled, depends="webui"),
     Service("web-search", "Web search", CHAT, websearch.SERVICE, "web-search", profile=websearch.PROFILE,
@@ -72,7 +73,7 @@ SERVICES = (
     Service("telemetry", "Telemetry collector", INSIGHT, insight.COLLECTOR, "telemetry", profile=insight.PROFILE,
             setting="openlit.telemetry_enabled", enabled=lambda settings: insight.enabled(settings, "telemetry")),
     Service("luntu", "Luntu", LUNTU, deployment.UI_SERVICE, "luntu", profile=deployment.LUNTU_PROFILE,
-            also=(deployment.GUARD_SERVICE, deployment.GATE_SERVICE)),
+            also=(deployment.GUARD_SERVICE, deployment.GATE_SERVICE, deployment.GUARD_PROXY_SERVICE)),
 )
 SERVICE = {service.id: service for service in SERVICES}
 # What a name on the command line stands for; `all` is every service but Luntu, which always runs (CTL-1).
@@ -87,8 +88,9 @@ def expand(names: Sequence[str]) -> tuple[str, ...]:
     return tuple(service.id for service in SERVICES if service.id in chosen)
 
 
-# The service that a Compose service belongs to, by Compose name.
-BY_NAME = {name: service for service in SERVICES for name in service.names}
+# The service that a Compose service belongs to, by Compose name. A socket proxy does nothing by itself, so one that is left
+# running does not make its service count as running.
+BY_NAME = {name: service for service in SERVICES for name in service.names if name not in deployment.PROXY_SERVICES}
 
 
 # Why a service cannot start with these settings, or None.
@@ -155,7 +157,7 @@ class Image:
 
 
 def _worker_base(settings: config.Settings) -> str:
-    return "vllm_image" if settings.swift_mode == "cuda" else "swift_image"
+    return training.variant_base(settings.swift_mode)
 
 
 IMAGES = (

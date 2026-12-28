@@ -113,6 +113,32 @@ x-terminal-secrets: &terminal-secrets
   volume:
     subpath: secrets/terminal
 
+# A Docker socket proxy (loaf/dockerproxy.py): these services alone mount the host's Docker socket. Each serves one client
+# through a socket in a volume that only the two mount, without a network. Root owns the host's socket; group 1000 is the
+# client's, which opens the proxy's socket (SYS-6, docs/threat-model.md).
+x-docker-proxy: &docker-proxy
+  scale: 1
+  image: loaf/luntu:${LOAF_NAMESPACE:-latest}
+  pull_policy: never
+  init: true
+  user: "0:1000"
+  read_only: true
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  pids_limit: 64
+  mem_limit: 128m
+  network_mode: none
+  working_dir: /opt/loaf
+  healthcheck:
+    # A ping through the proxy reaches Docker too.
+    test: [CMD, python3, -m, loaf.dockerproxy, --ping]
+    interval: 5s
+    timeout: 6s
+    retries: 40
+    start_period: 60s
+    start_interval: 2s
+  restart: unless-stopped
+
 # SRV-1, SRV-4, LCH-6
 services:
   mcpo:
@@ -252,8 +278,11 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    # The Docker socket belongs to root and the host's docker group.
+    # It reads the secret file and the chat database of other users.
     cap_add: [DAC_OVERRIDE]
+    depends_on:
+      terminal-server-proxy:
+        condition: service_healthy
     sysctls:
       net.ipv4.ip_forward: "0"
     environment:
@@ -273,8 +302,12 @@ services:
       LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES: "${LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES:-false}"
       # [open_terminal] apt_repository_dir, which the provisioner mounts read-only in chat containers.
       LOAF_TERMINAL_APT_REPOSITORY_DIR: ${LOAF_TERMINAL_APT_REPOSITORY_DIR:-}
+      LOAF_TERMINAL_DOCKER_SOCKET: /run/docker-proxy/docker.sock
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: terminal-server-docker
+        target: /run/docker-proxy
+        read_only: true
       - chats:/var/lib/loaf-webui:ro
       - *terminal-secrets
     networks: [terminal-control]
@@ -286,6 +319,26 @@ services:
     stop_grace_period: 45s
     # Like Ollama and Open WebUI, come back when Docker restarts unless loaf stopped the service.
     restart: unless-stopped
+  # The terminal server's Docker socket proxy: without a network, it forwards only the provisioner's calls and allows only
+  # chat containers, their bridges and the volume of user folders of this deployment (loaf/proxypolicies.py).
+  terminal-server-proxy:
+    <<: *docker-proxy
+    profiles: [terminal]
+    command: [python3, -m, loaf.dockerproxy, --client, terminal]
+    environment:
+      LOAF_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
+      LOAF_DOCKER_PROXY_SOCKET: /run/docker-proxy/docker.sock
+      LOAF_TERMINAL_IMAGE: loaf/open-terminal:${LOAF_NAMESPACE:-latest}
+      LOAF_TERMINAL_CPUS: ${LOAF_TERMINAL_CPUS:-2}
+      LOAF_TERMINAL_MEMORY_MIB: ${LOAF_TERMINAL_MEMORY_MIB:-2048}
+      LOAF_TERMINAL_VOLUME_DRIVER: ${LOAF_TERMINAL_VOLUME_DRIVER:-local}
+      LOAF_TERMINAL_VOLUME_OPTIONS: ${LOAF_TERMINAL_VOLUME_OPTIONS:-}
+      LOAF_TERMINAL_APT_REPOSITORY_DIR: ${LOAF_TERMINAL_APT_REPOSITORY_DIR:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: terminal-server-docker
+        target: /run/docker-proxy
 
   # NET-4, WEB-1
   searxng:
@@ -440,10 +493,10 @@ services:
     restart: unless-stopped
 
   # Luntu, where the whole deployment is operated; it always runs (CTL-1). Five services of one image:
-  # research-ui is the web app. It has no route out and no Docker socket and is not published: only research-ui-gate
+  # luntu-ui is the web app. It has no route out and no Docker socket and is not published: only luntu-gate
   # reaches it, over an internal network, with account headers that the gate signs. It hands typed commands to
   # luntu-guard and typed jobs to luntu-runner, each over its own internal network (RUI-5, RUI-8, CTL-2).
-  research-ui:
+  luntu-ui:
     scale: 1
     profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
@@ -507,9 +560,9 @@ services:
       start_period: 60s
       start_interval: 2s
     restart: unless-stopped
-  # The command guard: it holds the settings database and, with the Docker socket, turns typed commands from a fixed
-  # list into loaf and Docker commands of its own making. No port is published and nothing but Luntu and the gate reaches
-  # it (CTL-2, SYS-6).
+  # The command guard: it holds the settings database and, through its Docker socket proxy, turns typed commands from a
+  # fixed list into loaf and Docker commands of its own making. No port is published and nothing but Luntu and the gate
+  # reaches it (CTL-2, SYS-6).
   luntu-guard:
     scale: 1
     # A restore that the stop interrupts puts the replaced data back first.
@@ -519,7 +572,7 @@ services:
     pull_policy: never
     init: true
     # The owner of the project, so that files it writes there belong to that account; group 1000 shares Luntu's volume
-    # and the host's docker group the socket. No capability.
+    # and opens the proxy's socket, and the host's docker group shares the project's lock file. No capability.
     user: "${LOAF_GUARD_USER:-1000:1000}"
     group_add: ["1000", "${LOAF_GUARD_DOCKER_GROUP:-0}"]
     read_only: true
@@ -529,7 +582,11 @@ services:
     mem_limit: 1g
     working_dir: /opt/loaf
     command: [python3, -m, loaf.guard]
+    depends_on:
+      luntu-guard-proxy:
+        condition: service_healthy
     environment:
+      DOCKER_HOST: unix:///run/docker-proxy/docker.sock
       LOAF_STORE: /luntu/settings/loaf.db
       # The options that select this deployment, as a JSON list.
       LOAF_GUARD_ARGUMENTS: "${LOAF_GUARD_ARGUMENTS:-[]}"
@@ -538,7 +595,10 @@ services:
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
     volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: luntu-guard-docker
+        target: /run/docker-proxy
+        read_only: true
       # The settings database and the guard's own three keys, not the folders of the other services (CFG-5).
       - type: volume
         source: luntu
@@ -551,10 +611,13 @@ services:
         read_only: true
         volume:
           subpath: secrets/guard
-      # The project and its settings folder at their own paths, which Compose and the daemon resolve on the host.
+      # The project and its settings folder at their own paths, which Compose and the daemon resolve on the host. Of the
+      # project only the settings and the folders below are writable: a checkout and its data/.venv are code that the
+      # owner runs (docs/threat-model.md).
       - type: bind
         source: ${LOAF_PROJECT_DIR:-/nonexistent}
         target: ${LOAF_PROJECT_DIR:-/nonexistent}
+        read_only: true
         bind: {create_host_path: false}
       - type: bind
         source: ${LOAF_CONFIG_DIR:-/nonexistent/config}
@@ -565,12 +628,77 @@ services:
         source: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
         target: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
         bind: {create_host_path: false}
+      # The note of a running import, exported models, logs, the installer cache and the context of Luntu's image build.
+      - type: bind
+        source: ${LOAF_GUARD_STATE_DIR:-/nonexistent/state}
+        target: ${LOAF_GUARD_STATE_DIR:-/nonexistent/state}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_GUARD_MODELS_DIR:-/nonexistent/model-exports}
+        target: ${LOAF_GUARD_MODELS_DIR:-/nonexistent/model-exports}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_GUARD_LOGS_DIR:-/nonexistent/logs}
+        target: ${LOAF_GUARD_LOGS_DIR:-/nonexistent/logs}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_GUARD_CACHE_DIR:-/nonexistent/install-cache}
+        target: ${LOAF_GUARD_CACHE_DIR:-/nonexistent/install-cache}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_GUARD_BUILD_DIR:-/nonexistent/luntu-package}
+        target: ${LOAF_GUARD_BUILD_DIR:-/nonexistent/luntu-package}
+        bind: {create_host_path: false}
     networks: [luntu-guard]
     dns: [127.0.0.1]
     healthcheck:
       <<: *luntu-health
       test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://luntu-guard:8091/health', timeout=4)"]
     restart: unless-stopped
+  # The command guard's Docker socket proxy: it forwards the guard's calls for this deployment only and refuses privileged
+  # containers, host namespaces, foreign resources and host paths outside the folders below, which it sees read-only to
+  # refuse links that lead out of them (loaf/proxypolicies.py). Only the host's loaf creates it: the guard cannot replace
+  # its own connection. docs/threat-model.md names what a taken-over guard can still do.
+  luntu-guard-proxy:
+    <<: *docker-proxy
+    profiles: [luntu]
+    # The folders can belong to any user and be closed to others.
+    cap_add: [DAC_READ_SEARCH]
+    command: [python3, -m, loaf.dockerproxy, --client, guard]
+    environment:
+      LOAF_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
+      LOAF_DOCKER_PROXY_SOCKET: /run/docker-proxy/docker.sock
+      LOAF_GUARD_PROJECT: ${LOAF_PROJECT_DIR:-/nonexistent}
+      LOAF_GUARD_CONFIG: ${LOAF_CONFIG_DIR:-/nonexistent/config}
+      LOAF_GUARD_BACKUPS: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
+      LOAF_GUARD_STATE: ${LOAF_GUARD_STATE_DIR:-/nonexistent/state}
+      LOAF_GUARD_MODELS: ${LOAF_GUARD_MODELS_DIR:-/nonexistent/model-exports}
+      LOAF_GUARD_LOGS: ${LOAF_GUARD_LOGS_DIR:-/nonexistent/logs}
+      LOAF_GUARD_CACHE: ${LOAF_GUARD_CACHE_DIR:-/nonexistent/install-cache}
+      LOAF_GUARD_BUILD: ${LOAF_GUARD_BUILD_DIR:-/nonexistent/luntu-package}
+      LOAF_ROCDXG_DIR: ${LOAF_ROCDXG_DIR:-/opt/rocm}
+      LOAF_TERMINAL_VOLUME_DRIVER: ${LOAF_TERMINAL_VOLUME_DRIVER:-local}
+      LOAF_TERMINAL_VOLUME_OPTIONS: ${LOAF_TERMINAL_VOLUME_OPTIONS:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: luntu-guard-docker
+        target: /run/docker-proxy
+      - type: bind
+        source: ${LOAF_PROJECT_DIR:-/nonexistent}
+        target: ${LOAF_PROJECT_DIR:-/nonexistent}
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_CONFIG_DIR:-/nonexistent/config}
+        target: ${LOAF_CONFIG_DIR:-/nonexistent/config}
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
+        target: ${LOAF_BACKUP_DIR:-/nonexistent/exports}
+        read_only: true
+        bind: {create_host_path: false}
   # It validates Luntu's typed jobs and starts the MS-SWIFT workers from a fixed template (no network, no capabilities,
   # read-only root). It reaches Docker only through its socket proxy and has no published port (SYS-6, RUI-10, RES-3).
   luntu-runner:
@@ -597,7 +725,7 @@ services:
       # to the workers.
       LOAF_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
       LOAF_LUNTU_WORKER_IMAGE: loaf/swift:${LOAF_NAMESPACE:-latest}
-      # loaf sets the variant (cuda, cuda-slim or cpu) from [images] swift_mode; empty means cuda.
+      # loaf sets the variant (cuda, cuda-slim or cpu) from [images] swift_mode; empty means cuda-slim.
       LOAF_LUNTU_WORKER_VARIANT: ${LOAF_INI_SWIFT_MODE-}
       LOAF_LUNTU_MODELS_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-research"
       LOAF_LUNTU_TRAINING_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-training"
@@ -631,24 +759,12 @@ services:
       test: [CMD, python3, -c, "import sys, urllib.request as u, urllib.error as e\ntry:\n    u.urlopen('http://luntu-runner:8090/', timeout=4)\nexcept e.HTTPError as error:\n    sys.exit(error.code >= 500)"]
     stop_grace_period: 30s
     restart: unless-stopped
-  # The runner's Docker socket proxy: the only Luntu service with the host's socket besides the command guard. Without a
-  # network, it forwards only the runner's Docker calls and refuses container bodies outside the worker template
+  # The runner's Docker socket proxy. Without a network, it forwards only the runner's Docker calls and refuses container bodies outside the worker template
   # (loaf/dockerproxy.py). Its socket lies in a volume that only the runner mounts; root owns the host's socket, and
   # group 1000 of the socket in the volume is the runner's (RUI-10, SYS-6).
   luntu-runner-proxy:
-    scale: 1
+    <<: *docker-proxy
     profiles: [luntu]
-    image: loaf/luntu:${LOAF_NAMESPACE:-latest}
-    pull_policy: never
-    init: true
-    user: "0:1000"
-    read_only: true
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    pids_limit: 64
-    mem_limit: 128m
-    network_mode: none
-    working_dir: /opt/loaf
     command: [python3, -m, loaf.dockerproxy, --client, runner]
     environment:
       <<: *luntu-runner-environment
@@ -658,15 +774,10 @@ services:
       - type: volume
         source: luntu-runner-docker
         target: /run/docker-proxy
-    healthcheck:
-      <<: *luntu-health
-      # A ping through the proxy reaches Docker too.
-      test: [CMD, python3, -m, loaf.dockerproxy, --ping]
-    restart: unless-stopped
   # The sign-in gate, published on this host's loopback: accounts reach Luntu through it. It asks the guard whether a
   # password fits and whether an account may still sign in; Luntu trusts the account headers that only the gate can sign
   # (SYS-6, RUI-2, NET-1).
-  research-ui-gate:
+  luntu-gate:
     scale: 1
     profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
@@ -716,7 +827,13 @@ services:
       context: ${LOAF_DOCKER_DIR:-./docker}/swift
       # loaf-swift-cuda, loaf-swift-cuda-slim or loaf-swift-cpu: [images] swift_mode. The cuda target builds on
       # vllm_image, the other two on the Python image swift_image.
-      target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}
+      target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda-slim}
+      # The variant's own tag beside loaf/swift, the one in use; the labels say what it was built from (training.py).
+      tags: ["loaf/swift-${LOAF_INI_SWIFT_MODE:-cuda-slim}:${LOAF_NAMESPACE:-latest}"]
+      labels:
+        loaf.swift.variant: ${LOAF_INI_SWIFT_MODE:-cuda-slim}
+        loaf.swift.vllm-image: ${LOAF_INI_VLLM_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
+        loaf.swift.python-image: ${LOAF_INI_SWIFT_IMAGE:-python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
       args:
         VLLM_IMAGE: ${LOAF_INI_VLLM_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
         SWIFT_IMAGE: ${LOAF_INI_SWIFT_IMAGE:-python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
@@ -778,9 +895,13 @@ volumes:
   # The gate's sign-in sessions: they survive a gate container restart so that users need not sign in again.
   gate-sessions:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-ui-gate"
-  # The socket of the runner's Docker proxy; it holds nothing else and no archive carries it.
+  # The sockets of the Docker proxies, one for each client; they hold nothing else and no archive carries them.
   luntu-runner-docker:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu-runner-docker"
+  luntu-guard-docker:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu-guard-docker"
+  terminal-server-docker:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-terminal-server-docker"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:

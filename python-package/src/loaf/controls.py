@@ -132,7 +132,8 @@ SECTIONS = (
     ), switch="searxng.enabled"),
     Section("research", "Research (MS-SWIFT)", "A change recreates Luntu and its job runner. Running jobs keep going.", ("luntu", "runner"), (
         Row("luntu.gpus", "GPUs for jobs", "all, none, or numbers such as 0,1."),
-        _choice("images.swift_mode", "Build the worker for", "Another value rebuilds the MS-SWIFT image. Only cuda can use vLLM.",
+        _choice("images.swift_mode", "Build the worker for", "cuda-slim is the small GPU worker, cuda the large one on the vLLM image, cpu the one without a "
+                "GPU. A variant that is not built yet is built.",
                 *config.SWIFT_MODES),
         Row("luntu.sources_dir", "Dataset sources folder", "A folder on this host, read in place; each subfolder is one "
             "source. Blank turns it off."),
@@ -145,6 +146,8 @@ SECTIONS = (
     ), switch="openlit.enabled"),
     Section("transfer", "Export and import", "Defaults of loaf export. No service restarts.", (), (
         Row("transfer.backup_dir", "Backup folder", "An absolute path, or one relative to the data directory of the deployment. Default exports."),
+        _switch("transfer.encrypt_exports", "Encrypt exports", "With the export password of the Secrets page. Keep a copy of it "
+            "elsewhere: without it nobody can open them."),
         _number("transfer.compression_level", "Compression", "gzip level, 0 to 9."),
         Row("transfer.default_volumes_included", "Data", "The volumes of an export without types."),
         Row("transfer.default_images_included", "Images", "The image groups of an export without types."),
@@ -177,7 +180,7 @@ SWITCHED = {"openwebui.enabled": ("webui", "terminal", "mcpo", "web-search"),
 
 def recreated(changes: Sequence[str]) -> list[str]:
     """The names of the services that changed settings recreate, in the order of the Overview."""
-    chosen = set()
+    chosen: set[str] = set()
     for key in changes:
         section = owner(key)
         chosen.update(SWITCHED.get(key, section.services if section else ()))

@@ -18,14 +18,19 @@ INSIGHT_PROFILE = "insight"
 # Luntu always runs: the web app, the command guard with the settings database, the sign-in gate and the runner, which
 # starts the workers of training and model jobs.
 LUNTU_PROFILE = "luntu"
-UI_SERVICE = "research-ui"
+UI_SERVICE = "luntu-ui"
 GUARD_SERVICE = "luntu-guard"
-GATE_SERVICE = "research-ui-gate"
+GATE_SERVICE = "luntu-gate"
 RUNNER_SERVICE = "luntu-runner"
 # The runner reaches Docker only through its socket proxy: they start and stop together, the proxy first.
 RUNNER_PROXY_SERVICE = "luntu-runner-proxy"
 RUNNER_SERVICES = (RUNNER_PROXY_SERVICE, RUNNER_SERVICE)
 TERMINAL_SERVICE = "terminal-server"
+# The terminal server and the command guard have their own proxies. The guard's is started only from the host: a guard
+# that could replace its connection to Docker would choose its own limits.
+TERMINAL_PROXY_SERVICE = "terminal-server-proxy"
+GUARD_PROXY_SERVICE = "luntu-guard-proxy"
+PROXY_SERVICES = (RUNNER_PROXY_SERVICE, TERMINAL_PROXY_SERVICE, GUARD_PROXY_SERVICE)
 SERVING_WEBUI = ("open-webui", "open-webui-online")
 SERVING_OLLAMA = ("ollama-offline", "ollama-connected")
 

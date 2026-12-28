@@ -18,6 +18,8 @@ CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
 GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 # The downloader, serving and WebUI images of the default deployment.
 DEFAULT_IMAGES = transfer.image_names(config.DEPLOYMENT)
+# The Luntu image, which also runs the Docker socket proxies; LOAF_TEST_LUNTU_IMAGE selects another one.
+TEST_LUNTU_IMAGE = os.environ.get("LOAF_TEST_LUNTU_IMAGE", "loaf/luntu:latest")
 
 
 # Run a command and raise AssertionError with captured diagnostics on failure.
@@ -117,9 +119,9 @@ def provide_terminal_key(project, namespace):
     """Create the Luntu volume of a fixture with the terminal server's key, which the services mount. Remove it with
     `down --volumes`."""
     transfer.ensure_compose_volume(project, namespace, "luntu")
-    command(["docker", "run", "--rm", "--pull", "never", "--network", "none",
+    command(["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0",
              "--mount", f"type=volume,source={namespace}-luntu,target=/luntu,volume-nocopy",
-             "--entrypoint", "python3", DEFAULT_IMAGES[2], "-c",
+             "--entrypoint", "python3", TEST_LUNTU_IMAGE, "-c",
              "from pathlib import Path; import secrets; folder = Path('/luntu/secrets/terminal'); "
              "folder.mkdir(parents=True, exist_ok=True); key = folder / 'terminal-server-key'; "
              "key.exists() or key.write_text(secrets.token_urlsafe(32)); key.chmod(0o444)"])

@@ -7,6 +7,7 @@ read-only or writable container of the Luntu image answers (store.RemoteStore). 
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 import json
 import os
@@ -18,8 +19,8 @@ import socket
 import subprocess
 from typing import Mapping, Sequence
 
-from . import accounts, assets, config, insight, setup, store, training
-from .deployment import GATE_SERVICE, GUARD_SERVICE, LUNTU_PROFILE, RUNNER_SERVICES, Step, UI_SERVICE
+from . import accounts, assets, config, dockeraccess, insight, setup, store, training
+from .deployment import GATE_SERVICE, GUARD_PROXY_SERVICE, GUARD_SERVICE, LUNTU_PROFILE, RUNNER_SERVICES, Step, UI_SERVICE
 
 IMAGE = "loaf/luntu"
 VOLUME = "luntu"
@@ -27,10 +28,13 @@ VOLUME = "luntu"
 USER = 1000
 # Luntu itself. The runner belongs to it too, but the Overview can stop it alone.
 SERVICES = (GUARD_SERVICE, UI_SERVICE, GATE_SERVICE)
-ALL_SERVICES = (*SERVICES, *RUNNER_SERVICES)
+ALL_SERVICES = (GUARD_PROXY_SERVICE, *SERVICES, *RUNNER_SERVICES)
 SOCKET = "/var/run/docker.sock"
 # What the guard passes to every loaf command that it starts: the options that select this deployment.
 ARGUMENTS = "LOAF_GUARD_ARGUMENTS"
+
+DOCKER_MISSING = ("Docker is not installed, or the command docker is not in PATH. "
+                  "Install it with 'loaf setup docker'.")
 
 
 class LuntuError(RuntimeError):
@@ -47,8 +51,22 @@ class Secret:
     help: str
     services: tuple[str, ...] = ()
 
+    # The first password belongs to an account, which changes it itself.
+    @property
+    def renewable(self) -> bool:
+        return self.id != accounts.FIRST_PASSWORD
+
     def new(self) -> str:
+        if self.id == store.EXPORT_PASSWORD:
+            return new_export_password()
         return accounts.new_password() if self.id == accounts.FIRST_PASSWORD else random.token_hex(32)
+
+
+# A random export password that a person writes down and types again: 148 bits in groups, without letters and digits that
+# look alike. It follows the rule of every other password (accounts.check_password).
+def new_export_password() -> str:
+    letters = "abcdefghjkmnpqrstuvwxyz23456789"
+    return "-".join(("Loaf", *("".join(random.choice(letters) for _ in range(5)) for _ in range(6))))
 
 
 SECRETS = (
@@ -63,8 +81,12 @@ SECRETS = (
     Secret("luntu-guard-key", "Luntu guard key", "Luntu to the command guard", ("luntu",)),
     Secret("luntu-gate-key", "Sign-in gate key", "Sign-in gate to the command guard", ("luntu",)),
     Secret("luntu-actor-key", "Luntu actor key", "Sign-in gate to the command guard and runner", ("luntu",)),
+    Secret(store.EXPORT_PASSWORD, "Export password", "Opens the encrypted exports of this deployment"),
 )
 SECRET = {secret.id: secret for secret in SECRETS}
+EXPORT_FOLDER = "export"
+# loaf's own package for the build of Luntu's image.
+PACKAGE_CONTEXT = Path("dist/luntu-package")
 # The secrets that a service reads as files, by the folder that only this service mounts at /run/secrets.
 SECRET_FILES = {
     "terminal": {"terminal-server-key": "terminal-key"},
@@ -76,6 +98,8 @@ SECRET_FILES = {
     "guard": {name: name for name in ("luntu-guard-key", "luntu-gate-key", "luntu-actor-key")},
     "openlit": {name: name for name in ("openlit-password", "openlit-clickhouse", "openlit-session")},
     "clickhouse": {"openlit-clickhouse": "openlit-clickhouse"},
+    # No service mounts this one: an export reads it, also when the secrets in the database are encrypted.
+    EXPORT_FOLDER: {store.EXPORT_PASSWORD: store.EXPORT_PASSWORD},
 }
 
 
@@ -99,20 +123,42 @@ class Deployment:
         for folder in (self.backup_dir, assets.storage_dir(self.project) / "exports"):
             if folder is None:
                 continue
-            try:
-                folder.mkdir(parents=True, exist_ok=True)
-            except OSError:
-                continue
-            return folder
-        return self.project
+            with suppress(OSError):
+                return self._prepared(folder)
+        # Compose then names the folder that is missing. The project itself is never the writable one.
+        return assets.storage_dir(self.project) / "exports"
+
+    # A folder that the guard writes, created for the project's owner, as whom the guard runs.
+    def _prepared(self, folder: Path) -> Path:
+        if not folder.is_dir():
+            setup.make_directory(folder)
+            if os.name != "nt" and os.geteuid() == 0:
+                owner = self.project.stat()
+                os.chown(folder, owner.st_uid, owner.st_gid)
+        return folder
+
+    # What the guard writes in the project besides settings and exports; everything else there is read-only to it, so that
+    # it cannot change the code that the owner runs, such as a checkout and its data/.venv (RUI-10).
+    def guard_folders(self) -> dict[str, str]:
+        storage = assets.storage_dir(self.project)
+        folders = {"LOAF_GUARD_STATE_DIR": storage / assets.STATE_FOLDER,
+                   "LOAF_GUARD_MODELS_DIR": storage / assets.MODEL_EXPORTS,
+                   "LOAF_GUARD_LOGS_DIR": setup.data_path(self.project, Path("dist/logs")),
+                   "LOAF_GUARD_CACHE_DIR": setup.data_path(self.project, setup.INSTALL_CACHE),
+                   "LOAF_GUARD_BUILD_DIR": setup.data_path(self.project, PACKAGE_CONTEXT)}
+        for folder in (*folders.values(), self.config_dir):
+            with suppress(OSError):
+                self._prepared(folder)
+        return {name: str(folder) for name, folder in folders.items()}
 
     # The variables of Luntu's services. No secret is among them: services read theirs from SECRET_FILES.
     def variables(self) -> dict[str, str]:
         owner = self.project.stat() if self.project.is_dir() else None
         return {
             "LOAF_PROJECT_DIR": str(self.project),
-            "LOAF_CONFIG_DIR": str(self.config_dir if self.config_dir.is_dir() else self.project),
+            "LOAF_CONFIG_DIR": str(self.config_dir),
             "LOAF_BACKUP_DIR": str(self.backup_folder()),
+            **self.guard_folders(),
             "LOAF_GUARD_USER": f"{owner.st_uid}:{owner.st_gid}" if owner else f"{USER}:{USER}",
             "LOAF_GUARD_DOCKER_GROUP": self.facts.get("docker_group", "0"),
             ARGUMENTS: json.dumps(list(self.arguments)),
@@ -179,6 +225,8 @@ def volume_exists(project: Path, namespace: str) -> bool:
     except OSError:
         return False
     if result.returncode:
+        if explained := dockeraccess.problem(result.stderr):
+            raise DockerUnreachable(explained)
         lines = result.stderr.strip().splitlines()
         raise DockerUnreachable("Docker does not answer, so loaf cannot tell whether this deployment has a settings database: "
                                 + (lines[0] if lines else f"docker ended with {result.returncode}"))
@@ -243,6 +291,8 @@ def image_exists(namespace: str, project: Path) -> bool:
 
 def require_image(namespace: str, project: Path) -> None:
     if not image_exists(namespace, project):
+        if shutil.which("docker") is None:
+            raise LuntuError(DOCKER_MISSING)
         raise LuntuError(f"The image {image_name(namespace)} is missing. Build it with 'loaf build luntu', or import an "
                          "export that holds it.")
 
@@ -311,6 +361,13 @@ def stage_file(project: Path, namespace: str, source: Path, relative: str) -> No
         raise OSError((result.stderr.strip().splitlines() or [f"the helper ended with {result.returncode}"])[-1])
 
 
+# The export password of a deployment, or None while it has no database or was last started before there was one.
+def export_password(project: Path, namespace: str) -> str | None:
+    if not has_store(project, namespace):
+        return None
+    return file_store(project, namespace).service_files(EXPORT_FOLDER).get(store.EXPORT_PASSWORD) or None
+
+
 # An insight image from before the secret files would start without its passwords (CFG-5).
 SECRETS_LABEL = "loaf.secrets"
 
@@ -344,7 +401,7 @@ def has_store(project: Path, namespace: str) -> bool:
 
 
 # --- The first start ---
-# Apply the passwordless accounts that a restored luntu volume carries to the live settings database. Without a
+# Merge the passwordless accounts that a restored luntu volume carries into the live settings database. Without a
 # database yet, the first start imports them through fill().
 def restore_accounts(project: Path, namespace: str, by: str | None = None) -> None:
     target = open_store(project, namespace)
@@ -355,6 +412,17 @@ def restore_accounts(project: Path, namespace: str, by: str | None = None) -> No
             entries = target.imported_accounts()
         except (OSError, ValueError) as exc:
             raise LuntuError(f"The restored account list cannot be read: {exc}") from None
+    finally:
+        close = getattr(target, "close", None)
+        if callable(close):
+            close()
+    merge_accounts(project, namespace, entries, by)
+
+
+# Check a list of accounts from outside, then merge it (store.merge_accounts).
+def merge_accounts(project: Path, namespace: str, entries, by: str | None = None) -> None:
+    target = open_store(project, namespace)
+    try:
         if not isinstance(entries, list) or not entries:
             raise LuntuError("The restored account list is empty or invalid.")
         cleaned, seen = [], set()
@@ -370,37 +438,22 @@ def restore_accounts(project: Path, namespace: str, by: str | None = None) -> No
                 raise LuntuError(f"The restored account list is invalid: {exc}") from None
             seen.add(entry["id"])
             cleaned.append({"id": entry["id"], "name": name, "permissions": permissions})
-        key = target.vault()
-        if key and in_guard():
-            # Only the host may drop this account, because that ends the encryption (CFG-9): from Luntu it stays as it is.
-            kept = next(entry for entry in target.accounts() if entry["id"] == key["account"])
-            others = [entry for entry in cleaned if entry["id"] != kept["id"]]
-            if any(entry["name"] == kept["name"] for entry in others):
-                raise LuntuError(f"The export gives the name {kept['name']} to another account than the one whose password "
-                                 "encrypts the secrets. Import it on the host with 'loaf import'.")
-            if {field: kept[field] for field in ("id", "name", "permissions")} not in cleaned:
-                print(f"Kept the account {kept['name']} as it is: its password encrypts the secrets.", flush=True)
-            report_held(target.restore_accounts([*others, kept], accounts.NO_ACCOUNT, by=by))
-            return
-        # Dropping the account that encrypted the secrets needs their values from the services' folders.
-        report_held((file_store(project, namespace) if key else target).restore_accounts(
-            cleaned, accounts.NO_ACCOUNT, SECRET_FILES, by=by))
+        report_merge(target.merge_accounts(cleaned, accounts.NO_ACCOUNT, by=by))
     finally:
         close = getattr(target, "close", None)
         if callable(close):
             close()
 
 
-# Issue 31: say which administrators a restore kept because no restored administrator can sign in yet.
-def report_held(answer) -> None:
-    held = [entry["name"] for entry in (answer or {}).get("held", [])] if isinstance(answer, dict) else []
-    if held:
-        print(f"Kept the administrator{'s' if len(held) > 1 else ''} {', '.join(held)} with "
-              f"{'their passwords' if len(held) > 1 else 'its password'}: no restored administrator can sign in yet. "
-              "Set a password for a restored administrator with 'loaf research ui-account NAME' or in Luntu's account "
-              f"panel; then {', '.join(held)} follow{'' if len(held) > 1 else 's'} the export and "
-              f"{'are' if len(held) > 1 else 'is'} removed if the export does not hold "
-              f"{'them' if len(held) > 1 else 'it'}.", flush=True)
+# What an import did with the accounts, and what is left to do for the new ones.
+def report_merge(merged: Mapping[str, Sequence[str]]) -> None:
+    for names, text in ((merged["added"], "Added, blocked until they get a password with 'loaf research ui-account NAME' or in "
+                                          "Luntu's account panel"),
+                        (merged["renamed"], "Added under another name, because the name was taken"),
+                        (merged["updated"], "Got the permissions of the export"),
+                        (merged["kept"], "Kept as they are; an import changes no administrator and makes none")):
+        if names:
+            print(f"  Accounts: {', '.join(names)}. {text}.", flush=True)
 
 
 # Fill what the database lacks: settings from the files, new secrets, the accounts of an import, whose owners need a new
@@ -424,7 +477,7 @@ def fill(target, texts: Mapping[str, str]) -> str | None:
     return password
 
 
-# Create the folders of Luntu's volumes with their owners and report the group of the host's Docker socket.
+# Create the folders of Luntu's volumes with their owners.
 # One root container without a network does it, and only with the capabilities for that.
 PREPARE = """set -eu
 cd /luntu
@@ -438,13 +491,15 @@ chown -R 1000:1000 /models
 cd /datasets
 rm -rf samples .samples.sha256
 mkdir -p hub; chown 1000:1000 . hub
-stat -c %g {socket}
 """.replace("{secrets}", " ".join(f"secrets/{service}" for service in SECRET_FILES)).replace(
-    "{runs}", training.UI_FOLDER).replace("{exports}", training.EXPORTS_FOLDER).replace("{socket}", SOCKET)
+    "{runs}", training.UI_FOLDER).replace("{exports}", training.EXPORTS_FOLDER)
+# On the host, the same container reports the group of the Docker socket, as containers see it.
+SOCKET_GROUP = f"stat -c %g {SOCKET}\n"
 
 
-def prepare_volumes(project: Path, namespace: str, *, verbose: int = 0) -> str:
-    """Prepare Luntu's volumes and return the group ID of the Docker socket as containers see it."""
+def prepare_volumes(project: Path, namespace: str, *, verbose: int = 0) -> str | None:
+    """Prepare Luntu's volumes and return the group ID of the Docker socket as containers see it. The command guard does
+    not get the socket: None, and the group that the last start on the host found stays."""
     from .transfer import ensure_compose_volume
 
     mounts = {VOLUME: "/luntu", training.VOLUME: "/runs", "models-research": "/models", training.DATASETS_VOLUME: "/datasets"}
@@ -453,10 +508,11 @@ def prepare_volumes(project: Path, namespace: str, *, verbose: int = 0) -> str:
     command = [*training.base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
                "--cap-add", "FSETID",
                *(option for key, path in mounts.items() for option in ("--volume", f"{namespace}-{key}:{path}")),
-               "--volume", f"{SOCKET}:{SOCKET}", "--entrypoint", "sh", image_name(namespace), "-c", PREPARE]
+               *(() if in_guard() else ("--volume", f"{SOCKET}:{SOCKET}")),
+               "--entrypoint", "sh", image_name(namespace), "-c", PREPARE + ("" if in_guard() else SOCKET_GROUP)]
     result = training.run(command, project, verbose=verbose, what="Preparing Luntu's volumes",
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    return result.stdout.decode().split()[-1]
+    return None if in_guard() else result.stdout.decode().split()[-1]
 
 
 @dataclass(frozen=True)
@@ -479,10 +535,14 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
     target = open_store(project, namespace)
     # An older image does not know encrypted secrets: this refuses it before the database or a file changes.
     target.vault()
+    if target.vault():
+        # A secret that a release adds is written with its copy, because an encrypted one is readable only there.
+        for name in set(SECRET) - set(target.snapshot()["secrets"]) - {accounts.FIRST_PASSWORD}:
+            file_store(project, namespace).renew_secret(name, SECRET[name].new(), SECRET_FILES)
     password = fill(target, texts)
     if changes:
         target.save(changes, applied=True)
-    target.set_facts({"docker_group": group, **deployment.facts})
+    target.set_facts({**({"docker_group": group} if group else {}), **deployment.facts})
     file_store(project, namespace).write_files(SECRET_FILES)
     stored = target.snapshot()
     settings = reload(stored["settings"])
@@ -497,6 +557,10 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
 
 # The step that starts Luntu, or parts of it, without touching any other service.
 def start_step(services: Sequence[str] = ALL_SERVICES, *, wait_timeout: int, recreate: bool = False) -> Step:
+    # Only the host starts the command guard and its connection to Docker. The guard would end in the middle of this
+    # command, and Compose would recreate it for the missing dependency alone if the step named it without its proxy.
+    if in_guard():
+        services = tuple(name for name in services if name not in (GUARD_SERVICE, GUARD_PROXY_SERVICE))
     return Step((LUNTU_PROFILE,), ("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--remove-orphans",
                                    *(("--force-recreate",) if recreate else ()), "--wait",
                                    *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()), *services),
@@ -507,7 +571,7 @@ def start_step(services: Sequence[str] = ALL_SERVICES, *, wait_timeout: int, rec
 # The parts of loaf's own package that the guard needs; the context has real files in place of a checkout's links.
 def package_context(project: Path) -> Path:
     """Copy loaf for the Luntu image into the project's cache and return the folder, the build's `loaf` context."""
-    target = setup.data_path(project, Path("dist/luntu-package"))
+    target = setup.data_path(project, PACKAGE_CONTEXT)
     if target.is_symlink():
         raise LuntuError(f"{target} must not be a link.")
     shutil.rmtree(target, ignore_errors=True)
@@ -518,7 +582,8 @@ def package_context(project: Path) -> Path:
         return {name for name in names if name in ("__pycache__", "node_modules", "build", ".svelte-kit")
                 or name.endswith(".pyc") or (top and name in ("docs", "packaging", "README.md"))}
 
-    shutil.copytree(root, target, ignore=unwanted)
+    # In the guard the folder itself is a mount, which stays.
+    shutil.copytree(root, target, ignore=unwanted, dirs_exist_ok=True)
     # The guard image has no package metadata: carry the release version for its archive manifests and reports.
     version = assets.release_version()
     if version != "unknown":

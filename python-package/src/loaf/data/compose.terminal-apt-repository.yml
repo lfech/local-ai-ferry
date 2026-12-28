@@ -11,3 +11,6 @@ services:
         read_only: true
         bind:
           create_host_path: false
+  terminal-server-proxy:
+    environment:
+      LOAF_TERMINAL_APT_REPOSITORY_FILE: ${LOAF_TERMINAL_APT_REPOSITORY_FILE:?}

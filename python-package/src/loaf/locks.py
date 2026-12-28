@@ -1,10 +1,11 @@
 """Coordinate project changes and shared runtime cleanup."""
 
 from contextlib import contextmanager
+import errno
 import os
 from pathlib import Path
 import stat
-from typing import Iterator
+from typing import Any, Iterator
 
 from . import assets
 
@@ -41,8 +42,16 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     shared = shared_directory(path.parent)
 
+    read_only = False
     try:
-        descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o660 if shared else 0o600)
+        try:
+            descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o660 if shared else 0o600)
+        except OSError as exc:
+            # The command guard sees the project read-only (RUI-10). A lock needs only the file that loaf created on the host.
+            if exc.errno != errno.EROFS:
+                raise
+            read_only = True
+            descriptor = os.open(path, flags & ~(os.O_RDWR | os.O_CREAT) | os.O_RDONLY)
     except PermissionError as exc:
         if not path.is_file():
             raise
@@ -54,18 +63,19 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
         # Reject anything but a regular file with a single link, to avoid shared or special files.
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError(f"Lock file must be a regular file: {path}")
-        if info.st_uid == os.geteuid():
+        if info.st_uid == os.geteuid() and not read_only:
             share_with_group(descriptor, info, shared)
 
         # Windows locks one byte through msvcrt; POSIX systems use flock.
         if os.name == "nt":
             import msvcrt
+            locking: Any = msvcrt  # Its members exist on Windows only.
 
             if info.st_size == 0:
                 os.write(descriptor, b"0")
             os.lseek(descriptor, 0, os.SEEK_SET)
             try:
-                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                locking.locking(descriptor, locking.LK_NBLCK, 1)
             except OSError as exc:
                 raise AlreadyRunningError(message) from exc
         else:

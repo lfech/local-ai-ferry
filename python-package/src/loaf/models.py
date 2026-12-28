@@ -9,6 +9,8 @@ disposable container without a network.
 """
 
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
+from typing import Any
 from contextlib import contextmanager
 from configparser import ConfigParser, Error as INIError
 from dataclasses import dataclass, field, replace
@@ -27,6 +29,7 @@ import urllib.parse
 import urllib.request
 
 from . import assets, config, progress
+from .typed import member_data, present
 
 HUGGING_FACE = "https://huggingface.co"
 MANIFEST = "loaf-model.json"
@@ -593,7 +596,7 @@ def local_chat_folder(model: ChatModel, path: Path) -> ChatImport:
 
 # Read a chat model's local GGUF file or exported folder.
 def local_chat(model: ChatModel) -> ChatImport:
-    path = mountable(model.path)
+    path = mountable(present(model.path))
     if path.is_dir():
         return local_chat_folder(model, path)
     if path.suffix.lower() != ".gguf":
@@ -607,13 +610,13 @@ def local_chat(model: ChatModel) -> ChatImport:
 
 # Read a research model's local folder.
 def local_research(model: ResearchModel) -> ResearchImport:
-    mountable(model.path)
-    if not model.path.is_dir():
-        raise ModelError(f"[models.research.{model.name}] path {model.path} is not a folder.")
-    names = sorted(entry.name for entry in model.path.iterdir() if research_member(entry.name))
+    path = mountable(present(model.path))
+    if not path.is_dir():
+        raise ModelError(f"[models.research.{model.name}] path {path} is not a folder.")
+    names = sorted(entry.name for entry in path.iterdir() if research_member(entry.name))
     check_research_files(model, names)
-    found = {name: ((model.path / name).stat().st_size, file_digest(model.path / name)) for name in names}
-    return ResearchImport(model.name, model.path, manifest_of(model, found), mounted=True)
+    found = {name: ((path / name).stat().st_size, file_digest(path / name)) for name in names}
+    return ResearchImport(model.name, path, manifest_of(model, found), mounted=True)
 
 
 # --- Importing ---
@@ -628,9 +631,12 @@ def import_plan(chat: Sequence[ChatImport], research: Sequence[ResearchImport], 
     def where(path: Path) -> str:
         return mounts.get(path, str(path))
 
+    def inside(folder: Path, name: str) -> str:
+        return f"{where(folder)}/{name[2:]}"
+
     return {"chat": [{"name": item.name, "section": item.section, "path": where(item.file), "sha256": item.sha256,
                       "size": item.size, "files": item.files,
-                      "modelfile": rewrite_directives(item.modelfile, lambda name: f"{where(item.file)}/{name[2:]}")
+                      "modelfile": rewrite_directives(item.modelfile, partial(inside, item.file))
                       if item.files else ""}
                      for item in chat],
             "research": [{"name": item.name, "path": where(item.folder), "manifest": item.manifest}
@@ -650,12 +656,12 @@ def import_command(namespace: str, scratch: Path, chat: Sequence[ChatImport], re
             volumes += ["-v", f"{item.file}:{mounts[item.file]}:ro"]
         else:
             mounts[item.file] = f"{IMPORT_MOUNT}/{item.file.relative_to(scratch).as_posix()}"
-    for item in research:
-        if item.mounted:
-            mounts[item.folder] = f"{LOCAL_MOUNT}/{RESEARCH}/{item.name}"
-            volumes += ["-v", f"{item.folder}:{mounts[item.folder]}:ro"]
+    for source in research:
+        if source.mounted:
+            mounts[source.folder] = f"{LOCAL_MOUNT}/{RESEARCH}/{source.name}"
+            volumes += ["-v", f"{source.folder}:{mounts[source.folder]}:ro"]
         else:
-            mounts[item.folder] = f"{IMPORT_MOUNT}/{item.folder.relative_to(scratch).as_posix()}"
+            mounts[source.folder] = f"{IMPORT_MOUNT}/{source.folder.relative_to(scratch).as_posix()}"
     # Root writes both volumes and reads the host's files; the container has no network and a read-only system.
     command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0", "--read-only",
                "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--tmpfs", "/tmp:rw,size=256m",
@@ -686,7 +692,7 @@ def import_models(project: Path, namespace: str, scratch: Path, chat: Sequence[C
         ensure_compose_volume(project, namespace, key)
     if verbose >= 2:
         print("+ " + " ".join(command), flush=True)
-    options = {"cwd": project, "check": True}
+    options: dict[str, Any] = {"cwd": project, "check": True}
     if output is not None:
         options.update(stdout=output, stderr=output)
     subprocess.run(command, **options)
@@ -800,17 +806,16 @@ def describe(models: ModelSet, *, download: bool) -> list[str]:
 
 # Prepare the entries: fetch or read every file and compute its checksum. Nothing in Docker changes here.
 def prepare(models: ModelSet, scratch: Path, *, download: bool,
-            step: Callable[[str, Callable[[], object]], object] = lambda _, work: work()) -> Prepared:
+            step: Callable[[str, Callable[[], Any]], Any] = lambda _, work: work()) -> Prepared:
     """Fetch or read the models. step wraps each model's work so that the command can show it as a status line."""
     prepared = Prepared()
     for model in models.chat:
         label = f"Download {model.source} at {model.revision[:12]}" if download else f"Read {model.path}"
-        prepared.chat.append(step(label, (lambda model=model: download_chat(model, scratch)) if download
-                                  else (lambda model=model: local_chat(model))))
-    for model in models.research:
-        label = f"Download {model.source} at {model.revision[:12]}" if download else f"Read {model.path}"
-        prepared.research.append(step(label, (lambda model=model: download_research(model, scratch)) if download
-                                      else (lambda model=model: local_research(model))))
+        prepared.chat.append(step(label, partial(download_chat, model, scratch) if download else partial(local_chat, model)))
+    for source in models.research:
+        label = f"Download {source.source} at {source.revision[:12]}" if download else f"Read {source.path}"
+        prepared.research.append(step(label, partial(download_research, source, scratch) if download
+                                      else partial(local_research, source)))
     return prepared
 
 
@@ -830,6 +835,8 @@ def new_entry(ini: Path, name: str, path: Path) -> tuple[ModelSet, str]:
     if any(ord(char) < 32 or ord(char) == 127 for char in str(path)) or str(path) != str(path).strip():
         raise ModelFileError(f"{path!r} has control characters or leading or trailing whitespace, which a models.ini "
                              "path cannot hold. Rename the file or folder.")
+    entry: Any
+    old: Any
     try:
         if path.is_file() or (path / MODELFILE).is_file():
             entry = chat_entry(ini, name, {"path": str(path)})
@@ -1014,7 +1021,7 @@ def create_file(target: Path, written: list[Path]):
 def copy_member(received: tarfile.TarFile, member: tarfile.TarInfo, target: Path, written: list[Path]) -> None:
     if not member.isreg():
         raise ModelError(f"The model store sent {member.name!r}, which is not a plain file.")
-    with received.extractfile(member) as source, create_file(target, written) as output:
+    with member_data(received, member) as source, create_file(target, written) as output:
         for block in iter(lambda: source.read(CHUNK), b""):
             output.write(block)
 
@@ -1061,7 +1068,7 @@ def export_chat(project: Path, namespace: str, name: str, destination: Path) -> 
         first = next(members, None)
         if first is None or first.name != MODELFILE or not first.isreg() or first.size > MODELFILE_LIMIT:
             raise ModelError(f"The model store sent no {MODELFILE} of {name} first.")
-        original = received.extractfile(first).read()
+        original = member_data(received, first).read()
         modelfile, names = exported_modelfile(original.decode("utf-8"))
         for member in members:
             if member.name not in names:

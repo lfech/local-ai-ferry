@@ -32,7 +32,7 @@ Each switch builds its images with `loaf build` and adds the sizes below.
 | `[mcpo] enabled` | `loaf/mcpo` | 0.4 GB |
 | `[searxng] enabled` | `loaf/searxng` | 0.3 GB |
 | `[openlit] enabled` and `telemetry_enabled` | `loaf/telemetry`, `loaf/insight-openlit`, `loaf/insight-openlit-clickhouse` | 1.8 GB |
-| `[luntu] enabled` | `loaf/swift` with `swift_mode = cuda` (2.6 GB with `cpu`) | 26.8 GB |
+| `[luntu] enabled` | `loaf/swift` with `swift_mode = cuda-slim` (26.8 GB with `cuda`, 2.6 GB with `cpu`) | 9.3 GB |
 | `[luntu] enabled` | Research model of the default list, Qwen2.5 0.5B Instruct | 1.0 GB |
 | Luntu (always runs) | `loaf/luntu` | 0.15 GB |
 | `[luntu] prepare` | `loaf/dataprep` (Docling, LibreOffice, Data-Juicer, gitleaks; CUDA) | 9.9 GB |
@@ -41,9 +41,9 @@ Each switch builds its images with `loaf build` and adds the sizes below.
 
 | Part | Disk |
 | --- | --- |
-| All images | about 42 GB |
+| All images | about 25 GB |
 | Default chat and research models | 1.2 GB |
-| **Total before any work** | **about 43 GB** |
+| **Total before any work** | **about 26 GB** |
 
 Then add what you produce:
 

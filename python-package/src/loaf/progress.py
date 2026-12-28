@@ -6,7 +6,7 @@ from shutil import get_terminal_size
 import sys
 from threading import Event, Thread
 from time import monotonic
-from typing import Callable, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 
 # Emit periodic elapsed-time lines only for non-terminal output, where Compose is not redrawing itself.
@@ -66,7 +66,7 @@ def format_duration(seconds: float) -> str:
 class StageProgress:
     def __init__(self, stages: Sequence[tuple[str, int]], rate: float, report: Callable[[str], None] | None = None,
                  interval: float = 0.5) -> None:
-        self.stages = [{"name": name, "total": max(0, int(total)), "processed": 0, "finished": False}
+        self.stages: list[dict[str, Any]] = [{"name": name, "total": max(0, int(total)), "processed": 0, "finished": False}
                        for name, total in stages]
         self.rate = rate
         self.report = report

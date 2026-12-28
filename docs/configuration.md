@@ -72,7 +72,7 @@ list and port, and an external export directory.
 ```ini
 [launcher]
 namespace = v2
-models_file = model-examples/models.8gb.ini
+models_file = model-examples/8gb.ini
 wait_timeout = 600
 
 [openwebui]
@@ -254,6 +254,7 @@ store fails before it changes any model.
   `rocr_visible_devices` work the same way for AMD GPUs.
 - For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
   `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`, `RUN_BROWSER_TESTS`,
+  `RUN_RESEARCH_TESTS`,
   `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. `LOAF_TEST_JOBS` overrides
   `[tests] jobs` with a positive worker count. The
@@ -335,6 +336,7 @@ starts, upgrades and renewals need nobody to type it.
 | The settings database or a copy of it | No secret. They can try to guess the administrator's password offline, so choose a strong one. |
 | Control of the Luntu web app | The service keys that the app itself uses. It serves the pages, so it could show a false password form. |
 | Read access to the files of Luntu's command guard | The settings and the guard's own three keys |
+| Control of Luntu's command guard | Every secret: it may start containers with the deployment's volumes. [What remains](threat-model.md#what-a-taken-over-command-guard-can-still-do) |
 | Control of Luntu's job runner | Its two keys. It reaches Docker only through its socket proxy, which starts nothing but workers of the fixed template. |
 | The Docker socket, or root on the host | Every secret |
 
@@ -347,6 +349,7 @@ not protect against anyone who controls Docker on the host.
 | --- | --- |
 | Show a value | In Luntu, show or copy it on the Secrets page; once the secrets are encrypted, the page asks for the password. On the host, `loaf secrets -v` prints the values after that password, or after a confirmation while they are not encrypted. |
 | Replace a value | Renew on the Secrets page, or `loaf secrets renew NAME`. The services that use it start again; the command names them and asks first. |
+| Take the export password from the Luntu password | *Use Luntu password* on the Secrets page, or `loaf secrets derive`. [Encrypted exports](transfer.md#encrypted-exports) |
 | Script it | `--password-stdin` reads the password from standard input. [Command options](cli-help.md#secrets) |
 | Change the password | Change it in Luntu's account panel. The secrets stay encrypted, now with the new password. |
 | Lost password | Run `loaf research ui-account admin` on the host, or let another administrator set a new password. |
@@ -364,7 +367,8 @@ WebUI plus the optional terminal server, MCPO tools, web search, research and
 insight services. Optional services start off; one connected preparation can
 then give models every tool offline. This table is the only place that gives
 each shipped value and the reason for it. The other guides describe what a
-setting does. Change a value in Luntu's Configuration page. The internal
+setting does. Change a value in Luntu's Configuration page, which also exports all settings to one file and loads such
+a file for you to check and save. The internal
 `cli.ini` keeps only the file-only bootstrap settings.
 
 | Setting | Shipped | Reason |
@@ -382,7 +386,7 @@ setting does. Change a value in Luntu's Configuration page. The internal
 | `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
 | `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
 | `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
-| `[images] swift_mode` | `cuda` | `cuda` builds on `vllm_image` with vLLM preinstalled and uses the GPUs (26.4 GB); `cuda-slim` builds on `swift_image` with pinned vLLM wheels (size to be measured); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. [Research](research.md#export-a-checkpoint) |
+| `[images] swift_mode` | `cuda-slim` | `cuda-slim` builds on `swift_image` with pinned vLLM wheels and uses the GPUs (9.3 GB); `cuda` builds on the complete `vllm_image` (26.8 GB); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. Each built variant stays until you delete it; Luntu's Images page switches between them. [Research](research.md#export-a-checkpoint) |
 | `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
 | `[images] terminal_server_image_hash` | `e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pins the Open Terminal base by digest. |
 | `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
@@ -422,11 +426,12 @@ setting does. Change a value in Luntu's Configuration page. The internal
 | `[openwebui] video_timeout` | `900` | Video jobs take minutes. |
 | `[openwebui] video_poll_interval` | `5` | Checks a job's state every few seconds. |
 | `[openwebui] disable_startup_config_sync` | `false` | The Luntu settings database stays the one source of these WebUI settings; each start replaces admin panel changes. |
-| `[online] enabled` | `false` | One switch for the deployment: online allows internet access, downloads, image builds and upgrades; offline turns them off. Web search stays runnable offline but is then local network only. `loaf run online`/`offline` and Luntu's Overview switch it. |
+| `[online] enabled` | `true` | One switch for the deployment: online allows internet access, downloads, image builds and upgrades; offline turns them off. Web search stays runnable offline but is then local network only. `loaf run online`/`offline` and Luntu's Overview switch it. |
 | `[transfer] backup_dir` | `exports` | Folder of the exports; a relative path starts at the data folder of the deployment. |
-| `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, luntu, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
-| `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, insight` | The image groups of an export without type names. `swift`, the MS-SWIFT worker image, is large, so it is off by default. |
+| `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, models-training, luntu, telemetry` | The volumes that an export without type names saves. Every volume is on; `models-training` grows with every training. [Default selection](transfer.md#default-selection) |
+| `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, swift, insight` | The image groups of an export without type names. Every group is on; `swift`, the MS-SWIFT worker image, is the largest. |
 | `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
+| `[transfer] encrypt_exports` | `false` | Encrypts each export with the export password; see [Encrypted exports](transfer.md#encrypted-exports). |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
 | `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes and the only one it accepts. |
 | `[open_terminal] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
@@ -474,6 +479,7 @@ setting does. Change a value in Luntu's Configuration page. The internal
 | `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
 | `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
 | `[tests] run_browser_tests` | `false` | Opt-in: needs Docker, an NVIDIA GPU and internet access, and trains two small models. |
+| `[tests] run_research_tests` | `false` | Opt-in: Luntu's research and training without Docker, about a minute. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |
@@ -518,10 +524,11 @@ connects to Open WebUI through the internal `terminal-control` network.
 | `open-webui` | [open-webui](../python-package/src/loaf/data/docker/open-webui/Dockerfile) | Browser interface; offline profile |
 | `ollama-connected` | Same image as `ollama-offline` | Startup imports and inference with outbound internet access |
 | `open-webui-online` | Same image as `open-webui` | Browser interface with outbound internet access |
+| `terminal-server-proxy`, `luntu-guard-proxy`, `luntu-runner-proxy` | [luntu](../python-package/src/loaf/data/docker/luntu/) | The Docker socket proxies, the only services with the host's Docker socket. [Threat model](threat-model.md) |
 | `terminal-server` | [terminal-server](../python-package/src/loaf/data/docker/terminal-server/Dockerfile) | Optional per-user Open Terminal provisioner. [Setup](terminal-server.md) |
 | `mcpo` | [mcpo](../python-package/src/loaf/data/docker/mcpo/) | Optional MCP tool proxy. [Setup](mcpo.md) |
 | `searxng` | [searxng](../python-package/src/loaf/data/docker/searxng/) | Optional web search. [Setup](web-search.md) |
-| `research-ui`, `research-ui-gate`, `luntu-runner`, `luntu-runner-proxy` | [luntu](../python-package/src/loaf/data/docker/luntu/) | Luntu, the research web UI, its sign-in gate, its runner of training jobs and the runner's Docker socket proxy. [Research](research.md) |
+| `luntu-ui`, `luntu-gate`, `luntu-guard`, `luntu-runner` | [luntu](../python-package/src/loaf/data/docker/luntu/) | Luntu, the research web UI, its sign-in gate, its command guard and its runner of training jobs. [Research](research.md) |
 | `insight-telemetry`, `insight-openlit`, `insight-openlit-clickhouse` | [telemetry](../python-package/src/loaf/data/docker/telemetry/), [insight-openlit-app](../python-package/src/loaf/data/docker/insight-openlit-app/), [insight-openlit](../python-package/src/loaf/data/docker/insight-openlit/) | Chat trace collection and the OpenLIT dashboards. [Insight](insight.md) |
 
 All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-models`

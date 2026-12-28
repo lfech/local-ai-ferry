@@ -28,7 +28,7 @@ def publish(tag: str, directory: Path) -> None:
     # Fixed files plus the discovered distributions form the asset set.
     assets = {path.name: path for path in (
         directory / "loaf", directory / "LICENSE.txt", wheel, package,
-        directory / "loaf-signing-key.pem", directory / "SHA256SUMS",
+        directory / "loaf-signing-key.pem", directory / "loaf-sbom.cdx.json", directory / "SHA256SUMS",
     )}
 
     # Fail fast if any expected artifact is missing.

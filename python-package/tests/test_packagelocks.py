@@ -116,7 +116,7 @@ class PackageLockTests(unittest.TestCase):
 
     def test_prepare_refuses_an_unlocked_release_offline_before_building(self):
         with TemporaryDirectory() as folder:
-            settings = config.Settings(docling_version="9.0.1")
+            settings = config.Settings(docling_version="9.0.1", online=False)
             scope = type("S", (), {"settings": settings, "layer_dirs": [Path(folder)], "config_dir": Path(folder)})()
             compose = cli.Compose(Path("."), settings=settings)
             with self.assertRaisesRegex(config.ConfigError, "loaf upgrade dataprep"):

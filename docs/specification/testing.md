@@ -47,15 +47,22 @@ low-level suites, the test classes of one subject.
 
 | Kind | Groups | Runs |
 | --- | --- | --- |
-| Functional | Configuration and credentials; setup, deployment and cleanup; command line; models; WebUI, Open Terminal and MCPO; research and insight; archives and resources; packaging and documentation | Always, first |
-| End-to-end | Model catalog; Open WebUI accounts; Docker and Debian package; terminal and web search configuration; OpenLIT accounts; MCPO; Open Terminal; model serving on CPU and on GPU; research worker; browser workflow | With their `[tests]` switch, last |
+| Functional | Configuration and credentials; setup, deployment and cleanup; command line; models; WebUI, Open Terminal and MCPO; Luntu and insight; archives and resources; packaging and documentation | Always, first |
+| Opt-in | Research and training; model catalog; Open WebUI accounts; Docker and Debian package; terminal and web search configuration; OpenLIT accounts; MCPO; Open Terminal; model serving on CPU and on GPU; research worker; browser workflow | With their `[tests]` switch, last |
 
-Within each kind the group with the shortest total runtime runs first, in a
-group the shortest class, and in a class the shortest test. The order follows
-the measured runtimes, so it can change between runs; a test that has no
-measurement counts with its group's score. The end-to-end groups stay last
-also when they are enabled. The steps of the browser workflow keep their fixed
-order, because each one builds on the one before.
+The groups run in the order of this table. In a group the fastest test runs
+first, by the measured runtimes; a test that has no measurement counts with its
+group's score. A test that is skipped runs last in its group, and the opt-in
+groups stay last also when they are enabled. The tests of a class or module
+with a fixture stay together and count with their total runtime. The steps of
+the browser workflow keep their fixed order, because each one builds on the
+one before.
+
+*Research and training* needs no Docker, but takes about 50 of the 135 seconds
+of all tests without it. `RUN_RESEARCH_TESTS=1` or `[tests] run_research_tests`
+switches it on; the GitHub Verify workflow always runs it. Run it before a
+release and after a change of Luntu's training, its runner or the data
+preparation. A direct `unittest` run of one of its modules needs no switch.
 
 Functional groups always run sequentially. End-to-end groups whose tests all
 belong to classes without a class or module fixture and are not fixed-order
@@ -366,7 +373,7 @@ runs only the CPU workflow.
 
 ```bash
 RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1\
-RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 RUN_BROWSER_TESTS=1\
+RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 RUN_BROWSER_TESTS=1 RUN_RESEARCH_TESTS=1\
     loaf test -v
 ```
 
@@ -452,7 +459,7 @@ still run, and the job fails.
 | GPU/CPU inference | Ollama model serving and transfer on GPU and on CPU |
 | Core services | Open WebUI and Ollama: Docker and Debian package workflows, Open WebUI accounts, model catalog |
 | Optional services | Open Terminal, MCPO, OpenLIT accounts, terminal and web search configuration |
-| Research | MS-SWIFT worker: checkpoints, exports, evaluation and the web UI sign-in |
+| Research | Luntu's research and training without Docker, and the MS-SWIFT worker: checkpoints, exports, evaluation and the web UI sign-in |
 | Browser Workflow | The [browser workflow check](#browser-workflow-check) |
 
 Only the CLI baseline badge counts tests that run by default, so a default run leaves the others as they are. A
@@ -464,7 +471,7 @@ Run the default tests alone from the checkout root:
 
 ```bash
 RUN_DOCKER_TESTS=0 RUN_GPU_TESTS=0 RUN_TERMINAL_SERVER_TESTS=0 RUN_MCPO_TESTS=0 \
-    RUN_CPU_TESTS=0 RUN_CATALOG_TESTS=0 RUN_BROWSER_TESTS=0 loaf test --badges
+    RUN_CPU_TESTS=0 RUN_CATALOG_TESTS=0 RUN_BROWSER_TESTS=0 RUN_RESEARCH_TESTS=0 loaf test --badges
 ```
 
 Use the following selectors from `python-package/` to run single end-to-end

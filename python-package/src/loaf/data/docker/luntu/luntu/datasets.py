@@ -68,7 +68,10 @@ def classify(row) -> tuple[str | None, str | None]:
 
 def validate_file(path: str | Path) -> dict:
     """`{rows, format, errors[], sample[]}` of a JSONL file; `format` is None when no row is valid or formats mix."""
-    rows, errors, sample, formats = 0, [], [], {}
+    rows = 0
+    errors: list[str] = []
+    sample: list = []
+    formats: dict = {}
     try:
         stream = open(path, encoding="utf-8")
     except OSError as exc:
@@ -79,10 +82,12 @@ def validate_file(path: str | Path) -> dict:
                 if not line.strip():
                     continue
                 rows += 1
+                kind: str | None
+                reason: str | None
                 try:
                     row = json.loads(line)
                 except ValueError as exc:
-                    reason, kind = f"not valid JSON ({exc})", None
+                    kind, reason = None, f"not valid JSON ({exc})"
                 else:
                     kind, reason = classify(row)
                 if reason:

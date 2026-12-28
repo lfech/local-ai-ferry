@@ -10,7 +10,7 @@ the copied folder or its original media.
 Treat the export folder as sensitive: it contains WebUI data and can contain credentials that applications keep in
 their own data. The deployment's [secrets](configuration.md#secrets) are not in it. Export also leaves out the terminal key that Open WebUI saves in its database, OpenLIT's session key, its database
 password and the hash of its administrator's password, and ClickHouse's preprocessed configuration files, which hold the database password; the importing deployment writes its own.
-Restrict access to it and use an encrypted channel when transferring it.
+Restrict access to it and use an encrypted channel when transferring it, or [encrypt the export](#encrypted-exports).
 `loaf export` prints the same reminder before its next-step suggestions.
 
 Before it changes anything, `export` and `import` print a table of each part
@@ -26,16 +26,38 @@ import compares it with this host and with the archive.
 Luntu's System → Backups page does the same from the browser for accounts with the permission *Back up and restore*
 (`x.backups`); every account that sees the system sees the list. It lists the export folders of `[transfer] backup_dir`
 with date, size and contents; the command guard mounts that folder at its host path, also when it lies outside the
-project. *New backup* and *Restore* offer the parts as a checkbox tree of project files, image groups, volumes and
-insight: a backup starts from the [default selection](#default-selection), a restore from everything the folder holds
-(images only as a whole), and a part that needs another one, such as `terminals` with `chats`, checks it too. The red
-trash can deletes a folder. Each is a typed command with its plan, shown in Activity, and only one runs at a time.
+project. *New export* and *Restore* open the same dialog, described below. The red trash can deletes a folder. Each is a typed command with its plan, shown in Activity, and only one runs at a time.
 Opening an export's info refreshes its manifest through the guard's inspect endpoint and falls back to the listed
 details when inspection fails; its Verify button checks every archive member hash and image platform without Docker,
-between Close and Restore.
+between Close and Restore. A verified export shows a green *verified* beside its name, and its info says when it was checked.
+Verify asks for the password of an encrypted export that the saved export password does not open.
+Luntu does not restore *Source checkout*: run `loaf import source` on the host, because Luntu cannot write the project's code
+([why](threat-model.md#what-a-taken-over-command-guard-can-still-do)).
+`loaf export --verify` sets the mark too. It holds for this host and this archive: a changed archive or a copy on another host
+has none, and a failed check removes it.
 
-- Saving or replacing `chats`, `terminals`, `tools`, `telemetry` or the models stops the services that use them and
-  starts again those that ran; Luntu keeps running.
+**What is it for?** Three purposes choose the parts; afterwards you can check and clear single ones:
+
+| Purpose | Holds |
+| --- | --- |
+| **Transfer** | What was downloaded or built: Docker images, installers, source, models, datasets |
+| **Local data** | What was made here: settings, accounts, projects, chats, terminal files, tools, trainings, datasets, traces |
+| **Full backup** | Both |
+
+- *Only* beside a part or section clears everything else. A part that needs another one, such as `terminals` with `chats`,
+  checks it too.
+- An export starts from the [default selection](#default-selection), a restore from everything that the export holds. A part
+  that is missing in the export stays visible and says so. Images are restored only as a whole.
+- The last lines say what the choice means: the size, whether chat stops, what is left out that exists only here, and the
+  same transfer as a command.
+- An [encrypted export](#encrypted-exports) is set up in the same dialog, with the saved password or one for this export.
+- Trained models that were published to Chat are part of the chat models. Local data holds their training files, so publish
+  them again after such an import.
+
+What happens then:
+
+- Saving `chats`, `terminals`, `tools` or `telemetry` stops the services and starts again those that ran; so does replacing
+  them, the models or the research data. Luntu keeps running.
 - Replacing a volume moves its current contents aside into a hidden folder of the same volume before writing the
   archive, which takes no extra space and is instant. A restore that fails puts the moved contents back and removes
   what the failed restore wrote; a successful restore deletes the hidden folder. A folder that a service mounts as a
@@ -43,14 +65,9 @@ between Close and Restore.
 - Only replacing Luntu's own `luntu` volume pauses Luntu, and only for that step: it finishes the requests in flight,
   closes its ledger and shows the restore's progress, then reopens, re-reads the restored volumes and loads the page
   again. Saving backups and restoring the other research volumes keep Luntu serving. Restoring `config` and `luntu`
-  writes the archived settings and accounts into the live settings database under the guard's write lock: accounts
-  that keep their ID keep their password hash, new ones wait blocked for a new password, and the secrets of the
-  running deployment stay (exports carry no secrets). When no restored administrator (an account that manages users)
-  could sign in, the current administrators stay with their passwords (renamed `NAME.kept` when a restored account takes their name); the restore
-  says so and Activity records it. Once a restored administrator gets a password (`loaf research ui-account NAME` or
-  Luntu's account panel, which also lifts its block), the kept ones follow the export: they take its name and
-  permissions, or are removed when it does not hold them. A kept administrator whose password encrypts the secrets is
-  removed only from the host.
+  writes the archived settings into the live settings database and merges the accounts under the guard's write lock.
+  The secrets of the running deployment stay (exports carry no secrets).
+- A restore adds the chat models of the export and keeps the others, also those that exist only here.
 - Every backup made in Luntu carries the standalone launcher, which the Luntu image bundles; it can be imported with
   `loaf` from the command line, and Luntu restores backups that `loaf` made. `source` is offered when the mounted
   project is a source checkout, using the `git` in the guard's image.
@@ -58,6 +75,83 @@ between Close and Restore.
   data size processed and the overall percentage; the total ETA comes from a small probe backup and extract that
   measures this host's speed before the backup starts.
 
+
+## Encrypted exports
+
+`loaf export --encrypt` encrypts an export with the deployment's export password. `[transfer] encrypt_exports` on Luntu's
+Configuration page makes that the default, also in Luntu's dialog; `--no-encrypt` leaves one export plain.
+
+One export can have a password of its own instead: choose *Another password, for this export only* in Luntu, or run
+`loaf export --password-stdin`, which asks for it in a terminal and reads it from standard input in a script. The rule is
+that of a Luntu password: 12 to 256 characters, with at least three of lower-case letters, upper-case letters, digits and
+symbols. loaf does not keep this password.
+
+**Keep the export password outside the deployment.** Without it nobody can open the export, not even you, and the only copy
+is in the deployment that you are saving. Each encrypted export therefore shows it once, right after it starts in Luntu and
+at its end in a terminal: write it down then. Luntu asks for what the Secrets page asks for, too, and Activity notes that it was
+shown. Output into a file or a pipe never holds it. A generated one looks like `Loaf-7kq2m-x9wtr-...`, without letters and digits
+that look alike. Later, Luntu's Secrets page and `loaf secrets -v` show it.
+
+An import opens the export with the export password of its own deployment. If that is another one, loaf asks for the password
+before it changes anything; scripts add `--password-stdin`. Luntu asks for it in the dialog of *Restore*, where
+*Check password* tries it without restoring anything. `loaf export --verify` and
+`loaf setup --archive` need the password, too.
+
+### Use the Luntu password
+
+*Use Luntu password* on the Secrets page, or `loaf secrets derive`, makes the export password from the password of a Luntu
+administrator, and changes it whenever that Luntu password changes.
+
+- **Both administrators need the same password.** The other deployment opens the exports without asking only when its
+  administrator has the same Luntu password and uses it for exports as well.
+- Otherwise the import asks. It accepts the password that the export showed (`luntu:...`) and the administrator's Luntu
+  password of the exporting deployment. Only the shown one still opens the export when nobody knows that Luntu password any more.
+- Whoever gets the export can try passwords on it, so the Luntu password must be a strong one.
+
+A changed or renewed export password is for new exports. Exports that exist still open only with the password they were made
+with.
+
+### What stays readable
+
+`loaf.json` stays readable, so that you can see what an export holds without its password: the names, sizes, dates and
+SHA-256 of its parts, the image names, the namespace and the loaf release. The launcher in the folder is not encrypted either.
+The automatic copies in `settings-and-accounts/` are no exports and stay plain; they hold no password.
+
+The key comes from the export password, saved or entered, and the SHA-256 of `loaf.json` through scrypt. Letters that systems
+write in different ways, such as an *ü*, count as the same. `loaf.json` holds a random value, so
+every export has a key of its own, and an export whose `loaf.json` was changed does not open. The parts are compressed, then
+encrypted with AES-256-CTR in blocks of 1 MiB that HMAC-SHA256 protects, so loaf notices every change. loaf uses the program
+`openssl` for it. An encrypted export has archive format 6, which releases before this one refuse.
+
+## Accounts in an import
+
+An import merges Luntu's accounts; it never replaces the list:
+
+| Account | What the import does |
+| --- | --- |
+| An administrator that exists here (an account that manages users) | Nothing: name, password and permissions stay |
+| Another account that exists here with the same ID | It keeps its name, password and block, and gets the permissions of the export. It never becomes an administrator this way |
+| An account that exists only here | It stays |
+| An account that exists only in the export | It is added, blocked, until an administrator gives it a password. When its name is taken, it is named `NAME.imported` |
+
+The IDs own the research data, so a user finds their datasets and models again after an import. Exports hold no
+password.
+
+## Automatic copies of settings and accounts
+
+loaf writes two small files to the folder `settings-and-accounts` in the backup folder, one with the settings and one with
+the accounts and their permissions:
+
+- `NAMESPACE_DATE-TIME_settings.ini`
+- `NAMESPACE_DATE-TIME_accounts.json`
+
+It does so when Luntu starts, after a change of settings or accounts, at every export and before every import, and only
+when the content changed. The newest 50 of each kind stay. They hold no password and no secret, so they do not replace
+an [export](#debian-export).
+
+- **Settings:** open Configuration in Luntu, choose **Load a settings file**, check the changes and save them. **Export
+  settings** on the same page, or `loaf config export settings.ini`, writes the current settings to one file.
+- **Accounts:** `loaf config import FILE.json` merges them by the rules above.
 
 ## Debian export
 
@@ -204,6 +298,23 @@ guard. `loaf backup` runs `loaf export`, and `loaf restore` runs `loaf import`.
 
 [Release downloads](installation.md#standalone-executable)
 
+## What to take from the data folder
+
+An offline host needs no copy of the data folder (`data/` of a checkout or project, `/var/lib/loaf` of the Debian system
+deployment). Export with `loaf export transfer`, or `loaf export backup` to move the deployment. Models, chats, datasets and
+trainings are in Docker volumes, not in this folder, so a copy of it would miss them.
+
+| In the data folder | Take it along? |
+| --- | --- |
+| `install-cache/` (Debian: `dist/install-cache/`) | The `installers` type holds it: Docker, NVIDIA and Python packages and wheels |
+| `datasets/`, or the folder in `[luntu] sources_dir` | **Copy it by hand** if you want to prepare datasets from these sources again: no export holds it. Datasets that Luntu already prepared are in `research-datasets`. |
+| `exports/` | Only the export that you want to import |
+| `exports/settings-and-accounts/` | Not needed: `config` and `luntu` hold the same. The files help without an export. |
+| `model-exports/` | Only a model that you exported as files in Luntu and want to [move](#move-a-local-model) |
+| `.venv/`, `dist/`, `luntu-package/`, `logs/`, `state/`, `tests/`, lock and counter files | No: they belong to this host, and loaf makes them again |
+
+Run `loaf setup` while online before the export, so that the install cache is complete.
+
 ## Select archive types
 
 Name the types to export or import. Without names, export saves the
@@ -229,7 +340,13 @@ archive.
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training` and `luntu`. Import selects the types the archive contains. |
+| `volumes` | `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training` and `luntu` |
+| `transfer` | What was downloaded or built: `source`, `installers`, `images`, `models`, `models-research`, `research-datasets` |
+| `local` | What was made here: `config`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training`, `luntu`, `telemetry` |
+| `backup` | Every type |
+
+An alias leaves out what the deployment does not have; an import selects the types that the archive contains. Downloaded and
+own datasets share a volume, so `transfer` and `local` both hold `research-datasets`.
 
 `source` exists only in a source checkout. `terminals` always brings `chats`,
 which owns the accounts that the folders belong to. Open WebUI saves its
@@ -259,11 +376,11 @@ set up accounts manually. [Upgrade](upgrade.md#remove-the-research-controller)
 Without type names, `loaf export` takes what the `[transfer]` lists select in
 the Luntu settings database:
 
-- `default_volumes_included` names the volumes. The shipped value leaves out
-  `models-training`, which is large. Change it in Luntu's Configuration page
+- `default_volumes_included` names the volumes. The shipped value takes
+  all of them. `models-training` grows with every training; leave it out in Luntu's Configuration page
   ([settings](configuration.md#project-configuration)).
 - `default_images_included` names the image groups. The shipped value takes
-  every group except `swift`, the MS-SWIFT worker image and, with `[luntu] prepare`, the data-preparation image.
+  every group. The largest is `swift`: the MS-SWIFT worker image and, with `[luntu] prepare`, the data-preparation image.
 - `default_optional_parts` names `source`, `config` and `installers`.
 
 An item is taken only when the deployment has it. `source` needs a checkout;
@@ -300,11 +417,11 @@ Importing Docker types without `images` requires the matching local
 `loaf/ollama-online` helper image.
 
 Import merges `models` and asks for new or empty volumes for most other data. `loaf import --replace` instead replaces
-the current data of every imported type, stops the services that run for that and starts them again, and puts the
-earlier data back if the import fails or is interrupted. While it runs, a note file `.loaf-import-NAMESPACE.json` in the data folder
+the current data of the other types, stops the services that run for that and starts them again, and puts the
+earlier data back if the import fails or is interrupted. While it runs, a note file `state/.loaf-import-NAMESPACE.json` in the data folder
 names the volumes it changes; after a power failure or a kill the next `import`, `run`, `restart` or `export`, or the next
-start of Luntu, uses it to put the data back. Models, `source`, `config`, `installers` and image tags are replaced directly
-and do not come back. [Interrupted import](troubleshooting.md#interrupted-import) · [Command reference](cli-help.md#import)
+start of Luntu, uses it to put the data back. `source`, `config`, `installers` and image tags are replaced directly
+and do not come back. Models are added in either case; only `--delete` removes those that the archive lacks. [Interrupted import](troubleshooting.md#interrupted-import) · [Command reference](cli-help.md#import)
 
 A `tools` export can include prepared tools even when the default leaves it
 out. Importing `tools` enables the recovered definition. Import `chats` as
@@ -369,6 +486,7 @@ access. `loaf model export NAME --to DIR` writes a chat model out for another
 host: its `Modelfile` and every file that it names, as one folder. A chat import
 stops the serving profile that runs and starts it again. `loaf run offline`
 applies the saved Modelfiles afterwards.
+Luntu's Models page does both, too; it exports only to a folder below `data/model-exports`.
 The command options are in the [command reference](cli-help.md#model), and
 the model list workflow is in [Download and import models](launcher.md#download-and-import-models).
 
@@ -451,6 +569,28 @@ than the one in this deployment's image.
 
 Keep model files in Linux named volumes. Paths can include colons.
 
+## What a failure leaves
+
+An export or import can end early: a full or read-only disk, a read or write error, a stopped Docker daemon, a signal or
+a power failure.
+
+| Phase | What stays as it was | What can be left over |
+| --- | --- | --- |
+| Export, any phase | Every earlier export and the data in the volumes. No folder with the new export's name appears before it is complete. | Services that the export stopped stay stopped: start them with `loaf run`. After a kill, `.loaf-backup-*` in the backup folder and `loaf-backup-*` in the temporary folder. `loaf clean` removes the first kind; delete the second by hand. |
+| Import: unpack and check | Project, images and volumes | Nothing |
+| Import: project files | `source` changes as a whole or not at all. Settings and installers change one file at a time, each as a whole. | Files before the failure are new, later ones old. They do not come back when a later phase fails. |
+| Import: images | Volumes | Images that were loaded before the failure |
+| Import: new volumes | Every volume that existed | Nothing: the import removes the volumes that it created. An existing empty volume is emptied again. |
+| Import with `--replace` | The earlier data: it moves aside first, and goes back after a failure. Added `models` stay. | Nothing, unless putting it back fails too |
+
+When putting the data back fails as well, for example because Docker stopped, the message names the hidden folder in the
+volume that holds the earlier data, and the note file stays. Start Docker and run any of the commands that use the note:
+it puts the data back and removes the volumes of the failed import.
+[Interrupted import](troubleshooting.md#interrupted-import)
+
+A finished export is on its disk, also on a USB stick. If you pull the stick while the export runs, the earlier exports
+stay whole and the new one is missing; delete the hidden `.loaf-backup-*` folder on the stick.
+
 ## Archive contents
 
 Each export is a folder named `YYYYMMDD-HHMM_local-ai-ferry`. Use
@@ -485,7 +625,7 @@ made with `--no-terminal-server` adds `"skip_terminal_server": true`.
   "format": "loaf-archive",
   "version": 5,
   "created": "2026-12-14T18:30:00+01:00",
-  "loaf": "0.15.0",
+  "loaf": "0.16.0",
   "deployment": "",
   "launcher": {"size": 22501263, "sha256": "…"},
   "items": [

@@ -175,7 +175,8 @@
 	async function removeDataset(d: Dataset) {
 		const ok = await confirmAction({
 			title: `Delete dataset ${d.name}?`,
-			text: `Its ${d.rows ?? ''} rows are deleted from Luntu. Jobs and checkpoints that used it stay, but a step cannot be repeated without it.${onBehalf(d)}`.replace('  ', ' '),
+			text: `${d.rows ? `Its ${d.rows} rows are deleted.` : 'Its rows are deleted.'} Jobs and checkpoints that used it stay, but a step cannot be repeated without it.`,
+			points: d.owner ? [onBehalf(d).trim()] : [],
 			verb: 'Delete', danger: true, run: () => api.deleteDataset(d.id)
 		});
 		if (!ok) return;

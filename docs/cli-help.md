@@ -502,7 +502,8 @@ values to record apart from the transfer media.
 Name the types to save, or omit them to save the [default selection](transfer.md#default-selection).
 The types are `source`, `config`, `installers`, `images`, `models`,
 `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training`,
-`luntu` and `telemetry`. The aliases `project` (`config` and `installers`) and `volumes`
+`luntu` and `telemetry`. The aliases `transfer` (what was downloaded or built), `local` (what was made here)
+and `backup` (both) say what the export is for; `project` (`config` and `installers`) and `volumes`
 group the others. `source` needs a source checkout, and `terminals` adds `chats`.
 [Archive types](transfer.md#select-archive-types)
 
@@ -540,6 +541,14 @@ it stopped services, they start again.
 - `--no-web-search` leaves out the `loaf/searxng` image. Importing such an export
   disables web search in the restored settings.
   [Web search](web-search.md#transfer)
+- `--encrypt` encrypts everything but the list of the contents with the
+  deployment's export password and shows it once at the end, on a terminal only;
+  `--no-encrypt` does not; without either,
+  `[transfer] encrypt_exports` decides.
+  [Encrypted exports](transfer.md#encrypted-exports)
+- `--password-stdin` encrypts this export with a password of its own instead of the saved one. loaf asks for it twice in a
+  terminal, and otherwise reads the first line of standard input, which needs `--yes`. loaf does not keep it. With
+  `--verify` it reads the password that opens the export.
 
 [Archive contents](transfer.md#archive-contents) ·
 [Check a copied export](transfer.md#check-a-copied-export) ·
@@ -566,7 +575,7 @@ another format; the loaf release that created it can import it.
 Import starts no service. [`run`](#run) then starts Luntu; `run offline` or
 `run online` starts serving and replays the saved model definitions.
 
-- `models` merge into the model store; `--delete` mirrors them.
+- `models` are added to the model store; `--delete` also removes those that the archive lacks.
 - `chats` and `terminals` need new or empty volumes, unless you add `--replace`; `terminals` adds `chats`.
 - `source` replaces the archived files in the project and keeps the others.
 
@@ -586,14 +595,18 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--yes`. `--archiv
 directory; without one, import names an export of another namespace to select
 with `--archive`.
 
+- `--password-stdin` reads the password of an encrypted export from the first
+  line of standard input. Without it, loaf tries this deployment's own export
+  password and then asks.
+  [Encrypted exports](transfer.md#encrypted-exports)
 - `--sha256 HEX` imports only an archive file with that SHA-256, the value
   that export printed. Import reads the whole archive before the first change,
   so a different archive changes nothing. A dry run does not read the archive
   and does not check it.
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
-- `--replace` replaces the current data of every imported type, as a restore in Luntu does, instead of merging it or
-  asking for empty volumes. If the import fails or is interrupted, the earlier data of the volumes comes back. Models,
-  files (`source`, `config`, `installers`) and image tags are replaced directly and do not come back. Services that run
+- `--replace` replaces the current data of the imported types, as a restore in Luntu does, instead of
+  asking for empty volumes. If the import fails or is interrupted, the earlier data of the volumes comes back. Models are
+  still added, unless `--delete` is there too. Files (`source`, `config`, `installers`) and image tags are replaced directly and do not come back. Services that run
   stop for the import, Luntu too, unless it imports only files and images, and start again afterwards. After a power
   failure or a kill, the next `import`, `run`, `restart` or `export`, or the next start of Luntu, puts the data back.
 
@@ -763,6 +776,13 @@ then leaves an empty line before the output.
   exists, a read-only Luntu backend container supplies the values; otherwise
   the internal seed defaults do. Settings that an earlier release stored under
   names that nothing reads any more follow in a section of their own.
+- `export` with `FILE` writes one file: all settings when FILE ends in `.ini`, or
+  the Luntu accounts with their permissions when it ends in `.json`. Neither
+  holds a password or a secret. An existing file is never overwritten.
+- `import` with `FILE` merges the accounts of such a `.json` file into Luntu's
+  accounts. An existing administrator is never changed and no account is
+  removed ([rules](transfer.md#accounts-in-an-import)). Settings files load on
+  Luntu's Configuration page, where you check the changes before saving.
 
 `config list` warns when such a former setting has another value than the one in
 force, and names both. `run` and `restart` do so once for each difference, after
@@ -781,7 +801,8 @@ the settings database and applies them. The internal `luntu.ini` seeds that
 database on its first start; the file-only `cli.ini` holds only bootstrap
 settings.
 
-Uses `--config-dir PATH` and `--namespace NAME`.
+Uses `--config-dir PATH` and `--namespace NAME`; `export` and `import` also take
+`--dry-run`.
 
 ### secrets
 
@@ -805,8 +826,14 @@ delete the account that encrypts the secrets.
 it again. It names them and asks first; `--yes` skips the question and
 `--dry-run` only shows them.
 
+`loaf secrets derive` makes the export password from the password of a Luntu
+administrator, after a warning: both deployments' administrators then need the
+same password. The export password changes with that Luntu password; renewing it
+makes it random again.
+[Use the Luntu password](transfer.md#use-the-luntu-password)
+
 `--password-stdin` reads the password from the first line of standard input, for
-`encrypt` and for `-v` with `--allow-secrets-printing`:
+`encrypt`, for `derive` with `--yes` and for `-v` with `--allow-secrets-printing`:
 
 ```sh
 loaf secrets encrypt --password-stdin < password.txt
@@ -826,7 +853,7 @@ checkout's editable virtualenv. Use `--config-dir PATH` to select test
 settings for a project.
 The default report shows one overall counter: progress, outcome counts and
 ETA. `-v` adds each test suite with its own counter and ETA. `-vv` adds each
-test name and result. The overall bar moves to the next line when there is
+test name and result. Both end with a `Total` of the results of all suites. The overall bar moves to the next line when there is
 too little room in the terminal. Tests disabled for the run contribute zero.
 Non-verbose runs save timings in `tests/runtime_measurements.json` under the
 system data directory or in `data/tests/` for a checkout or portable project. Each new run

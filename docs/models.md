@@ -12,28 +12,24 @@ Q4_K_M, at 397 MB, is the next size, with more precise tool arguments.
 Research models are safetensors folders in a separate store; the default list
 selects none. [Selection syntax](launcher.md#select-models)
 
-The [24 GB VRAM selection](examples/models/models.24gb.ini),
-[48 GB VRAM selection](examples/models/models.48gb.ini) and
-[80 GB VRAM selection](examples/models/models.80gb.ini) cover single
+The [24 GB VRAM selection](examples/models/24gb.ini),
+[48 GB VRAM selection](examples/models/48gb.ini),
+[64 GB VRAM selection](examples/models/64gb.ini) and
+[80 GB VRAM selection](examples/models/80gb.ini) cover single
 workstation and server GPUs. The
-[16 GB VRAM selection](examples/models/models.16gb.ini),
-[8 GB VRAM selection](examples/models/models.8gb.ini) and
-[6 GB VRAM selection](examples/models/models.6gb.ini) are ready to use. Each
+[16 GB VRAM selection](examples/models/16gb.ini),
+[8 GB VRAM selection](examples/models/8gb.ini) and
+[6 GB VRAM selection](examples/models/6gb.ini) are ready to use. Each
 selected model is downloaded in turn.
 
 ```bash
 loaf build
-loaf download models --models-file docs/examples/models/models.16gb.ini
+loaf download models --models-file docs/examples/models/16gb.ini
 loaf run offline
 ```
 
-The 16 GB and 8 GB lists also come in single-role variants:
-`models.16gb_chat.ini` and `models.8gb_chat.ini` hold only the chat model,
-`models.16gb_code.ini` and `models.8gb_code.ini` only the coding model. Use
-one when you need just that role or want to download less.
-
 The examples ship with loaf. Outside a checkout, select one with
-`models_file = model-examples/models.8gb.ini` under `[launcher]`: a relative
+`models_file = model-examples/8gb.ini` under `[launcher]`: a relative
 `models_file` falls back to the packaged configuration directory.
 
 Edit `config/models.ini` to change the default selection. Switching
@@ -50,17 +46,54 @@ tool calling for Open Terminal.
 [Qwen3 0.6B GGUF](https://huggingface.co/unsloth/Qwen3-0.6B-GGUF) ·
 [Selection syntax](launcher.md#select-models)
 
+## Research models by GPU memory
+
+These lists hold base models as safetensors, which Luntu trains. They are not tuned to follow instructions, so the
+result comes from your own data. Every model has the Apache 2.0 license and a pinned commit.
+
+| List | Model | Download | Training | Estimated VRAM |
+| --- | --- | --- | --- | --- |
+| [8 GB](examples/models/research.8gb.ini) | Qwen2.5 0.5B | 1 GB | LoRA | 4.5 GiB |
+| | Qwen3 1.7B Base | 3.4 GB | QLoRA | 5.1 GiB |
+| [16 GB](examples/models/research.16gb.ini) | Qwen2.5 0.5B | 1 GB | Full | 11.8 GiB |
+| | Qwen3 1.7B Base | 3.4 GB | LoRA | 9.7 GiB |
+| | Qwen3 4B Base | 8 GB | QLoRA | 9.4 GiB |
+| [24 GB](examples/models/research.24gb.ini) | Qwen3 0.6B Base | 1.2 GB | Full | 13.1 GiB |
+| | Qwen3 4B Base | 8 GB | LoRA | 14.7 GiB |
+| | Qwen3 8B Base | 16.4 GB | QLoRA | 12.6 GiB |
+| [48 GB](examples/models/research.48gb.ini) | Qwen3 1.7B Base | 3.4 GB | Full | 27.1 GiB |
+| | Qwen3 14B Base | 29.5 GB | LoRA | 37.6 GiB |
+| [64 GB](examples/models/research.64gb.ini) | Qwen3 1.7B Base | 3.4 GB | Full | 27.1 GiB |
+| | Qwen3 14B Base | 29.5 GB | LoRA | 37.6 GiB |
+| | Qwen2.5 32B | 65.5 GB | QLoRA | 28.8 GiB |
+| [80 GB](examples/models/research.80gb.ini) | Qwen3 4B Base | 8 GB | Full | 55.6 GiB |
+| | Qwen3 14B Base | 29.5 GB | LoRA | 37.6 GiB |
+| | Qwen2.5 32B | 65.5 GB | QLoRA | 28.8 GiB |
+
+```bash
+loaf download models --models-file docs/examples/models/research.16gb.ini
+loaf restart luntu
+```
+
+The numbers come from the estimate that Luntu uses to plan a batch: one sample at a time, 2048 tokens (1024 in the 8 GB
+list), LoRA rank 8 and gradient checkpointing. They stay below 90 % of the card with 1 GiB in use by the desktop. None
+of this has been measured. Stop the chat model first, because it shares the GPU.
+
+To generate dataset rows, choose a chat model: a base model does not follow the instructions of the generator.
+
+`research.ini` is the small list of the research reference recipe, which also runs without a GPU.
+
 ## Opt-in terminal model
 
 Select the Ministral 3B Reasoning example explicitly to download it as
 `Ministral-3B-Terminal`.
 
 ```bash
-loaf download models --models-file docs/examples/models/models.terminal.ini
+loaf download models --models-file docs/examples/models/terminal.ini
 ```
 
 To use it as the project's persistent model selection, set `[launcher]
-models_file = model-examples/models.terminal.ini` in Luntu's Configuration page.
+models_file = model-examples/terminal.ini` in Luntu's Configuration page.
 The list controls future downloads. Ollama makes the downloaded alias available
 alongside the models already installed. Select `Ministral-3B-Terminal` in
 Open WebUI. Use the context settings for the Ministral hardware profile.
@@ -79,6 +112,17 @@ This is the single-H100 or A100 80 GB class. Both choices leave room for the
 runtime and some desktop headroom at 32,768 context tokens. The 70B model is the
 better general assistant; the 32B coder at Q8_0 is the higher-precision coding
 choice. Run one at a time. Set `num_ctx = 32768` in WebUI.
+
+## 64 GB VRAM hardware profile
+
+| Model | Quantization | Approximate weights | KV at 32K | Conservative total |
+| --- | --- | --- | --- | --- |
+| [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B-GGUF) | Q8_0 | 35 GB | 8 GB | 46 GB |
+| [Qwen2.5-Coder-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF) | Q8_0 | 35 GB | 8 GB | 46 GB |
+| [Llama-3.3-70B-Instruct](https://huggingface.co/bartowski/Llama-3.3-70B-Instruct-GGUF) | Q4_K_M | 43 GB | 10 GB | 56 GB |
+
+These are estimates. All three take 32,768 context tokens, and the 32B models run at the higher-precision Q8_0. Run one
+at a time.
 
 ## 48 GB VRAM hardware profile
 
@@ -146,8 +190,8 @@ The 8 GB VRAM selections are estimates.
 
 The single-model profile selects Ministral-3B-Reasoning in Q4_K_M, a fast
 reasoning model with a vision projector. In the checkout, use
-`loaf download models --models-file docs/examples/models/models.6gb.ini`. To
-select it persistently, set `models_file = model-examples/models.6gb.ini`
+`loaf download models --models-file docs/examples/models/6gb.ini`. To
+select it persistently, set `models_file = model-examples/6gb.ini`
 under `[launcher]` in Luntu's Configuration page. The launcher also finds the
 INI in the packaged configuration directory. Start with temperature `0.7`.
 

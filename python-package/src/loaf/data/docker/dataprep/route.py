@@ -110,7 +110,7 @@ def collect(root: str) -> list[dict]:
         folders[:] = kept
         for name in sorted(names):
             full = os.path.join(folder, name)
-            entry = {"path": prefix + name, "size": 0, "sha256": None, "route": "excluded", "reason": ""}
+            entry: dict = {"path": prefix + name, "size": 0, "sha256": None, "route": "excluded", "reason": ""}
             try:
                 if os.path.islink(full):
                     entry["reason"] = "symbolic link"

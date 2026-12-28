@@ -9,6 +9,7 @@
 	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import Offer from '../../../lib/Offer.svelte';
+	import SetupImages from '../../../lib/SetupImages.svelte';
 	import { dateText, sizeText, system, type ImageRow, type Images, type Leftovers } from '../../../lib/system';
 
 	type Key = 'name' | 'size' | 'time';
@@ -20,6 +21,10 @@
 	const rows = $derived(sort.rows(data?.images ?? [], (r, k) => (k === 'name' ? r.name : k === 'size' ? r.size : r.time), (r) => r.name));
 	const may = $derived(can('s.images'));
 	const online = $derived(data?.online ?? false);
+	const names = (state: ImageRow['state']) => (data?.images ?? []).filter((r) => r.needed && r.state === state).map((r) => r.name);
+	const missing = $derived(names('missing'));
+	const building = $derived(names('building'));
+	const offlineTitle = $derived(online ? undefined : 'loaf is offline: no image can be built');
 	let noCache = $state(false);
 	let aptRepos = $state(false);
 	const isTerminal = (r: ImageRow) => r.id === 'terminal' || r.id === 'term';
@@ -33,8 +38,8 @@
 		image: r.id,
 		...flags(isTerminal(r))
 	});
-	const tone = (r: ImageRow) => (r.state === 'ready' ? 'ok' : 'warn');
-	const stateText = (r: ImageRow) => (r.state === 'ready' ? 'Ready' : r.state === 'building' ? 'Building' : 'Not built');
+	const tone = (r: ImageRow) => (r.state === 'ready' ? 'ok' : r.state === 'missing' && !r.needed ? 'muted' : 'warn');
+	const stateText = (r: ImageRow) => (r.state === 'ready' ? 'Ready' : r.state === 'building' ? 'Building' : r.needed ? 'Not built' : 'Not needed');
 	const short = (r: ImageRow) => (r.digest ? `${r.reference}@${r.digest.slice(0, 19)}...` : r.reference);
 
 	// Pinning another version of the base: look up its digest first, then pin and rebuild.
@@ -80,14 +85,20 @@
 </script>
 
 <SystemPage id="images" title="Images"
-	note={online ? 'Build, upgrade, pin and delete every image of this deployment. Stop a service before you delete its image.' : 'loaf is offline: building, upgrading and looking up versions need the internet.'}>
+	note={online ? 'Build, upgrade, pin and delete every image of this deployment. Stop a service before you delete its image.' : 'loaf is offline: no image can be built or upgraded, and no version can be looked up.'}>
 	{#snippet actions()}
-		<button class="btn" data-testid="upgrade-all" disabled={!may || !online} onclick={() => runCommand({ type: 'images.upgrade', ...flags(true) })}>Upgrade all</button>
-		<button class="btn primary" data-testid="build-missing" disabled={!may || !online} onclick={() => runCommand({ type: 'images.build', ...flags(true) })}>Build missing</button>
+		<button class="btn" data-testid="upgrade-all" title={offlineTitle} disabled={!may || !online} onclick={() => runCommand({ type: 'images.upgrade', ...flags(true) })}>Upgrade all</button>
+		<button class="btn" data-testid="build-missing" title={offlineTitle} disabled={!may || !online || !missing.length} onclick={() => runCommand({ type: 'images.build', ...flags(true) })}>Build missing</button>
 	{/snippet}
 
 	{#if data}
-		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
+		<SetupImages {missing} {building} {online} />
+		{#if !online && !missing.length && !building.length}
+			<div class="card row wrap left" role="status" data-testid="images-offline">
+				<span class="grow"><strong>loaf is offline, so no image can be built.</strong> Every image that your services need is there.</span>
+				<Offer text="loaf is offline: no image can be built." onchanged={loader.run} />
+			</div>
+		{/if}
 		<div class="row wrap image-options" data-help="images.options">
 			<label class="check small"><input type="checkbox" data-testid="image-no-cache" bind:checked={noCache} disabled={!may} /> No cache</label>
 			<label class="check small" title="Applies only to the Open Terminal image and needs the terminal server switched on.">
@@ -120,15 +131,44 @@
 							<td class="muted small nowrap">{dateText(r.time)}</td>
 							<td class="nowrap tone-{tone(r)}">{stateText(r)}</td>
 							<td><div class="btns">
-								<button class="btn" data-testid="image-build" disabled={!may || !online || r.state === 'building'}
+								<button class="btn" data-testid="image-build" title={offlineTitle} disabled={!may || !online || r.state === 'building'}
 									onclick={() => build(r)}>{r.state === 'missing' ? 'Build' : 'Rebuild'}</button>
-								<button class="btn" data-testid="image-upgrade" disabled={!may || !online || r.state === 'building'}
+								<button class="btn" data-testid="image-upgrade" title={offlineTitle} disabled={!may || !online || r.state === 'building'}
 									onclick={() => runCommand({ type: 'image.upgrade', image: r.id, ...flags(isTerminal(r)) })}>Upgrade</button>
 								<button class="btn" data-testid="image-pin" disabled={!may || !r.pinnable} onclick={() => openPin(r)}>Version</button>
 								<button class="btn ghost icon-btn danger" data-testid="image-delete" aria-label="Delete {r.name}" title={r.reason || 'Delete image'} disabled={!may || !r.delete}
 									onclick={() => runCommand({ type: 'image.delete', image: r.id })}><Icon name="trash" /></button>
 							</div></td>
 						</tr>
+						{#if r.variants}
+							<tr class="variant" data-testid="variant-switch" data-help="images.variants">
+								<th scope="row" class="sub">Variant in use</th>
+								<td colspan="5"><div class="row wrap">
+									<div class="seg" role="group" aria-label="Variant of {r.name}">
+										{#each r.variants as v (v.id)}
+											<button aria-pressed={v.active} class:on={v.active} data-variant={v.id}
+												disabled={!may || r.state === 'building' || (!online && !v.ready && !v.active)}
+												title={!online && !v.ready && !v.active ? offlineTitle : v.note}
+												onclick={() => !v.active && runCommand({ type: 'image.variant', image: r.id, variant: v.id })}>{v.id}</button>
+										{/each}
+									</div>
+									<Info topic="images.variants" />
+								</div></td>
+							</tr>
+							{#each r.variants as v (v.id)}
+								<tr class="variant" data-testid="variant-row" data-variant={v.id}>
+									<th scope="row" class="sub mono">{v.id}</th>
+									<td class="small muted">{v.note}</td>
+									<td class="nowrap">{sizeText(v.size)}</td>
+									<td class="muted small nowrap">{dateText(v.time)}</td>
+									<td class="nowrap tone-{v.state === 'building' ? 'warn' : v.state === 'ready' ? 'ok' : 'muted'}">{v.state === 'building' ? 'Building' : v.active ? 'In use' : v.state === 'ready' ? 'Ready' : 'Not built'}</td>
+									<td><div class="btns">
+										<button class="btn ghost icon-btn danger" data-testid="variant-delete" aria-label="Delete the {v.id} variant" title={v.reason || (v.delete ? 'Delete this variant' : 'Not built')} disabled={!may || !v.delete}
+											onclick={() => runCommand({ type: 'image.delete', image: r.id, variant: v.id })}><Icon name="trash" /></button>
+									</div></td>
+								</tr>
+							{/each}
+						{/if}
 					{/each}
 				</tbody>
 			</table>
@@ -154,16 +194,16 @@
 						{#each pin.versions as v (v.key)}
 							<div class="row wrap end" data-testid="release-{v.key}">
 								<label class="field grow"><span>{v.label} (loaf ships {v.shipped})</span><input class="mono" bind:value={releases[v.key]} autocomplete="off" spellcheck="false" /></label>
-								<button class="btn" data-testid="release-lock" disabled={!may || !RELEASE.test((releases[v.key] ?? '').trim()) || releases[v.key].trim() === v.value || (!online && releases[v.key].trim() !== v.shipped)} onclick={() => lockRelease(v.key)}>Lock and rebuild</button>
-								<button class="btn" data-testid="release-reset" disabled={!may || !v.changed} onclick={() => resetRelease(v.key)}>Shipped</button>
+								<button class="btn" data-testid="release-lock" disabled={!may || !RELEASE.test((releases[v.key] ?? '').trim()) || releases[v.key].trim() === v.value || !online} onclick={() => lockRelease(v.key)}>Lock and rebuild</button>
+								<button class="btn" data-testid="release-reset" disabled={!may || !online || !v.changed} onclick={() => resetRelease(v.key)}>Shipped</button>
 							</div>
 						{/each}
 					</div>
 				{/if}
 				{#if error}<div class="error small" role="alert">{error}</div>{/if}
 				<div class="row wrap">
-					<button class="btn primary" data-testid="pin-save" disabled={pin.versioned ? !RELEASE.test(reference.trim()) || reference.trim() === pin.reference || (!online && reference.trim() !== pin.shipped) : !resolved} onclick={pinIt}>{pin.versioned ? 'Lock and rebuild' : 'Pin and rebuild'}</button>
-					<button class="btn" disabled={!pin.changed} onclick={unpin}>Use the version loaf ships</button>
+					<button class="btn primary" data-testid="pin-save" disabled={!online || (pin.versioned ? !RELEASE.test(reference.trim()) || reference.trim() === pin.reference : !resolved)} onclick={pinIt}>{pin.versioned ? 'Lock and rebuild' : 'Pin and rebuild'}</button>
+					<button class="btn" disabled={!online || !pin.changed} onclick={unpin}>Use the version loaf ships</button>
 				</div>
 			</div>
 			</Modal>
@@ -209,6 +249,7 @@
 	.check { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 	.check input:disabled { cursor: not-allowed; }
 	.ref { overflow-wrap: anywhere; }
+	.variant .sub { padding-left: 28px; font-weight: 400; }
 	.leftovers { display: grid; gap: 8px; padding: 18px 20px 20px; }
 	.leftovers h2, .leftovers h3, .leftovers p { margin: 0; }
 	.leftovers .scroll { max-height: 34vh; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }

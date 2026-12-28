@@ -1,5 +1,6 @@
 """Offline checks of the runtime cleanup lock, including the descriptor the standalone launcher passes on."""
 
+import errno
 import fcntl
 import os
 from pathlib import Path
@@ -8,6 +9,28 @@ import unittest
 from unittest.mock import patch
 
 from loaf import locks
+
+
+# LCH-1, RUI-10
+class ReadOnlyProjectLockTests(unittest.TestCase):
+    """The command guard sees the project read-only and still excludes the launchers of the host."""
+
+    def test_a_read_only_project_shares_the_lock_of_the_host(self):
+        with tempfile.TemporaryDirectory(prefix="loaf-lock-") as name:
+            project, opened = Path(name), os.open
+
+            def read_only(path, flags, *mode):
+                if flags & (os.O_RDWR | os.O_CREAT):
+                    raise OSError(errno.EROFS, "Read-only file system", str(path))
+                return opened(path, flags, *mode)
+
+            with locks.project_lock(project):
+                with patch.object(os, "open", read_only), self.assertRaises(locks.AlreadyRunningError), locks.project_lock(project):
+                    pass
+            with patch.object(os, "open", read_only), patch.object(locks, "share_with_group") as share, locks.project_lock(project):
+                share.assert_not_called()
+                with self.assertRaises(locks.AlreadyRunningError), patch.object(os, "open", opened), locks.project_lock(project):
+                    pass
 
 
 # LCH-1

@@ -172,7 +172,7 @@ def public(recipe: dict, packages: dict | None = None) -> dict:
 
 # T10: read-only presets that every account sees first, per command. NEFTune adds noise to the embeddings of supervised
 # fine-tuning only.
-BUILTIN_PRESETS = [
+BUILTIN_PRESETS: list[dict] = [
     {"name": "DoRA", "commands": ("pt", "sft", "rlhf"), "overrides": {"use_dora": True},
      "description": "Weight-decomposed LoRA: often a little better than LoRA at the same rank, somewhat slower."},
     {"name": "rsLoRA", "commands": ("pt", "sft", "rlhf"), "overrides": {"use_rslora": True, "lora_alpha": 11},

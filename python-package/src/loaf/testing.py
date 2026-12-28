@@ -98,34 +98,47 @@ def test_cases(suite):
 
 # Sort the discovered tests into the groups, each kind of group, each class in it and each test by runtime.
 def grouped_suites(suite, measurements=None):
-    """Return (title, suite) pairs: the functional groups, then the end-to-end groups, each shortest first.
+    """Return (title, suite) pairs in the order of testgroups.py: the functional groups, then the end-to-end groups.
 
-    A class stays together, because it can share a fixture. fixed_order = True on a class keeps its tests in the
-    alphabetical order of unittest, for steps that build on each other.
+    In a group the fastest test runs first and a skipped one last. A class or module with a fixture stays together and
+    counts with the runtime of all its tests. fixed_order = True on a class keeps its tests in the alphabetical order of unittest,
+    for steps that build on each other.
     """
     measurements = measurements or {}
-
-    # A test that never ran counts with its group's score, also when it is skipped now: the order stays the same.
-    def runtime(tests, group):
-        return sum(group.score if (seconds := measurements.get(test.id())) is None else seconds for test in tests)
-
     classes = {}
     for test in test_cases(suite):
         group, priority = find_group(type(test))
         classes.setdefault(group, {}).setdefault((priority, type(test)), []).append(test)
 
     ordered = []
-    for table in (FUNCTIONAL_GROUPS, END_TO_END_GROUPS):
-        found = []
-        for group in (group for group in table if group in classes):
-            suites = [tests if getattr(case, "fixed_order", False)
-                      else sorted(tests, key=lambda test: runtime([test], group))
-                      for (_, case), tests in sorted(classes[group].items(), key=lambda item: item[0][0])]
-            suites.sort(key=lambda tests: runtime(tests, group))
-            found.append((group, [test for tests in suites for test in tests]))
-        found.sort(key=lambda entry: runtime(entry[1], entry[0]))
-        ordered += [(group.title, unittest.TestSuite(tests)) for group, tests in found]
+    for group in (group for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS) if group in classes):
+        # A test that never ran counts with its group's score.
+        def order(tests, group=group):
+            return (all(statically_skipped(test) for test in tests),
+                    sum(group.score if (seconds := measurements.get(test.id())) is None else seconds for test in tests))
+
+        blocks, modules = [], {}
+        for (_, case), tests in sorted(classes[group].items(), key=lambda item: item[0][0]):
+            if not getattr(case, "fixed_order", False):
+                tests = sorted(tests, key=lambda test: order([test]))
+            if module_fixture(case):
+                if case.__module__ not in modules:
+                    blocks.append(modules.setdefault(case.__module__, []))
+                modules[case.__module__] += tests
+            elif getattr(case, "fixed_order", False) or class_fixture(case):
+                blocks.append(tests)
+            else:
+                blocks += [[test] for test in tests]
+        ordered.append((group.title, unittest.TestSuite(test for tests in sorted(blocks, key=order) for test in tests)))
     return ordered
+
+
+# Skip the tests of the groups whose switch is off. A direct unittest run of such a module does not ask for the switch.
+def skip_switched_off(suite):
+    for case in {type(test) for test in test_cases(suite)}:
+        switch = find_group(case)[0].switch
+        if switch and os.environ.get(switch) != "1":
+            unittest.skip(f"Set {switch}=1 for the tests of {find_group(case)[0].title.lower()}.")(case)
 
 
 # Resolve the end-to-end worker count from the argument or the test environment.
@@ -140,20 +153,25 @@ def test_jobs(jobs=None):
     return jobs
 
 
-# A class or module fixture or a fixed order keeps its tests sequential.
-def parallel_eligible(test):
-    cls = type(test)
-    if getattr(cls, "fixed_order", False):
-        return False
+def class_fixture(cls):
     for name in ("setUpClass", "tearDownClass"):
         override = getattr(cls, name, None)
         base = getattr(unittest.TestCase, name).__func__
         if override is not None and getattr(override, "__func__", override) is not base:
-            return False
-    if isinstance(test, unittest.IsolatedAsyncioTestCase):
-        return False
+            return True
+    return False
+
+
+def module_fixture(cls):
     module = sys.modules.get(cls.__module__)
-    return not (module and any(hasattr(module, name) for name in ("setUpModule", "tearDownModule")))
+    return bool(module) and any(hasattr(module, name) for name in ("setUpModule", "tearDownModule"))
+
+
+# A class or module fixture or a fixed order keeps its tests sequential.
+def parallel_eligible(test):
+    cls = type(test)
+    return not (getattr(cls, "fixed_order", False) or class_fixture(cls) or module_fixture(cls)
+                or isinstance(test, unittest.IsolatedAsyncioTestCase))
 
 
 # Keep only end-to-end groups whose cases are all independent enough to run together.
@@ -489,13 +507,8 @@ class TestProgress:
                 section = (f"  Suite {progress_bar(completed, total)} "
                            f"{completed:>{width}}/{total:>{width}} | {counts} | "
                            f"ETA {self.eta(self.section, remaining, now)}")
-                # Fold the section into the overall line when there is not enough width for two lines.
-                if self.show_groups:
-                    combined = f"{section} | {overall}"
-                    lines = ((section, f"  {overall}") if columns and len(combined) >= columns
-                             else (combined,))
-                else:
-                    lines = (f"  {overall}",)
+                # The total has a line of its own, however wide the terminal is.
+                lines = (section, f"  {overall}") if self.show_groups else (f"  {overall}",)
 
             if self.terminal and columns:
                 lines = self.fit_lines(lines, columns)
@@ -596,6 +609,7 @@ class GroupedResult(BadgeResult):
         self.case = None
         self.fixtures = {}
         self.group = Counter()
+        self.overall = Counter()
         self.traced_output_lengths = (0, 0)
 
     # Color a result label only when color output is enabled.
@@ -609,15 +623,15 @@ class GroupedResult(BadgeResult):
                 self.stream.writeln(f"\n{title}")
                 self.stream.flush()
 
-    # Print the outcome summary of a group from its status counts.
-    def print_summary(self, counts):
+    # Print the outcome summary of a group from its status counts, with its title when the heading is further up.
+    def print_summary(self, counts, title=""):
         if self.verbose >= 1:
             label = ("FAILED" if counts.keys() & FAILURE_STATUSES else
                      "SKIPPED" if counts.keys() == {"SKIP"} else "OK")
             details = ", ".join(f"{counts[status]} {description}"
                                 for status, description in COUNT_LABELS.items() if counts[status])
             with getattr(self.stream, "lock", nullcontext()):
-                self.stream.writeln(f"  {self.status(label)} ({details})")
+                self.stream.writeln(f"  {title}{': ' if title else ''}{self.status(label)} ({details})")
                 self.stream.flush()
 
     # Reset per-group counts and announce the group.
@@ -632,6 +646,7 @@ class GroupedResult(BadgeResult):
         self.show_fixtures()
         if self.progress:
             self.progress.finish_group()
+        self.overall += self.group
         self.print_summary(self.group)
 
     # Remember the outcome counts before the test so stopTest can see what it added.
@@ -808,6 +823,7 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         measurements = {}
 
     suite = unittest.defaultTestLoader.discover(str(tests_dir), top_level_dir=str(tests_dir.parent))
+    skip_switched_off(suite)
     groups = grouped_suites(suite, measurements)
     if not groups:
         print(f"No tests discovered in {tests_dir}.", file=output)
@@ -870,12 +886,13 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         finally:
             pool.shutdown(wait=True)
 
-        for title, _ in selected:
-            result.print_summary(group_counts[title])
+        # End the line of the live counter first: the summaries would overwrite it.
         if progress:
+            progress.render(force=True, final=True)
             progress.parallel = False
-            progress.section = ()
-            progress.render(force=True, final=not progress.remaining)
+        for title, _ in selected:
+            result.overall += group_counts[title]
+            result.print_summary(group_counts[title], title)
 
     # Run groups in order, starting each fresh and aborting after a failed precondition group.
     def run_groups(result):
@@ -920,6 +937,13 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
                 result.stream.writeln("  Fix the failed preconditions and rerun loaf test.")
                 break
 
+    # The suites one after the other, then what they add up to.
+    def run_all(result):
+        run_groups(result)
+        if result.overall:
+            result.print_heading("Total")
+            result.print_summary(result.overall)
+
     runner = unittest.TextTestRunner(
         stream=output, verbosity=0, warnings=None if sys.warnoptions else "default", buffer=True,
         resultclass=partial(GroupedResult, verbose=verbose, color=color, progress=progress,
@@ -928,13 +952,13 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
     try:
         if progress:
             with progress:
-                result = runner.run(run_groups)
+                result = runner.run(run_all)
             try:
                 save_measurements(path, progress.discovered, progress.samples)
             except (OSError, AlreadyRunningError) as exc:
                 print(f"Could not save test runtimes to {path}: {exc}", file=output)
         else:
-            result = runner.run(run_groups)
+            result = runner.run(run_all)
     except KeyboardInterrupt:
         # Keep the timings of the tests that finished, then leave without a traceback.
         if progress:

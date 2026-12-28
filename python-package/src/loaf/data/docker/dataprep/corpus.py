@@ -113,7 +113,7 @@ def mark_unused(entries: list[dict], paths: dict[str, str]) -> None:
 
 
 def count_routes(entries: list[dict]) -> dict:
-    routes = {}
+    routes: dict[str, int] = {}
     for entry in entries:
         routes[entry["route"]] = routes.get(entry["route"], 0) + 1
     return routes
@@ -122,7 +122,7 @@ def count_routes(entries: list[dict]) -> dict:
 def build_report(source: str, entries: list[dict], *, secrets: list[dict], steps: list[dict], rows_out: int,
                  characters: int, tools: dict, device: str) -> dict:
     """The report beside the dataset: counts, reasons and the skipped files, never a secret value or a row."""
-    reasons = {}
+    reasons: dict = {}
     for entry in entries:
         if entry["reason"] and entry["route"] in ("excluded", "unsupported", "failed"):
             key = f"{entry['route']}: {entry['reason'].split(' (')[0]}"

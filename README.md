@@ -20,7 +20,7 @@
 </div>
 
 <p align="center">
-  <sub><b>Stats:</b> ~91k lines of code — 74k Python (40k source, 34k tests) · 13k web · 2k shell · 2k config — and 17k lines of docs</sub>
+  <sub><b>Stats:</b> ~97k lines of code — 77k Python (40k source, 37k tests) · 16k web · 2k shell · 2k config — and 15k lines of docs</sub>
 </p>
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
@@ -252,6 +252,7 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/architecture.md) | Overview of the launcher, serving, networks, chat tools, insight, research, storage and transfer |
+| [Threat model](docs/threat-model.md) | What a deployment protects on a local network and on one host, what each service reaches, open risks and what "offline" means |
 | [Requirements](docs/specification/requirements.md) | Hierarchical requirements specification: the binding design decisions |
 | [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
 | [Test run record](docs/records/testing.md) | Automated `loaf test --badges` results |
@@ -277,7 +278,8 @@ Where Local AI Ferry may go next, and what became of earlier ideas. If you would
 
 | Proposal | What it is about |
 | --- | --- |
-| [Community improvement initiatives](docs/proposals/improvement-initiatives.md) | Five work packages for outside reviewers: OpenSSF baseline, threat model, failure tests for export and import, code review and Debian packaging |
+| [Improvements](docs/proposals/improvements.md) | What is still open after the threat model, socket proxies, failure tests and type checks: a read-only project folder for the command guard, more power-loss runs |
+| [Exports by purpose](docs/proposals/export-purposes.md) | One dialog for export and import: Transfer, Local data or Full backup, with a saved or entered password |
 | [Advanced training](docs/proposals/advanced-training.md) | Teach a model your own knowledge base and show that it beats plain retrieval |
 | [Agent settings](docs/proposals/done/open-webui-agent-settings.md) | Agent-capable Open WebUI defaults for local models |
 | [Research author test](docs/proposals/done/llm-research/author-test.md) | The research path walked step by step on a GPU host, with a results table |

@@ -5,17 +5,14 @@ Everything here only reads. commands.py changes things, and guard.py answers Lun
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-import json
-import os
 from pathlib import Path
 import shutil
 import socket
-import subprocess
-from typing import Sequence
+from typing import Any, Sequence
 
-from . import accounts, assets, config, controls, insight, inventory, luntu, models, packagelocks, services, training, transfer
+from . import accounts, assets, config, controls, insight, inventory, luntu, models, packagelocks, services, store, training, transfer
 from .engine import Engine, EngineError
 from .store import RemoteStore, Store
 
@@ -46,6 +43,14 @@ SWITCHES = {"openwebui.enabled": ("webui",), "open_terminal.enabled": ("terminal
 SWITCH_IMAGES = {"luntu.enabled": "swift", "luntu.prepare": "dataprep"}
 
 
+# The variants of the MS-SWIFT worker ([images] swift_mode), in the order of the page.
+VARIANT_NOTES = {
+    "cuda-slim": "For NVIDIA GPUs, with vLLM from its packages: about 9 GB.",
+    "cuda": "For NVIDIA GPUs, on the complete vLLM image: about 27 GB.",
+    "cpu": "Without a GPU and without vLLM: about 2.6 GB. Slow, for tests.",
+}
+
+
 # Docker writes times with nanoseconds and an offset.
 def utc(stamp: str | int | None) -> str | None:
     if not stamp:
@@ -73,14 +78,15 @@ def image_origin(entry: dict) -> str:
 def size_text(number: float) -> str:
     for unit in ("B", "kB", "MB", "GB", "TB"):
         if number < 1000 or unit == "TB":
-            return f"{number:.0f} {unit}" if number >= 100 or unit == "B" else f"{number:.1f} {unit}"
+            break
         number /= 1000
+    return f"{number:.0f} {unit}" if number >= 100 or unit == "B" else f"{number:.1f} {unit}"
 
 
 @dataclass
 class View:
     """The deployment at this moment: its settings from the database and what Docker reports."""
-    scope: object
+    scope: Any
     store: Store | RemoteStore
     engine: Engine
     texts: dict[str, str] = field(init=False)
@@ -137,21 +143,28 @@ class View:
         return {"webui": self.settings.webui_url(), "luntu": insight.research_url(self.settings.research_ui_port),
                 "openlit": insight.dashboard_url(self.settings, "openlit")}.get(service.id)
 
-    def overview(self) -> dict:
+    def overview(self, building: Sequence[str] = ()) -> dict:
         groups: dict[str, list[dict]] = {}
+        images = self.images(building)["images"]
         for service in services.SERVICES:
             state, reason = self.state(service)
             if service.id == "web-search" and not self.settings.online and state not in ("off", "missing"):
                 reason = "Local network only"
+            if busy := state == "missing" and service.image in building:
+                reason = f"Building the {services.IMAGE[service.image].name} image. This can take several minutes."
             up = state in UP
             groups.setdefault(service.group, []).append({
                 "id": service.id, "name": service.display_name, "info": services.IMAGE[service.image].images[0], "url": self.url(service),
-                "service": service.compose(self.settings.online), "state": state, "label": LABELS[state], "reason": reason,
+                "service": service.compose(self.settings.online), "state": state, "label": "Building" if busy else LABELS[state], "reason": reason,
+                "image": service.image, "build": state == "missing" and not busy,
                 "start": state == "stopped", "stop": up, "recreate": up})
         every = [entry for group in groups.values() for entry in group]
         wanted = [entry for entry in every if entry["state"] not in ("off", "paused")]
-        sizes = [entry["size"] or 0 for entry in self.images()["images"]]
+        sizes = [entry["size"] or 0 for entry in images]
         return {"online": self.settings.online,
+                # What the services that are switched on still need before they can start.
+                "images": {state: [entry["name"] for entry in images if entry["needed"] and entry["state"] == state]
+                           for state in ("missing", "building")},
                 "cards": [{"label": "Running", "value": f"{sum(entry['state'] in UP for entry in every)} of {len(wanted)} services"},
                           {"label": "Images", "value": size_text(sum(sizes))},
                           {"label": "Volumes", "value": size_text(sum(entry["size"] or 0 for entry in self.volumes()))},
@@ -256,7 +269,32 @@ class View:
     def builds(self, texts: dict[str, str]) -> list[services.Image]:
         before, after = self.scope.load(self.store.applied()), self.scope.load(texts)
         return [image for image in services.needed_images(after) if not self.built(image)
-                or any(getattr(before, name) != getattr(after, name) for name in image.build_fields)]
+                or any(getattr(before, name) != getattr(after, name) for name in image.build_fields)
+                and not (image.id == "swift" and self.variant_ready(after))]
+
+    # Whether the worker variant of these settings is on this host, built from the base that they name.
+    def variant_ready(self, settings: config.Settings) -> bool:
+        found = self.engine.image(training.variant_image_name(self.namespace, settings.swift_mode))
+        return found is not None and training.is_variant((found.get("Config") or {}).get("Labels"), settings)
+
+    # The variants of the worker image: loaf/swift is the one in use, and each keeps a tag of its own.
+    def variants(self, building: bool) -> list[dict]:
+        current = self.engine.image(training.image_name(self.namespace))
+        labels = ((current or {}).get("Config") or {}).get("Labels") or {}
+        used = labels.get(training.VARIANT_LABEL, self.settings.swift_mode) if current else self.settings.swift_mode
+        entries = []
+        for variant, note in VARIANT_NOTES.items():
+            found = self.engine.image(training.variant_image_name(self.namespace, variant)) or (
+                current if variant == used else None)
+            keeper = self.image_user(services.IMAGE["swift"], [found["Id"]]) if found else None
+            entries.append({
+                "id": variant, "note": note, "active": current is not None and variant == used,
+                "state": "building" if building and variant == self.settings.swift_mode else "ready" if found else "missing",
+                "ready": self.variant_ready(replace(self.settings, swift_mode=variant)),
+                "size": found["Size"] if found else None,
+                "time": utc((found.get("Metadata") or {}).get("LastTagTime") or found["Created"]) if found else None,
+                "delete": found is not None and keeper is None, "reason": keeper})
+        return entries
 
     # --- Images ---
     def images(self, building: Sequence[str] = ()) -> dict:
@@ -283,9 +321,10 @@ class View:
                 and any(getattr(self.settings, name) != getattr(defaults, name) for name in (base, f"{base}_hash")),
                 "shipped": versions[0]["shipped"] if versioned else getattr(defaults, shipped) if shipped else None,
                 # The images of one family share their layers: the largest is close to what the family takes.
-                "size": max((entry["Size"] for entry in found if entry), default=None), "time": max(map(utc, times), default=None),
+                "size": max((entry["Size"] for entry in found if entry), default=None), "time": max((time for time in map(utc, times) if time), default=None),
                 "state": "building" if image.id in building else "ready" if ready else "missing",
-                "needed": image.needed(self.settings), "delete": any(found) and keeper is None, "reason": keeper})
+                "needed": image.needed(self.settings), "delete": any(found) and keeper is None, "reason": keeper,
+                **({"variants": self.variants(image.id in building)} if image.id == "swift" else {})})
         leftovers = self.leftovers()
         cache = self.engine.build_cache()
         return {"images": entries, "untagged": {"count": len(leftovers["images"]), "size": leftovers["images_freed"]},
@@ -300,7 +339,7 @@ class View:
         used = {entry["ImageID"] for entry in self.engine.containers()}
         removed = [entry for entry in dangling if entry["Id"] not in used]
         gone = {entry["Id"] for entry in removed}
-        kept = set()
+        kept: set[str] = set()
         for entry in self.engine.all_images() if removed else ():
             if entry["Id"] not in gone:
                 kept.update(self.engine.layers(entry["Id"]))
@@ -363,8 +402,12 @@ class View:
     # --- Secrets ---
     def secrets(self) -> list[dict]:
         times, sealed = self.store.secret_times(), self.store.vault() is not None
+        source = self.store.facts().get(store.EXPORT_ACCOUNT)
+        account = self.store.account(source) if source else None
         return [{"id": secret.id, "name": secret.name, "help": secret.help, "stored": secret.id in times,
-                 "renew": bool(secret.services), "time": times.get(secret.id), "sealed": sealed and secret.id in times}
+                 "renew": secret.renewable,
+                 **({"derived": account["name"] if account else None} if secret.id == store.EXPORT_PASSWORD else {}),
+                 "time": times.get(secret.id), "sealed": sealed and secret.id in times}
                 for secret in used_secrets(self.settings) if secret.id in times or secret.id != accounts.FIRST_PASSWORD]
 
     # --- Models ---

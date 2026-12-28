@@ -47,7 +47,7 @@
 						</div>
 					</div>
 				{:else}
-					<div class="card muted small">No GPU is visible; jobs use the CPU.</div>
+					<div class="card muted small">{g.error ? 'The GPUs are not known yet.' : g.mode === 'cpu' ? 'Jobs use the CPU.' : 'No GPU is visible, so no training can start.'}</div>
 				{/each}
 			</section>
 			<section aria-label="Jobs">

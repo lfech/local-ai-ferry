@@ -10,10 +10,8 @@ never writes /models itself; the runner's root helper publishes the staging fold
 
 import argparse
 import fnmatch
-import os
 from pathlib import Path
 import shutil
-import sys
 
 import swift_common as common
 

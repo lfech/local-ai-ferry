@@ -182,7 +182,7 @@ def verify_password(password: str, stored: str) -> bool:
 # Whether a hash was made with a lower cost than today's; the next sign-in replaces it.
 def weak(stored: str) -> bool:
     match = HASH.fullmatch(stored)
-    return bool(match) and int(match[1]) * int(match[2]) * int(match[3]) < SCRYPT_N * SCRYPT_R * SCRYPT_P
+    return match is not None and int(match[1]) * int(match[2]) * int(match[3]) < SCRYPT_N * SCRYPT_R * SCRYPT_P
 
 
 # A hash that no password matches: checking it takes as long as a real one, so a sign-in does not tell which names exist.

@@ -9,6 +9,8 @@ import os
 import sqlite3
 import time
 
+from loaf.typed import present
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY, account TEXT NOT NULL, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
@@ -65,14 +67,13 @@ class Store:
     def close(self):
         self.db.close()
 
-    def row(self, row) -> dict | None:
-        if row is None:
-            return None
+    def row(self, row) -> dict:
         return {key: json.loads(row[key]) if key in JSON_COLUMNS and row[key] is not None else row[key]
                 for key in row.keys()}
 
     def one(self, sql: str, *args) -> dict | None:
-        return self.row(self.db.execute(sql, args).fetchone())
+        row = self.db.execute(sql, args).fetchone()
+        return None if row is None else self.row(row)
 
     def many(self, sql: str, *args) -> list[dict]:
         return [self.row(row) for row in self.db.execute(sql, args)]
@@ -101,7 +102,7 @@ class Store:
         project = new_id("p")
         self.db.execute("INSERT INTO projects (id, account, name, description, created) VALUES (?, ?, ?, ?, ?)",
                         (project, account, name, description, now()))
-        return self.project(account, project)
+        return present(self.project(account, project))
 
     def project(self, account: str, project: str) -> dict | None:
         return self.one("SELECT * FROM projects WHERE account = ? AND id = ?", account, project)
@@ -165,8 +166,9 @@ class Store:
             "INSERT INTO presets (account, command, name, overrides, created) VALUES (?, ?, ?, ?, ?) "
             "ON CONFLICT(account, command, name) DO UPDATE SET overrides = excluded.overrides, created = excluded.created",
             (account, command, name, json.dumps(overrides), now()))
-        row = self.one("SELECT command, name, overrides, created FROM presets WHERE account = ? AND command = ? AND name = ?",
-                       account, command, name)
+        row = present(self.one(
+            "SELECT command, name, overrides, created FROM presets WHERE account = ? AND command = ? AND name = ?",
+            account, command, name))
         row["overrides"] = json.loads(row["overrides"] or "{}")
         return row
 

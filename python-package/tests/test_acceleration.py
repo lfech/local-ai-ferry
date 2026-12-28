@@ -255,7 +255,7 @@ class AccelerationTests(StockDefaultsTestCase):
                 if status:
                     self.assertIn("discovered no ROCm GPU (found cpu)", errors.getvalue())
                 else:
-                    self.assertIn("Ready, offline:", output.getvalue())
+                    self.assertIn("Ready, online:", output.getvalue())
                     self.assertIn("Open WebUI", output.getvalue())
 
 

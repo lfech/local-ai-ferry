@@ -9,7 +9,6 @@ luntu.py prepares and starts Luntu itself.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -70,6 +69,28 @@ class TrainingError(ValueError):
 # Tag the worker image with the deployment namespace.
 def image_name(namespace: str) -> str:
     return f"{IMAGE}:{config.namespace_name(namespace) or 'latest'}"
+
+
+# Every variant of the worker image keeps a tag of its own beside loaf/swift, the one in use, so that a switch back to a
+# variant that is still there needs no build. The labels, set in compose.yml, say what an image was built from.
+VARIANT_LABEL = "loaf.swift.variant"
+BASE_LABELS = {"vllm_image": "loaf.swift.vllm-image", "swift_image": "loaf.swift.python-image"}
+
+
+def variant_image_name(namespace: str, variant: str) -> str:
+    return f"{IMAGE}-{variant}:{config.namespace_name(namespace) or 'latest'}"
+
+
+# The setting of the base that a variant builds on.
+def variant_base(variant: str) -> str:
+    return "vllm_image" if variant == "cuda" else "swift_image"
+
+
+# Whether an image with these labels is the variant of the settings, built from the base that they name.
+def is_variant(labels: Mapping[str, str] | None, settings: config.Settings) -> bool:
+    base = variant_base(settings.swift_mode)
+    reference = config.image_reference(getattr(settings, base), getattr(settings, f"{base}_hash"))
+    return labels is not None and labels.get(VARIANT_LABEL) == settings.swift_mode and labels.get(BASE_LABELS[base]) == reference
 
 
 # Tag the data-preparation image with the deployment namespace.
@@ -796,7 +817,7 @@ def outputs(project: Path, namespace: str, *, container: str | None = None, verb
     for entry in entries:
         # Ollama still serves the export when the chat model's digest is the one that the import recorded.
         record = entry.get(IMPORT_RECORD)
-        entry["served"] = bool(record) and live.get(record["chat"]) == record.get("ollama_digest")
+        entry["served"] = record is not None and live.get(record["chat"]) == record.get("ollama_digest")
     return entries
 
 

@@ -13,3 +13,7 @@ services:
         read_only: true
         bind:
           create_host_path: false
+  # The only source that chat containers may mount.
+  terminal-server-proxy:
+    environment:
+      LOAF_TERMINAL_APT_SOURCE_FILE: ${LOAF_TERMINAL_APT_SOURCE_FILE:?}

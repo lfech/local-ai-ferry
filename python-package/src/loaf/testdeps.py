@@ -46,6 +46,7 @@ class SuiteStatus:
 SUITES = (
     Suite("cli", "CLI baseline", tools=("git", "rsync", "sh", "tar", "bash", "gpg", "gpgconf"),
           min_python=(3, 11)),
+    Suite("research", "Research and training", "run_research_tests", modules=("aiohttp",)),
     Suite("docker", "Docker and Compose", "run_docker_tests", tools=("bash", "openssl", "dpkg-deb"), docker=True),
     Suite("cpu", "CPU model workflow", "run_cpu_tests", docker=True, images=("ollama-offline", "open-webui")),
     # The GPU model workflow follows [images] ollama_mode: NVIDIA CUDA or AMD ROCm.
