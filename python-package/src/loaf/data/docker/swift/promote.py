@@ -17,7 +17,7 @@ import swift_common as common
 
 OUTPUT = Path("/out")
 MODEL_FILES = ("*.safetensors", "*.json", "*.txt", "*.model", "*.tiktoken", "*.jinja", "LICENSE*")
-SKIP_JSON = {"args.json", "trainer_state.json", "training_args.json", "adapter_config.json", "all_results.json"}
+SKIP_JSON = {*common.RECORDS, "args.json", "trainer_state.json", "training_args.json", "adapter_config.json", "all_results.json"}
 HASHED = (".safetensors", ".json", ".jinja", ".txt", ".model", ".tiktoken")
 UNSUPPORTED_TUNERS = "Only LoRA and full-parameter checkpoints can become research models, not {!r}"
 
@@ -43,14 +43,6 @@ def checkpoint_files(folder: Path) -> dict:
             and path.suffix in HASHED}
 
 
-def base_name(arguments):
-    model = Path(str(arguments.get("model") or ""))
-    if model.parent != common.MODELS or model.name in ("", ".", ".."):
-        common.fail(f"the base model {arguments.get('model')!r} of the checkpoint is not a research model of the "
-                    "store: choose a base model below /models in Luntu")
-    return model.name
-
-
 def copy_model_files(source: Path, *, weights: bool):
     """Copy model files flat into /out; base files only fill gaps and weights only come from the checkpoint/merge."""
     for path in sorted(source.iterdir()):
@@ -66,7 +58,7 @@ def copy_model_files(source: Path, *, weights: bool):
 def finish_manifest(name: str, checkpoint: str, base: str, tuner: str):
     files = {path.name: {"size": path.stat().st_size, "sha256": common.sha256(path)}
              for path in sorted(OUTPUT.iterdir()) if path.is_file() and not path.is_symlink()
-             and path.name != "loaf-model.json"}
+             and path.name not in common.RECORDS}
     if "config.json" not in files or not any(entry.endswith(".safetensors") for entry in files):
         common.fail("the promoted model holds no config.json and safetensors weights")
     common.write_json(OUTPUT / "loaf-model.json", {
@@ -86,9 +78,9 @@ def main():
     arguments = common.read_json(checkpoint / "args.json")
     if arguments.get("external_plugins"):
         common.fail("the checkpoint's args.json loads external plugins, which a promotion never runs")
-    base = base_name(arguments)
-    folder, identity = common.model_folder(base)
-    common.verify_model(folder, identity)
+    base = common.base_name(arguments)
+    folder, record, identity = common.model_folder(base)
+    common.verify_model(folder, record, identity)
     files = checkpoint_files(checkpoint)
     template = arguments.get("template")
 

@@ -53,7 +53,7 @@ loaf research export luntu/alice/p1/r7/checkpoint-50 --as qwen-facts
 ```
 
 `loaf research list` shows every checkpoint below `ui/` (up to six folder levels deep) with that path, LoRA, full or
-why `research export` would refuse it (path, external plugins, a base model outside `/models/NAME`, tuner or missing
+why `research export` would refuse it (path, external plugins, a base model outside `/models/NAME` and `/models/hub/NAME`, tuner or missing
 safetensors; that the base model is in the store, the export itself checks), the base model, the step, the last train loss and the last
 [evaluation scores](#evaluation), and the exports made from it. The step, loss and scores
 are what the training logged in the checkpoint's `trainer_state.json`, which the `ui/` folder can change; an
@@ -67,8 +67,8 @@ Exports (loaf-models-training, exports/)
     measured 0.8840 on ferry-qa.jsonl (general_qa, 20 samples) at 2026-12-12T10:45:12+00:00
 ```
 
-The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME`, as its
-base model. Loaf refuses a path with `..`, an absolute path, a path that leaves `ui/` and a base
+The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME` or the
+download `/models/hub/NAME`, as its base model. Loaf refuses a path with `..`, an absolute path, a path that leaves `ui/` and a base
 model outside the store, before it changes anything. A LoRA checkpoint is merged into the base model; a full-parameter
 checkpoint is converted as it is. Both become a GGUF file with the pinned llama.cpp commit. `--quantization` selects
 `Q8_0` (default), `Q6_K`, `Q5_K_M`, `Q4_K_M` or `F16`; `--template` replaces the chat template of `args.json`.
@@ -82,7 +82,7 @@ The worker's output is kept and its last lines are shown when it fails; `-v` str
 behind: loaf removes stale `.pending-` folders before the next export. When only the registration failed, the finished GGUF stays,
 and the same `loaf research export` again (same checkpoint and quantization, no `--template`) registers it without converting
 again. The manifest records the checkpoint path and its `args.json`, the SHA-256 of every
-weight, configuration and tokenizer file of the checkpoint, the base model with the SHA-256 of its `loaf-model.json`,
+weight, configuration and tokenizer file of the checkpoint, the base model with the SHA-256 of its `loaf-model.json` (`loaf-download.json` for a download),
 the quantization, the tool versions and the GGUF's SHA-256. Pickled checkpoint files (`optimizer.pt`, `*.bin`) are never
 read.
 
@@ -736,8 +736,8 @@ A download runs in its own worker on a network with a route out, only for the do
 the commit and the SHA-256 of every file in `loaf-download.json`; unlike `loaf download` it is not checked against a
 digest you chose beforehand. The models that loaf imported stay read-only.
 
-`loaf research export` refuses checkpoints of a downloaded model: add the model to
-[models.ini](models.md), run `loaf download models` and train on `/models/NAME`.
+Checkpoints of a downloaded model can be exported and made into a research model like those of an imported one: the worker
+first checks every file of the base model against `loaf-download.json`.
 
 ## Measure an exported model through Ollama
 

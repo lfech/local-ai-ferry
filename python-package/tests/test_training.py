@@ -591,6 +591,17 @@ class PendingExportTests(unittest.TestCase):
         self.assertEqual(self.check(), 1)
         self.assertEqual(self.check({"quantization": "Q8_0", "template": "qwen3"}), 0)
 
+    def test_a_pending_export_of_a_downloaded_base_model_resumes(self):
+        (self.models / "hub/Org--Tiny").mkdir(parents=True)
+        record = self.models / "hub/Org--Tiny/loaf-download.json"
+        record.write_text(json.dumps({"repository": "Org/Tiny", "commit": "c" * 40, "files": {}}))
+        self.manifest["base"] = {"name": "hub/Org--Tiny", "source": "hf.co/Org/Tiny", "revision": "c" * 40, "origin": None,
+                                 "record": "loaf-download.json", "loaf_model_json_sha256": self.sha(record)}
+        self.write_manifest()
+        self.assertEqual(self.check(), 0)
+        record.write_text(json.dumps({"repository": "Org/Tiny", "commit": "d" * 40, "files": {}}))
+        self.assertEqual(self.check(), 1)
+
     def test_a_missing_or_corrupt_gguf_is_refused(self):
         (self.pending / "model.gguf").unlink()
         self.assertEqual(self.check(), 1)
@@ -918,12 +929,15 @@ class ListTests(unittest.TestCase):
             (root / "hub/models--Org--My-Model/snapshots/1").mkdir(parents=True)
             (root / "hub/models--Org--My-Model/snapshots/1/config.json").touch()
             (root / "hub/models--Org--Partial").mkdir()
+            (root / "hub/Org--Tiny").mkdir()
+            (root / "hub/Org--Tiny/loaf-download.json").write_text(json.dumps({"repository": "Org/Tiny"}))
             (root / "hub/datasets--Org--Data/snapshots/1").mkdir(parents=True)
             script = training.MODELS_SCRIPT.replace('Path("/models")', f"Path({folder!r})")
             result = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, check=True)
         self.assertEqual(training.describe_models(json.loads(result.stdout)), [
             "  /models/own  from /data/own", "  /models/qwen  from hf.co/Qwen/Q",
-            "  Org/My-Model  downloaded in Luntu; research export refuses its checkpoints"])
+            "  /models/hub/Org--Tiny  from hf.co/Org/Tiny",
+            "  Org/My-Model  in a Hugging Face cache; research export refuses its checkpoints"])
 
     def test_outputs_compare_the_live_digest_with_the_exported_one(self):
         docker = FakeDocker(existing={"/runs/exports"})
@@ -1070,9 +1084,12 @@ class CheckpointListTests(unittest.TestCase):
                  (("o/checkpoint-1", "lora"), {"adapter": False}, "not exportable: lora"),
                  (("o x/checkpoint-1", "lora"), {}, "not exportable: path"),
                  (("o/checkpoint-1", "lora"), {"plugins": True}, "not exportable: external plugins"),
-                 (("o/checkpoint-1", "lora"), {"model": "Qwen/Qwen2.5"}, "not exportable: base model not /models/NAME"),
-                 (("o/checkpoint-1", "lora"), {"model": "/models/a/b"}, "not exportable: base model not /models/NAME"),
-                 (("o/checkpoint-1", "lora"), {"model": None}, "not exportable: base model not /models/NAME"),
+                 (("o/checkpoint-1", "lora"), {"model": "Qwen/Qwen2.5"}, "not exportable: base model not /models/NAME or /models/hub/NAME"),
+                 (("o/checkpoint-1", "lora"), {"model": "/models/a/b"}, "not exportable: base model not /models/NAME or /models/hub/NAME"),
+                 (("o/checkpoint-1", "lora"), {"model": "/models/hub"},
+                  "not exportable: base model not /models/NAME or /models/hub/NAME"),
+                 (("o/checkpoint-1", "lora"), {"model": "/models/hub/Org--Tiny"}, "LoRA"),
+                 (("o/checkpoint-1", "lora"), {"model": None}, "not exportable: base model not /models/NAME or /models/hub/NAME"),
                  (("o/checkpoint-1", "lora"), {"weights": none}, "not exportable: no adapter_model.safetensors"),
                  (("o/checkpoint-1", "full"), {"weights": {**none, "safetensors": True}},
                   "not exportable: no safetensors and config.json"))

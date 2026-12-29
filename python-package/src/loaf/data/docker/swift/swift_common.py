@@ -15,6 +15,8 @@ UI = Path("/ui")
 EXPORTS = Path(os.environ.get("LOAF_EXPORTS_DIR") or "/exports")
 # The llama.cpp commit of the converter in the image; the Dockerfile writes it next to the converter.
 LLAMA_CPP = Path("/opt/llama.cpp")
+# The record of a research model with the size and SHA-256 of every file: the importer's, or that of Luntu's downloader.
+RECORDS = ("loaf-model.json", "loaf-download.json")
 
 
 def fail(message):
@@ -40,13 +42,41 @@ def read_json(path):
         fail(f"cannot read {path}: {exc}")
 
 
+def model_name(path_text):
+    """NAME of /models/NAME or hub/NAME of the download /models/hub/NAME; None for any other path (EXP-2)."""
+    path = Path(str(path_text or ""))
+    parts = path.relative_to(MODELS).parts if path.is_relative_to(MODELS) else ()
+    if ".." in parts or not (len(parts) == 1 and parts != ("hub",) or len(parts) == 2 and parts[0] == "hub"):
+        return None
+    return "/".join(parts)
+
+
+def base_name(arguments):
+    """The research model that the checkpoint was trained on, from its args.json (EXP-2)."""
+    name = model_name(arguments.get("model"))
+    if name is None:
+        fail(f"the base model {arguments.get('model')!r} of the checkpoint is not a research model of the store: "
+             "choose a base model below /models in Luntu")
+    return name
+
+
 def model_folder(name):
-    """Return the research model folder and its loaf-model.json; the importer's record must exist."""
+    """Return the folder of a research model, its record file and its identity (source, revision, origin and files)."""
     folder = MODELS / name
-    record = folder / "loaf-model.json"
-    if "/" in name or name in ("", ".", "..") or not record.is_file():
-        fail(f"research model {name!r} has no {record} written by the importer")
-    return folder, json.loads(record.read_text(encoding="utf-8"))
+    record = next((folder / file for file in RECORDS if (folder / file).is_file()), None)
+    if record is None:
+        fail(f"research model {name!r} has no {' or '.join(RECORDS)} in {folder}: import or download it again")
+    identity = read_json(record)
+    if record.name == "loaf-download.json":
+        identity = {"source": f"hf.co/{identity['repository']}", "revision": identity["commit"], "origin": None,
+                    "files": identity["files"]}
+    return folder, record, identity
+
+
+def base_record(name, record, identity):
+    """The base model as an export manifest names it; loaf compares it before it resumes an export (EXP-4)."""
+    return {"name": name, "source": identity.get("source"), "revision": identity.get("revision"),
+            "origin": identity.get("origin"), "record": record.name, "loaf_model_json_sha256": sha256(record)}
 
 
 def model_arguments(folder, model_type, template):
@@ -58,12 +88,12 @@ def model_arguments(folder, model_type, template):
     return ["--model", folder, "--model_type", model_type, "--template", template]
 
 
-def verify_model(folder, identity):
+def verify_model(folder, record, identity):
     """Check every recorded file's size and SHA-256 so a damaged or altered model never trains."""
     for name, entry in identity["files"].items():
         path = folder / name
         if not path.is_file() or path.stat().st_size != entry["size"] or sha256(path) != entry["sha256"]:
-            fail(f"{path} differs from loaf-model.json")
+            fail(f"{path} differs from {record.name}")
 
 
 def output_folder():

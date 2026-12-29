@@ -9,6 +9,20 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 03:10 CET — Export and promotion of checkpoints of downloaded models
+
+- Exporting a checkpoint of a model that Luntu downloaded (`/models/hub/NAME`), making a research model of it, and exporting the
+  downloaded model itself failed: `export.py` and `promote.py` accepted only `/models/NAME` with a `loaf-model.json`. They now
+  share `base_name`, `model_folder` and `base_record` in `swift_common.py`, which take `loaf-download.json` too and check every
+  file of the base model against it. The refusal was from the time when downloads were a Hugging Face cache without SHA-256s.
+- The export manifest names the record file in `base.record`. The digest keeps the key `loaf_model_json_sha256`, also for a
+  download, so that earlier exports stay readable. The resume of a pending export compares either record.
+- `loaf research list` shows downloads by the path that Luntu's model field takes (EXP-6) and their checkpoints as exportable.
+- `GuardBackupTests` let the guard run a queued restore in the default namespace, which stopped the services of a running
+  deployment. The fixture now replaces `cli.running_services` and `transfer.restore`.
+  `test_acceleration` wrote `last_run = all` to the settings of the default namespace; it replaces `cli.remember_run` now.
+- Rebuild `loaf/swift` for it.
+
 ## 2026-12-29 02:56 CET — Release drafts without the signature of the tag, vLLM finding listed
 
 - The release jobs of GitHub and Gitea took the notes with `%(contents)`, which ends with the signature of a signed tag, and the

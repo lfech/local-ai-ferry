@@ -235,7 +235,7 @@ class AccelerationTests(StockDefaultsTestCase):
             with (patch.object(acceleration, "missing_host_files", return_value=[Path("/dev/kfd")]),
                   patch.object(cli, "execute_plan") as execute, patch.object(cli, "missing_images", return_value=[]),
                   patch.object(cli, "prepare_tools"), patch.object(cli, "start_luntu", side_effect=scope_for),
-                  patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"),
+                  patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"), patch.object(cli, "remember_run"),
                   redirect_stderr(io.StringIO()) as errors):
                 self.assertEqual(cli.main(command), 1)
             execute.assert_not_called()
@@ -245,7 +245,7 @@ class AccelerationTests(StockDefaultsTestCase):
                       patch.object(acceleration, "missing_host_files", return_value=[]),
                       patch.object(cli, "missing_images", return_value=[]),
                       patch.object(cli, "start_luntu", side_effect=scope_for),
-                      patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"),
+                      patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"), patch.object(cli, "remember_run"),
                       patch.object(cli, "execute_plan"), patch.object(cli, "prepare_tools"),
                       patch.object(luntu, "require_openlit_image"),
                       patch.object(cli, "docker_query", return_value=log) as query,

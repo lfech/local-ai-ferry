@@ -1515,6 +1515,13 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         for name, permissions in {"admin": list(accounts.ALL), "viewer": ["s.view", "r.all"],
                                   "operator": ["s.view", "s.services"], "nobody": []}.items():
             self.store.add_account(name, accounts.hash_password(f"{name}-pass-123", n=1024), permissions)
+        # The guard runs what the tests queue in the default namespace: it must neither see nor stop its live services. Patched
+        # before the server starts, so that the worker of the guard ends first.
+        for target, name, options in ((cli, "running_services", {"return_value": set()}),
+                                      (transfer, "restore", {"side_effect": transfer.TransferError("not in a test")})):
+            patcher = mock.patch.object(target, name, **options)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.runtime = commands.Runtime(["--project-dir", str(self.project), "--namespace="], self.store, CommandEngine())
         self.guard = guard.Guard(self.runtime, keys)
         self.dir = backups.backup_dir(self.runtime.scope())

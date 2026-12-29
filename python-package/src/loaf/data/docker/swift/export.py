@@ -39,15 +39,6 @@ def checkpoint_files(folder):
             for path in sorted(folder.iterdir()) if path.is_file() and path.suffix in HASHED}
 
 
-def base_name(arguments):
-    """The research model that the checkpoint was trained on: /models/NAME in the worker container (EXP-2)."""
-    model = Path(str(arguments.get("model") or ""))
-    if model.parent != common.MODELS or model.name in ("", ".", ".."):
-        common.fail(f"the base model {arguments.get('model')!r} of the checkpoint is not a research model of the "
-                    "store: choose a base model below /models in Luntu")
-    return model.name
-
-
 def convert_to_gguf(source: Path, output: Path, quantization: str) -> Path:
     gguf = output / "model.gguf"
     converted = gguf if quantization in CONVERTED else output / "model-f16.gguf"
@@ -61,17 +52,11 @@ def convert_to_gguf(source: Path, output: Path, quantization: str) -> Path:
 
 def model_export(path_text: str, quantization: str, template) -> None:
     """Export one research model folder below /models directly to GGUF (no checkpoint merge)."""
-    if not isinstance(path_text, str) or not path_text.startswith("/models/"):
-        common.fail(f"the research model {path_text!r} must be below /models")
-    relative = path_text[len("/models/"):]
-    if not relative or "/" in relative and not relative.startswith("hub/") or ".." in relative.split("/"):
+    relative = common.model_name(path_text)
+    if relative is None:
         common.fail(f"the research model {path_text!r} must be /models/NAME or /models/hub/NAME")
-    folder = common.MODELS / relative
-    record = folder / "loaf-model.json"
-    if not record.is_file() or not folder.is_dir():
-        common.fail(f"research model {path_text!r} has no {record} written by the importer")
-    identity = common.read_json(record)
-    common.verify_model(folder, identity)
+    folder, record, identity = common.model_folder(relative)
+    common.verify_model(folder, record, identity)
     files = checkpoint_files(folder)
     if not any(name.endswith(".safetensors") for name in files) or "config.json" not in files:
         common.fail("the research model holds no safetensors weights and config.json")
@@ -82,8 +67,7 @@ def model_export(path_text: str, quantization: str, template) -> None:
             common.fail("the research model changed during the export")
         common.write_json(output / "export-manifest.json", {
             "model": {"path": path_text, "name": relative, "files": files},
-            "base": {"name": relative, "source": identity.get("source"), "revision": identity.get("revision"),
-                     "origin": identity.get("origin"), "loaf_model_json_sha256": common.sha256(record)},
+            "base": common.base_record(relative, record, identity),
             "gguf": {"file": gguf.name, "size": gguf.stat().st_size, "sha256": common.sha256(gguf)},
             "quantization": quantization, "template": template,
             "converter": {"llama.cpp": (common.LLAMA_CPP / "COMMIT").read_text().strip()},
@@ -112,9 +96,9 @@ def main():
     arguments = common.read_json(checkpoint / "args.json")
     if arguments.get("external_plugins"):
         common.fail("the checkpoint's args.json loads external plugins, which an export never runs")
-    name = base_name(arguments)
-    folder, identity = common.model_folder(name)
-    common.verify_model(folder, identity)
+    name = common.base_name(arguments)
+    folder, record, identity = common.model_folder(name)
+    common.verify_model(folder, record, identity)
     files = checkpoint_files(checkpoint)
     template = args.template or arguments.get("template")
 
@@ -150,9 +134,7 @@ def main():
             common.fail("the checkpoint changed during the export; a training run may still be writing it")
         common.write_json(output / "export-manifest.json", {
             "checkpoint": {"path": args.checkpoint, "tuner": tuner, "args": arguments, "files": files},
-            "base": {"name": name, "source": identity.get("source"), "revision": identity.get("revision"),
-                     "origin": identity.get("origin"),
-                     "loaf_model_json_sha256": common.sha256(folder / "loaf-model.json")},
+            "base": common.base_record(name, record, identity),
             "gguf": {"file": gguf.name, "size": gguf.stat().st_size, "sha256": common.sha256(gguf)},
             "quantization": args.quantization,
             "template": template,

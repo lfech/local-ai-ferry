@@ -73,6 +73,19 @@ class ExportScriptTests(unittest.TestCase):
                   "files": {"w.bin": {"size": 7, "sha256": self.common.sha256(folder / "w.bin")}}}
         (folder / "loaf-model.json").write_text(json.dumps(record))
 
+    # A model that Luntu downloaded: below hub/, with the downloader's record in place of the importer's.
+    def download(self):
+        folder = self.models / "hub/Org--Tiny"
+        folder.mkdir(parents=True)
+        files = {"config.json": b"{}", "model.safetensors": b"weights", "tokenizer.json": b"{}"}
+        for name, content in files.items():
+            (folder / name).write_bytes(content)
+        (folder / "loaf-download.json").write_text(json.dumps({
+            "format": 1, "kind": "model", "repository": "Org/Tiny", "revision": "main", "commit": "c" * 40,
+            "files": {name: {"size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+                      for name, content in files.items()}}))
+        return folder
+
     # The tools write their files like swift export and llama.cpp do, without running them.
     def fake_run(self, args, **kwargs):
         text = [str(arg) for arg in args]
@@ -199,6 +212,48 @@ class ExportScriptTests(unittest.TestCase):
         (self.models / "qwen/w.bin").write_bytes(b"tampered")
         self.assertIn("differs from loaf-model.json", self.refused(name))
         self.assertEqual(self.commands, [])
+
+    def test_a_downloaded_model_is_a_base_and_can_be_exported_itself(self):
+        folder = self.download()
+        name = self.checkpoint(model=str(folder))
+        for arguments in ((name,), ("--model", str(folder))):
+            with self.subTest(arguments=arguments):
+                self.run_export(*arguments)
+                self.assertEqual(json.loads((self.exports / "export-manifest.json").read_text())["base"], {
+                    "name": "hub/Org--Tiny", "source": "hf.co/Org/Tiny", "revision": "c" * 40, "origin": None,
+                    "record": "loaf-download.json",
+                    "loaf_model_json_sha256": self.common.sha256(folder / "loaf-download.json")})
+                self.common.clear_folder(self.exports)
+        self.commands.clear()
+        (folder / "model.safetensors").write_bytes(b"changed")
+        for arguments in ((name,), ("--model", str(folder))):
+            self.assertIn("differs from loaf-download.json", self.refused(*arguments))
+        (folder / "loaf-download.json").unlink()
+        self.assertIn("has no loaf-model.json or loaf-download.json", self.refused(name))
+        self.assertEqual(self.commands, [])
+
+    def test_only_a_model_folder_of_the_store_is_a_base(self):
+        for path, name in (("qwen", "qwen"), ("hub/a", "hub/a"), ("hub", None), ("", None), ("a/b", None), ("hub/a/b", None),
+                           ("..", None), ("hub/..", None), ("../models/qwen", None)):
+            with self.subTest(path):
+                self.assertEqual(self.common.model_name(f"{self.models}/{path}"), name)
+        self.assertIsNone(self.common.model_name(None))
+        self.assertIsNone(self.common.model_name("Qwen/Qwen3-0.6B"))
+
+    # promote.py takes the same bases; the new model gets a record of its own and not the downloader's.
+    def test_a_checkpoint_of_a_downloaded_model_is_promoted(self):
+        folder, promote = self.download(), load("promote")
+        promote.common, promote.OUTPUT = self.common, self.exports
+        for tuner in ("lora", "full"):
+            with self.subTest(tuner):
+                name = self.checkpoint(tuner, f"output/{tuner}", model=str(folder))
+                with patch.object(sys, "argv", ["promote.py", name, "--name", "new"]), redirect_stdout(io.StringIO()):
+                    promote.main()
+                record = json.loads((self.exports / "loaf-model.json").read_text())
+                self.assertEqual(record["base"], "/models/hub/Org--Tiny")
+                self.assertEqual(sorted(record["files"]), ["config.json", "model.safetensors", "tokenizer.json"])
+                self.assertFalse((self.exports / "loaf-download.json").exists())
+                self.common.clear_folder(self.exports)
 
     def test_a_checkpoint_link_that_leaves_ui_is_refused(self):
         outside = self.ui.parent / "outside"

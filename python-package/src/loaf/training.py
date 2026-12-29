@@ -467,12 +467,17 @@ try:
         sys.exit(1)
     if base := manifest.get("base"):
         name = base["name"]
-        if not isinstance(name, str) or "/" in name or name in ("", ".", ".."):
+        if not isinstance(name, str) or "/" in name.removeprefix("hub/") or name.removeprefix("hub/") in ("", ".", ".."):
             sys.exit(1)
-        identity = json.loads((models / name / "loaf-model.json").read_text())
+        record = models / name / "loaf-model.json"
+        if record.is_file():
+            identity = json.loads(record.read_text())
+        else:
+            record = models / name / "loaf-download.json"
+            download = json.loads(record.read_text())
+            identity = {"source": f"hf.co/{download['repository']}", "revision": download["commit"]}
         current = {"name": name, "source": identity.get("source"), "revision": identity.get("revision"),
-                   "origin": identity.get("origin"),
-                   "loaf_model_json_sha256": sha256(models / name / "loaf-model.json")}
+                   "origin": identity.get("origin"), "loaf_model_json_sha256": sha256(record)}
         if any(base.get(key) != value for key, value in current.items()):
             sys.exit(1)
 except (AttributeError, OSError, ValueError, KeyError, TypeError):
@@ -915,6 +920,8 @@ found = []
 for path in sorted(root.glob("*/loaf-model.json")):
     manifest = json.loads(path.read_text())
     found.append({"model": f"/models/{path.parent.name}", "source": manifest.get("origin") or manifest.get("source")})
+for path in sorted(root.glob("hub/*/loaf-download.json")):
+    found.append({"model": f"/models/hub/{path.parent.name}", "source": f"hf.co/{json.loads(path.read_text())['repository']}"})
 # The Hugging Face cache names the folder of ORG/NAME models--ORG--NAME.
 found += [{"model": path.name.removeprefix("models--").replace("--", "/", 1), "source": None}
           for path in sorted(root.glob("hub/models--*")) if any(path.glob("snapshots/*/config.json"))]
@@ -922,7 +929,7 @@ print(json.dumps(found))
 """
 
 
-# The research models in the volume: pinned ones by path, downloads of Luntu by their Hugging Face name (EXP-6).
+# The research models in the volume: by path, and those of a former Hugging Face cache by their name there (EXP-6).
 def research_models(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
     volume = f"{namespace}-models-research"
     if subprocess.run(["docker", "volume", "inspect", volume], cwd=project, stdout=subprocess.DEVNULL,
@@ -1001,7 +1008,7 @@ def remove_download(project: Path, namespace: str, name: str, *, verbose: int = 
 # One line per research model.
 def describe_models(entries: Sequence[dict]) -> list[str]:
     return [f"  {printable(entry['model'])}  " + (f"from {printable(entry['source'])}" if entry["source"] else
-            "downloaded in Luntu; research export refuses its checkpoints") for entry in entries]
+            "in a Hugging Face cache; research export refuses its checkpoints") for entry in entries]
 
 
 # What an export was made from: a checkpoint of a training, or a research model as it was downloaded.
@@ -1138,8 +1145,9 @@ def checkpoint_kind(entry: dict) -> str:
     if entry["plugins"]:
         return "not exportable: external plugins"
     model = PurePosixPath(entry["model"] or "")
-    if str(model.parent) != "/models" or model.name in ("", ".", ".."):
-        return "not exportable: base model not /models/NAME"
+    if (str(model.parent) not in ("/models", "/models/hub") or model.name in ("", ".", "..")
+            or str(model) == "/models/hub"):
+        return "not exportable: base model not /models/NAME or /models/hub/NAME"
     weights = entry["weights"]
     if entry["tuner"] == "lora" and entry["adapter"]:
         return "LoRA" if weights["adapter"] else "not exportable: no adapter_model.safetensors"

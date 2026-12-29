@@ -9,6 +9,20 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 03:10 CET — Export and promotion of checkpoints of downloaded models
+
+- Scope: EXP-2, EXP-4, EXP-6 for base models below `/models/hub`, and the isolation of the backup tests.
+- Environment: WSL2, Python 3.13.2 (`data/.venv`), `loaf/swift:latest` (CUDA variant, on the CPU, no network) with the changed
+  scripts mounted over those of the image, temporary folders and a tiny Qwen3 model with a `loaf-download.json`.
+- Expected: a LoRA checkpoint of a download exports and becomes a research model; the download itself exports; a changed file
+  of the base model is refused.
+- Observed: the scripts of the image gave both reported errors; with the change the two exports and the promotion passed.
+  The fast suite ran with 1746 tests, ruff and both mypy runs are clean.
+- Findings: `test_a_queued_restore_keeps_the_permissions_of_its_account` stopped the running default deployment during the first
+  run of the suite; its services were started again and are healthy. With a recording `docker` in its place no test sends a stop
+  any more. `test_guard` failed once in that run on a ResourceWarning of an unclosed database and passed in two repetitions.
+- Skips: tests with Docker, GPU, browser and catalog; an export from Luntu's page with a rebuilt image.
+
 ## 2026-12-29 02:56 CET — Notes of a release draft from a signed tag
 
 - Scope: the notes and the title of the drafts of `release.yml` and `gitea-release.py`.
