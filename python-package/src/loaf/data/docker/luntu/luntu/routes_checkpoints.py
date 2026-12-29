@@ -32,64 +32,98 @@ def evaluation_row(row: dict) -> dict | None:
                      if key in row), None)
     if isinstance(query, str) and query.strip() and isinstance(response, str) and response.strip():
         return {"question": query, "answer": response}
+    # A question in `text` with its answer in `label` (the format text-label).
+    if isinstance(row.get("text"), str) and row["text"].strip() and isinstance(row.get("label"), str) and row["label"].strip():
+        return {"question": row["text"], "answer": row["label"]}
     return None
+
+
+MAX_EVALUATION_DATASETS = 200
 
 
 class CheckpointRoutes(Handlers):
     """Checkpoints and their evaluations."""
 
-    def evaluation_dataset(self, account: str, data: dict, folder: Path) -> tuple[str, str]:
-        """Write normalized dataset.jsonl in the evaluation folder; return its name and mode (`qa` or `text`)."""
-        dataset_id, prompts = data.get("dataset_id"), data.get("prompts")
-        if isinstance(dataset_id, str) and dataset_id:
-            resolved = self.luntu.resolve_dataset(account, dataset_id, check=False)
+    @staticmethod
+    def evaluation_rows(item: dict, local: Path) -> tuple[str, list[dict]]:
+        """How a dataset is scored (`qa` by its answers, `text` by its loss) and its normalized rows."""
+        if item.get("missing") or not local.is_file():
+            raise ApiError(f"dataset {item['name']} is missing: its file is gone")
+        if not item.get("valid"):
+            raise ApiError(f"dataset {item['name']} has errors: {(item.get('errors') or ['invalid data'])[0]}")
+        text = item.get("format") == "text"
+        if not text and item.get("format") not in ("messages", "query-response", "text-label"):
+            raise ApiError("evaluation needs a text (PT), text-label, messages or query-response dataset")
+        rows = []
+        # Rows end at "\n" alone: str.splitlines() would also split at U+2028, which JSON strings may hold.
+        for number, line in enumerate(local.read_text(encoding="utf-8").split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except ValueError:
+                record = None
+            if text:
+                if not isinstance(record, dict) or not isinstance(record.get("text"), str) or not record["text"].strip():
+                    raise ApiError(f"dataset {item['name']} line {number} needs a non-empty text field")
+                rows.append({"text": record["text"]})
+            elif converted := evaluation_row(record) if isinstance(record, dict) else None:
+                rows.append(converted)
+        if not rows:
+            raise ApiError(f"dataset {item['name']} has no text rows to evaluate" if text else
+                           f"dataset {item['name']} has no rows with a question and an answer for evaluation")
+        return "text" if text else "qa", rows
+
+    def evaluation_datasets(self, account: str, data: dict) -> list[tuple[dict, Path]]:
+        """The chosen datasets with their files; none for prompts."""
+        ids = data.get("dataset_ids") or []
+        if not isinstance(ids, list) or not all(isinstance(identifier, str) for identifier in ids):
+            raise ApiError("dataset_ids must list datasets")
+        if len(ids) > MAX_EVALUATION_DATASETS or len(set(ids)) != len(ids):
+            raise ApiError(f"an evaluation takes up to {MAX_EVALUATION_DATASETS} different datasets")
+        found = []
+        for identifier in ids:
+            resolved = self.luntu.resolve_dataset(account, identifier, check=False)
             if resolved["importable"]:
                 raise ApiError(f"import {resolved['item']['name']} first: evaluation runs on a dataset file")
-            item = resolved["item"]
-            local = resolved["local"]
-            if item.get("missing") or not local.is_file():
-                raise ApiError(f"dataset {item['name']} is missing: its file is gone")
-            if not item.get("valid"):
-                raise ApiError(f"dataset {item['name']} has errors: {(item.get('errors') or ['invalid data'])[0]}")
-            fmt = item.get("format")
-            # Rows end at "\n" alone: str.splitlines() would also split at U+2028, which JSON strings may hold.
-            if fmt == "text":
-                rows = []
-                for number, line in enumerate(local.read_text(encoding="utf-8").split("\n"), 1):
-                    if not line.strip():
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        record = None
-                    if not isinstance(record, dict) or not isinstance(record.get("text"), str) or not record["text"].strip():
-                        raise ApiError(f"dataset {item['name']} line {number} needs a non-empty text field")
-                    rows.append({"text": record["text"]})
-                if not rows:
-                    raise ApiError(f"dataset {item['name']} has no text rows to evaluate")
-                (folder / "dataset.jsonl").write_text(
-                    "\n".join(json.dumps(record, ensure_ascii=False) for record in rows) + "\n", encoding="utf-8")
-                return item["name"], "text"
-            if fmt in ("messages", "query-response"):
-                rows, skipped = [], 0
-                for line in local.read_text(encoding="utf-8").split("\n"):
-                    if not line.strip():
-                        continue
-                    try:
-                        record = json.loads(line)
-                    except ValueError:
-                        record = None
-                    converted = evaluation_row(record) if isinstance(record, dict) else None
-                    if converted:
-                        rows.append(converted)
-                    else:
-                        skipped += 1
-                if not rows:
-                    raise ApiError(f"dataset {item['name']} has no rows with a question and an answer for evaluation")
-                (folder / "dataset.jsonl").write_text(
-                    "\n".join(json.dumps(record, ensure_ascii=False) for record in rows) + "\n", encoding="utf-8")
-                return item["name"], "qa"
-            raise ApiError("evaluation needs a text (PT), messages or query-response dataset")
+            found.append((resolved["item"], resolved["local"]))
+        # The same choice gives the same file, and so comparable results, in whatever order it was made.
+        return sorted(found, key=lambda one: (one[0]["name"], one[0]["id"]))
+
+    def write_evaluation(self, chosen: list[tuple[dict, Path]], folder: Path) -> str:
+        """Write the rows of the datasets, one dataset after the other, as one dataset.jsonl and return the mode. For
+        more than one dataset, parts.json says which rows are whose, so that the worker scores each of them."""
+        found = [(item, *self.evaluation_rows(item, local)) for item, local in chosen]
+        modes = {mode for _, mode, _ in found}
+        if len(modes) > 1:
+            raise ApiError("evaluate text datasets apart from questions and answers: the first are scored by loss, the "
+                           "others by their answers")
+        with open(folder / "dataset.jsonl", "w", encoding="utf-8", newline="\n") as stream:
+            for _, _, rows in found:
+                stream.writelines(json.dumps(row, ensure_ascii=False) + "\n" for row in rows)
+        if len(found) > 1:
+            (folder / "parts.json").write_text(json.dumps(
+                [{"name": item["name"], "rows": len(rows)} for item, _, rows in found], ensure_ascii=False) + "\n",
+                encoding="utf-8")
+        return modes.pop()
+
+    def evaluation_name(self, account: str, items: list[dict]) -> str:
+        """What the datasets are called together: one by its name, several by their collection, or by the first one and
+        how many more."""
+        first = items[0]
+        if len(items) == 1:
+            return first["name"]
+        together = (first.get("collection"), first["source"] == "downloads", first.get("folder"))
+        if first.get("collection") and all(
+                (item.get("collection"), item["source"] == "downloads", item.get("folder")) == together for item in items):
+            whole = sum(1 for name in self.luntu.sources() if name.startswith(f"downloads:{first['folder']}:")) \
+                if first.get("folder") else sum(d["collection"] == first["collection"] for d in self.store.datasets(account))
+            return first["collection"] + ("" if len(items) == whole else f" ({len(items)} of {whole})")
+        return f"{first['name']} and {len(items) - 1} more"
+
+    @staticmethod
+    def write_prompts(prompts, folder: Path) -> None:
+        """Write the question and answer lines of the form as dataset.jsonl."""
         if isinstance(prompts, str) and prompts.strip():
             records = []
             for number, line in enumerate(prompts.split("\n"), 1):
@@ -114,7 +148,7 @@ class CheckpointRoutes(Handlers):
                 raise ApiError("prompts hold no question and answer lines")
             (folder / "dataset.jsonl").write_text(
                 "\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
-            return "prompts", "qa"
+            return
         raise ApiError("choose a dataset or provide question | answer prompts")
 
     @route.post("/api/checkpoints/evaluate")
@@ -166,13 +200,21 @@ class CheckpointRoutes(Handlers):
         if "base" in models and base_model is None:
             fail("choose a base research model to evaluate" if target_kind == "model"
                  else "this checkpoint names no base research model to evaluate", 400)
+        chosen = self.evaluation_datasets(account, data)
+        dataset_name, mode = self.evaluation_name(account, [item for item, _ in chosen]) if chosen else "prompts", "qa"
         eval_id = new_id("r")
         folder = self.luntu.evaluation_folder(eval_id)
         self.luntu.submitting.add(eval_id)
         try:
             try:
                 folder.mkdir(parents=True)
-                dataset_name, mode = self.evaluation_dataset(account, data, folder)
+                if chosen:
+                    mode = await asyncio.to_thread(self.write_evaluation, chosen, folder)
+                else:
+                    self.write_prompts(data.get("prompts"), folder)
+            except ApiError:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
             except OSError as exc:
                 shutil.rmtree(folder, ignore_errors=True)
                 fail(f"cannot prepare the evaluation folder: {exc}", 500)
@@ -188,8 +230,8 @@ class CheckpointRoutes(Handlers):
                 run_arguments.update(run_id=run["id"], checkpoint=job["checkpoint"])
             if target_model:
                 run_arguments["model"] = target_model
-            if isinstance(data.get("dataset_id"), str):
-                run_arguments["dataset_id"] = data["dataset_id"]
+            if data.get("dataset_ids"):
+                run_arguments["dataset_ids"] = data["dataset_ids"]
             self.store.add_run(account, {
                 "id": eval_id, "project": run.get("project") if run else None, "type": jobs.EVALUATE_TYPE,
                 "recipe": None, "title": "Evaluate checkpoint" if checkpoint else "Evaluate model",

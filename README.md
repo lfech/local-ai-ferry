@@ -10,17 +10,17 @@
 
 <div align="center">
 
-[![CLI baseline · 2026-12-28 10:54 — 1044/1044 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
-[![GPU/CPU inference · 2026-12-28 10:54 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
-[![Core services · 2026-12-28 10:54 — 53/53 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)<br>
-[![Optional services · 2026-12-28 10:54 — 14/16 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
-[![Research · 2026-12-28 10:54 — 555/556 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
-[![Browser Workflow · 2026-12-28 10:54 — 1/2 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-28-105426-0100--test-badge-run)
+[![CLI baseline · 2026-12-29 01:38 — 1057/1057 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
+[![GPU/CPU inference · 2026-12-29 01:38 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
+[![Core services · 2026-12-29 01:38 — 55/55 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)<br>
+[![Optional services · 2026-12-29 01:38 — 16/16 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
+[![Research · 2026-12-29 01:38 — 596/596 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
+[![Browser Workflow · 2026-12-29 01:38 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
 
 </div>
 
 <p align="center">
-  <sub><b>Stats:</b> ~98k lines of code — 78k Python (40k source, 38k tests) · 16k web · 2k shell · 2k config — and 15k lines of docs</sub>
+  <sub><b>Stats:</b> ~99k lines of code — 77k Python (39k source, 38k tests) · 18k web · 2k shell · 2k config — and 15k lines of docs</sub>
 </p>
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to

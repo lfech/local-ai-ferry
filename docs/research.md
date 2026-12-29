@@ -245,8 +245,8 @@ what exists. Long lists show one page at a time with a search above them; the se
 (`recipes 06`), and *Rows* below the list shows more at once. A section with an arrow beside its title folds, and stays
 folded in this browser.
 
-The sidebar has a Training section, a Resources section with Datasets, Models (the same page as System → Models), Checkpoints
-and Jobs, and a Publish section with Evaluation and Publish to Chat. With up to eight trainings the Training section lists
+The sidebar has a Training section, a Resources section with Datasets, Models (the same page as System → Models), Checkpoints,
+Presets and Jobs, and a Publish section with Evaluation and Publish to Chat. With up to eight trainings the Training section lists
 all of them. With more it lists those at work, the ones that you opened last and the newest ones; the field *Find a training*
 finds the others by name. New project adds a training (configuration keys keep `project`), and *All trainings* opens a table
 of all trainings with their stage and next task. A blue dot marks a training with running or waiting jobs, and Jobs shows
@@ -337,8 +337,13 @@ run names its best result, offers the evaluation form of its checkpoints and unf
 dataset, because only scores on the same data with the same limit compare. Each line has the score as a bar, a mark for the
 base model and the difference; it unfolds every metric of the evaluation, and *Show all* lists more than the first five.
 *Results by dataset* ranks the checkpoints of all training runs together, and a filter lists the runs with results or those
-not evaluated yet. Each evaluation can use a PT (`text`) or SFT (`messages` or
-`query-response`) JSONL dataset or pasted `question | reference answer` prompts; SFT rows are normalized to
+not evaluated yet. *By training* shows only the steps of one training in their order. Its final comparison puts all steps side
+by side on each dataset: every step with its best checkpoint, the difference to the model that the training started from and to
+the step before. A step without a score on that data is named there, and *Evaluate* opens its form with the same data and
+limit. An evaluation of [several datasets](#many-small-datasets) counts there as one, and unfolds to the scores on each.
+Each evaluation can use one or more PT (`text`) or SFT (`messages`,
+`text-label` or
+`query-response`) JSONL datasets or pasted `question | reference answer` prompts; SFT rows are normalized to
 question/answer and scored with EvalScope (BLEU/Rouge), while PT rows are scored by mean token loss and perplexity in
 the worker. The evaluation worker converts and registers temporary Ollama models on `research-llm` for EvalScope,
 records each score and the difference, and removes the temporary models. The training's own Evaluate stage keeps the
@@ -346,7 +351,8 @@ simple training-time view with its checkpoint table. The Repeat button re-runs t
 
 Unknown pages and gate failures show a funny HTML error page in the Luntu style. Publish to Chat shows skeleton placeholders
 while Ollama models load, and the footer of the sidebar shows GPU utilization and host CPU usage. A click on it opens System
-resources with the CPU, the host memory, the utilization and memory of each GPU, and the running and queued jobs. A pencil renames and a red trash can deletes on
+resources with the CPU, the host memory, the utilization and memory of each GPU, and the running and queued jobs, and sets how often this browser updates them (2 to 60 seconds; the GPUs are checked at most
+every 5 seconds, because each check starts a container). A pencil renames and a red trash can deletes on
 every page. The account menu closes on an outside click. The theme is System, Light or Dark.
 
 The About section of the sidebar has three pages. Guide is described above. Dataset file support lists the JSONL row formats
@@ -367,7 +373,15 @@ Luntu reads these kinds of dataset:
 - the subfolders of `[luntu] sources_dir`, listed read-only from `/sources` as dataset sources: one folder of JSONL
   files is imported as one dataset, any other folder is prepared into one (see below); a JSONL file directly in the
   folder is imported as it is;
-- the datasets that a download brought in (see [Downloads](#downloads)).
+- the datasets that a download brought in (see [Downloads](#downloads)). They are shared by every account; the red trash
+  can of one deletes the whole download (its repository folder in `hub/` with every file in it) after a question that
+  lists its dataset files. It needs the permission *Rename and delete models* (`m.edit`), as deleting a downloaded model
+  does, and is refused (409, naming the job) while a waiting, queued or running job of any account uses a file of it.
+  Luntu then hands the delete to the command guard as the typed command `dataset.delete`: the guard checks the
+  permission and the name again (one plain entry directly in `hub/`, not hidden, not a link), hides the entry under a
+  dot name and removes it in a disposable helper container on the `research-datasets` volume, and Activity lists the
+  delete with the account, the download and its result.
+  The JSONL files of `sources_dir` stay read-only: Luntu mounts the host folder read-only, so change them on the host.
 
 Each subfolder of `sources_dir` is one dataset source. The default is `data/datasets` below the project (below
 `/var/lib/loaf` as `datasets` in the system deployment); loaf creates it when Luntu starts. Put a folder per dataset into
@@ -386,6 +400,25 @@ may use letters, digits, spaces, dots, hyphens and underscores.
 The Datasets page and the Data stage of a project list the folders with their file count, size and file types. A folder
 that holds only JSONL files has an Import button: its files are validated, joined in file name order into one dataset and
 recorded with their SHA-256. Any other folder has a Prepare button.
+
+#### Many small datasets
+
+Datasets that belong together are one line, a *collection*, wherever they are listed or chosen. A Hugging Face download with
+several JSONL files is a collection by itself. Your own datasets become one when they carry the same collection name: choose
+several JSONL files in the upload and name the collection, or enter it with the pencil of a dataset. The pencil of the
+collection renames it; without a name it is dissolved, and its datasets stay. A search finds single datasets inside.
+
+A training step and an evaluation choose their datasets in the same picker: one click takes a whole collection, unfolding it
+takes parts. Datasets that do not fit are hidden until you ask for them; each then says why.
+
+An evaluation on several datasets (up to 200) is one job that loads each model once and scores every dataset by itself. The
+overall score is their mean, weighted by the rows used (for PT text by the tokens); the limit counts for each dataset. A
+dataset that fails leaves the others' scores, but no overall score. Datasets scored by loss (`text`) and by answers cannot
+share an evaluation. *Preview* of a dataset says which training steps and how many evaluations used it.
+
+Small benchmarks such as `vincentkoc/tiny_qa_benchmark_pp` have rows with a question in `text` and its answer in `label`.
+Luntu reads them as the format `text-label`: an evaluation asks the text and expects the label. Continued pre-training can
+read them too, but sees only the text. Check the license first: many benchmarks are for evaluation only.
 
 ### Prepare a source folder
 
@@ -531,7 +564,8 @@ evaluation loss. It needs an evaluation: hold out a share of the data or choose 
 evaluates as often as it saves, so every checkpoint is scored and the best one can be found.
 
 **Presets.** The preset selector lists built-in presets first: DoRA, rsLoRA and, for fine-tuning only, NEFTune. They
-cannot be changed or deleted. Your own presets follow.
+cannot be changed or deleted. Your own presets follow. *Import preset file* in the Advanced drawer applies the values of a
+preset file for the step's training type; see [Presets](#presets).
 
 **Several steps.** A step can be queued behind an earlier step of the same training that is queued, running, retrying, waiting or
 succeeded (`after`). With the model set to the result of the previous step, the step starts from that step's
@@ -561,6 +595,85 @@ After a run ends:
 - **Compare.** Tick two trainings in the Runs list and press Compare. The page shows them side by side: status, model, datasets, final and best
   scores, notes, and only the settings that differ. With `r.all`, runs of other accounts can be compared, read only.
 - A dataset, project, run or checkpoint that a running or waiting step needs cannot be deleted: cancel the step first.
+
+### Presets
+
+The Presets page (Resources → Presets) makes a preset for every training type at once: one name and description, a shared
+part, and the values that differ for continued pre-training (`pt`), fine-tuning (`sft`) and preference tuning (`rlhf`).
+Luntu keeps one preset row per training type under that name, so the Preset selector of a step offers the values of its
+own type. A preset of your own replaces the step's advanced settings; choose the recipe that the page names, so that
+method and values match.
+
+- **Guided** asks what the model should learn (the training type), the model (a research model or a size in billions of
+  parameters), optionally one of your datasets of that type, the GPU (the free memory that the runner reports, a typed
+  amount, the CPU, or unknown) and the aim: *quick check*, *balanced* or *thorough*. Every answer works the values out
+  again: each value with its reason, the memory at batch 1 with *fits* or *does not fit*, the optimizer steps and the
+  warnings. The other training types get values too, without the dataset.
+- **Expert** starts from the same values and shows the form of the Advanced drawer for each training type. Every group
+  of arguments starts folded, even when the preset sets values in it; its header says how many it sets (*3 set*). A
+  search opens the groups that match, and a group that you open or close stays so. Luntu checks every change against
+  the pinned MS-SWIFT schema and estimates the memory again; a refused value is marked and blocks saving and the
+  download.
+
+Both save the preset to your account (a preset of the same name is replaced after a question) or download it as a file.
+*My presets* lists the saved ones; each can be edited, downloaded or deleted. *Edit* opens the values of every training
+type of the preset in the expert mode under its name; saving under that name replaces it, under a new name it becomes
+a new preset. *Built-in presets* lists DoRA, rsLoRA and NEFTune with their training types; they cannot be changed, but
+*Edit a copy* opens their values in the expert mode with a free name such as *rsLoRA (copy)* and their description, and
+saving makes the copy a preset of your own.
+
+**The rules.** They are rules of thumb, the same for the same answers; the plan of the step then checks them with your
+model and data.
+
+- *Method*: full training only for a thorough aim on a model of up to 1.5 billion parameters when it fits; else LoRA when it
+  fits; else QLoRA (not on the CPU, and only when the worker image has bitsandbytes). When nothing fits, the max length
+  halves down to 256 tokens; when that does not help either, a warning says so. Without a GPU amount the method is LoRA
+  and there is no verdict.
+- *Memory*: Luntu's estimate of the batch plan at batch 1 with the model's own shape (or a typical model of that size), the
+  max length or the longest row when it is shorter, and for preference tuning two sequences and a reference copy for full
+  DPO and KTO. It fits when it is at most 90 % of the free memory.
+- *LoRA*: rank 8, 16 or 32 for quick, balanced and thorough, doubled for continued pre-training; alpha twice the rank; all
+  linear layers.
+- *Learning rate*: 1e-4 for LoRA and QLoRA of `pt` and `sft`, 5e-5 for preference tuning; full training 2e-5 (`pt`),
+  1e-5 (`sft`) and 5e-6 (`rlhf`); halved for models of 30 billion parameters or more.
+- *Preference*: beta 0.1 for DPO, ORPO, CPO and KTO; SimPO beta 2.0 with gamma 0.5 and CPO alpha 0; CPO alpha 1 for CPO.
+- *Epochs* for fewer than 1000 rows, up to 10000 rows and more (without a dataset the middle one): quick 1; balanced 2/1/1
+  (`pt`), 3/2/1 (`sft`), 2/1/1 (`rlhf`); thorough 3/2/1, 5/3/2 and 3/2/1. A quick check also stops after 30 steps.
+- *Max length*: from the dataset's rows, estimated without the tokenizer from at most the first 20000 rows: 95 of 100 rows fit
+  (quick, balanced) or the longest row (thorough), rounded up to 256 tokens; at most 1024 (quick), 4096 (balanced) or 8192
+  (thorough), for `pt` 1024, 2048 or 4096, where longer documents are split; never above the model's context. Without a
+  dataset the recipe's length.
+- *Evaluation*: about 100 rows are held out (1 to 10 %); with fewer than 50 rows none, with a warning. With known steps the
+  warm-up is about 10 steps (3 to 10 %), and the step saves and evaluates about 1, 4 or 8 times.
+- *Gradient checkpointing* stays on unless the run without it needs at most half of the free memory.
+
+Every value is checked against the MS-SWIFT schema of the worker image; a value that this version lacks is left out with a
+warning. The global batch stays the recipe's (32, 16 or 8) and Luntu plans the batch per GPU itself.
+
+**The preset file** `<name>.loaf-preset.json` is JSON:
+
+```json
+{"format": "loaf-preset", "version": 1, "name": "Balanced fine-tuning 8B", "description": "...",
+ "created": "2026-12-28T10:00:00Z", "swift_version": "4.6.2",
+ "shared": {"tuner_type": "lora", "target_modules": ["all-linear"], "gradient_checkpointing": true},
+ "commands": {"pt": {"lora_rank": 32, "max_length": 2048}, "sft": {"lora_rank": 16, "max_length": 1536},
+              "rlhf": {"rlhf_type": "dpo", "beta": 0.1}},
+ "inputs": {"kind": "sft", "aim": "balanced", "size": 8, "gpu_mib": 16000, "dataset": null}}
+```
+
+The values of a training type are `shared` with its own part of `commands`; a type without a part is not in the preset.
+`inputs` records the answers and is not read back. *Import file* on the Presets page and *Import preset file* in the
+Advanced drawer check the file against the pinned schema of every type in it: the format, version 1, a name of up to
+80 characters that is no built-in preset name, a description of up to 500 characters, no other keys, at most 100 kB per
+type and 400 kB in all, and the same rules as the Advanced drawer for each value. A refused file shows every reason and
+nothing is saved. The drawer applies the values of the step's type and can save the whole file as your preset; the Presets
+page opens it in the expert mode. A file of another MS-SWIFT version is accepted when every value passes, with a note.
+A saved preset keeps its values per type, not its description or answers.
+
+The API is `POST /api/presets/generate` (the answers: `kind` pt, sft, dpo, orpo, simpo, cpo or kto; `aim`; `model` or
+`size`; `dataset`; `gpu_mib`, 0 for the CPU), `POST /api/presets/check` (`inputs` and `commands`), `POST
+/api/presets/import` (`file`, with `save` true to keep it or `command` for the values of one type), `GET
+/api/presets/file?name=NAME` and `DELETE /api/presets?name=NAME` for every type of a preset.
 
 ### GPUs
 
@@ -604,6 +717,15 @@ shows the new model to its administrator, who grants access to users (REL-1).
 With `[online] enabled = true` (shipped `false`), Luntu's Downloads box starts a download of a Hugging Face repository by its
 `OWNER/NAME`, optionally at a revision (`main` by default). With `enabled = false`, the box says "Downloads are off" and
 Luntu refuses the request with 403. Changing the setting recreates Luntu.
+
+The dataset field (Datasets → Add data → Hugging Face) and the model field (System → Models) also take the link of a
+repository page, such as `https://huggingface.co/datasets/OWNER/NAME/tree/REV/…` or `hf.co/OWNER/NAME:Q4_K_M` for a chat
+model; a `…/tree/REV` or `…/blob/REV` part sets the revision of a dataset or research model download. While you type, both
+fields suggest public repositories by downloads (↑/↓ and Enter choose, Escape closes), with what Hugging Face knows of
+their size: parameters for models and the size of a research model's safetensors, the row class of the dataset card and
+the size of its files for datasets. The search needs the permission to download (`m.download`) and runs, like the
+download, in a disposable worker with a route out; one search per pause in typing, at most 20 results, and a mirror in
+`HF_ENDPOINT` that does not know the size fields is searched without them.
 
 | Download | Location |
 | --- | --- |

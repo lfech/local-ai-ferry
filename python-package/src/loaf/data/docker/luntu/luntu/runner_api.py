@@ -220,12 +220,22 @@ class RunnerApi:
             raise Refused("downloads are not enabled ([online] enabled = false)", 403)
         return await upstream(self.runner.hub_lookup(action), what, failed)
 
-    async def hub_models(self, request):
-        kind, query = self.hub_kind(request), request.query.get("q", "").strip()
+    @staticmethod
+    def hub_query(request) -> str:
+        query = request.query.get("q", "").strip()
         if not 1 <= len(query) <= 100 or any(ord(char) < 32 for char in query):
             raise Refused("q must be text of 1 to 100 characters")
-        return await self.hub_answer({"action": "search", "kind": kind, "query": query}, "Hugging Face search",
-                                     "the Hugging Face search")
+        return query
+
+    async def hub_models(self, request):
+        kind = self.hub_kind(request)
+        return await self.hub_answer({"action": "search", "kind": kind, "query": self.hub_query(request)},
+                                     "Hugging Face search", "the Hugging Face search")
+
+    async def hub_datasets(self, request):
+        self.claims(request, "m.download")
+        return await self.hub_answer({"action": "datasets", "query": self.hub_query(request)},
+                                     "Hugging Face dataset search", "the Hugging Face search")
 
     async def hub_files(self, request):
         kind, repository = self.hub_kind(request), request.query.get("repository", "")
@@ -271,7 +281,8 @@ class RunnerApi:
             web.post("/jobs/{id}/cancel", self.cancel_job), web.post("/jobs/{id}/withdraw", self.withdraw_job),
             web.get("/jobs/{id}/log", self.job_log), web.get("/gpus", self.gpus), web.get("/schema/{command}", self.schema),
             web.get("/models", self.models), web.get("/ollama/models", self.ollama_models),
-            web.get("/hub/models", self.hub_models), web.get("/hub/files", self.hub_files),
+            web.get("/hub/models", self.hub_models), web.get("/hub/datasets", self.hub_datasets),
+            web.get("/hub/files", self.hub_files),
             web.post("/models/rename", self.rename_research_model), web.post("/ollama/delete", self.ollama_delete),
             web.post("/ollama/rename", self.ollama_rename), web.post("/export/check", self.export_check)])
         return app

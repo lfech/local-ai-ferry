@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from unittest import mock
 
 from loaf import actor
@@ -1269,6 +1270,79 @@ class HubWorkerTests(unittest.TestCase):
         def __exit__(self, *args):
             pass
 
+    def run_main(self, request):
+        with mock.patch.dict(os.environ, {"LOAF_LUNTU_HUB": json.dumps(request)}), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            self.module.main()
+        return json.loads(output.getvalue())
+
+    def test_searches_report_sizes_from_one_request(self):
+        urls = []
+
+        def open_url(url):
+            urls.append(url)
+            if "/api/datasets?" in url:
+                return self.Response([
+                    {"id": "tatsu-lab/alpaca", "downloads": 166263, "likes": 1030, "mainSize": 24256428,
+                     "tags": ["language:en", "size_categories:10K<n<100K", "format:parquet"]},
+                    {"id": "o/no-size", "downloads": 1, "tags": ["size_categories:<script>x"], "mainSize": -1},
+                    {"id": "o/odd", "downloads": True, "tags": "size_categories:1K<n<10K", "mainSize": "9"},
+                    {"id": "o/secret", "private": True, "mainSize": 5}, {"no": "id"}])
+            if "filter=safetensors" in url:
+                return self.Response([{"id": "Qwen/Qwen2.5-0.5B", "downloads": 9, "likes": 1,
+                                       "safetensors": {"total": 494032768, "totalFileSize": 988097824}},
+                                      {"id": "o/none", "safetensors": "x"}])
+            if "filter=gguf" in url:
+                return self.Response([{"id": "Qwen/Qwen2.5-0.5B-Instruct-GGUF", "downloads": 9,
+                                       "gguf": {"total": 630167424, "totalFileSize": 1266425696}}])
+            raise AssertionError(url)
+
+        self.module.open_url = open_url
+        self.assertEqual(self.run_main({"action": "datasets", "query": " alpaca "}), {"datasets": [
+            {"id": "tatsu-lab/alpaca", "downloads": 166263, "likes": 1030, "rows": "10K<n<100K", "size": 24256428},
+            {"id": "o/no-size", "downloads": 1, "likes": None, "rows": None, "size": None},
+            {"id": "o/odd", "downloads": None, "likes": None, "rows": None, "size": None}]})
+        self.assertEqual(len(urls), 1)
+        self.assertIn("/api/datasets?search=alpaca&", urls[0])
+        for field in ("mainSize", "tags", "downloads", "private"):
+            self.assertIn(f"expand%5B%5D={field}", urls[0])
+        # A research model gets its parameters and the size of its safetensors; a GGUF repository its parameters only,
+        # because its GGUF metadata describes one file and not the download.
+        self.assertEqual(self.run_main({"action": "search", "kind": "research", "query": "qwen"})["models"], [
+            {"id": "Qwen/Qwen2.5-0.5B", "downloads": 9, "likes": 1, "parameters": 494032768, "size": 988097824},
+            {"id": "o/none", "downloads": None, "likes": None, "parameters": None, "size": None}])
+        self.assertEqual(self.run_main({"action": "search", "kind": "chat", "query": "qwen"})["models"], [
+            {"id": "Qwen/Qwen2.5-0.5B-Instruct-GGUF", "downloads": 9, "likes": None, "parameters": 630167424,
+             "size": None}])
+
+    def test_an_endpoint_that_refuses_the_size_fields_is_asked_without_them(self):
+        urls = []
+
+        def open_url(url):
+            urls.append(url)
+            if "expand" in url:
+                raise urllib.error.HTTPError(url, 400, "Bad Request", None, None)
+            return self.Response([{"id": "tatsu-lab/alpaca", "downloads": 3}])
+
+        self.module.open_url = open_url
+        self.assertEqual(self.run_main({"action": "datasets", "query": "alpaca"}), {"datasets": [
+            {"id": "tatsu-lab/alpaca", "downloads": 3, "likes": None, "rows": None, "size": None}]})
+        self.assertEqual(len(urls), 2)
+        self.assertNotIn("expand", urls[1])
+
+    def test_a_failed_search_and_a_malformed_request_print_one_error(self):
+        def open_url(url):
+            raise urllib.error.HTTPError(url, 503, "Unavailable", None, None)
+
+        self.module.open_url = open_url
+        for request in ({"action": "datasets", "query": "alpaca"}, {"action": "datasets", "query": " "},
+                        {"action": "datasets"}, {"action": "other"}):
+            with self.subTest(request=request), self.assertRaises(SystemExit), \
+                    mock.patch.dict(os.environ, {"LOAF_LUNTU_HUB": json.dumps(request)}), \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                self.module.main()
+            self.assertTrue(output.getvalue().startswith("error: "), output.getvalue())
+
     def test_variants_ignore_auxiliary_files_and_shards(self):
         entries = [
             {"path": "Qwen3.5-4B-BF16.gguf", "size": 10},
@@ -1316,9 +1390,10 @@ class HubWorkerTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as output:
             self.module.main()
         self.assertEqual(json.loads(output.getvalue()), {"models": [
-            {"id": "ggml-org/Qwen3.5-4B-GGUF", "downloads": 4, "likes": 2}]})
+            {"id": "ggml-org/Qwen3.5-4B-GGUF", "downloads": 4, "likes": 2, "parameters": None, "size": None}]})
         self.assertIn("search=Qwen3.5-4B", urls[0])
         self.assertIn("filter=gguf", urls[0])
+        self.assertIn("expand%5B%5D=gguf", urls[0])
 
         with mock.patch.dict(os.environ, {"LOAF_LUNTU_HUB": json.dumps(
                 {"action": "files", "kind": "chat", "repository": "ggml-org/Qwen3.5-4B-GGUF"})}), \
@@ -1551,6 +1626,61 @@ class LineSeparatorTests(unittest.TestCase):
     def test_the_evaluation_worker_reads_whole_rows(self):
         path = self.write({"text": self.TEXT}, {"text": "plain"})
         self.assertEqual(self.load(DATA / "docker/swift/evaluate.py").load_text_rows(path, None), [self.TEXT, "plain"])
+
+    def test_the_evaluation_worker_scores_each_of_several_datasets(self):
+        worker = self.load(DATA / "docker/swift/evaluate.py")
+        data = self.write({"question": self.TEXT, "answer": "A"}, {"question": "b", "answer": "B"}, {"question": "c", "answer": "C"})
+        names = self.folder / "parts.json"
+        self.assertIsNone(worker.load_parts(names, data))
+        names.write_text(json.dumps([{"name": "x", "rows": 1}, {"name": "y", "rows": 2}]), encoding="utf-8")
+        parts = worker.load_parts(names, data)
+        self.assertEqual([(p["name"], [json.loads(line)["answer"] for line in p["lines"]]) for p in parts], [("x", ["A"]), ("y", ["B", "C"])])
+        seen = []
+
+        def score(model, path, kind_type, limit):
+            count = len(path.read_text(encoding="utf-8").rstrip("\n").split("\n"))
+            seen.append((model, count, limit))
+            return {"ok": True, "score": float(count), "scores": {"Rouge": float(count), **({"only": 1.0} if count == 1 else {})}, "samples": count}
+
+        with mock.patch.object(worker, "score_answers", score), contextlib.redirect_stdout(io.StringIO()):
+            result = worker.score_parts("m", parts, "general_qa", 7)
+        self.assertEqual(seen, [("m", 1, 7), ("m", 2, 7)])
+        # Weighted by the rows: (1 * 1 + 2 * 2) / 3; a metric that one dataset lacks has no mean.
+        self.assertAlmostEqual(result["score"], 5 / 3)
+        self.assertEqual((list(result["scores"]), result["samples"], [p["name"] for p in result["parts"]]), (["Rouge"], 3, ["x", "y"]))
+        names.write_text(json.dumps([{"name": "x", "rows": 1}]), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            worker.load_parts(names, data)
+
+    def test_the_evaluation_worker_hands_the_name_of_the_format_to_evalscope(self):
+        worker = self.load(DATA / "docker/swift/evaluate.py")
+        self.write({"question": "a", "answer": "A"}).rename(self.folder / "dataset.jsonl")
+        seen = []
+
+        def evaluate(label, source, job_id, dataset, kind_type, limit, parts):
+            seen.append(kind_type)
+            return {"ok": True, "score": 0.5, "scores": {}, "samples": 1}
+
+        job = {"target_kind": "model", "model": "/models/m", "models": ["model"], "mode": "qa"}
+        with mock.patch.object(worker, "EVAL", self.folder), mock.patch.object(worker, "SWIFT", DATA / "docker/swift"), \
+                mock.patch.object(worker, "evaluate_model", evaluate), mock.patch.object(sys, "path", list(sys.path)), \
+                mock.patch.dict(os.environ, LOAF_EVALUATE_JOB=json.dumps(job)), contextlib.redirect_stdout(io.StringIO()):
+            worker.main()
+        self.assertEqual(seen, ["general_qa"])
+        self.assertEqual(json.loads((self.folder / "result.json").read_text(encoding="utf-8"))["dataset"]["type"], "general_qa")
+
+    def test_one_failed_dataset_leaves_the_others_but_no_overall_score(self):
+        worker = self.load(DATA / "docker/swift/evaluate.py")
+
+        def score(model, path, kind_type, limit):
+            if path.parent.name == "1":
+                raise RuntimeError("no answer")
+            return {"ok": True, "score": 0.5, "scores": {}, "samples": 1}
+
+        with mock.patch.object(worker, "score_answers", score), contextlib.redirect_stdout(io.StringIO()):
+            result = worker.score_parts("m", [{"name": n, "lines": ["{}"]} for n in ("x", "y")], "general_qa", None)
+        self.assertEqual((result["ok"], result["error"], result["parts"][1]["score"]), (False, "1 of 2 datasets failed, x: no answer", 0.5))
+        self.assertNotIn("score", result)
 
     def test_the_measurement_reads_whole_rows(self):
         path = self.write({"question": self.TEXT, "answer": "A"})
@@ -2857,6 +2987,21 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         offline = await self.client.get("/hub/models?kind=chat&q=Qwen", headers=self.signed())
         self.assertEqual(offline.status, 403)
         self.assertIn("downloads are not enabled", (await offline.json())["error"])
+        offline = await self.client.get("/hub/datasets?q=alpaca", headers=self.signed())
+        self.assertEqual(offline.status, 403)
+
+    async def test_hub_dataset_search_requires_download_permission_and_a_query(self):
+        self.runner.config.online, self.runner.config.online_network = True, "loaf-rx_research-online"
+        for headers, status in (({}, 401), (self.AUTH, 401), (self.signed(permissions=["r.run"]), 403)):
+            self.assertEqual((await self.client.get("/hub/datasets?q=alpaca", headers=headers)).status, status)
+        for path in ("/hub/datasets", "/hub/datasets?q=" + "x" * 101, "/hub/datasets?q=a%0Ab"):
+            self.assertEqual((await self.client.get(path, headers=self.signed())).status, 400, path)
+        self.assertEqual(self.docker.created, [])
+        response = await self.client.get("/hub/datasets?q=%20alpaca", headers=self.signed())
+        self.assertEqual(response.status, 200)
+        self.assertEqual(self.docker.hub_requests[-1][0], {"action": "datasets", "query": "alpaca"})
+        _, _, body = self.docker.created[0]
+        self.assertEqual(body["HostConfig"]["NetworkMode"], "loaf-rx_research-online")
 
     async def test_ollama_models_endpoint_lists_models_from_the_probe(self):
         for headers in ({}, {"Authorization": "Bearer wrong"}):

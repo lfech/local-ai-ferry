@@ -102,7 +102,7 @@
 				</div>
 			</section>
 		{/each}
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'stats', rows: 4 }} />{/if}
 </SystemPage>
 
 <style>

@@ -185,6 +185,60 @@ class RemoveScriptTests(unittest.TestCase):
             self.assertIn("deleted x", done.stderr)
 
 
+class DownloadRemovalTests(unittest.TestCase):
+    """The guard's delete of a Luntu dataset download, run here on a folder in place of the volume."""
+
+    def run_script(self, root: Path, entry: str, script: str = training.DOWNLOAD_REMOVE):
+        return subprocess.run(["sh", "-ec", script.replace("/datasets", str(root)), "sh", entry], capture_output=True,
+                              text=True)
+
+    def test_a_download_is_hidden_then_removed_and_nothing_else_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            hub = root / "hub"
+            (hub / "o--n" / "data").mkdir(parents=True)
+            (hub / "o--n" / "data" / "t.jsonl").write_text("{}")
+            (hub / "keep.jsonl").write_text("{}")
+            outside = root / "outside"
+            outside.mkdir()
+            (outside / "x.jsonl").write_text("{}")
+            (hub / "link").symlink_to(outside, target_is_directory=True)
+            for entry in ("missing", "link"):
+                done = self.run_script(root, entry)
+                self.assertEqual(done.returncode, 3, entry)
+                self.assertIn(f"There is no download {entry} in hub/.", done.stderr)
+            self.assertEqual(self.run_script(root, "o--n").returncode, 0)
+            self.assertEqual(sorted(p.name for p in hub.iterdir()), ["keep.jsonl", "link"])
+            self.assertTrue((outside / "x.jsonl").is_file())
+            self.assertEqual(self.run_script(root, "keep.jsonl").returncode, 0)
+            # A hub/ that is a link leads elsewhere: refused.
+            (hub / "link").unlink()
+            hub.rmdir()
+            (root / "hub").symlink_to(outside, target_is_directory=True)
+            self.assertEqual(self.run_script(root, "x.jsonl").returncode, 3)
+            self.assertTrue((outside / "x.jsonl").is_file())
+
+    def test_only_plain_names_reach_docker(self):
+        for bad in ("", ".hidden", "..", "a/b", "../x", "a..b", "x y", None, 5, "-rf"):
+            with self.subTest(entry=bad), mock.patch.object(training, "run") as run, \
+                    mock.patch.object(training.subprocess, "run") as probe:
+                with self.assertRaisesRegex(training.TrainingError, "plain|no folder"):
+                    training.remove_download(Path("."), "loaf-t", bad)
+                with self.assertRaises(training.TrainingError):
+                    training.download_exists(Path("."), "loaf-t", bad)
+                run.assert_not_called()
+                probe.assert_not_called()
+        with mock.patch.object(training, "run") as run:
+            training.remove_download(Path("."), "loaf-t", "o--n")
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("-v") + 1], "loaf-t-research-datasets:/datasets")
+        self.assertEqual((command[command.index("--user") + 1], command[command.index("--network") + 1]), ("0:0", "none"))
+        self.assertEqual(command[-2:], ["sh", "o--n"])
+        with mock.patch.object(training.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)) as probe:
+            self.assertFalse(training.download_exists(Path("."), "loaf-t", "o--n"))
+        self.assertIn("loaf-t-research-datasets:/datasets:ro", probe.call_args.args[0])
+
+
 class WorkerTests(StockDefaultsTestCase):
     def setUp(self):
         self.root = Path(".")

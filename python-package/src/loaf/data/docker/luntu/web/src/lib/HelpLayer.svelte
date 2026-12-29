@@ -8,7 +8,7 @@
 	// The layer lies over the page, so that click reaches nothing else: it works on disabled buttons and selections too.
 	const PAGES: Record<string, TopicId> = {
 		'/': 'help.tool', '/trainings': 'page.trainings', '/trainings/[id]': 'page.training', '/datasets': 'page.datasets',
-		'/checkpoints': 'page.checkpoints', '/jobs': 'page.jobs', '/jobs/[id]': 'page.job', '/compare': 'page.compare',
+		'/checkpoints': 'page.checkpoints', '/presets': 'page.presets', '/jobs': 'page.jobs', '/jobs/[id]': 'page.job', '/compare': 'page.compare',
 		'/evaluation': 'page.evaluation', '/models': 'page.publish'
 	};
 	const here = $derived.by((): TopicId => {

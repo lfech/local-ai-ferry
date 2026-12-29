@@ -3,6 +3,7 @@
 	import { app, mayOpen } from './app.svelte';
 	import { isTopic } from './help';
 	import Info from './Info.svelte';
+	import Skeleton from './Skeleton.svelte';
 
 	// The frame of every System page: title, short text, buttons, the permission check and the guard note.
 	let { id, title, note = '', actions, children }:
@@ -13,6 +14,7 @@
 <div class="page wide">
 	{#if !app.loaded}
 		<h1>{title}</h1>
+		<Skeleton rows={3} label="" />
 	{:else if !mayOpen(id)}
 		<h1>{title}</h1>
 		<p class="muted" data-testid="no-access">This account may not open this page.</p>

@@ -1,6 +1,8 @@
 """Evaluate a checkpoint or research model and optionally a base research model against a dataset.
 
 Runs in the disposable Luntu evaluation worker on research-llm. /eval holds dataset.jsonl and receives result.json.
+Several datasets are one dataset.jsonl with a parts.json that names them and their numbers of rows in order; each is then
+scored by itself, and the score of a model is their mean, weighted by their samples (text: by their tokens).
 QA mode exports each selected model to GGUF in a temporary folder, evaluates it through the running Ollama with
 EvalScope and deletes the temporary Ollama model again. Text mode computes token loss and perplexity directly with the
 image's torch, transformers and peft, without Ollama.
@@ -125,6 +127,38 @@ def load_text_rows(path: Path, limit) -> list[str]:
     return rows
 
 
+def load_parts(path: Path, dataset: Path) -> list[dict] | None:
+    """`[{name, lines}]` of an evaluation on several datasets, or None for a single one."""
+    if not path.is_file():
+        return None
+    lines = [line for line in dataset.read_text(encoding="utf-8").split("\n") if line.strip()]
+    parts, start = [], 0
+    for part in read_json(path):
+        parts.append({"name": part["name"], "lines": lines[start:start + part["rows"]]})
+        start += part["rows"]
+    if start != len(lines) or not all(part["lines"] for part in parts):
+        raise ValueError(f"{path.name} does not match the rows of {dataset.name}")
+    return parts
+
+
+def combine(parts: list[dict], weight: str) -> dict:
+    """The result of a model on several datasets: the means of the metrics that all of them have, weighted by `weight`.
+    Without a score on every dataset there is no overall score, for it would be one of other questions."""
+    failed = [part for part in parts if not part["ok"]]
+    if failed:
+        return {"ok": False, "parts": parts,
+                "error": f"{len(failed)} of {len(parts)} datasets failed, {failed[0]['name']}: {failed[0]['error']}"[:400]}
+    total = sum(part[weight] for part in parts)
+
+    def mean(value):
+        return sum(value(part) * part[weight] for part in parts) / total
+    names = [name for name in parts[0]["scores"]
+             if all(isinstance(part["scores"].get(name), (int, float)) for part in parts)]
+    return {"ok": True, "score": mean(lambda part: part["score"]),
+            "scores": {name: mean(lambda part, name=name: part["scores"][name]) for name in names},
+            "samples": sum(part["samples"] for part in parts), "parts": parts}
+
+
 def run_export(kind: str, source: str, work: Path) -> Path:
     if work.exists():
         shutil.rmtree(work)
@@ -144,12 +178,45 @@ def run_export(kind: str, source: str, work: Path) -> Path:
     return gguf
 
 
-def evaluate_model(kind: str, source: str, job_id: str, dataset: Path, kind_type: str, limit) -> dict:
+def score_answers(model: str, dataset: Path, kind_type: str, limit) -> dict:
+    """Score a model that Ollama serves on one dataset with EvalScope."""
+    from evalscope import TaskConfig, run_task
+
+    with tempfile.TemporaryDirectory() as folder:
+        reports = run_task(TaskConfig(
+            model=model, api_url=API_URL, api_key="EMPTY", eval_type="openai_api", datasets=[kind_type],
+            dataset_args={kind_type: {"local_path": str(dataset)}}, limit=limit, work_dir=folder,
+            no_timestamp=True, eval_batch_size=1,
+            generation_config={"max_tokens": 512, "temperature": 0.0}))
+        if not reports:
+            raise RuntimeError("EvalScope returned no report")
+        report = reports.get(kind_type) or next(iter(reports.values()))
+        return {"ok": True, "score": report.score, "scores": {metric.name: metric.score for metric in report.metrics},
+                "samples": report.num}
+
+
+def score_parts(model: str, parts: list[dict], kind_type: str, limit) -> dict:
+    """Score a served model on each of several datasets; one that fails does not stop the others."""
+    results = []
+    with tempfile.TemporaryDirectory() as folder:
+        for number, part in enumerate(parts, 1):
+            # Each dataset lies in a folder of its own, so no cache or report of EvalScope is taken for another one.
+            path = Path(folder) / str(number) / "dataset.jsonl"
+            path.parent.mkdir()
+            path.write_text("\n".join(part["lines"]) + "\n", encoding="utf-8")
+            print(f"Dataset {number} of {len(parts)}: {part['name']}", flush=True)
+            try:
+                results.append({"name": part["name"], **score_answers(model, path, kind_type, limit)})
+            except Exception as exc:
+                results.append({"name": part["name"], "ok": False, "error": str(exc)[:200] or type(exc).__name__})
+    return combine(results, "samples")
+
+
+def evaluate_model(kind: str, source: str, job_id: str, dataset: Path, kind_type: str, limit, parts=None) -> dict:
     # The scripts in this image are importable modules for the worker's own process.
     if str(SWIFT) not in sys.path:
         sys.path.insert(0, str(SWIFT))
     from register import Ollama
-    from evalscope import TaskConfig, run_task
 
     work = Path(tempfile.mkdtemp(prefix=f"loaf-eval-{kind}-", dir="/tmp"))
     temp_name = f"loaf-eval-{job_id}-{kind}:latest"
@@ -164,18 +231,9 @@ def evaluate_model(kind: str, source: str, job_id: str, dataset: Path, kind_type
         live = ollama.tags()
         if temp_name not in live:
             raise RuntimeError(f"Ollama does not list {temp_name} after create")
-        with tempfile.TemporaryDirectory() as folder:
-            reports = run_task(TaskConfig(
-                model=temp_name, api_url=API_URL, api_key="EMPTY", eval_type="openai_api", datasets=[kind_type],
-                dataset_args={kind_type: {"local_path": str(dataset)}}, limit=limit, work_dir=folder,
-                no_timestamp=True, eval_batch_size=1,
-                generation_config={"max_tokens": 512, "temperature": 0.0}))
-            if not reports:
-                raise RuntimeError("EvalScope returned no report")
-            report = reports.get(kind_type) or next(iter(reports.values()))
-            return {"ok": True, "score": report.score,
-                    "scores": {metric.name: metric.score for metric in report.metrics},
-                    "samples": report.num, "ollama_digest": live.get(temp_name), "gguf_sha256": cost["sha256"]}
+        result = (score_parts(temp_name, parts, kind_type, limit) if parts
+                  else score_answers(temp_name, dataset, kind_type, limit))
+        return {**result, "ollama_digest": live.get(temp_name), "gguf_sha256": cost["sha256"]}
     except Exception as exc:  # each model records its own failure; the other can still succeed
         return {"ok": False, "error": str(exc)[:400]}
     finally:
@@ -206,7 +264,7 @@ def load_tokenizer(folders):
     raise error or RuntimeError("no tokenizer folder")
 
 
-def token_loss(model, tokenizer, rows, device) -> tuple[float, float]:
+def token_loss(model, tokenizer, rows, device) -> tuple[float, float, int]:
     import torch
 
     total_loss = 0.0
@@ -233,10 +291,11 @@ def token_loss(model, tokenizer, rows, device) -> tuple[float, float]:
     average = total_loss / total_tokens
     if not math.isfinite(average):
         raise RuntimeError("the text evaluation produced a non-finite loss")
-    return average, math.exp(min(average, 700.0))
+    return average, math.exp(min(average, 700.0)), total_tokens
 
 
-def evaluate_text_model(label: str, source: str, target_kind: str, base_model: str | None, rows) -> dict:
+def evaluate_text_model(label: str, source: str, target_kind: str, base_model: str | None, rows,
+                        parts=None) -> dict:
     model = None
     tokenizer = None
     torch = None
@@ -298,9 +357,17 @@ def evaluate_text_model(label: str, source: str, target_kind: str, base_model: s
         model.to(device)
         model.eval()
         tokenizer = load_tokenizer(tokenizer_folders)
-        loss, perplexity = token_loss(model, tokenizer, rows, device)
-        return {"ok": True, "score": loss, "scores": {"loss": loss, "perplexity": perplexity},
-                "samples": len(rows)}
+
+        def score(texts) -> dict:
+            loss, perplexity, tokens = token_loss(model, tokenizer, texts, device)
+            return {"ok": True, "score": loss, "scores": {"loss": loss, "perplexity": perplexity},
+                    "samples": len(texts), "tokens": tokens}
+        if not parts:
+            return score(rows)
+        result = combine([{"name": part["name"], **score(part["texts"])} for part in parts], "tokens")
+        # The perplexity of all texts is that of their mean loss, not the mean of their perplexities.
+        result["scores"]["perplexity"] = math.exp(min(result["score"], 700.0))
+        return result
     except Exception as exc:  # each model records its own failure; the other can still succeed
         return {"ok": False, "error": str(exc)[:400]}
     finally:
@@ -327,26 +394,32 @@ def main():
     sys.path.insert(0, str(SWIFT))
     mode = job["mode"]
     rows = None
+    try:
+        parts = load_parts(EVAL / "parts.json", dataset)
+    except (ValueError, KeyError, TypeError) as exc:
+        fail(str(exc))
     if mode == "text":
         try:
             rows = load_text_rows(dataset, job["limit"])
-        except ValueError as exc:
+            for part in parts or []:
+                part["texts"] = [json.loads(line)["text"] for line in part["lines"][:job["limit"]]]
+        except (ValueError, KeyError, TypeError) as exc:
             fail(str(exc))
         kind_type = "text"
         for name in ("HF_HUB_OFFLINE", "HF_DATASETS_OFFLINE", "TRANSFORMERS_OFFLINE"):
             os.environ.setdefault(name, "1")
     else:
         import measure
-        kind_type = measure.dataset_type(dataset, None)
+        kind_type, _ = measure.dataset_type(dataset, None)
     if not job["models"]:
         fail("no model to evaluate")
     models = {}
     for label in job["models"]:
         source = job["target"] if label == job["target_label"] else job["base_model"]
         if mode == "text":
-            models[label] = evaluate_text_model(label, source, job["target_kind"], job["base_model"], rows)
+            models[label] = evaluate_text_model(label, source, job["target_kind"], job["base_model"], rows, parts)
         else:
-            models[label] = evaluate_model(label, source, job["id"], dataset, kind_type, job["limit"])
+            models[label] = evaluate_model(label, source, job["id"], dataset, kind_type, job["limit"], parts)
     cp, base = models.get(job["target_label"]), models.get("base")
     difference = None
     if cp and base and cp.get("ok") and base.get("ok"):
@@ -356,7 +429,9 @@ def main():
               "target_kind": job["target_kind"], "target": job["target"], "model": job["model"],
               "mode": mode, "metric": "loss" if mode == "text" else "score",
               "dataset": {"name": job.get("dataset_name") or dataset.name, "sha256": sha256(dataset),
-                          "type": kind_type, "limit": job["limit"]},
+                          "type": kind_type, "limit": job["limit"],
+                          **({"parts": [{"name": part["name"], "rows": len(part["lines"])} for part in parts]}
+                             if parts else {})},
               "models": models, "difference": difference}
     write_json(EVAL / "result.json", result)
     if not any(item.get("ok") for item in models.values()):

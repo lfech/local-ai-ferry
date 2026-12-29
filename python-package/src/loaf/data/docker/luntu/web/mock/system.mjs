@@ -522,6 +522,12 @@ export function createSystem(getFx, later) {
 		'model.delete': { perm: 'm.edit', check: (b) => (modelRow(b) ? null : 'No such model.'),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: modelRow(b)[4] ? 'This is a default model. loaf does not download it again unless you restore it.' : 'Chats or trainings that used it need another model.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { const row = modelRow(b); if (row[4]) (sys().models.missingDefaults ??= []).push(b.name); sys().models[b.kind] = sys().models[b.kind].filter((m) => m !== row); if (b.kind === 'research') fx().models = fx().models.filter((m) => m.path !== `/models/${b.name}`); } },
+		// As commands.py: Luntu's delete of a Hugging Face download, which the guard checks, runs and lists in Activity.
+		'dataset.delete': { perm: 'm.edit',
+			check: (b) => (/^[A-Za-z0-9][\w.-]{0,254}$/.test(b.entry ?? '') && !String(b.entry).includes('..') && fx().datasets.some((x) => x.source === 'downloads' && x.folder === b.entry)
+				? null : `There is no download ${trim(b.entry)} in hub/ of the research datasets.`),
+			preview: (b) => ({ title: `Delete the download ${b.entry}?`, text: 'Every account loses its dataset files. Jobs and checkpoints that used them stay.', docker: [], verb: 'Delete', danger: true }),
+			run: (b) => { fx().datasets = fx().datasets.filter((x) => !(x.source === 'downloads' && x.folder === b.entry)); }, seconds: 1 },
 		'model.rename': { perm: 'm.edit', check: (b) => (!modelRow(b) ? 'No such model.' : /^[\w.:-]+$/.test(b.new ?? '') ? null : 'Use letters, digits, dot, hyphen and colon.'),
 			preview: (b) => ({ title: `Rename ${b.name}?`, text: `The new name is ${b.new}.`, docker: [], verb: 'Rename' }), run: (b) => { modelRow(b)[0] = b.new; } },
 		'model.keep': { perm: 'r.publish', check: (b) => {

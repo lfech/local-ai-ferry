@@ -318,7 +318,7 @@ class Luntu:
         missing = not (self.dataset_folder(account, dataset["id"]) / datasets.DATA_FILE).is_file()
         valid = bool(dataset["valid"])
         return {"id": dataset["id"], "name": dataset["name"], "project": dataset["project"], "rows": dataset["rows"],
-                "format": dataset["format"], "readonly": False, "source": dataset["origin"], "valid": valid,
+                "format": dataset["format"], "collection": dataset["collection"], "readonly": False, "source": dataset["origin"], "valid": valid,
                 "errors": dataset["errors"], "missing": missing,
                 "status": "missing" if missing else "ok" if valid else "invalid"}
 
@@ -327,6 +327,11 @@ class Luntu:
         item = {"id": identifier, "name": source["name"], "project": None, "rows": None, "format": None,
                 "readonly": True, "importable": source["importable"], "source": source["source"], "valid": True,
                 "errors": [], "missing": False, "status": "ok"}
+        if source["source"] == "downloads":
+            # The entry of hub/ that a delete removes as a whole: the repository folder (or a single top-level file).
+            item["folder"] = source["name"].split("/", 1)[0]
+            if item["folder"] != source["name"]:
+                item["collection"] = datasets.download_name(item["folder"])
         if check or not source["importable"]:
             result = self.source_check(source["local"])
             item.update(rows=result["rows"], format=result["format"], valid=not result["errors"], errors=result["errors"],
@@ -559,9 +564,11 @@ class Luntu:
         return metrics.eta_from_log(text)
 
     def dataset_name(self, account: str, identifier: str) -> str:
-        """The name that a run shows for a dataset; the id when the dataset is gone."""
+        """The name that a run shows for a dataset; the id when the dataset is gone. A shared dataset has its path in its
+        id: a list of runs with many datasets must not walk the volume for each of them."""
         record = self.store.dataset(account, identifier)
-        return record["name"] if record else (self.sources().get(identifier) or {}).get("name", identifier)
+        label, _, path = identifier.partition(":")
+        return record["name"] if record else path.replace(":", "/") if path and label in ("downloads", "sources") else identifier
 
     def input_dataset(self, account: str, path) -> str:
         """The name of the dataset behind a worker path; the file name for a downloaded dataset."""

@@ -15,9 +15,15 @@ passwords with the day of their creation, and an export with passwords takes all
 exports shows which ones a saved password opens. While a restore replaces research data, Luntu refuses changes to it. The
 output of an entry in Activity no longer repeats its Docker commands.
 
-Luntu's recipe picker shows the training methods by phase, with the GPU memory from which a model of a chosen size fits,
-and the Evaluation page ranks the results per dataset and shows every score. Fine-tuning works offline again: the training
-worker of v0.16 tried to load a kernel from Hugging Face at the start and failed.
+Luntu's recipe picker shows the training methods by phase, with the GPU memory from which a model of a chosen size fits, and
+the Evaluation page ranks the results per dataset and shows every score. A new Presets page generates good training settings
+from a few plain answers or edits every argument, and saves them per account or as a file that the Advanced drawer imports
+again. The dataset download takes a Hugging Face link and suggests datasets while typing, and both suggestion lists show
+sizes. Datasets that belong together are one line, trainings and evaluations choose them in a picker, one evaluation covers
+up to 200 datasets with a score for each, and one training can be shown with a comparison of its steps. System resources
+sets how often it updates. A downloaded dataset can be deleted through the command guard, which Activity lists. Pages show
+placeholders while they load. Fine-tuning works offline again: the training worker of v0.16 tried to load a kernel from
+Hugging Face at the start and failed.
 
 Before the upgrade, export the chats: Open WebUI converts its database at the first start, and v0.16 cannot read it afterwards.
 

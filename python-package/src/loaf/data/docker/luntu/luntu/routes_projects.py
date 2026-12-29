@@ -2,7 +2,8 @@
 
 from aiohttp import web
 
-from .common import fail, NAME_TEXT
+from . import jobs
+from .common import fail
 from .handlers import body, Handlers, route
 from .store import UNFINISHED
 
@@ -21,7 +22,7 @@ class ProjectRoutes(Handlers):
     async def create_project(self, request):
         data = await body(request)
         name, description = data.get("name"), data.get("description") or ""
-        if not isinstance(name, str) or not NAME_TEXT.fullmatch(name.strip()) or not isinstance(description, str) or len(description) > 2000:
+        if not isinstance(name, str) or not jobs.NAME_TEXT.fullmatch(name.strip()) or not isinstance(description, str) or len(description) > 2000:
             fail("a training needs a name of up to 80 characters")
         if self.store.project_by_name(request["account"], name.strip()):
             fail("you already have a training with this name")

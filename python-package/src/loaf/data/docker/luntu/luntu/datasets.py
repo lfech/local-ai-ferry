@@ -1,17 +1,18 @@
-"""Validation of MS-SWIFT JSONL datasets: messages, query-response, preference, KTO and text rows."""
+"""Validation of MS-SWIFT JSONL datasets: messages, query-response, preference, KTO, text and labelled text rows."""
 
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import time
 
 QUERY_KEYS = ("query", "prompt", "input", "instruction", "question", "problem")
 RESPONSE_KEYS = ("response", "answer", "output", "solution", "completion")
 MAX_ERRORS = 20
 SAMPLE_ROWS = 5
-FORMATS = {"sft": ("messages", "query-response"), "pt": ("text", "messages"), "rlhf": ("preference",)}
+FORMATS = {"sft": ("messages", "query-response"), "pt": ("text", "text-label", "messages"), "rlhf": ("preference",)}
 
 
 def message_pairs(row: dict) -> list | None:
@@ -62,7 +63,10 @@ def classify(row) -> tuple[str | None, str | None]:
     if "text" in row:
         if not isinstance(row["text"], str) or not row["text"].strip():
             return None, "text must be a non-empty string"
-        return "text", None
+        # A question in `text` with its answer in `label`, as small benchmarks have it. It trains like any text, and an
+        # evaluation asks the question.
+        label = row.get("label")
+        return ("text-label" if isinstance(label, str) and label.strip() else "text"), None
     return None, "the row has no messages, no query and response, and no text"
 
 
@@ -100,6 +104,8 @@ def validate_file(path: str | Path) -> dict:
             errors.append("the file is not UTF-8 text")
     if not rows and not errors:
         errors.append("the file has no rows")
+    if set(formats) == {"text", "text-label"}:  # only some rows are labelled: plain text
+        formats = {"text": 1}
     if len(formats) > 1:
         errors.append("the rows mix formats: " + ", ".join(f"{kind} from line {line}" for kind, line in formats.items()))
     hidden = len(errors) - MAX_ERRORS
@@ -203,6 +209,63 @@ def length_stats(paths, max_length: int) -> dict | None:
             "samples_split": split}
 
 
+PROFILE_ROWS = 20000
+PROFILE_CHARS = 64 << 20
+
+
+def length_profile(path: str | Path, rows: int = PROFILE_ROWS, chars: int = PROFILE_CHARS) -> dict | None:
+    """`{rows, sampled, p50, p90, p95, longest}`: the estimated tokens of the longest sequence of each row, read from at
+    most the first `rows` rows and `chars` characters of the file (`sampled` when it stopped early). None when the file
+    cannot be read or holds no row."""
+    lengths: list[int] = []
+    read, sampled = 0, False
+    try:
+        with open(path, encoding="utf-8") as stream:
+            for line in stream:
+                read += len(line)
+                if read > chars or len(lengths) >= rows:
+                    sampled = True
+                    break
+                if not line.strip():
+                    continue
+                try:
+                    counts = sequence_tokens(json.loads(line))
+                except ValueError:
+                    continue
+                if counts:
+                    lengths.append(max(counts))
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not lengths:
+        return None
+    lengths.sort()
+
+    def share(fraction: float) -> int:
+        return lengths[min(len(lengths) - 1, max(0, math.ceil(fraction * len(lengths)) - 1))]
+    return {"rows": len(lengths), "sampled": sampled, "p50": share(0.5), "p90": share(0.9), "p95": share(0.95),
+            "longest": lengths[-1]}
+
+
+def set_record(folder: str | Path, **fields) -> None:
+    """Change fields of dataset.json, which a restore reads; a folder without a usable record stays as it is."""
+    record = Path(folder) / RECORD_FILE
+    try:
+        data = json.loads(record.read_text(encoding="utf-8"))
+        data.update(fields)
+        temporary = Path(folder) / f".{RECORD_FILE}.part"
+        temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temporary, record)
+    except (OSError, ValueError, AttributeError):
+        pass
+
+
+def download_name(folder: str) -> str:
+    """The repository of a folder in hub/: `owner--name` or, for a second revision, `owner--name--COMMIT`."""
+    revision = re.fullmatch(r"(.+?)--([0-9a-f]{12})", folder)
+    name, commit = revision.groups() if revision else (folder, "")
+    return name.replace("--", "/", 1) + (f" ({commit[:7]})" if commit else "")
+
+
 def first_rows(path: str | Path, count: int = 20) -> list:
     rows = []
     try:
@@ -234,7 +297,8 @@ def command_accepts(command: str, kind: str | None, rlhf_type: str | None = None
     allowed = accepted_formats(command, rlhf_type)
     if kind in allowed:
         return None
-    return f"{command} training needs {' or '.join(allowed)} rows, this dataset has {kind or 'no valid format'}"
+    named = [name for name in allowed if name != "text-label"]  # a kind of text
+    return f"{command} training needs {' or '.join(named)} rows, this dataset has {kind or 'no valid format'}"
 
 
 DATA_FILE = "data.jsonl"

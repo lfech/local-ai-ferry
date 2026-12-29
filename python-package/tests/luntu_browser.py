@@ -11,7 +11,8 @@ does not hide and return, or a theme that does not change the page.
 The control center is walked too, as several accounts (?as=NAME on the fixture server): the sidebar and its folding, locked
 entries, the confirmation dialog, sorting, configuration edits, secrets, the account panel, a Viewer without changing buttons,
 a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, a chain of
-training steps with resume, notes and the comparison, the audit events, and load errors, row errors and notes. --only NAME runs one.
+training steps with resume, notes and the comparison, the audit events, load errors, row errors and notes, the Presets
+page with its preset file, and the Hugging Face fields (links, suggestions with sizes, deleting a download). --only NAME runs one.
 A deployment as after a year of work (POST api/mock/scale) checks that every page stays short, with its lists below its work,
 searched and in pages. The Help tool is checked with disabled buttons, selections, dialogs and the keyboard, and the guide with it.
 """
@@ -20,6 +21,7 @@ import argparse
 import json
 import pathlib
 import sys
+import time
 
 from playwright.sync_api import sync_playwright
 
@@ -172,6 +174,23 @@ def resources_and_about(page, url: str, theme: str, out: pathlib.Path, failures:
     shown = {m.get_attribute("aria-label") + " " + m.get_attribute("aria-valuenow") for m in popup.get_by_role("meter").all()}
     check(page, shown == {"CPU 14", "Memory 42", "Utilization 93", "Memory 71"}, f"the resource popup shows its four meters (got {sorted(shown)})", failures)
     page.screenshot(path=str(out / f"{theme}-resources.png"))
+    pause = popup.get_by_test_id("resource-pause")
+    check(page, pause.input_value() == "5" and [o.strip() for o in pause.locator("option").all_inner_texts()] == [f"{n} seconds" for n in (2, 5, 10, 30, 60)],
+          "the resources are updated every 5 seconds, and 2 to 60 can be chosen", failures)
+    asked: list[float] = []
+    count = lambda r: r.url.endswith("/api/gpus") and asked.append(time.monotonic())
+    page.on("request", count)
+    pause.select_option("2")
+    page.wait_for_timeout(4600)
+    fast = len(asked)
+    pause.select_option("60")
+    page.wait_for_timeout(300)
+    asked.clear()
+    page.wait_for_timeout(5500)
+    page.remove_listener("request", count)
+    check(page, fast == 3 and not asked, f"the choice sets the pace: at once and then every 2 seconds, or rarely (got {fast} and {len(asked)})", failures)
+    check(page, page.evaluate("localStorage.getItem('luntu-resource-pause')") == "60", "this browser keeps the choice", failures)
+    pause.select_option("5")
     page.keyboard.press("Escape")
     page.wait_for_timeout(100)
     check(page, popup.count() == 0, "Escape closes the resource popup", failures)
@@ -357,16 +376,25 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     # Several datasets: the project's own seeds the step, a second one is added as a chip, the validation choice excludes both
     chips = card.get_by_test_id("dataset-chip")
     if chips.count() == 0:
-        card.get_by_test_id("step-dataset").select_option(label="pcb-qa v2")
+        pick(page, card.get_by_test_id("step-dataset"), "pcb-qa v2")
     check(page, chips.count() == 1, "the step starts with one dataset chip", failures)
-    card.get_by_test_id("step-dataset").select_option(label="pcb-val.jsonl")
-    check(page, chips.count() == 2, "a second dataset is added as a chip", failures)
-    check(page, card.get_by_test_id("step-eval").locator("optgroup option").filter(has_text="pcb-val.jsonl").count() == 0,
-          "the validation choice excludes the chosen datasets", failures)
-    check(page, card.get_by_test_id("step-dataset").locator("option", has_text="pcb-qa v2").count() == 0, "a chosen dataset is not offered again", failures)
-    check(page, card.get_by_test_id("step-dataset").locator("option:disabled", has_text="pcb-corpus").count() == 1, "a dataset of another format is disabled", failures)
     plans: list[str] = []
     page.on("request", lambda r: r.url.endswith("api/runs/plan") and plans.append(r.post_data or ""))
+    pick(page, card.get_by_test_id("step-dataset"), "pcb-val.jsonl")
+    check(page, chips.count() == 2, "a second dataset is added as a chip", failures)
+    check(page, card.get_by_test_id("step-eval").locator("option").filter(has_text="pcb-val.jsonl").count() == 0,
+          "the validation choice excludes the chosen datasets", failures)
+    card.get_by_test_id("step-dataset").click()
+    picker_box = page.get_by_test_id("dataset-picker")
+    check(page, picker_box.get_by_role("checkbox", name="pcb-qa v2").is_checked() and "2 datasets, 4420 rows" in picker_box.get_by_test_id("picker-sum").inner_text(),
+          "the picker marks what is chosen and adds up its rows", failures)
+    check(page, picker_box.get_by_text("pcb-corpus", exact=True).count() == 0, "a dataset of another format is not offered", failures)
+    picker_box.get_by_test_id("picker-unfit").check()
+    corpus = picker_box.get_by_test_id("picker-dataset").filter(has_text="pcb-corpus")
+    check(page, corpus.get_by_role("checkbox").is_disabled() and "format text" in corpus.inner_text(), "on request it is shown with the reason", failures)
+    page.screenshot(path=str(out / f"{theme}-dataset-picker.png"))
+    page.keyboard.press("Escape")
+    picker_box.wait_for(state="detached")
     page.wait_for_timeout(600)
     check(page, any('"datasets":["d2","samples:pcb-val.jsonl"]' in body for body in plans), "all chosen datasets reach the plan as datasets", failures)
     page.screenshot(path=str(out / f"{theme}-step-two-datasets.png"))
@@ -378,7 +406,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     main = card.locator(".fields")
     check(page, main.locator("select:not(.preset-select), input").count() + main.locator(".chip").count() <= 5, "a step card shows at most five settings in its first row", failures)
     check(page, card.get_by_test_id("step-more").locator("input, select").count() <= 5, "the other essentials stand in a second row of at most five", failures)
-    card.get_by_test_id("step-eval").select_option(label="pcb-val.jsonl")
+    card.get_by_test_id("step-eval").select_option(label="Validate on pcb-val.jsonl")
     page.wait_for_function("[...document.querySelectorAll('.step .chip')].some((c) => c.textContent.includes('auto:'))")
     page.wait_for_timeout(600)
     check(page, any('"val_dataset":"samples:pcb-val.jsonl"' in body for body in plans), "a validation dataset id reaches the plan as val_dataset", failures)
@@ -709,6 +737,17 @@ def yes(page) -> None:
     """Confirms the open question; its dialog closes when the action has run."""
     page.get_by_test_id("confirm-yes").click()
     page.wait_for_selector("[data-testid=confirm]", state="detached")
+
+
+def pick(page, button, *wanted: str) -> None:
+    """Chooses datasets, or whole collections, in the picker that the button opens."""
+    button.click()
+    box = page.get_by_test_id("dataset-picker")
+    for name in wanted:
+        line = box.locator("[data-testid=picker-dataset], [data-testid=picker-collection]").filter(has=page.get_by_text(name, exact=True))
+        line.get_by_role("checkbox").check()
+    box.get_by_test_id("picker-done").click()
+    box.wait_for(state="detached")
 
 
 def settle(page, ms: int = 450) -> None:
@@ -1190,7 +1229,7 @@ def training_chain(page, url: str, theme: str, out: pathlib.Path, failures: list
     first_model.select_option("/models/qwen2.5-0.5b-instruct")
     for i, data in enumerate(("pcb-corpus", "pcb-qa v2", "pcb-preference.jsonl")):
         if steps.nth(i).get_by_test_id("dataset-chip").count() == 0:
-            steps.nth(i).get_by_test_id("step-dataset").select_option(label=data)
+            pick(page, steps.nth(i).get_by_test_id("step-dataset"), data)
     chosen = [steps.nth(i).get_by_test_id("step-model").locator("option:checked").inner_text() for i in (1, 2)]
     check(page, all("step" in c.lower() for c in chosen), f"a later step starts from the result of the one before it (got {chosen})", failures)
     page.wait_for_function("document.querySelectorAll('[data-testid=step-cost]').length === 3")
@@ -1782,6 +1821,8 @@ def secrets(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     row.get_by_test_id("secret-eye").click()
     page.wait_for_selector("text=mock-openlit-password")
     page.goto(url + "#/jobs")
+    # A typed address reloads the page, and an address typed before that ends is lost.
+    page.get_by_role("heading", name="Jobs", exact=True).wait_for()
     open_page(page, url, "secrets")
     page.get_by_test_id("secret-row").first.wait_for()
     check(page, "mock" not in page.locator("main").inner_text(), "a shown value is hidden when the page is left", failures)
@@ -1969,7 +2010,10 @@ def other_research(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.get_by_test_id("recipe-sft-lora").click()
     step = page.get_by_test_id("train-step")
     step.get_by_test_id("step-cost").wait_for()
-    options = step.get_by_test_id("step-dataset").inner_text() + step.get_by_test_id("step-model").inner_text()
+    step.get_by_test_id("step-dataset").click()
+    page.get_by_test_id("picker-unfit").check()
+    options = page.get_by_test_id("dataset-picker").inner_text() + step.get_by_test_id("step-model").inner_text()
+    page.keyboard.press("Escape")
     check(page, "pcb-qa" not in options and "r1/" not in options and "mira-qa" in step.inner_text(), "a step offers no dataset or checkpoint of a third account", failures)
     page.screenshot(path=str(out / f"{theme}-other-train.png"))
     page.wait_for_function("() => !document.querySelector('[data-testid=step-start]').disabled")
@@ -1979,8 +2023,11 @@ def other_research(browser, url: str, theme: str, out: pathlib.Path, failures: l
     check(page, newest["owner"]["name"] == "mira" and not newest["read_only"], "a step started in another account's training belongs to its owner", failures)
     page.goto(url + "#/evaluation?run=r10")
     page.get_by_test_id("evaluation-form").wait_for()
-    check(page, "For mira" in page.get_by_test_id("evaluation-form").inner_text() and "pcb-qa" not in page.get_by_test_id("evaluation-dataset").inner_text()
-          and "mira-qa" in page.get_by_test_id("evaluation-dataset").inner_text(), "an evaluation is for the owner and offers the owner's data", failures)
+    acting = page.get_by_test_id("evaluation-form").inner_text()
+    page.get_by_test_id("evaluation-dataset").click()
+    offered = page.get_by_test_id("dataset-picker").inner_text()
+    page.keyboard.press("Escape")
+    check(page, "For mira" in acting and "pcb-qa" not in offered and "mira-qa" in offered, "an evaluation is for the owner and offers the owner's data", failures)
     page.goto(url + "#/models")
     unfold(page, "publish-promote")
     page.get_by_test_id("promote-training").select_option(label="writing-helper (mira)")
@@ -2563,6 +2610,198 @@ def parity_controls(page, url: str, theme: str, out: pathlib.Path, failures: lis
     page.wait_for_selector("[data-testid=measure-dialog]", state="detached")
 
 
+def presets_page(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The Presets page: answers give values with reasons and a memory verdict, the expert form changes them, the preset is
+    saved and downloaded, a file with a built-in name is refused, a built-in preset is edited as a copy and an own preset
+    again, the argument groups start folded with their counts, and a step's Advanced drawer imports the file."""
+    page.goto(url + "#/presets")
+    table = page.get_by_test_id("presets-values")
+    table.wait_for()
+    page.get_by_test_id("presets-gpu").select_option("typed")
+    page.get_by_test_id("presets-gpu-gib").fill("2")
+    page.wait_for_function("document.querySelector('[data-testid=presets-memory]')?.textContent.includes('does not fit')")
+    check(page, table.locator("tbody tr").count() >= 5 and table.locator("tbody tr td:nth-child(3)").first.inner_text().strip() != "",
+          "the guided mode lists values with a reason and says what does not fit", failures)
+    page.get_by_test_id("presets-aim-quick").click()
+    page.wait_for_function("document.querySelector('[data-testid=presets-values]')?.textContent.includes('max_steps')")
+    page.screenshot(path=str(out / f"{theme}-presets.png"))
+    page.get_by_test_id("presets-to-expert").click()
+    editor = page.get_by_test_id("presets-editor")
+    editor.get_by_role("searchbox").fill("max_length")
+    editor.locator("#f-max_length").fill("512")
+    editor.locator("#f-max_length").blur()
+    page.wait_for_function("document.querySelector('[data-testid=presets-expert-memory]')?.textContent.includes('GiB')")
+    page.get_by_test_id("presets-name").fill("browser preset")
+    page.get_by_test_id("presets-save-button").click()
+    page.get_by_test_id("presets-message").wait_for()
+    check(page, page.get_by_test_id("presets-saved-row").filter(has_text="browser preset").count() == 1,
+          "the expert mode saves the preset of every training type", failures)
+    with page.expect_download() as saved:
+        page.get_by_test_id("presets-download").click()
+    document = json.loads(pathlib.Path(saved.value.path()).read_text(encoding="utf-8"))
+    check(page, saved.value.suggested_filename == "browser-preset.loaf-preset.json" and document["format"] == "loaf-preset"
+          and document["commands"]["sft"]["max_length"] == 512, "the preset downloads as a .loaf-preset.json file", failures)
+    page.get_by_test_id("presets-file-input").set_input_files(files=[{"name": "dora.loaf-preset.json", "mimeType": "application/json",
+                                                                      "buffer": json.dumps({**document, "name": "DoRA"}).encode()}])
+    page.get_by_test_id("presets-error").wait_for()
+    check(page, "built-in" in page.get_by_test_id("presets-error").inner_text(), "a file with a built-in name is refused", failures)
+
+    # A built-in preset is edited as a copy under a free name; the groups start folded with what they set
+    builtin = page.get_by_test_id("presets-builtin-row").filter(has_text="rsLoRA")
+    check(page, builtin.count() == 1 and "pt, sft, rlhf" in builtin.inner_text()
+          and page.get_by_test_id("presets-builtin-row").filter(has_text="NEFTune").inner_text().count("sft") == 1,
+          "the built-in presets are listed with their training types", failures)
+    page.set_viewport_size({"width": 420, "height": 860})
+    check(page, page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+          and builtin.get_by_test_id("presets-builtin-copy").is_visible(), "the preset lists fit a narrow window", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    builtin.get_by_test_id("presets-builtin-copy").click()
+    page.wait_for_function("document.querySelector('[data-testid=presets-name]')?.value === 'rsLoRA (copy)'")
+    check(page, "copy of the built-in preset rsLoRA" in page.get_by_test_id("presets-editing").inner_text()
+          and page.get_by_test_id("presets-description").input_value() != "",
+          "Edit a copy loads the built-in preset with a free name and its description", failures)
+    editor.get_by_role("searchbox").fill("")
+    groups = editor.get_by_test_id("schema-group")
+    lora = editor.locator("[data-testid=schema-group][data-group=LoRA]")
+    lora.wait_for(state="attached")
+    folded = lambda: page.evaluate("[...document.querySelectorAll('[data-testid=presets-editor] [data-testid=schema-group]')].every((d) => !d.open)")
+    check(page, groups.count() >= 3 and folded() and lora.get_by_test_id("schema-group-set").inner_text() == "2 set"
+          and all(page.get_by_test_id(f"presets-tab-{c}").inner_text().endswith("2") for c in ("pt", "sft", "rlhf")),
+          "every argument group starts folded and says how many values it sets", failures)
+    page.screenshot(path=str(out / f"{theme}-presets-expert.png"))
+    editor.get_by_role("searchbox").fill("rslora")
+    page.wait_for_function("document.querySelector('[data-testid=presets-editor] [data-group=LoRA]')?.open === true")
+    check(page, groups.count() == 1, "a search opens the group that matches", failures)
+    editor.get_by_role("searchbox").fill("")
+    page.wait_for_function("[...document.querySelectorAll('[data-testid=presets-editor] [data-testid=schema-group]')].every((d) => !d.open)")
+    lora.locator("summary").click()
+    editor.locator("#f-lora_alpha").fill("12")
+    editor.locator("#f-lora_alpha").blur()
+    editor.get_by_role("searchbox").fill("lora")
+    editor.get_by_role("searchbox").fill("")
+    check(page, lora.evaluate("(d) => d.open") and groups.count() >= 3 and editor.locator("details[open]").count() == 1,
+          "a group that the user opened stays open after a search", failures)
+    page.get_by_test_id("presets-save-button").click()
+    page.wait_for_function("document.querySelector('[data-testid=presets-message]')?.textContent.includes('Saved \"rsLoRA (copy)\"')")
+    copy = page.get_by_test_id("presets-saved-row").filter(has_text="rsLoRA (copy)")
+    check(page, copy.count() == 1 and "pt, sft, rlhf" in copy.inner_text()
+          and page.get_by_test_id("presets-builtin-row").filter(has_text="rsLoRA").count() == 1,
+          "the copy is saved as an own preset and the built-in stays", failures)
+
+    # An own preset opens with the values of every training type and replaces itself
+    page.get_by_test_id("presets-saved-row").filter(has_text="browser preset").get_by_test_id("presets-saved-edit").click()
+    page.wait_for_function("document.querySelector('[data-testid=presets-name]')?.value === 'browser preset'")
+    editor.get_by_role("searchbox").fill("max_length")
+    check(page, "Editing your preset browser preset" in " ".join(page.get_by_test_id("presets-editing").inner_text().split())
+          and editor.locator("#f-max_length").input_value() == "512"
+          and all(not page.get_by_test_id(f"presets-tab-{c}").inner_text().endswith(" 0") for c in ("pt", "sft", "rlhf")),
+          "Edit loads the own preset with its name and the values of every training type", failures)
+    editor.locator("#f-max_length").fill("768")
+    editor.locator("#f-max_length").blur()
+    page.get_by_test_id("presets-save-button").click()
+    page.get_by_test_id("confirm").wait_for()
+    yes(page)
+    page.wait_for_function("document.querySelector('[data-testid=presets-message]')?.textContent.includes('Saved \"browser preset\"')")
+    own = page.get_by_test_id("presets-saved-row").filter(has_text="browser preset")
+    with page.expect_download() as replaced:
+        own.get_by_role("button", name="Download browser preset").click()
+    stored = json.loads(pathlib.Path(replaced.value.path()).read_text(encoding="utf-8"))
+    check(page, own.count() == 1 and {**stored["shared"], **stored["commands"]["sft"]}["max_length"] == 768,
+          "saving the edited preset under its name replaces it", failures)
+    page.goto(url + "#/trainings/p1")
+    page.get_by_test_id("stage-train").click()
+    page.get_by_test_id("add-step").click()
+    page.get_by_test_id("recipe-sft-lora").click()
+    step = page.get_by_test_id("train-step").last
+    step.get_by_test_id("step-advanced").click()
+    page.get_by_test_id("preset-file-input").set_input_files(files=[{"name": "browser-preset.loaf-preset.json", "mimeType": "application/json",
+                                                                     "buffer": json.dumps(document).encode()}])
+    page.get_by_test_id("preset-import-save").wait_for()
+    page.get_by_test_id("drawer-done").click()
+    check(page, f"({len(document['commands']['sft']) + len(document['shared'])})" in step.get_by_test_id("step-advanced").inner_text(),
+          "the Advanced drawer imports the file's values of its training type", failures)
+
+
+def hub_downloads(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The Hugging Face fields of System > Models and Datasets: a pasted link is read, suggestions show their sizes and are
+    chosen with the keyboard, and a downloaded dataset is deleted as a whole after a question, by a command of the
+    command guard that Activity lists."""
+    def suggestions(field: str, text: str):
+        box = page.get_by_test_id(field)
+        box.fill("")
+        box.press_sequentially(text, delay=15)
+        listbox = page.get_by_test_id(f"{field}-suggestions")
+        listbox.wait_for()
+        return box, listbox
+
+    open_page(page, url, "models")
+    box, listbox = suggestions("model-repo", "qwen")
+    check(page, "4.2B params" in listbox.inner_text() and listbox.get_by_role("option").count() == 1
+          and box.get_attribute("aria-expanded") == "true", "a chat model suggestion shows its parameters", failures)
+    box.press("ArrowDown")
+    box.press("Enter")
+    check(page, box.input_value() == "ggml-org/Qwen3.5-4B-GGUF" and page.get_by_test_id("model-repo-suggestions").count() == 0,
+          "Arrow down and Enter choose a model suggestion", failures)
+    page.get_by_test_id("model-kind").nth(1).click()
+    box, listbox = suggestions("model-repo", "qwen3.5")
+    check(page, "4.2B params · 8.42 GB" in listbox.inner_text(), "a research model suggestion shows parameters and size", failures)
+    page.screenshot(path=str(out / f"{theme}-model-suggestions.png"))
+    box.press("Escape")
+    check(page, page.get_by_test_id("model-repo-suggestions").count() == 0, "Escape closes the suggestions", failures)
+    box.fill("https://huggingface.co/Qwen/Qwen3.5-4B/tree/v2/config.json?x=1")
+    canonical = page.get_by_test_id("model-canonical")
+    canonical.wait_for()
+    check(page, "hf.co/Qwen/Qwen3.5-4B at v2" in canonical.inner_text() and page.get_by_test_id("model-download").is_enabled(),
+          "the model field reads a full link with its revision", failures)
+
+    page.goto(url + "#/datasets")
+    page.get_by_test_id("add-download").click()
+    box, listbox = suggestions("dataset-repo", "alpaca")
+    sizes = listbox.get_by_test_id("suggestion-size")
+    check(page, listbox.get_by_role("option").count() == 3 and sizes.count() == 2 and "10K–100K rows · 24" in sizes.first.inner_text(),
+          "dataset suggestions show rows and size, and nothing when Hugging Face knows neither", failures)
+    page.screenshot(path=str(out / f"{theme}-dataset-suggestions.png"))
+    box.press("ArrowDown")
+    box.press("ArrowDown")
+    check(page, listbox.get_by_role("option").nth(1).get_attribute("aria-selected") == "true", "Arrow down moves through the suggestions", failures)
+    box.press("Enter")
+    check(page, box.input_value() == "yahma/alpaca-cleaned", "Enter chooses the dataset suggestion", failures)
+    box.fill("https://huggingface.co/datasets/tatsu-lab/alpaca/tree/main/data?row=1")
+    canonical = page.get_by_test_id("dataset-canonical")
+    canonical.wait_for()
+    check(page, "huggingface.co/datasets/tatsu-lab/alpaca at main" in canonical.inner_text(), "the dataset field reads a full link", failures)
+    with page.expect_request(lambda r: r.url.endswith("/api/downloads") and r.method == "POST") as sent:
+        page.get_by_role("button", name="Download", exact=True).click()
+    check(page, sent.value.post_data_json == {"kind": "dataset", "repository": "tatsu-lab/alpaca", "revision": "main"},
+          "a link downloads owner/name at its revision", failures)
+    page.reload()
+    rows = page.get_by_test_id("dataset-collection").filter(has_text="tatsu-lab/alpaca")
+    rows.first.wait_for()
+    check(page, rows.count() == 1 and "2 datasets" in rows.inner_text() and "read-only" not in rows.inner_text(), "the downloaded files are one line without a read-only mark", failures)
+    rows.get_by_test_id("collection-toggle").click()
+    inside = names(page, "[data-testid=dataset-row].inside")
+    check(page, [t.split()[0] for t in inside] == ["train", "test"] and page.locator(".inside [data-testid=dataset-delete]").count() == 0, f"it unfolds to its files by their short names (got {inside})", failures)
+    rows.get_by_test_id("collection-delete").click()
+    question = page.get_by_test_id("confirm")
+    question.wait_for()
+    check(page, "tatsu-lab--alpaca" in question.inner_text() and "2 dataset files" in question.inner_text(),
+          "deleting a download asks first and names all its files", failures)
+    yes(page)
+    page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('tatsu-lab/alpaca')")
+    check(page, rows.count() == 0,
+          "the whole download is gone", failures)
+    open_page(page, url, "activity")
+    page.wait_for_function("() => document.querySelector('main')?.innerText.includes('Delete the download tatsu-lab--alpaca')")
+    check(page, "dataset.delete tatsu-lab--alpaca" in page.locator("main").inner_text() or
+          page.get_by_text("Delete the download tatsu-lab--alpaca").count() >= 1,
+          "Activity lists the delete of the download, run by the command guard", failures)
+    page.goto(url + "#/datasets")
+    page.get_by_test_id("files-table").wait_for()
+    host = page.get_by_test_id("host-read-only")
+    check(page, host.count() == 0 or "mounts read-only" in (host.first.get_attribute("title") or ""),
+          "a raw file of the host folder says why it is read-only", failures)
+
+
 def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str], only: str | None = None) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
@@ -2575,7 +2814,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     steps = (sidebar_and_dialogs, audit_events, sorting, worker_variants, settings_file, setup_images, locked_research, configuration, secrets, account_panel, image_versions, backups,
-             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing)
+             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, hub_downloads)
     if theme == "light":
         steps = (parity_controls,) + steps
     if only:
@@ -2587,15 +2826,15 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
             check(page, False, f"{theme}: {step.__name__} stopped: {str(error).splitlines()[0]}", failures)
             page.screenshot(path=str(out / f"{theme}-failed-{step.__name__}.png"))
             page.keyboard.press("Escape")
-            page.goto(url + "#/system/overview")
+            open_page(page, url, "overview")
     for name in ("overview", "config", "models", "volumes", "backups"):
         open_page(page, url, name)
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         page.screenshot(path=str(out / f"{theme}-{name}.png"))
     # Luntu is recreated during the walk (502), and a wrong password and an invalid account name are refused on purpose.
     # A restore pauses Luntu, which then answers 503. The steps about failures get refused requests on purpose, 401 after the
-    # own password changed included.
-    refused = ("/api/me/password", "/api/accounts", "/secrets/seal", "/unlock", "/show", "/resume", "/api/runs", "/r999", "b=r999", "/api/runs/r1", "/rename")
+    # own password changed included, and a preset file with a built-in name (409).
+    refused = ("/api/me/password", "/api/accounts", "/secrets/seal", "/unlock", "/show", "/resume", "/api/runs", "/r999", "b=r999", "/api/runs/r1", "/rename", "/api/presets/import")
     problems = [p for p in problems if not any(code in p for code in ("502", "503", "401"))
                 and not (any(f"status of {code}" in p for code in ("400", "404", "409", "429", "500")) and p.split("?")[0].endswith(refused) or "b=r999" in p or "/r999" in p)]
     check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
@@ -2613,6 +2852,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
 # The pages of a training deployment and the topic that the Help tool shows for each of them.
 PAGES = {
     "trainings": "page.trainings", "trainings/ps1": "page.training", "datasets": "page.datasets", "checkpoints": "page.checkpoints",
+    "presets": "page.presets",
     "jobs": "page.jobs", "jobs/rs1x1": "page.job", "compare": "page.compare", "evaluation": "page.evaluation", "models": "page.publish",
     "system/overview": "page.overview", "system/config": "page.config", "system/models": "page.models", "system/secrets": "page.secrets",
     "system/images": "page.images", "system/volumes": "page.volumes", "system/backups": "page.backups", "system/activity": "page.activity",
@@ -2696,6 +2936,78 @@ def large_deployment(browser, url: str, theme: str, out: pathlib.Path, failures:
     check(page, "training=ps4" in page.url and page.locator("main tbody tr").count() >= 5
           and all("legal-assistant-05" in t for t in names(page, "main tbody tr")), "a training links to exactly its jobs", failures)
 
+    # Datasets: 111 of them in collections are four lines; a search looks into them.
+    visit(page, url, "datasets")
+    table = page.get_by_test_id("datasets-table")
+    page.get_by_test_id("datasets-search").get_by_role("searchbox").fill("tiny_qa")
+    settle(page, 200)
+    lines = page.get_by_test_id("dataset-collection")
+    check(page, lines.count() == 1 and "18 datasets" in lines.inner_text() and "text-label" in lines.inner_text() and table.get_by_test_id("dataset-row").count() == 0,
+          "a benchmark of 18 files is one line", failures)
+    page.get_by_test_id("datasets-search").get_by_role("searchbox").fill("tiny_qa pack_en")
+    settle(page, 200)
+    check(page, [t.split()[0] for t in names(page, "[data-testid=dataset-row]")] == ["pack_en_10", "pack_en_20", "pack_en_30", "pack_en_40"], "a search shows the parts that it means", failures)
+    table.get_by_role("button", name="Preview").first.click()
+    uses = page.get_by_test_id("dataset-uses")
+    uses.wait_for()
+    check(page, "0 training steps and 3 evaluations" in uses.inner_text(), f"the preview says where a dataset is used (got {uses.inner_text()})", failures)
+    page.get_by_test_id("preview-close").click()
+    page.get_by_test_id("datasets-search").get_by_role("searchbox").fill("support tickets")
+    settle(page, 200)
+    check(page, "2 trainings" in lines.inner_text() and "795" in lines.inner_text(), "an own collection adds up the rows of its trainings", failures)
+    lines.get_by_test_id("collection-rename").click()
+    page.get_by_test_id("collection-rename-input").fill("tickets by topic")
+    page.get_by_test_id("collection-rename-save").click()
+    page.get_by_test_id("datasets-search").get_by_role("searchbox").fill("tickets by topic")
+    page.wait_for_function("() => document.querySelector('[data-testid=dataset-collection]')?.innerText.includes('tickets by topic')")
+    lines.get_by_test_id("collection-toggle").click()
+    check(page, page.get_by_test_id("dataset-row").count() == 20 and page.get_by_role("button", name="Show all 30").count() == 1, "a renamed collection keeps its datasets and unfolds the first of them", failures)
+    first = page.get_by_test_id("dataset-row").first
+    first.get_by_test_id("dataset-rename").click()
+    page.get_by_test_id("dataset-collection-input").fill("")
+    page.get_by_test_id("dataset-rename-save").click()
+    page.wait_for_function("() => document.querySelector('[data-testid=dataset-collection]')?.innerText.includes('29 datasets')")
+    check(page, True, "a dataset leaves its collection with the pencil", failures)
+    page.screenshot(path=str(out / f"{theme}-large-datasets-collections.png"), full_page=True)
+
+    # A step and an evaluation take a whole collection at once, or some of it.
+    visit(page, url, "evaluation?run=rs4x2")
+    form = page.get_by_test_id("evaluation-form")
+    form.wait_for()
+    form.get_by_test_id("evaluation-dataset").click()
+    box = page.get_by_test_id("dataset-picker")
+    check(page, box.get_by_test_id("picker-collection").count() >= 1 and box.locator(".line").count() <= 13, "the picker is short with many datasets", failures)
+    box.get_by_role("searchbox").fill("tiny_qa")
+    settle(page, 200)
+    box.get_by_role("checkbox", name="All of vincentkoc/tiny_qa_benchmark_pp").check()
+    box.get_by_role("searchbox").fill("ds4 corpus")
+    box.get_by_role("searchbox").fill("")
+    page.screenshot(path=str(out / f"{theme}-large-dataset-picker.png"))
+    check(page, "18 datasets, " in box.get_by_test_id("picker-sum").inner_text(), "one click chooses a whole collection", failures)
+    box.get_by_test_id("picker-done").click()
+    chip = form.get_by_test_id("dataset-chip")
+    check(page, chip.count() == 1 and "vincentkoc/tiny_qa_benchmark_pp (18)" in chip.inner_text() and form.get_by_test_id("evaluation-prompts").count() == 0
+          and "Limit for each" in form.inner_text(), "and it is one chip in the form", failures)
+    with page.expect_request(lambda r: r.url.endswith("/api/checkpoints/evaluate")) as sent:
+        form.get_by_test_id("evaluation-start").click()
+    check(page, len(sent.value.post_data_json["dataset_ids"]) == 18, "one evaluation gets all of them", failures)
+    settle(page, 500)
+    page.get_by_role("button", name="By training", exact=True).click()
+    page.get_by_test_id("evaluation-training-choice").select_option("ps4")
+    settle(page, 200)
+    tiny = page.get_by_test_id("step-comparison-group").filter(has_text="tiny_qa").first
+    check(page, "18 datasets · up to 20 rows each" in tiny.inner_text(), "a collection is compared as one dataset", failures)
+    tiny.get_by_test_id("step-comparison-parts").click()
+    heads = [" ".join(t.split()[:2]) for t in tiny.get_by_test_id("part-scores").locator("th").all_inner_texts()]
+    check(page, heads == ["Dataset", "Start model", "Step 1", "Step 2", "Step 3", "Start to"] and tiny.get_by_test_id("part-row").count() == 10, f"and unfolds to each of them, a column per step (got {heads})", failures)
+    tiny.get_by_role("button", name="Start to last step").click()
+    changes = [float(t.split()[-2]) for t in names(page, "[data-testid=part-row]")]
+    check(page, changes == sorted(changes) and changes[0] < 0, f"sorted by the change, the losses come first (got {changes})", failures)
+    page.screenshot(path=str(out / f"{theme}-large-evaluation-parts.png"), full_page=True)
+    check(page, no_overflow(page), "nothing leaves the page", failures)
+    page.request.post(url + "api/mock/reset")
+    page.request.post(url + "api/mock/scale")
+
     # Checkpoints: one row for a step, its table on request, in pages with a search.
     visit(page, url, "checkpoints")
     blocks = page.get_by_test_id("run-block")
@@ -2735,6 +3047,30 @@ def large_deployment(browser, url: str, theme: str, out: pathlib.Path, failures:
     ranking.get_by_role("searchbox").fill("vhdl-tasks")
     settle(page, 200)
     check(page, ranking.get_by_test_id("evaluation-group").count() == 1 and "datasheet-assistant-03" in ranking.inner_text(), "results of all steps are ranked per dataset and name their training", failures)
+    # One training: its steps in order, without those of others, and their comparison at the end.
+    page.get_by_role("button", name="By training", exact=True).click()
+    page.get_by_test_id("evaluation-training-choice").select_option("ps2")
+    settle(page, 200)
+    blocks = names(page, "[data-testid=evaluation-training] [data-testid=run-block]")
+    check(page, len(blocks) == 3 and all(f"Step {i + 1}:" in t and "datasheet-assistant-03" in t for i, t in enumerate(blocks)),
+          f"one training shows only its steps, in their order (got {[t[:40] for t in blocks]})", failures)
+    final = page.get_by_test_id("step-comparison")
+    tables = final.get_by_test_id("step-comparison-group")
+    vhdl = tables.filter(has_text="vhdl-tasks").get_by_test_id("step-comparison-row")
+    said = [" ".join(t.split()) for t in vhdl.all_inner_texts()]
+    check(page, page.locator("[data-testid=evaluation-training] [data-testid=run-block]").last.bounding_box()["y"] < final.bounding_box()["y"] and len(said) == 3
+          and "-0.04 worse" in said[0] and "+0.12 better" in said[1] and "+0.16 better" in said[1] and "best" in said[2] and "+0.21 better" in said[2] and "+0.09 better" in said[2],
+          f"the final comparison shows each step against the start and the step before (got {said})", failures)
+    text = tables.filter(has_text="handbook-text").get_by_test_id("step-comparison-row")
+    check(page, "Not evaluated on this data" in text.nth(1).inner_text() and "against step 1" in text.nth(2).inner_text() and "-0.106 better" in " ".join(text.nth(2).inner_text().split()),
+          "a step without a score is named, and the next one is compared with the one before it", failures)
+    summary = page.get_by_test_id("step-comparison-summary").inner_text()
+    check(page, "Step 3: Fine-tuning (LoRA) is best on 3 of 3 datasets (1 shared); Step 2: Fine-tuning (LoRA) is best on 1 of 3 datasets (1 shared)." in " ".join(summary.split()), f"the comparison says which step is best (got {summary})", failures)
+    page.screenshot(path=str(out / f"{theme}-large-evaluation-training.png"), full_page=True)
+    text.nth(1).get_by_test_id("step-comparison-evaluate").click()
+    page.get_by_test_id("evaluation-form").wait_for()
+    check(page, page.get_by_test_id("evaluation-limit").input_value() == "100" and page.locator("[data-testid=run-block]", has=page.get_by_test_id("evaluation-form")).get_attribute("data-run-id") == "rs2x1",
+          "Evaluate there opens the form of that step with the same limit", failures)
     visit(page, url, "trainings/ps2")
     page.get_by_test_id("stage-evaluate").click()
     cps = page.get_by_test_id("checkpoint-row")

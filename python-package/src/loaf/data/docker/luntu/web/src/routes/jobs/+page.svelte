@@ -131,7 +131,7 @@
 		<p class="muted">Trainings, downloads, imports, evaluations and exports, newest first.</p>
 	</div>
 	{#if runs === null}
-		<Loading {loader} />
+		<Loading {loader} skeleton={{ kind: 'table', head: ['', 'Name', 'Type', 'Training', 'Status', 'Started', ''], cols: [14, 150, 64, 100, 60, 90, 0], rows: 6 }} />
 	{:else if !runs.length}
 		<p class="muted">No jobs yet. Trainings, downloads, imports and exports appear here with their progress.</p>
 	{:else}

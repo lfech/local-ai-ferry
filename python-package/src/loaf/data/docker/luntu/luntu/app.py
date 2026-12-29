@@ -22,6 +22,7 @@ from .routes_control import ControlRoutes
 from .routes_datasets import DatasetRoutes
 from .routes_exports import ExportRoutes
 from .routes_models import ModelRoutes
+from .routes_presets import PresetRoutes
 from .routes_projects import ProjectRoutes
 from .routes_repeats import RepeatRoutes
 from .routes_runs import RunRoutes
@@ -34,7 +35,7 @@ PORT = 7860
 LUNTU_KEY = web.AppKey("luntu", Luntu)
 
 
-TOPICS = (ControlRoutes, SettingRoutes, ProjectRoutes, ModelRoutes, CheckpointRoutes, DatasetRoutes, SourceRoutes, RunRoutes,
+TOPICS = (ControlRoutes, SettingRoutes, PresetRoutes, ProjectRoutes, ModelRoutes, CheckpointRoutes, DatasetRoutes, SourceRoutes, RunRoutes,
           ExportRoutes, RepeatRoutes)
 
 

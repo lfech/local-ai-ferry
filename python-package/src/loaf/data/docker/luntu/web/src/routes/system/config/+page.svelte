@@ -234,7 +234,7 @@
 				<button class="btn primary" data-testid="apply-saved" disabled={locked} onclick={() => runCommand({ type: 'config.apply', changes: {} })}>Apply what is saved</button>
 			</div>
 		{/if}
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'cards', rows: 3, lines: 2 }} />{/if}
 </SystemPage>
 
 <style>

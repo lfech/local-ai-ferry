@@ -1,5 +1,6 @@
 // Small helpers: formatting and a minimal YAML subset for MS-SWIFT's flat argument files.
 import type { Metric, Run, Foreign } from './api';
+import { datasetNames } from './collections';
 
 const METHODS: Record<string, string> = { lora: 'LoRA', qlora: 'QLoRA', full: 'full parameters' };
 const trainingTitle = (kind: string, run: Pick<Run, 'recipe'>) => {
@@ -40,11 +41,10 @@ export function runDetail(run: Run): string {
 	if (run.type === 'prepare') return run.repository ?? run.datasets?.[0]?.name ?? '';
 	if (run.type === 'generate') return [run.repository ?? run.datasets?.[0]?.name, run.model?.split('/').pop()].filter(Boolean).join(' → ');
 	if (run.type === 'download') return run.repository ?? '';
-	if (run.type === 'evaluate') return (run.model?.split('/').pop() ?? '') + (run.datasets?.length ? ` · ${run.datasets.map((d) => d.name).join(', ')}` : '');
+	if (run.type === 'evaluate') return (run.model?.split('/').pop() ?? '') + (run.datasets?.length ? ` · ${datasetNames(run.datasets)}` : '');
 	if (run.type === 'promote') return run.name ?? '';
 	const model = run.model === '@result' ? 'result of the step before' : run.model?.split('/').pop() ?? '';
-	const datasets = (run.datasets ?? []).map((d) => d.name).filter(Boolean).join(', ');
-	return [model, datasets].filter(Boolean).join(' · ');
+	return [model, datasetNames(run.datasets)].filter(Boolean).join(' · ');
 }
 
 /** Whether an item can be used in the research of the account that `of` belongs to: its own ones and the shared ones. */

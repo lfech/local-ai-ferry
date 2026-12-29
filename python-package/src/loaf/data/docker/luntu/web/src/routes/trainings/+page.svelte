@@ -10,6 +10,7 @@
 	import ListSearch from '../../lib/ListSearch.svelte';
 	import Owner from '../../lib/Owner.svelte';
 	import Pager from '../../lib/Pager.svelte';
+	import Skeleton from '../../lib/Skeleton.svelte';
 	import SortHead from '../../lib/SortHead.svelte';
 	import Working from '../../lib/Working.svelte';
 
@@ -23,7 +24,9 @@
 	const list = new List(() => rows, (p: Project) => `${p.name} ${p.description ?? ''} ${p.owner?.name ?? ''} ${p.next ?? ''}`, 15);
 	const count = (s: string) => app.projects.filter((p) => p.stage === s).length;
 	const working = $derived(new Set(app.working.map((r) => String(r.project ?? ''))));
-	onMount(() => void refreshProjects());
+	// Until the first answer, an empty list would claim that there are no trainings.
+	let fetched = $state(false);
+	onMount(() => void refreshProjects().finally(() => (fetched = true)));
 	async function remove(p: Project) {
 		if (await deleteTraining(String(p.id), p.name, p)) await refreshProjects();
 	}
@@ -65,6 +68,8 @@
 			</table>
 		</div>
 		<Pager {list} noun="trainings" testid="trainings-pages" />
+	{:else if !fetched}
+		<Skeleton kind="table" head={['Training', 'Stage', 'Next', 'Created', '']} cols={[170, 60, 150, 70, 0]} rows={4} />
 	{:else}
 		<p class="muted">No trainings yet.</p>
 	{/if}

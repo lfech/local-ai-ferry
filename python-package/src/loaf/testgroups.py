@@ -46,7 +46,7 @@ FUNCTIONAL_GROUPS = (
 END_TO_END_GROUPS = (
     # Needs no Docker, but takes more than a third of the time of all tests without it.
     Group("Research and training", "research", 0.05, (
-        "test_research", "test_training", "test_swift_export", "test_luntu_autobatch", "test_luntu_backend",
+        "test_research", "test_training", "test_swift_export", "test_luntu_autobatch", "test_luntu_backend", "test_luntu_presets",
         "test_luntu_runner", "test_dataprep"), "RUN_RESEARCH_TESTS"),
     Group("Model catalog", "core", 0.05, ("test_catalog",)),
     Group("Open WebUI accounts", "core", 4.0, ("test_docker_native_accounts.WebUINativeAccountsTests",)),

@@ -1,9 +1,12 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
-	import { api, type HubAuxiliary, type HubModel, type HubVariant } from '../../../lib/api';
+	import { api, type HubAuxiliary, type HubVariant } from '../../../lib/api';
+	import { parseHubSource, REPOSITORY, searchText } from '../../../lib/hub';
+	import HubSearch from '../../../lib/HubSearch.svelte';
 	import { can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { confirmAction, runCommand } from '../../../lib/command.svelte';
 	import Icon from '../../../lib/Icon.svelte';
+	import Skeleton from '../../../lib/Skeleton.svelte';
 	import SortHead from '../../../lib/SortHead.svelte';
 	import { Sort } from '../../../lib/sort.svelte';
 	import Info from '../../../lib/Info.svelte';
@@ -18,23 +21,19 @@
 
 	type Key = 'name' | 'size' | 'time';
 	type Kind = 'chat' | 'research';
-	const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 	let data = $state<SystemModels | null>(null);
 	let kind = $state<Kind>('chat');
 	let repo = $state('');
 	let quantization = $state('');
-	let suggestions = $state<HubModel[]>([]);
-	let showSuggestions = $state(false);
-	let suggestActive = $state(-1);
+	let search = $state<HubSearch>();
 	let suggestBusy = $state(false);
 	let suggestError = $state('');
 	let variants = $state<HubVariant[]>([]);
 	let auxiliary = $state<HubAuxiliary[]>([]);
 	let filesBusy = $state(false);
 	let filesError = $state('');
-	let suggestTimer: ReturnType<typeof setTimeout> | undefined;
 	let filesTimer: ReturnType<typeof setTimeout> | undefined;
-	let suggestSeq = 0, filesSeq = 0, lastRepository = '';
+	let filesSeq = 0, lastRepository = '';
 	let importPath = $state('');
 	let importName = $state('');
 	let exportName = $state('');
@@ -55,16 +54,10 @@
 		{ kind: 'chat', title: 'Chat models', empty: 'No chat model is left. Open WebUI has nothing to chat with until you download one.' },
 		{ kind: 'research', title: 'Research models', empty: 'No research model is left. Training needs one as its base.' }
 	];
-	const cleanSource = (value: string) => value.trim()
-		.replace(/^https?:\/\/(?:www\.)?huggingface\.co\//i, '')
-		.replace(/^hf\.co\//i, '')
-		.replace(/\/+$/, '');
-	function parseSource(value: string) {
-		const text = cleanSource(value);
-		const cut = text.indexOf(':');
-		return cut < 0 ? { repository: text.trim(), quant: '' }
-			: { repository: text.slice(0, cut).trim(), quant: text.slice(cut + 1).trim() };
-	}
+	const parseSource = (value: string) => {
+		const source = parseHubSource(value, 'model');
+		return { ...source, quant: source.tag };
+	};
 	const parsedSource = $derived(parseSource(repo));
 	const repositoryReady = $derived(REPOSITORY.test(parsedSource.repository));
 	const chosenQuant = $derived(quantization || parsedSource.quant);
@@ -73,7 +66,6 @@
 			&& (variants.length ? variants.some((v) => v.quantization === chosenQuant && !v.split) : /^[\w.-]+$/.test(chosenQuant))
 		: repositoryReady);
 	const canonical = $derived(kind === 'chat' && chosenQuant ? `${parsedSource.repository}:${chosenQuant}` : parsedSource.repository);
-	const compact = (n: number) => n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n);
 	const canLocal = $derived(!!data && can('m.download'));
 	const importReady = $derived(canLocal && !!importPath.trim() && !!importName.trim());
 	const exportReady = $derived(canLocal && !!exportName && !!exportPath.trim());
@@ -115,94 +107,36 @@
 		}, 300);
 	}
 
-	function scheduleSearch(query: string) {
-		clearTimeout(suggestTimer);
-		const seq = ++suggestSeq;
-		if (!online || query.length < 2) {
-			suggestions = []; showSuggestions = false; suggestBusy = false; suggestError = '';
-			return;
-		}
-		suggestBusy = true;
-		suggestTimer = setTimeout(async () => {
-			try {
-				const answer = await api.hubModels(kind, query);
-				if (seq !== suggestSeq) return;
-				suggestions = answer.models;
-				suggestActive = -1;
-				showSuggestions = suggestions.length > 0;
-				suggestError = '';
-			} catch (x) {
-				if (seq !== suggestSeq) return;
-				suggestions = [];
-				showSuggestions = false;
-				suggestError = x instanceof Error ? x.message : String(x);
-			} finally {
-				if (seq === suggestSeq) suggestBusy = false;
-			}
-		}, 250);
-	}
-
-	function onRepoInput(event: Event) {
-		const value = (event.currentTarget as HTMLInputElement).value;
-		repo = value;
+	function onRepoInput(value: string) {
 		const next = parseSource(value).repository;
 		if (next !== lastRepository) {
 			lastRepository = next;
 			quantization = '';
 			scheduleFiles(next);
 		}
-		suggestError = '';
-		scheduleSearch(next);
 	}
 
-	function selectSuggestion(model: HubModel) {
-		clearTimeout(suggestTimer);
-		suggestSeq++;
-		repo = model.id;
+	function selectSuggestion(id: string) {
 		quantization = '';
-		lastRepository = model.id;
-		suggestions = []; showSuggestions = false; suggestActive = -1; suggestBusy = false; suggestError = '';
-		scheduleFiles(model.id);
-	}
-
-	function onRepoKey(event: KeyboardEvent) {
-		if (event.key === 'ArrowDown' && suggestions.length) {
-			event.preventDefault();
-			showSuggestions = true;
-			suggestActive = Math.min(suggestions.length - 1, suggestActive + 1);
-		} else if (event.key === 'ArrowUp' && suggestions.length) {
-			event.preventDefault();
-			showSuggestions = true;
-			suggestActive = Math.max(0, suggestActive - 1);
-		} else if (event.key === 'Enter' && showSuggestions && suggestActive >= 0) {
-			event.preventDefault();
-			selectSuggestion(suggestions[suggestActive]);
-		} else if (event.key === 'Escape') {
-			showSuggestions = false;
-		}
+		lastRepository = id;
+		scheduleFiles(id);
 	}
 
 	function setKind(next: Kind) {
 		if (kind === next) return;
 		kind = next;
 		quantization = '';
-		suggestions = []; showSuggestions = false; suggestActive = -1; suggestError = '';
 		scheduleFiles(parsedSource.repository);
-		scheduleSearch(parsedSource.repository);
+		search?.refresh();
 	}
 
 	function resetDownload() {
-		clearTimeout(suggestTimer);
 		clearLookup();
-		suggestSeq++;
-		repo = ''; quantization = ''; suggestions = []; showSuggestions = false; suggestActive = -1;
-		suggestBusy = false; suggestError = ''; lastRepository = '';
+		search?.reset();
+		repo = ''; quantization = ''; lastRepository = '';
 	}
 
-	onDestroy(() => {
-		clearTimeout(suggestTimer);
-		clearTimeout(filesTimer);
-	});
+	onDestroy(() => clearTimeout(filesTimer));
 
 	async function importModel() {
 		const path = importPath.trim();
@@ -225,9 +159,9 @@
 		const ok = kind === 'chat'
 			? await runCommand({ type: 'model.download', model: name })
 			: await confirmAction({
-				title: `Download ${name}?`, verb: 'Download', danger: false,
+				title: `Download ${name}${parsedSource.revision ? ` at ${parsedSource.revision}` : ''}?`, verb: 'Download', danger: false,
 				text: 'The download runs in the background, and Jobs shows its progress. Every file is checked when it arrives.',
-				run: () => api.download('model', name)
+				run: () => api.download('model', name, parsedSource.revision || undefined)
 			});
 		if (ok) resetDownload();
 	}
@@ -253,26 +187,11 @@
 				{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => setKind(k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
 			</div>
 			<label class="field grow"><span>{kind === 'chat' ? 'GGUF repository and quantization' : 'Safetensors repository'}</span>
-				<div class="repo-box">
-					<input data-testid="model-repo" bind:value={repo} placeholder={kind === 'chat' ? 'owner/name or hf.co/owner/name:Q4_K_M' : 'owner/name or hf.co/owner/name'}
-						autocomplete="off" spellcheck="false" role="combobox" aria-autocomplete="list"
-						aria-expanded={showSuggestions} aria-controls="model-repo-suggestions"
-						oninput={onRepoInput} onkeydown={onRepoKey} onblur={() => (showSuggestions = false)}
-						onfocus={() => suggestions.length && (showSuggestions = true)} />
-					{#if showSuggestions && suggestions.length}
-						<ul class="suggestions" id="model-repo-suggestions" role="listbox" data-testid="model-suggestions">
-							{#each suggestions as model, index (model.id)}
-								<li role="option" aria-selected={index === suggestActive}>
-									<button type="button" class="suggestion" class:on={index === suggestActive}
-										onmousedown={(event) => event.preventDefault()} onclick={() => selectSuggestion(model)}>
-										<span class="mono">{model.id}</span>
-										{#if model.downloads != null}<span class="small muted">{compact(model.downloads ?? 0)} downloads</span>{/if}
-									</button>
-								</li>
-							{/each}
-						</ul>
-					{/if}
-				</div>
+				<HubSearch bind:this={search} bind:value={repo} bind:busy={suggestBusy} bind:error={suggestError} testid="model-repo"
+					placeholder={kind === 'chat' ? 'owner/name, hf.co/owner/name:Q4_K_M or a link' : 'owner/name or a link'}
+					enabled={online} query={(value) => searchText(parseSource(value), value)}
+					search={(text) => api.hubModels(kind, text).then((answer) => answer.models)}
+					oninput={onRepoInput} onpick={(hit) => selectSuggestion(hit.id)} />
 			</label>
 			{#if kind === 'chat'}
 				<label class="field quant"><span>Quantization</span>
@@ -289,9 +208,10 @@
 			{/if}
 			<button class="btn primary" data-testid="model-download" disabled={!data || !online || !can('m.download') || !valid} onclick={download}>Download</button>
 		</div>
-		{#if suggestBusy}<div class="small muted" data-testid="model-search-status">Searching Hugging Face…</div>{/if}
+		{#if suggestBusy}<div class="small muted" role="status" data-testid="model-search-status">Searching Hugging Face…</div>{/if}
 		{#if suggestError}<div class="small error" role="alert">Hugging Face search: {suggestError}</div>{/if}
-		{#if filesBusy}<div class="small muted" data-testid="model-files-status">Looking up model files…</div>{/if}
+		{#if filesBusy}<div class="small muted" role="status" data-testid="model-files-status">Looking up model files…</div>
+			<div class="aux" aria-hidden="true" data-testid="model-files-skeleton"><span class="skeleton" style="width:150px"></span><span class="skeleton" style="width:190px"></span></div>{/if}
 		{#if filesError}<div class="small error" role="alert">Model files: {filesError}</div>{/if}
 		{#if kind === 'chat' && auxiliary.length}
 			<div class="small muted aux" data-testid="model-auxiliary">
@@ -302,7 +222,7 @@
 			</div>
 		{/if}
 		{#if repositoryReady && (kind === 'research' || chosenQuant)}
-			<p class="muted small" data-testid="model-canonical">Source: <span class="mono">hf.co/{canonical}</span></p>
+			<p class="muted small" data-testid="model-canonical">Source: <span class="mono">hf.co/{canonical}</span>{#if parsedSource.revision}{' '}{#if kind === 'research'}at <span class="mono">{parsedSource.revision}</span>{:else}(chat models come from the newest commit; the revision of the link is not used){/if}{/if}</p>
 		{/if}
 		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
 		{#if !online}<Offer text="loaf is offline: downloads need the internet." onchanged={loader.run} />{/if}
@@ -343,21 +263,7 @@
 		<Section title={g.title} count={data ? list.total : ''} topic="models.list" testid="models-group-{g.kind}">
 			{#if data === null && loader.error}<!-- shown above -->
 			{:else if data === null}
-				<div class="card flush" data-testid="models-loading" style="padding:0;overflow-x:auto">
-					<table class="mid" aria-busy="true" aria-label="Loading {g.title}">
-						<thead><tr><th>Name</th><th>Origin</th><th>Size</th><th>Downloaded</th><th></th></tr></thead>
-						<tbody>
-							{#each Array(4) as _, i (i)}
-								<tr class="placeholder-row">
-									<td><span class="skeleton" style="width:{120 + i * 18}px"></span></td>
-									<td><span class="skeleton" style="width:72px"></span></td>
-									<td><span class="skeleton" style="width:56px"></span></td>
-									<td><span class="skeleton" style="width:76px"></span></td><td></td>
-								</tr>
-							{/each}
-						</tbody>
-					</table>
-				</div>
+				<Skeleton kind="table" head={['Name', 'Origin', 'Size', 'Downloaded', '']} cols={[150, 72, 56, 76, 0]} rows={4} label="Loading {g.title}..." testid="models-loading" />
 			{:else if list.total}
 				<ListSearch {list} noun="models" testid="models-{g.kind}-search" />
 				<div class="card flush">
@@ -405,19 +311,6 @@
 	.end { align-items: flex-end; }
 	.grow { flex: 1 1 320px; }
 	.quant { flex: 0 1 220px; }
-	.repo-box { position: relative; }
-	.suggestions {
-		position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px;
-		list-style: none; background: var(--bg-card); border: 1px solid var(--line); border-radius: 8px;
-		box-shadow: var(--shadow); max-height: 260px; overflow-y: auto; display: grid; gap: 2px;
-	}
-	.suggestion {
-		display: flex; justify-content: space-between; align-items: center; gap: 10px; width: 100%;
-		border: 0; background: none; padding: 6px 8px; border-radius: 6px; text-align: left; cursor: pointer;
-	}
-	.suggestion:hover, .suggestion.on { background: var(--bg-hover); }
 	.aux { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 	td, th { width: auto; }
-	.skeleton { display: inline-block; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
-	@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 </style>

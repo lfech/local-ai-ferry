@@ -48,19 +48,21 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     card = page.get_by_test_id("train-step").last
 
     card.get_by_test_id("step-model").select_option(model)
-    # The imported copy is listed by its file name. A new card starts with a dataset of the project chosen: keep or
-    # add this step's own and remove every other one.
+    # The imported copy is listed by its file name. A new card starts with a dataset of the project chosen: choose
+    # this step's own in the picker and no other one.
     stem = dataset.rsplit(".", 1)[0]
-    chips = card.get_by_test_id("dataset-chip")
-    options = card.get_by_test_id("step-dataset").locator("option")
+    card.get_by_test_id("step-dataset").click()
+    picker = page.get_by_test_id("dataset-picker")
+    lines = picker.get_by_test_id("picker-dataset")
     # The lists load after the card appears.
-    chips.or_(options).filter(has_text=stem).first.wait_for(state="attached", timeout=30000)
-    if not chips.filter(has_text=stem).count():
-        value = next(o.get_attribute("value") for o in options.all() if stem in o.inner_text() and o.get_attribute("value"))
-        card.get_by_test_id("step-dataset").select_option(value)
-    while (others := chips.filter(has_not_text=stem)).count():
-        others.first.get_by_role("button").click()
+    lines.filter(has_text=stem).first.wait_for(timeout=30000)
+    lines.filter(has_text=stem).first.get_by_role("checkbox").check()
+    for line in lines.filter(has_not_text=stem).all():
+        line.get_by_role("checkbox").uncheck()
+    picker.get_by_test_id("picker-done").click()
+    chips = card.get_by_test_id("dataset-chip")
     expect(chips).to_have_count(1)
+    expect(chips).to_contain_text(stem)
 
     card.get_by_test_id("step-advanced").click()
     page.get_by_test_id("drawer-tab-yaml").click()

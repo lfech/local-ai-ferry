@@ -61,7 +61,7 @@
 		<p class="muted">Every training step with its checkpoints and their measured values. Evaluate scores a checkpoint without training again.</p>
 	</div>
 	{#if m === null}
-		<Loading {loader} />
+		<Loading {loader} skeleton={{ kind: 'cards', rows: 3, lines: 1 }} />
 	{:else if !groups.length}
 		<p class="muted">No checkpoint yet. A training step saves them while it runs.{#if !can('r.run')} This account cannot start one.{/if}</p>
 	{:else}

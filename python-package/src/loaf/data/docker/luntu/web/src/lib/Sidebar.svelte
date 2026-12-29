@@ -93,6 +93,7 @@
 		{ href: '#/datasets', path: '/datasets', icon: 'data', text: 'Datasets', help: 'page.datasets' },
 		{ href: '#/system/models', path: '/system/models', icon: 'model', text: 'Models', help: 'page.models' },
 		{ href: '#/checkpoints', path: '/checkpoints', icon: 'check', text: 'Checkpoints', help: 'page.checkpoints' },
+		{ href: '#/presets', path: '/presets', icon: 'gear', text: 'Presets', help: 'page.presets' },
 		{ href: '#/jobs', path: '/jobs', icon: 'run', text: 'Jobs', help: 'page.jobs' }
 	];
 

@@ -3,6 +3,7 @@
 	import { goto } from '$app/navigation';
 	import { api, ACTIVE, type Metric, type Run, type RunStatus } from './api';
 	import { app, can, fail, Loader, projectName } from './app.svelte';
+	import { datasetNames } from './collections';
 	import { cancelRun, deleteRun, mayCancel, repeatRun, resumeRun } from './actions';
 	import { addMetric, checkpointName, copyText, etaText, evalLabel, isTraining, num, payload, runDetail, runTitle, toYaml, waitingText } from './util';
 	import CheckpointTable from './CheckpointTable.svelte';
@@ -250,7 +251,8 @@
 
 <div class="page" class:embedded>
 	{#if !run}
-		<Loading {loader} missing="This job does not exist any more, or it belongs to another account." back={embedded ? undefined : { href: '#/jobs', text: 'All jobs' }} />
+		<Loading {loader} missing="This job does not exist any more, or it belongs to another account." back={embedded ? undefined : { href: '#/jobs', text: 'All jobs' }}
+			skeleton={{ kind: 'cards', rows: 2, lines: 3 }} />
 	{:else}
 		<!-- A click on the free space of the header folds the details too; the keyboard uses the Close button. -->
 		<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
@@ -284,7 +286,7 @@
 			{#if run.type === 'download' && run.repository}<span>Model <span class="mono">{run.repository}</span></span>{/if}
 			{#if isExport && run.name}<span>Model <span class="mono" data-testid="run-export-name">{run.name}</span></span>{/if}
 			{#if isExport && run.checkpoint}<span>Checkpoint <span class="mono" data-testid="run-export-checkpoint">{run.checkpoint}</span></span>{/if}
-			{#if run.datasets?.length && !isDownload}<span>{run.datasets.length > 1 ? 'Datasets' : 'Dataset'} {run.datasets.map((d) => d.name).join(', ')}</span>{/if}
+			{#if run.datasets?.length && !isDownload}<span title={run.datasets.map((d) => d.name).join('\n')}>{run.datasets.length > 1 ? 'Datasets' : 'Dataset'} {datasetNames(run.datasets)}</span>{/if}
 			{#if (run.attempts ?? 1) > 1}<span class="warn">Attempt {run.attempts}: batch halved after out-of-memory or GPU memory limit</span>{/if}
 			{#if run.result}<span data-testid="run-result">Continues from <span class="mono" title={run.result.checkpoint}>{checkpointName(run.result.checkpoint)}</span> of <a href="#/jobs/{run.result.run}">{run.result.run}</a>, its {run.result.rule === 'best' ? `best evaluation${run.result.value != null ? ` (${run.result.metric_label ? `${run.result.metric_label} ` : ''}${num(run.result.value)})` : ''}` : 'last checkpoint'}</span>{/if}
 			{#if run.origin?.kind === 'resume'}<span data-testid="run-origin">Resumed <a href="#/jobs/{run.origin.run}">{run.origin.run}</a>{#if run.origin.step} at step {run.origin.step}{/if}</span>{/if}

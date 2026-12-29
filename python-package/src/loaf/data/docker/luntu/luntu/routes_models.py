@@ -38,16 +38,25 @@ class ModelRoutes(Handlers):
             fail(error or f"the runner answered {status}", 400 if status == 400 else 502)
         return answer
 
-    @route.get("/api/hub/models")
-    async def hub_models(self, request):
+    def hub_query(self, request) -> str:
         if not self.luntu.settings.online:
             fail("downloads are not enabled ([online] enabled = false)", 403)
-        kind, query = request.query.get("kind", "chat"), request.query.get("q", "").strip()
-        if kind not in ("chat", "research"):
-            fail("kind must be chat or research")
+        query = request.query.get("q", "").strip()
         if not 1 <= len(query) <= 100 or any(ord(char) < 32 for char in query):
             fail("q must be text of 1 to 100 characters")
+        return query
+
+    @route.get("/api/hub/models")
+    async def hub_models(self, request):
+        query, kind = self.hub_query(request), request.query.get("kind", "chat")
+        if kind not in ("chat", "research"):
+            fail("kind must be chat or research")
         return web.json_response(await self.hub_call("/hub/models", {"kind": kind, "q": query}))
+
+    # The dataset field of the Datasets page; the same permission (m.download) as the downloads it prepares.
+    @route.get("/api/hub/datasets")
+    async def hub_datasets(self, request):
+        return web.json_response(await self.hub_call("/hub/datasets", {"q": self.hub_query(request)}))
 
     @route.get("/api/hub/files")
     async def hub_files(self, request):

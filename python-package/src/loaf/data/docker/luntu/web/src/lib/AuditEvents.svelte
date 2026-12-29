@@ -46,7 +46,7 @@
 		[/^PATCH \/api\/runs\//, 'changed the notes'], [/^POST \/api\/runs$/, 'started a training step'], [/\/runs\/[^/]+\/cancel$/, 'cancelled a job'],
 		[/\/runs\/[^/]+\/repeat$/, 'repeated a job'], [/\/runs\/[^/]+\/resume$/, 'resumed a training step'], [/\/runs\/[^/]+\/export$/, 'exported a checkpoint'],
 		[/^DELETE \/api\/runs\//, 'deleted a job'], [/\/projects\/[^/]+\/rename$/, 'renamed a training'], [/^DELETE \/api\/projects\//, 'deleted a training'],
-		[/\/datasets\/[^/]+\/rename$/, 'renamed a dataset'], [/\/datasets\/[^/]+\/generate$/, 'generated a dataset'], [/^DELETE \/api\/datasets\//, 'deleted a dataset'],
+		[/\/datasets\/[^/]+\/rename$/, 'renamed a dataset'], [/\/datasets\/collection$/, 'grouped datasets'], [/\/datasets\/[^/]+\/generate$/, 'generated a dataset'], [/^DELETE \/api\/datasets\//, 'deleted a dataset'],
 		[/\/checkpoints\/evaluate$/, 'evaluated a checkpoint'], [/\/checkpoints\/delete$/, 'deleted a checkpoint'], [/\/models\/promote$/, 'created a research model']
 	];
 	const done = (action: unknown) => DONE.find(([pattern]) => pattern.test(String(action)))?.[1] ?? String(action);
@@ -93,7 +93,7 @@
 		{#if rows.length >= limit && limit < MOST}<div><button class="btn" onclick={() => (limit = MOST)}>Load older events</button></div>
 		{:else if rows.length >= MOST}<p class="small muted">The newest {MOST} events are shown.</p>{/if}
 	{:else}<p class="muted">No sign-in or account change yet.</p>{/if}
-{:else}<Loading {loader} />{/if}
+{:else}<Loading {loader} skeleton={{ kind: 'table', head: ['Time', 'Account', 'What', 'Details'], cols: [90, 80, 160, 200], rows: 8 }} />{/if}
 
 <style>
 	table { min-width: 620px; }

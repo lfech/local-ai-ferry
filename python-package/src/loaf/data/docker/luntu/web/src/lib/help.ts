@@ -118,7 +118,7 @@ const training = {
 	},
 	'step.datasets': {
 		title: 'Datasets of a step',
-		text: 'One or more datasets, which are read as one. Only datasets in a format that this kind of step can learn from can be chosen.'
+		text: 'One or more datasets, which are read as one. Choose single ones or a whole collection at once. Only datasets in a format that this kind of step can learn from can be chosen.'
 	},
 	'step.evaluation': {
 		title: 'Evaluation during training',
@@ -147,7 +147,43 @@ const training = {
 	'step.advanced': {
 		title: 'Advanced settings and presets',
 		text: 'Every setting of MS-SWIFT, as a form with a search or as YAML. Save a combination as a preset to use it again.',
-		points: ['The number on the button counts what you changed.', 'Reset all returns to the values of the recipe.']
+		points: ['The number on the button counts what you changed.', 'Reset all returns to the values of the recipe.', 'Import preset file applies the values of a .loaf-preset.json file for this training type; save it as your preset to use it again.']
+	},
+	'page.presets': {
+		title: 'Presets',
+		text: 'Good settings for a training step. Guided asks a few questions and explains every value; Expert changes any argument of MS-SWIFT. One preset holds values for pre-training, fine-tuning and preference tuning.',
+		points: ['Save it, then choose it with Preset beside Advanced in a training step.', 'Download it as a .loaf-preset.json file and import it here or in the Advanced drawer of a step.', 'The values are estimates from rules of thumb, not measurements: the plan of the step checks them with your model and data.'],
+		see: { href: '#/presets', text: 'Presets' }
+	},
+	'presets.questions': {
+		title: 'Your situation',
+		text: 'What to train, on which model, data and GPU, and how much time to spend. Every change works the values out again.',
+		points: ['Without a model folder, a size in billions of parameters is enough.', 'A dataset fits the maximum length to your rows and the epochs to their number.', 'Quick check runs 30 steps to see that it works; Thorough trains longer with larger adapters.']
+	},
+	'presets.result': {
+		title: 'Suggested values',
+		text: 'The values for the chosen training type, each with its reason, the memory they need at batch 1, whether that fits your GPU, and the steps.',
+		points: ['QLoRA is chosen when LoRA does not fit; full training only for a small model on a thorough aim.', 'Choose the recipe that it names for the step, so method and values match.', 'Warnings say what to change, for example a smaller model when nothing fits.']
+	},
+	'presets.expert': {
+		title: 'Every argument',
+		text: 'The form of the Advanced drawer for each training type, started from the suggested values or from a preset that you edit. Luntu checks every change against the MS-SWIFT schema and estimates the memory again.',
+		points: ['Every group of arguments starts folded; its header says how many values it sets. A search opens the groups that match, and a group you open stays open.', 'A value that MS-SWIFT does not accept is marked; such a preset cannot be saved.', 'A training type without values is left out of the preset.']
+	},
+	'presets.file': {
+		title: 'Save or download',
+		text: 'Save keeps the preset in your account for every training type that has values. Download writes the same values to a .loaf-preset.json file.',
+		points: ['Import file reads such a file; Luntu refuses it with the list of what is wrong and saves nothing.', 'The names of the built-in presets are taken.']
+	},
+	'presets.saved': {
+		title: 'My presets',
+		text: 'Your saved presets with the training types they hold. Edit opens one with the values of every training type in the expert mode, the arrow downloads it, the can deletes it.',
+		points: ['Saving under the same name replaces the preset after a question; under a new name it becomes a new preset.', 'A saved preset keeps no description: give it again before you download the file.']
+	},
+	'presets.builtin': {
+		title: 'Built-in presets',
+		text: 'The presets that come with Luntu, with the training types they hold. They cannot be changed or deleted.',
+		points: ['Edit a copy opens its values in the expert mode under a free name such as "rsLoRA (copy)"; saving makes it your own preset.']
 	},
 	'step.start': {
 		title: 'Start a step',
@@ -174,12 +210,13 @@ const data = {
 	'datasets.upload': {
 		title: 'Upload',
 		text: 'A .jsonl file is checked and becomes a dataset at once. A .tar, .tar.gz or .tgz archive of other files becomes a source that you prepare below.',
-		points: ['Each line of a JSONL file is one example.', 'Host path reads a file that already lies in the dataset sources folder of this computer, without sending it through the browser.', 'Up to 20 errors are listed when a file does not fit.'],
+		points: ['Each line of a JSONL file is one example.', 'Choose several JSONL files at once to get one dataset from each, together in a collection.', 'Host path reads a file that already lies in the dataset sources folder of this computer, without sending it through the browser.', 'Up to 20 errors are listed when a file does not fit.'],
 		see: { href: '#/about/dataset-file-support', text: 'Formats with examples' }
 	},
 	'datasets.download': {
 		title: 'Download from Hugging Face',
-		text: 'Give the name as owner/name. Luntu notes the exact version and checks every file. It works only while the deployment is online.'
+		text: 'Type a part of its name and choose a suggestion, or give owner/name or paste the link of its page. Luntu notes the exact version and checks every file. It works only while the deployment is online.',
+		points: ['Suggestions show the number of rows and the size of the files when Hugging Face knows them.', 'A link to a branch or a commit (…/tree/REV) downloads that revision.', 'A download is shared by every account. Whoever may delete models may delete it, as a whole.']
 	},
 	'datasets.generate': {
 		title: 'Generate messages',
@@ -194,7 +231,8 @@ const data = {
 	'datasets.list': {
 		title: 'List of datasets',
 		text: 'The datasets that a step can use. Preview shows the first rows, and for a prepared one what was left out and why.',
-		points: ['Format messages or query-response is for fine-tuning, text for continued pre-training, preference and kto for preference tuning.', 'Invalid means that rows do not fit their format; missing means that its files are gone.', 'A dataset that a running or waiting step needs cannot be deleted.']
+		points: ['Format messages or query-response is for fine-tuning, text for continued pre-training, text-label (a question with its answer as label) for evaluation, preference and kto for preference tuning.', 'Invalid means that rows do not fit their format; missing means that its files are gone.', 'A dataset that a running or waiting step needs cannot be deleted.', 'Read-only: the files of the dataset sources folder on this computer. Change them there.',
+			'A collection is one line for many datasets: a Hugging Face download with several files, or datasets of yours that you gave the same collection name with the pencil. Unfold it to see each.', 'Preview also says which steps and evaluations used a dataset.']
 	}
 } satisfies Record<string, Topic>;
 
@@ -235,12 +273,12 @@ const results = {
 	'evaluation.models': {
 		title: 'Compare two research models',
 		text: 'Both models answer the same questions, and Luntu shows their scores and the difference.',
-		points: ['Dataset: questions with answers are scored by how close the answers are. A text dataset is scored by loss, where lower is better.', 'Without a dataset, write one question per line: question | answer.', 'Limit: how many rows are used. 20 give a first impression, more give a steadier score.']
+		points: ['Dataset: questions with answers are scored by how close the answers are. A text dataset is scored by loss, where lower is better.', 'Several datasets, or a whole collection, make one evaluation: one score for all, weighted by their rows, and the score on each when you unfold the result.', 'Without a dataset, write one question per line: question | answer.', 'Limit: how many rows are used, of each dataset. 20 give a first impression, more give a steadier score.']
 	},
 	'evaluation.runs': {
 		title: 'Score the checkpoints of a step',
 		text: 'One row for each training step with its best result. Evaluate checkpoint opens its form; unfold the row for all results.',
-		points: ['Results by dataset ranks the checkpoints of all steps against each other.', 'Of many steps you can list only those with results, or those not evaluated yet.', 'Base model on: the model before training is scored too, so that you see the difference.']
+		points: ['By training shows only the steps of one training, in their order, and compares them at the end: each step with its best checkpoint, against the start model and the step before.', 'Results by dataset ranks the checkpoints of all steps against each other.', 'Of many steps you can list only those with results, or those not evaluated yet.', 'Base model on: the model before training is scored too, so that you see the difference.']
 	}
 } satisfies Record<string, Topic>;
 
@@ -328,7 +366,7 @@ const operate = {
 	'models.download': {
 		title: 'Download a model',
 		text: 'Choose what it is for, then type a part of its name or its address on Hugging Face.',
-		points: ['Chat needs a GGUF repository and a quantization: Q4_K_M is a usual choice, higher numbers are larger and closer to the original.', 'Research needs a Safetensors repository.', 'A model should fit into the GPU memory with some room to spare.']
+		points: ['Chat needs a GGUF repository and a quantization: Q4_K_M is a usual choice, higher numbers are larger and closer to the original.', 'Research needs a Safetensors repository.', 'Suggestions show the parameters and, for research, the size of the download; the list of quantizations shows the size of each file.', 'A model should fit into the GPU memory with some room to spare.']
 	},
 	'models.local': {
 		title: 'Local model file or folder',

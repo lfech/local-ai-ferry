@@ -163,6 +163,24 @@ class DatasetValidationTests(unittest.TestCase):
         self.assertIn("pt training needs text or messages", datasets.command_accepts("pt", "query-response"))
         self.assertIn("sft training needs", datasets.command_accepts("sft", "text"))
         self.assertIn("no valid format", datasets.command_accepts("sft", None))
+        self.assertIsNone(datasets.command_accepts("pt", "text-label"))
+        self.assertIsNotNone(datasets.command_accepts("sft", "text-label"))
+
+    def test_a_text_with_its_answer_as_label_is_a_format_of_its_own(self):
+        self.assertEqual(datasets.classify({"text": "2 + 2?", "label": "4", "lang": "en"}), ("text-label", None))
+        for label in (1, True, None, " "):  # a class number is no answer
+            self.assertEqual(datasets.classify({"text": "a", "label": label}), ("text", None), label)
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            write_jsonl(folder, "all.jsonl", [{"text": "a", "label": "b"}] * 2)
+            write_jsonl(folder, "some.jsonl", [{"text": "a", "label": "b"}, {"text": "c"}])
+            self.assertEqual(datasets.validate_file(folder / "all.jsonl")["format"], "text-label")
+            some = datasets.validate_file(folder / "some.jsonl")
+            self.assertEqual((some["format"], some["errors"]), ("text", []))
+
+    def test_the_repository_of_a_download_folder(self):
+        for folder, name in {"o--n": "o/n", "o--n--x": "o/n--x", "o--n--0123456789ab": "o/n (0123456)", "plain": "plain"}.items():
+            self.assertEqual(datasets.download_name(folder), name)
 
 
 # RUI-12
@@ -749,6 +767,8 @@ class FakeRunner:
                           "variants": [{"quantization": "Q8_0", "file": "Qwen3.5-4B-Q8_0.gguf",
                                         "size": 4482403264, "split": False}],
                           "auxiliary": [{"file": "mtp-Qwen3.5-4B-Q8_0.gguf", "role": "draft", "size": 814560704}]}
+        self.hub_datasets = {"datasets": [{"id": "tatsu-lab/alpaca", "downloads": 166263, "likes": 1030,
+                                           "rows": "10K<n<100K", "size": 24256428}]}
         self.hub_response = None
         self.hub_calls = []
 
@@ -759,6 +779,9 @@ class FakeRunner:
         if method == "GET" and path.startswith("/hub/models"):
             self.hub_calls.append(path)
             return self.hub_response or (200, self.hub_models)
+        if method == "GET" and path.startswith("/hub/datasets"):
+            self.hub_calls.append(path)
+            return self.hub_response or (200, self.hub_datasets)
         if method == "GET" and path.startswith("/hub/files"):
             self.hub_calls.append(path)
             return self.hub_response or (200, self.hub_files)
@@ -1499,6 +1522,78 @@ class DatasetApiTests(ApiTestCase):
         self.assertEqual((await self.get("datasets/downloads:ferry-qa.jsonl"))["sample"], [{"query": "Q", "response": "A"}])
         await self.api("GET", "datasets/downloads:nothing.jsonl", expect=404)
 
+    async def test_own_datasets_go_into_a_collection_that_a_restore_keeps(self):
+        project = await self.project()
+        ids = [(await self.upload(project, name=name))[1]["id"] for name in ("one", "two", "three")]
+        await self.post("datasets/collection", {"ids": ids[:2], "collection": " small ones "}, expect=200)
+        found = {d["id"]: d["collection"] for d in await self.get("datasets") if d["id"] in ids}
+        self.assertEqual(found, {ids[0]: "small ones", ids[1]: "small ones", ids[2]: None})
+        for body in ({"ids": []}, {"ids": ids, "collection": "x" * 81}, {"ids": ids, "collection": ""}, {"ids": "x"}, {"ids": [1]}):
+            await self.api("POST", "datasets/collection", json_body=body, expect=400)
+        # All or nothing, and never a shared dataset or one of another account.
+        await self.api("POST", "datasets/collection", json_body={"ids": [ids[2], "downloads:ferry-qa.jsonl"], "collection": "x"}, expect=404)
+        self.assertIsNone(self.luntu.store.dataset("alice", ids[2])["collection"])
+        await self.api("POST", "datasets/collection", "bob", json_body={"ids": ids, "collection": "x"},
+                       expect=200 if control_module.reaches_all(ALL_PERMISSIONS, "POST", "/api/datasets/collection") else 404)
+        await self.post("datasets/collection", {"ids": ids, "collection": "small ones"}, expect=200)
+        self.luntu.store.db.execute("DELETE FROM datasets")
+        self.assertEqual(background.reindex_datasets(self.luntu), 3)
+        self.assertEqual({d["collection"] for d in self.luntu.store.datasets("alice")}, {"small ones"})
+        await self.post("datasets/collection", {"ids": ids, "collection": None}, expect=200)
+        self.assertEqual({d["collection"] for d in self.luntu.store.datasets("alice")}, {None})
+
+    async def test_a_list_of_runs_does_not_walk_the_volume_for_the_names_of_shared_datasets(self):
+        with mock.patch.object(self.luntu, "sources", side_effect=AssertionError):
+            self.assertEqual(self.luntu.dataset_name("alice", "downloads:o--n:data:x.jsonl"), "o--n/data/x.jsonl")
+            self.assertEqual(self.luntu.dataset_name("alice", "dgone"), "dgone")
+
+    async def test_a_download_is_deleted_by_the_command_guard_unless_a_job_uses_it(self):
+        hub = self.folder / "datasets" / "hub"
+        (hub / "o--n" / "data").mkdir(parents=True)
+        write_jsonl(hub / "o--n", "train.jsonl", [{"text": "a"}])
+        write_jsonl(hub / "o--n" / "data", "test.jsonl", [{"text": "b"}])
+        write_jsonl(self.folder / "sources", "d.jsonl", [{"text": "t"}])
+        items = {d["id"]: d for d in await self.get("datasets")}
+        self.assertEqual((items["downloads:o--n:train.jsonl"]["folder"], items["downloads:o--n:data:test.jsonl"]["folder"],
+                          items["downloads:ferry-qa.jsonl"]["folder"]), ("o--n", "o--n", "ferry-qa.jsonl"))
+        self.assertNotIn("folder", items["sources:d.jsonl"])
+        before = sorted(p.relative_to(hub).as_posix() for p in hub.rglob("*"))
+        commands = lambda: [r["body"] for r in self.fake_guard.requests if r["path"] == "/system/commands" and r["method"] == "POST"]
+        # Downloads are shared: deleting one needs m.edit, as deleting models does (CTL-10); m.download is not enough.
+        self.fake_guard.add("fetcher", "fetcher", ["r.view", "r.run", "m.download"])
+        denied = await self.api("DELETE", "datasets/downloads:o--n:train.jsonl", "fetcher", expect=403)
+        self.assertIn("m.edit", (await denied.json())["error"])
+        # A waiting or running job of any account that reads a file of the download keeps it, before the guard is asked.
+        self.luntu.store.add_run("bob", {"id": "r7", "project": None, "type": "sft", "title": "pcb step",
+                                         "status": "running", "arguments": {"val_dataset": ["/datasets/hub/o--n/data/test.jsonl"]}})
+        busy = await self.api("DELETE", "datasets/downloads:o--n:train.jsonl", expect=409)
+        self.assertIn("pcb step (r7, running)", (await busy.json())["error"])
+        # Raw files of the host folder stay read-only; ids that leave hub/ are unknown.
+        refused = await self.api("DELETE", "datasets/sources:d.jsonl", expect=409)
+        self.assertIn("read-only", (await refused.json())["error"])
+        for identifier in ("downloads:nothing.jsonl", "downloads:..:x.jsonl", "downloads:.hidden:x.jsonl"):
+            await self.api("DELETE", f"datasets/{identifier}", expect=404)
+        self.assertEqual(commands(), [])
+
+        self.luntu.store.update_run("r7", status="succeeded")
+        answer = await (await self.api("DELETE", "datasets/downloads:o--n:train.jsonl", expect=202)).json()
+        self.assertEqual(answer, {"id": "c1", "title": "Command", "status": "queued"})
+        sent = next(r for r in reversed(self.fake_guard.requests) if r["path"] == "/system/commands")
+        self.assertEqual((sent["body"], sent["headers"]["X-Loaf-Account"]), ({"type": "dataset.delete", "entry": "o--n"}, "alice"))
+        # The guard is the only writer: Luntu itself changed nothing.
+        self.assertEqual(sorted(p.relative_to(hub).as_posix() for p in hub.rglob("*")), before)
+        await self.api("DELETE", "datasets/downloads:ferry-qa.jsonl", expect=202)
+        self.assertEqual(commands()[-1], {"type": "dataset.delete", "entry": "ferry-qa.jsonl"})
+
+    async def test_a_symbolic_link_in_hub_is_never_offered_for_a_delete(self):
+        hub = self.folder / "datasets" / "hub"
+        outside = self.folder / "outside"
+        outside.mkdir()
+        write_jsonl(outside, "keep.jsonl", [{"text": "k"}])
+        (hub / "link").symlink_to(outside, target_is_directory=True)
+        await self.api("DELETE", "datasets/downloads:link:keep.jsonl", expect=404)
+        self.assertFalse(any(r["path"] == "/system/commands" for r in self.fake_guard.requests))
+
 
 class ImportTests(ApiTestCase):
     def raw(self, rows=({"text": "t"},), name="d.jsonl"):
@@ -1863,7 +1958,7 @@ class EvaluationComparisonTests(ApiTestCase):
         checkpoint = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2"
         answer = await self.post("checkpoints/evaluate", {
             "run_id": run["id"], "checkpoint": checkpoint, "base_model": "/models/tiny",
-            "models": ["checkpoint", "base"], "dataset_id": dataset["id"], "limit": 2}, expect=201)
+            "models": ["checkpoint", "base"], "dataset_ids": [dataset["id"]], "limit": 2}, expect=201)
         job = self.runner.jobs[-1]
         self.assertEqual((job["type"], job["target_kind"], job["mode"], job["base_model"], job["models"]),
                          ("evaluate", "checkpoint", "qa", "/models/tiny", ["checkpoint", "base"]))
@@ -1877,15 +1972,61 @@ class EvaluationComparisonTests(ApiTestCase):
         _, dataset = await self.upload(project, rows=[{"text": "The sky is blue."}], name="pt-eval")
         answer = await self.post("checkpoints/evaluate", {
             "model": "/models/tiny", "base_model": "/models/tiny", "models": ["model", "base"],
-            "dataset_id": dataset["id"]}, expect=201)
+            "dataset_ids": [dataset["id"]]}, expect=201)
         job = self.runner.jobs[-1]
         self.assertEqual((job["target_kind"], job["mode"], job["model"], job["base_model"], job["models"]),
                          ("model", "text", "/models/tiny", "/models/tiny", ["model", "base"]))
         folder = self.luntu.evaluation_folder(answer["id"])
         self.assertEqual(folder.joinpath("dataset.jsonl").read_text(encoding="utf-8"), '{"text": "The sky is blue."}\n')
         await self.api("POST", "checkpoints/evaluate",
-                       json_body={"model": "/models/tiny", "models": ["model", "base"], "dataset_id": dataset["id"]},
+                       json_body={"model": "/models/tiny", "models": ["model", "base"], "dataset_ids": [dataset["id"]]},
                        expect=400)
+
+    async def benchmark(self):
+        """A download of three small files with a question in `text` and its answer in `label`."""
+        folder = self.folder / "datasets" / "hub" / "o--tiny" / "data" / "packs"
+        folder.mkdir(parents=True)
+        for name, count in (("en", 2), ("de", 1), ("fr", 3)):
+            write_jsonl(folder, f"{name}.jsonl", [{"text": f"{name} {i}?", "label": f"A{i}"} for i in range(count)])
+        return [f"downloads:o--tiny:data:packs:{name}.jsonl" for name in ("en", "de", "fr")]
+
+    async def test_several_datasets_make_one_evaluation_with_the_rows_of_each(self):
+        ids = await self.benchmark()
+        items = {d["id"]: d for d in await self.get("datasets")}
+        self.assertEqual({(items[i]["collection"], items[i]["format"]) for i in ids}, {("o/tiny", "text-label")})
+        both = {"model": "/models/tiny", "base_model": "/models/tiny", "models": ["model", "base"], "limit": 2}
+        answer = await self.post("checkpoints/evaluate", {**both, "dataset_ids": ids}, expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["dataset_name"], job["mode"], job["limit"]), ("o/tiny", "qa", 2))
+        folder = self.luntu.evaluation_folder(answer["id"])
+        rows = [json.loads(line) for line in (folder / "dataset.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[0], {"question": "de 0?", "answer": "A0"})
+        parts = json.loads((folder / "parts.json").read_text(encoding="utf-8"))
+        self.assertEqual([(p["name"].split("/")[-1], p["rows"]) for p in parts], [("de.jsonl", 1), ("en.jsonl", 2), ("fr.jsonl", 3)])
+        listed = next(e for e in await self.get("evaluations") if e["id"] == answer["id"])
+        self.assertEqual(listed["arguments"]["dataset_ids"], ids)
+        # The order of the choice does not matter: the same data gives the same file.
+        again = await self.post("checkpoints/evaluate", {**both, "dataset_ids": ids[::-1]}, expect=201)
+        self.assertEqual((self.luntu.evaluation_folder(again["id"]) / "dataset.jsonl").read_bytes(), (folder / "dataset.jsonl").read_bytes())
+        await self.post("checkpoints/evaluate", {**both, "dataset_ids": ids[:2]}, expect=201)
+        self.assertEqual(self.runner.jobs[-1]["dataset_name"], "o/tiny (2 of 3)")
+        one = await self.post("checkpoints/evaluate", {**both, "dataset_ids": ids[:1]}, expect=201)
+        self.assertFalse((self.luntu.evaluation_folder(one["id"]) / "parts.json").exists())
+        self.assertTrue(self.runner.jobs[-1]["dataset_name"].endswith("en.jsonl"))
+
+    async def test_a_bad_choice_of_datasets_is_refused_and_leaves_no_folder(self):
+        ids = await self.benchmark()
+        project = await self.project()
+        _, text = await self.upload(project, rows=[{"text": "The sky is blue."}], name="corpus")
+        both = {"model": "/models/tiny", "base_model": "/models/tiny"}
+        for chosen, reason in (([*ids, text["id"]], "scored by loss"), ([ids[0], ids[0]], "different datasets"),
+                               ([ids[0], "downloads:none.jsonl"], "no such dataset"), ([5], "must list datasets"),
+                               ("downloads:x", "must list datasets"), ([f"d{i}" for i in range(201)], "up to 200")):
+            answer = await self.api("POST", "checkpoints/evaluate", json_body={**both, "dataset_ids": chosen})
+            self.assertIn(answer.status, (400, 404), chosen)
+            self.assertIn(reason, (await answer.json())["error"])
+        root = self.luntu.evaluation_folder("x").parent
+        self.assertEqual(list(root.iterdir()) if root.is_dir() else [], [])
 
     # U+2028, U+2029 and U+0085 are legal inside a JSON string; only a newline ends a JSONL row.
     async def test_unicode_line_separators_stay_inside_their_row(self):
@@ -1893,13 +2034,13 @@ class EvaluationComparisonTests(ApiTestCase):
         text = "one\u2028two\u2029three\x85four"
         _, corpus = await self.upload(project, rows=[{"text": text}, {"text": "plain"}], name="pt-separators")
         answer = await self.post("checkpoints/evaluate", {
-            "model": "/models/tiny", "base_model": "/models/tiny", "dataset_id": corpus["id"]}, expect=201)
+            "model": "/models/tiny", "base_model": "/models/tiny", "dataset_ids": [corpus["id"]]}, expect=201)
         written = (self.luntu.evaluation_folder(answer["id"]) / "dataset.jsonl").read_text(encoding="utf-8")
         self.assertEqual([json.loads(line)["text"] for line in written.rstrip("\n").split("\n")], [text, "plain"])
         _, chat = await self.upload(project, name="qa-separators", rows=[
             {"messages": [{"role": "user", "content": text}, {"role": "assistant", "content": "A"}]}])
         answer = await self.post("checkpoints/evaluate", {
-            "model": "/models/tiny", "base_model": "/models/tiny", "dataset_id": chat["id"]}, expect=201)
+            "model": "/models/tiny", "base_model": "/models/tiny", "dataset_ids": [chat["id"]]}, expect=201)
         written = (self.luntu.evaluation_folder(answer["id"]) / "dataset.jsonl").read_text(encoding="utf-8")
         self.assertEqual(json.loads(written), {"question": text, "answer": "A"})
         answer = await self.post("checkpoints/evaluate", {
@@ -3704,7 +3845,8 @@ class DownloadTests(ApiTestCase):
         response = await self.api("POST", "downloads", json_body={"kind": "model", "repository": "Qwen/Qwen3-0.6B"},
                                   expect=403)
         self.assertIn("not enabled", (await response.json())["error"])
-        for path in ("hub/models?kind=chat&q=Qwen", "hub/files?kind=chat&repository=ggml-org/Qwen3.5-4B-GGUF"):
+        for path in ("hub/models?kind=chat&q=Qwen", "hub/files?kind=chat&repository=ggml-org/Qwen3.5-4B-GGUF",
+                     "hub/datasets?q=alpaca"):
             refused = await self.api("GET", path, expect=403)
             self.assertIn("not enabled", (await refused.json())["error"])
         self.assertEqual((self.runner.jobs, self.runner.hub_calls, self.luntu.store.runs("alice")), ([], [], []))
@@ -3729,6 +3871,18 @@ class OnlineDownloadTests(ApiTestCase):
         self.runner.hub_response = (502, {"error": "cannot fetch https://huggingface.co: offline"})
         failed = await self.api("GET", "hub/models?kind=chat&q=Qwen", expect=502)
         self.assertIn("cannot fetch", (await failed.json())["error"])
+
+    async def test_hub_dataset_search_checks_permission_and_input(self):
+        self.fake_guard.add("reader", "reader", ["r.view", "r.run"])
+        response = await self.api("GET", "hub/datasets?q=alpaca", "reader", expect=403)
+        self.assertIn("m.download", (await response.json())["error"])
+        for path in ("hub/datasets", "hub/datasets?q=" + "x" * 101, "hub/datasets?q=a%0Ab", "hub/datasets?q=%20"):
+            await self.api("GET", path, expect=400)
+        self.assertEqual(self.runner.hub_calls, [])
+        self.assertEqual(await self.get("hub/datasets?q=alpaca"), self.runner.hub_datasets)
+        self.assertEqual(self.runner.hub_calls, ["/hub/datasets?q=alpaca"])
+        self.runner.hub_response = (400, {"error": "q must be text of 1 to 100 characters"})
+        await self.api("GET", "hub/datasets?q=alpaca", expect=400)
 
     async def test_settings_and_a_download_run(self):
         self.assertEqual(await self.get("settings"), {"online": True, "prepare": False, "sources": True})

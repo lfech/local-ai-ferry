@@ -92,7 +92,7 @@ def local_permission_exempt(path: str) -> bool:
 # The permission that Luntu's own research API requires: "read" for r.view or r.all, or one permission id.
 def research_permission(method: str, path: str) -> str:
     method = method.upper()
-    # Hugging Face metadata for the Models page download picker.
+    # Hugging Face metadata for the download pickers of the Models and Datasets pages.
     if path.startswith("/api/hub/"):
         return "m.download"
     if method in ("GET", "HEAD"):
@@ -116,7 +116,12 @@ def research_permission(method: str, path: str) -> str:
         return "r.view"
     if path == "/api/presets" or path.startswith("/api/presets"):
         return "r.view"
-    if path.startswith("/api/datasets/") and (path.endswith("/rename") or method == "DELETE"):
+    # CTL-10: a downloaded dataset is shared by every account like a downloaded model, so deleting it needs the
+    # permission that deletes models, not the one that downloads them.
+    if method == "DELETE" and path.startswith("/api/datasets/downloads:"):
+        return "m.edit"
+    if path.startswith("/api/datasets/") and (path.endswith("/rename") or path == "/api/datasets/collection"
+                                               or method == "DELETE"):
         return "r.view"
     return "r.run"
 

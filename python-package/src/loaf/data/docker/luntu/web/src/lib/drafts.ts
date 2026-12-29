@@ -34,13 +34,13 @@ export function writeDrafts(project: string, drafts: Draft[]) {
 }
 
 // MS-SWIFT reads every chosen dataset with the recipe's command, so only matching formats can be added.
-const FORMATS: Record<string, string[]> = { sft: ['messages', 'query-response'], pt: ['text', 'messages'], rlhf: ['preference'] };
+const FORMATS: Record<string, string[]> = { sft: ['messages', 'query-response'], pt: ['text', 'text-label', 'messages'], rlhf: ['preference'] };
 const FORMAT_NAMES: Record<string, string> = {
 	messages: 'conversations (messages)', 'query-response': 'questions and answers (query and response)', text: 'plain text (text)',
 	preference: 'preference pairs (messages and rejected_response)', kto: 'answers marked good or bad (label)'
 };
 export const formatsOf = (recipe: Recipe) => recipe.formats ?? FORMATS[recipe.command] ?? [];
-export const formatText = (recipe: Recipe) => formatsOf(recipe).map((f) => FORMAT_NAMES[f] ?? f).join(' or ');
+export const formatText = (recipe: Recipe) => formatsOf(recipe).filter((f) => f !== 'text-label').map((f) => FORMAT_NAMES[f] ?? f).join(' or ');
 export const fits = (recipe: Recipe, d: Dataset) => !d.format || formatsOf(recipe).includes(d.format);
 export const usable = (recipe: Recipe, d: Dataset) =>
 	!d.importable && !d.missing && d.status !== 'invalid' && d.status !== 'missing' && fits(recipe, d);

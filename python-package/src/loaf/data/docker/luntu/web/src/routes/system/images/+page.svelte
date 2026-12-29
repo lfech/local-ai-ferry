@@ -208,7 +208,7 @@
 			</div>
 			</Modal>
 		{/if}
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'table', head: ['Image', 'Pinned base', 'Size', 'Last build', 'State', ''], cols: [200, 120, 56, 90, 60, 60], rows: 6 }} />{/if}
 	{#if leftovers}
 		<Modal label="Leftovers" size={820} onclose={() => (leftovers = null)}>
 			<div class="leftovers" data-testid="leftovers">

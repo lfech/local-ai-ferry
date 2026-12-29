@@ -712,6 +712,48 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(entry["log"], "")
         self.assertEqual(self.store.settings()["openwebui.port"], "3001")
 
+    # A download of Luntu's Datasets page goes through the guard, which checks the account and the entry itself and
+    # records the delete in Activity (CTL-10: m.edit, as for models).
+    async def test_a_dataset_download_is_deleted_by_the_guard_and_recorded(self):
+        found, removed = {"o--n"}, []
+        with mock.patch.object(commands.training, "download_exists", side_effect=lambda _p, _n, name: name in found), \
+                mock.patch.object(commands.training, "remove_download",
+                                  side_effect=lambda _p, namespace, name: removed.append((namespace, name))):
+            denied = await self.call("POST", "/system/commands", account="researcher",
+                                     body={"type": "dataset.delete", "entry": "o--n"}, expect=403)
+            self.assertEqual(denied["error"], 'This account lacks the permission "m.edit".')
+            for entry in ("../x", ".hidden", "a/b", "", 5, None, "missing"):
+                refused = await self.call("POST", "/system/commands", account="admin",
+                                          body={"type": "dataset.delete", "entry": entry}, expect=409)
+                self.assertIn("download", refused["error"])
+            self.assertEqual(removed, [])
+            preview = await self.call("POST", "/system/commands/preview", account="admin",
+                                      body={"type": "dataset.delete", "entry": "o--n"})
+            self.assertEqual((preview["title"], preview["verb"], preview["danger"]), ("Delete the download o--n?", "Delete", True))
+            started = await self.call("POST", "/system/commands", account="admin",
+                                      body={"type": "dataset.delete", "entry": "o--n"}, expect=202)
+            entry = await self.wait_command(started["id"])
+        self.assertEqual(removed, [("loaf", "o--n")])
+        self.assertEqual((entry["status"], entry["command"], entry["title"], entry["account"]),
+                         ("done", "dataset.delete o--n", "Delete the download o--n", "admin"))
+        activity = await self.call("GET", "/system/commands?limit=20", account="admin")
+        rows = [(row["account"], row["command"], row["status"]) for row in activity if row["command"].startswith("dataset.delete")]
+        self.assertIn(("researcher", "dataset.delete o--n", "refused"), rows)
+        self.assertIn(("admin", "dataset.delete missing", "refused"), rows)
+        self.assertEqual(rows[0], ("admin", "dataset.delete o--n", "done"))
+
+    async def test_a_failed_dataset_download_delete_is_recorded(self):
+        def fail(*_args, **_options):
+            raise commands.training.TrainingError("Deleting the download o--n failed with exit status 1.\nrm: Permission denied")
+
+        with mock.patch.object(commands.training, "download_exists", return_value=True), \
+                mock.patch.object(commands.training, "remove_download", side_effect=fail):
+            started = await self.call("POST", "/system/commands", account="admin",
+                                      body={"type": "dataset.delete", "entry": "o--n"}, expect=202)
+            entry = await self.wait_command(started["id"])
+        self.assertEqual(entry["status"], "failed")
+        self.assertIn("Permission denied", entry["result"])
+
     async def test_a_failed_docker_command_points_to_its_output(self):
         def fail(*_):
             print("no space left on device")

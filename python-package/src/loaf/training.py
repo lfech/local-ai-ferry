@@ -967,6 +967,37 @@ def change_research(project: Path, namespace: str, script: str, *names: str, wha
         project, verbose=verbose, what=what)
 
 
+# A Hugging Face download of Luntu: one entry directly in hub/ of the research datasets volume (a repository folder, or a
+# file). A plain name: no path, not hidden, no link; Luntu's id is not trusted, the guard checks it here again.
+DOWNLOAD_ENTRY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,254}")
+# The checks before the change, inside the container: hub/ is a real folder, and the entry a real one directly in it.
+DOWNLOAD_CHECK = ('cd /datasets && [ -d hub ] && [ ! -L hub ] && cd hub && [ "$(pwd -P)" = "$(cd /datasets && pwd -P)/hub" ] '
+                  '&& [ -e "$1" ] && [ ! -L "$1" ]')
+# Hide it under a dot name first: no list offers it from then on, and a failed rename changes nothing. Then remove it.
+DOWNLOAD_REMOVE = (f'{DOWNLOAD_CHECK} || {{ echo "There is no download $1 in hub/." >&2; exit 3; }}\n'
+                   'hidden=".deleting-$$-$1"\nmv -- "$1" "$hidden"\nrm -rf -- "$hidden"\n')
+
+
+def download_entry(name: object) -> str:
+    if not isinstance(name, str) or not DOWNLOAD_ENTRY.fullmatch(name) or ".." in name:
+        raise TrainingError("Name a download in hub/ of the research datasets: letters, digits, dots, hyphens and "
+                            "underscores, no folder.")
+    return name
+
+
+def download_exists(project: Path, namespace: str, name: str) -> bool:
+    return probe([*base_command(), "-v", f"{namespace}-{DATASETS_VOLUME}:/datasets:ro", "-i", "--entrypoint", "sh",
+                  models.image_name(namespace), "-c", DOWNLOAD_CHECK, "sh", download_entry(name)], project,
+                 f"Looking for the download {name}")
+
+
+# Delete a download of Luntu. Downloads belong to Luntu's user; a restored one may belong to root.
+def remove_download(project: Path, namespace: str, name: str, *, verbose: int = 0) -> None:
+    run([*base_command(user="0:0"), "--cap-add", "DAC_OVERRIDE", "-v", f"{namespace}-{DATASETS_VOLUME}:/datasets", "-i",
+         "--entrypoint", "sh", models.image_name(namespace), "-ec", DOWNLOAD_REMOVE, "sh", download_entry(name)],
+        project, verbose=verbose, what=f"Deleting the download {name}", stderr=subprocess.PIPE)
+
+
 # One line per research model.
 def describe_models(entries: Sequence[dict]) -> list[str]:
     return [f"  {printable(entry['model'])}  " + (f"from {printable(entry['source'])}" if entry["source"] else

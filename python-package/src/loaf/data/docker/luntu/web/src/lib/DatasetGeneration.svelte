@@ -1,4 +1,5 @@
 <script lang="ts">
+	import DatasetOptions from './DatasetOptions.svelte';
 	import { onMount } from 'svelte';
 	import { ACTIVE, api, type Dataset, type Foreign, type Id, type ModelInfo, type OllamaModel, type Run, type RunStatus } from './api';
 	import { cancelRun } from './actions';
@@ -39,7 +40,7 @@
 	} | null>(null);
 	let timer: ReturnType<typeof setInterval> | undefined;
 
-	const sources = $derived(datasets.filter((d) => d.format === 'text' && d.status === 'ok' && !d.importable && !d.missing));
+	const sources = $derived(datasets.filter((d) => ['text', 'text-label'].includes(d.format ?? '') && d.status === 'ok' && !d.importable && !d.missing));
 	// The result belongs to the owner of the text, and so does the training it can go to.
 	const text = $derived(sources.find((d) => String(d.id) === source));
 	const targets = $derived((projects ?? []).filter((p) => usableFor(p, text)));
@@ -135,7 +136,7 @@
 			<span class="muted small">Prepare or upload a PT text dataset (rows with <span class="mono">text</span>) first.</span>
 		{:else}
 			<label class="field"><span>Text dataset</span>
-				<select bind:value={source} data-testid="generate-source">{#each sources as d (d.id)}<option value={String(d.id)}>{withOwner(d)}{#if d.readonly}{' '}(read-only){/if}</option>{/each}</select>
+				<select bind:value={source} data-testid="generate-source"><DatasetOptions datasets={sources} text={(d, name) => `${withOwner({ ...d, name })}${d.readonly ? ' (read-only)' : ''}`} /></select>
 			</label>
 			<label class="field"><span>Teacher</span>
 				<select bind:value={engine} data-testid="generate-engine"><option value="ollama">Ollama chat model</option><option value="swift">Research model</option></select>

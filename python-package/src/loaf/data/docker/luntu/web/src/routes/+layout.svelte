@@ -54,7 +54,7 @@
 	});
 	// The tab title names the page, and what the page adds: the training, or a running job with its progress.
 	const TITLES: Record<string, string> = {
-		'/datasets': 'Datasets', '/checkpoints': 'Checkpoints', '/jobs': 'Jobs', '/jobs/[id]': 'Job', '/evaluation': 'Evaluation',
+		'/datasets': 'Datasets', '/checkpoints': 'Checkpoints', '/presets': 'Presets', '/jobs': 'Jobs', '/jobs/[id]': 'Job', '/evaluation': 'Evaluation',
 		'/models': 'Publish to Chat', '/trainings': 'Trainings', '/trainings/[id]': 'Training', '/compare': 'Compare',
 		'/about/guide': 'Guide', '/about/licenses': 'Licenses', '/about/dataset-file-support': 'Dataset file support'
 	};

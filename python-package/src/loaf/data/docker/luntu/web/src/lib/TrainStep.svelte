@@ -4,10 +4,13 @@
 	import { formatText, usable as fitsStep, fits as fitsFormat, type Draft } from './drafts';
 	import { label, matches } from './util';
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
+	import DatasetField from './DatasetField.svelte';
+	import DatasetOptions from './DatasetOptions.svelte';
 	import FilterField from './FilterField.svelte';
 	import Icon from './Icon.svelte';
 	import Info from './Info.svelte';
 	import Offer from './Offer.svelte';
+	import Skeleton from './Skeleton.svelte';
 	import { loadPresets, presetState } from './presets.svelte';
 
 	// A not-yet-started training step: five settings (model, datasets, evaluation, epochs and the batch) and, in a second,
@@ -90,17 +93,12 @@
 	const SPLIT = 'split_dataset_ratio';
 	const ratios = $derived([...new Set([Number(recipe.defaults[SPLIT] ?? 0.05), 0.05, 0.1, 0.2])].filter((r) => r > 0).sort((a, b) => a - b));
 	const all = $derived([...datasets.mine, ...datasets.other]);
-	const nameOf = (id: string) => all.find((d) => String(d.id) === id)?.name ?? id;
 	const fits = (d: Dataset) => fitsFormat(recipe, d);
 	const usable = (d: Dataset) => fitsStep(recipe, d);
 	const noData = $derived(!chosen.length && !all.some(usable));
 	const validation = $derived(all.filter((d) => !d.importable && !chosen.includes(String(d.id)) && d.status !== 'invalid' && d.status !== 'missing'));
-	function addDataset(ev: Event & { currentTarget: HTMLSelectElement }) {
-		const id = ev.currentTarget.value;
-		ev.currentTarget.value = '';
-		if (!id || chosen.includes(id)) return;
-		onupdate({ datasets: [...chosen, id], ...(valDataset === id ? { val: '' } : {}) });
-	}
+	const chooseData = (ids: string[]) => onupdate({ datasets: ids, ...(ids.includes(valDataset) ? { val: '' } : {}) });
+	const unfit = (d: Dataset) => (d.status && d.status !== 'ok' ? d.status : !fits(d) ? `format ${d.format}` : !usable(d) ? 'not usable' : '');
 	const evalChoice = $derived.by(() => {
 		if (valDataset) return 'val:' + valDataset;
 		const r = Number(value(SPLIT) ?? 0);
@@ -175,8 +173,6 @@
 		}
 		return [...groups].map(([id, g]) => ({ id, ...g })).sort((a, b) => Number(b.own) - Number(a.own) || a.name.localeCompare(b.name));
 	});
-	let findData = $state('');
-	const offered = (list: Dataset[]) => list.filter((d) => !chosen.includes(String(d.id)) && matches(findData, `${d.name} ${d.format ?? ''}`));
 </script>
 
 {#snippet essential(name: string)}
@@ -223,26 +219,15 @@
 		<FilterField bind:value={findBase} noun="models" total={models.models.filter(runnable).length + models.checkpoints.length}
 			found={bases.length + trainings.reduce((n, t) => n + t.items.length, 0)} /></div>
 		<div class="ds fld" data-testid="step-datasets" role="group" aria-label="Datasets" data-help="step.datasets"><span>Datasets</span><Info corner topic="step.datasets" />
-			{#if chosen.length}
-				<div class="tags">
-					{#each chosen as id (id)}
-						<span class="tag" data-testid="dataset-chip">{nameOf(id)}<button type="button" aria-label="Remove dataset {nameOf(id)}" onclick={() => onupdate({ datasets: chosen.filter((x) => x !== id) })}><Icon name="close" size={12} /></button></span>
-					{/each}
-				</div>
-			{/if}
-			<select data-testid="step-dataset" aria-label={chosen.length ? 'Add a dataset' : 'Choose a dataset'} value="" onchange={addDataset}>
-				<option value="" disabled>{chosen.length ? '+ Add dataset' : 'Choose a dataset'}</option>
-				{#if datasets.mine.length}<optgroup label="This training">{#each offered(datasets.mine) as d (d.id)}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
-				{#if datasets.other.length}<optgroup label="Other datasets">{#each offered(datasets.other) as d (d.id)}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
-			</select>
-			<FilterField bind:value={findData} noun="datasets" total={all.length} found={offered(all).length} />
+			<DatasetField title="Datasets of this step" testid="step-dataset" {chosen} reason={unfit} onchange={chooseData}
+				groups={[{ name: 'This training', items: datasets.mine }, { name: 'Other datasets', items: datasets.other }]} />
 			{#if noData}<div class="need" data-testid="step-needs-data">This step needs {formatText(recipe)}. No such dataset is here yet. <button class="link" type="button" onclick={onwantdata}>Add one under Data</button></div>{/if}
 		</div>
 		<div class="fld" data-help="step.evaluation"><label class="field"><span>Evaluation</span>
 			<select data-testid="step-eval" value={evalChoice} onchange={(ev) => setEvaluation(ev.currentTarget.value)}>
 				{#each ratios as r}<option value="split:{r}">Hold out {Math.round(r * 100)} % of the data</option>{/each}
 				<option value="none">No evaluation</option>
-				{#if validation.length}<optgroup label="Validation dataset">{#each validation as d}<option value="val:{d.id}">{d.name}</option>{/each}</optgroup>{/if}
+				{#if validation.length}<DatasetOptions datasets={validation} prefix="val:" text={(_, name) => `Validate on ${name}`} />{/if}
 				{#if !valDataset && !ratios.some((r) => `split:${r}` === evalChoice) && evalChoice !== 'none'}<option value={evalChoice}>Custom ({evalChoice.slice(6)})</option>{/if}
 			</select>
 		</label><Info corner topic="step.evaluation" /></div>
@@ -309,6 +294,8 @@
 			{#if plan.after}<div>Takes the {plan.after.result ?? 'result'} of {plan.after.title ?? plan.after.run}.</div>{/if}
 			{#if pending}<div data-testid="step-pending">Estimated with the model that {pending} starts from. Luntu checks it again when it is queued.</div>{/if}
 		</div>
+	{:else if body && !planError}
+		<div class="facts-wait"><Skeleton rows={2} label="Estimating this step..." testid="step-plan-loading" /></div>
 	{/if}
 	{#if recipe.available === false}<div class="error small" role="alert">Not available: {recipe.reason ?? 'the worker image cannot run this recipe.'}</div>{/if}
 	{#if problems.length}<ul class="error small" role="alert">{#each problems as p}<li>{p}</li>{/each}</ul><Offer text={problems.join('\n')} />{/if}
@@ -354,6 +341,7 @@
 	.quiet input[data-testid='step-early-stop'] { width: 52px; }
 	.quiet .changed span { color: var(--accent); }
 	.facts { display: grid; gap: 4px; color: var(--muted); }
+	.facts-wait { max-width: 420px; }
 	.facts .warn { color: var(--warn); }
 	.long { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 	.long .btn { padding: 3px 9px; color: var(--text); }
@@ -365,11 +353,6 @@
 	.chip { text-align: left; padding: 6px 9px; border-radius: 8px; border: 1px dashed var(--accent); background: var(--bg-sunk); color: var(--text); cursor: pointer; font-size: 14px; }
 	.chip:disabled { border-color: var(--line); color: var(--muted); cursor: default; }
 	.ds { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
-	.ds > select { color: var(--text); font-size: 14px; }
-	.tags { display: flex; flex-wrap: wrap; gap: 6px; }
-	.tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 999px; background: var(--bg-sunk); border: 1px solid var(--line); font-size: 13px; }
-	.tag button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 5px; border-radius: 50%; }
-	.tag button:hover, .tag button:focus-visible { color: var(--text); }
 	.batch { background: var(--bg-sunk); border-radius: 10px; padding: 10px 12px; }
 	.batch p { margin: 0 0 4px; }
 	.ovr { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; align-items: end; margin-top: 8px; }

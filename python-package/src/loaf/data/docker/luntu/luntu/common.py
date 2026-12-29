@@ -24,7 +24,6 @@ LOG = logging.getLogger("luntu.app")
 MAX_UPLOAD = 1 << 30
 # A source folder with more files is listed with a count that stops here.
 MAX_SOURCE_FILES = 50000
-NAME_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,80}")
 DONE_STATUSES = ("succeeded", "failed", "cancelled")
 # Runs of these types have no run folder: the runner's log is their log (RUI-17 for exports).
 NO_FOLDER = ("download", "prepare", "generate", "export", "evaluate", "promote")

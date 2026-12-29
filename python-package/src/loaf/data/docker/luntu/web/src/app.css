@@ -109,6 +109,21 @@ tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
 /* The Help tool waits for a click (lib/HelpLayer.svelte): these parts have an explanation of their own. */
 :root[data-explaining] [data-help] { outline: 1px dashed color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 3px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+/* Placeholders while data loads (lib/Skeleton.svelte): a bar that shimmers; .skeleton-in shows them only after a moment, so
+   that a quick answer does not flicker. Without motion they stand still. */
+.skeleton {
+	display: inline-block; vertical-align: middle; max-width: 100%; height: 14px; border-radius: 7px;
+	background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%);
+	background-size: 200% 100%; animation: skeleton-shimmer 1.2s linear infinite;
+}
+.skeleton-in { animation: skeleton-in 0.2s ease-out 0.18s both; }
+.skeleton-in.now { animation: none; }
+@keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@keyframes skeleton-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+	.skeleton { animation: none; background: var(--bg-hover); }
+	.skeleton-in { animation-duration: 0s; }
+}
 
 /* System pages hold wide tables. */
 .page.wide { width: 94%; }

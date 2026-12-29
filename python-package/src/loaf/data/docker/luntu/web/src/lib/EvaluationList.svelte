@@ -2,7 +2,7 @@
 	import { ACTIVE, type EvaluationRun, type Run } from './api';
 	import { deleteRun } from './actions';
 	import { can } from './app.svelte';
-	import { argument, grouped, signed, verdict, type Outcome } from './evaluations';
+	import { argument, extent, grouped, signed, verdict, type Outcome } from './evaluations';
 	import { List } from './list.svelte';
 	import { num } from './util';
 	import EvaluationScores from './EvaluationScores.svelte';
@@ -10,6 +10,7 @@
 	import ListSearch from './ListSearch.svelte';
 	import Owner from './Owner.svelte';
 	import Pager from './Pager.svelte';
+	import ScoreBar from './ScoreBar.svelte';
 
 	// Evaluations ranked per dataset: one line each with its score beside that of the base model; a line unfolds all values.
 	// However many there are, each dataset shows its best ones first and the others on request. `from` names what a
@@ -24,7 +25,6 @@
 	let whole = $state<string[]>([]); // groups that show all their lines
 	let open = $state<string[]>([]); // evaluations that show all their values
 	const flip = (list: string[], id: string) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
-	const share = (value: number, top: number) => Math.max(0, Math.min(100, (value / top) * 100));
 	const said = (o: Outcome, loss: boolean) => `${loss ? 'mean loss' : 'score'} ${num(o.score)}${o.base !== null ? `, base model ${num(o.base)}` : ''}`;
 	const remove = async (ev: EvaluationRun) => {
 		if (await deleteRun(ev as unknown as Run)) await ondeleted();
@@ -39,7 +39,7 @@
 		<section class="card flush" data-testid="evaluation-group" aria-label="Evaluations on {g.name}">
 			<div class="head">
 				<strong>{g.name}</strong>{#if g.version}<span class="small muted" title="SHA-256 {g.version}">data <span class="mono">{g.version.slice(0, 6)}</span></span>{/if}
-				<span class="small muted">{g.outcomes.length} evaluation{g.outcomes.length === 1 ? '' : 's'}{g.limit ? ` · up to ${g.limit} rows` : ''} · {g.loss ? 'mean loss, lower is better' : 'score, higher is better'}</span>
+				<span class="small muted">{g.outcomes.length} evaluation{g.outcomes.length === 1 ? '' : 's'} · {extent(g)}{g.loss ? 'mean loss, lower is better' : 'score, higher is better'}</span>
 				<span class="spacer"></span>
 				{#if g.outcomes.some((o) => o.base !== null)}<span class="small muted legend"><i></i> base model</span>{/if}
 			</div>
@@ -61,10 +61,7 @@
 								{#if origin}<div class="sub small"><a href={origin.href}>{origin.text}</a></div>{/if}
 							</td>
 							{#if o.score !== null}
-								<td class="score"><div class="measure" title={said(o, g.loss)}>
-									<span class="value">{num(o.score)}</span>
-									<span class="track" role="img" aria-label={said(o, g.loss)}><i class="bar" style="width:{share(o.score, g.top)}%"></i>{#if o.base !== null}<i class="tick" style="left:{share(o.base, g.top)}%"></i>{/if}</span>
-								</div></td>
+								<td><ScoreBar value={o.score} mark={o.base} top={g.top} label={said(o, g.loss)} /></td>
 								<td class="diff nowrap" data-testid="evaluation-difference">{#if o.difference !== null}{signed(o.difference)} <span class="tone-{o.better === null ? 'muted' : o.better ? 'ok' : 'warn'}">{verdict(o)}</span>{/if}</td>
 							{:else}
 								<td colspan="2" class="small">{#if o.ev.error}<span class="error">{o.ev.error}</span>{:else if ACTIVE.includes(o.ev.status)}<span class="muted">{o.ev.phase ?? 'Waiting'}</span>{:else}<span class="muted">No score{Object.values(o.ev.result?.models ?? {}).find((r) => r.error) ? ': open the line for the reason' : ''}</span>{/if}</td>
@@ -101,17 +98,11 @@
 	.chev.open { transform: rotate(90deg); }
 	.none { visibility: hidden; }
 	.sub { padding-left: 20px; overflow-wrap: anywhere; }
-	.measure { display: flex; align-items: center; gap: 10px; }
-	.value { flex: none; width: 48px; font-weight: 600; font-variant-numeric: tabular-nums; }
-	.track { position: relative; flex: 1; min-width: 40px; height: 8px; border-radius: 0 4px 4px 0; background: color-mix(in srgb, var(--accent) 14%, transparent); }
-	.bar { position: absolute; inset: 0 auto 0 0; border-radius: 0 4px 4px 0; background: var(--accent); }
-	.tick, .legend i { width: 2px; background: var(--text); box-shadow: 0 0 0 1.5px var(--bg-card); }
-	.tick { position: absolute; top: -4px; bottom: -4px; margin-left: -1px; }
 	.legend { display: inline-flex; align-items: center; gap: 6px; }
-	.legend i { height: 14px; }
+	.legend i { width: 2px; height: 14px; background: var(--text); }
 	.diff { font-variant-numeric: tabular-nums; }
 	.detail { padding: 8px 14px 12px 34px; background: var(--bg-sunk); }
 	.rest { padding: 8px 14px 10px 34px; }
-	@media (max-width: 640px) { .c-score { width: 56px; } .c-diff { width: 106px; } .c-act { width: 38px; } td { padding: 6px 4px; } .name { padding-left: 8px; } .track, .legend { display: none; } .detail { padding: 8px; overflow-x: auto; } }
+	@media (max-width: 640px) { .c-score { width: 56px; } .c-diff { width: 106px; } .c-act { width: 38px; } td { padding: 6px 4px; } .name { padding-left: 8px; } .legend { display: none; } .detail { padding: 8px; overflow-x: auto; } }
 	@media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
 </style>

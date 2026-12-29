@@ -62,7 +62,7 @@ Used by     {volume.used_by.join(', ') || 'nothing'}</pre>
 			</div>
 			</Modal>
 		{/if}
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'table', head: ['Volume', 'Holds', 'Size', 'Created', 'State', ''], cols: [180, 140, 56, 90, 60, 30], rows: 5 }} />{/if}
 </SystemPage>
 
 <style>

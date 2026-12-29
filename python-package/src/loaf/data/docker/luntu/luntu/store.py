@@ -63,6 +63,8 @@ class Store:
         columns = {row["name"] for row in self.db.execute("PRAGMA table_info(runs)")}
         if "recipe_version" not in columns:
             self.db.execute("ALTER TABLE runs ADD COLUMN recipe_version INTEGER")
+        if "collection" not in {row["name"] for row in self.db.execute("PRAGMA table_info(datasets)")}:
+            self.db.execute("ALTER TABLE datasets ADD COLUMN collection TEXT")
 
     def close(self):
         self.db.close()
@@ -172,9 +174,28 @@ class Store:
         row["overrides"] = json.loads(row["overrides"] or "{}")
         return row
 
-    def delete_preset(self, account: str, command: str, name: str) -> bool:
-        cursor = self.db.execute("DELETE FROM presets WHERE account = ? AND command = ? AND name = ?",
-                                 (account, command, name))
+    def save_presets(self, account: str, name: str, sections: dict[str, dict]) -> list[dict]:
+        """One preset with a row per command, in one transaction: it replaces every row of that name."""
+        stamp = now()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("DELETE FROM presets WHERE account = ? AND name = ?", (account, name))
+            for command, overrides in sections.items():
+                self.db.execute("INSERT INTO presets (account, command, name, overrides, created) VALUES (?, ?, ?, ?, ?)",
+                                (account, command, name, json.dumps(overrides), stamp))
+        except BaseException:
+            self.db.execute("ROLLBACK")
+            raise
+        self.db.execute("COMMIT")
+        return [row for row in self.presets(account) if row["name"] == name]
+
+    def delete_preset(self, account: str, command: str | None, name: str) -> bool:
+        """Deletes the preset of one command, or with `command` None of every command."""
+        if command is None:
+            cursor = self.db.execute("DELETE FROM presets WHERE account = ? AND name = ?", (account, name))
+        else:
+            cursor = self.db.execute("DELETE FROM presets WHERE account = ? AND command = ? AND name = ?",
+                                     (account, command, name))
         return cursor.rowcount > 0
 
     # --- Datasets ---
@@ -190,6 +211,9 @@ class Store:
 
     def rename_dataset(self, account: str, dataset: str, name: str) -> None:
         self.db.execute("UPDATE datasets SET name = ? WHERE account = ? AND id = ?", (name, account, dataset))
+
+    def collect_dataset(self, account: str, dataset: str, collection: str | None) -> None:
+        self.db.execute("UPDATE datasets SET collection = ? WHERE account = ? AND id = ?", (collection, account, dataset))
 
     def delete_dataset(self, account: str, dataset: str) -> None:
         self.db.execute("DELETE FROM datasets WHERE account = ? AND id = ?", (account, dataset))

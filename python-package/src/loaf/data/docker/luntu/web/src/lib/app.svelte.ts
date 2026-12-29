@@ -29,6 +29,7 @@ export const app = $state({
 	recent: [] as string[], // trainings opened lately, newest first: this browser keeps them
 	working: [] as Run[], // the jobs that run or wait now, with their progress
 	gpus: null as Gpus | null,
+	resourcePause: 5, // seconds between two updates of them: this browser keeps the choice
 	error: '',
 	creating: false, // the New project dialog is wanted
 	sealing: false, // the dialog that encrypts the secrets is open
@@ -120,13 +121,44 @@ export async function refreshSettings() {
 	} catch { /* keep the last state */ }
 }
 
-export async function refreshGpus() {
+let reading = false;
+async function readGpus() {
+	if (reading) return; // a GPU check may take longer than the pause between two updates
+	reading = true;
 	try {
 		app.gpus = await api.gpus();
 	} catch {
 		app.gpus = null;
+	} finally {
+		reading = false;
 	}
+}
+export async function refreshGpus() {
+	await readGpus();
 	await watchRuns();
+}
+
+/** The seconds between two updates of the resource monitor that can be chosen. The runner checks the GPUs with a
+ *  container, at most every 5 seconds for all browsers together; the CPU and the memory are read each time. */
+export const RESOURCE_PAUSES = [2, 5, 10, 30, 60];
+const PAUSE = 'luntu-resource-pause';
+let gpuTimer: ReturnType<typeof setInterval> | undefined;
+function readResourcePause() {
+	try {
+		const stored = Number(localStorage.getItem(PAUSE));
+		if (RESOURCE_PAUSES.includes(stored)) app.resourcePause = stored;
+	} catch { /* storage blocked: the default */ }
+}
+function startResourceTimer() {
+	clearInterval(gpuTimer);
+	gpuTimer = setInterval(readGpus, app.resourcePause * 1000);
+}
+export function setResourcePause(seconds: number) {
+	if (!RESOURCE_PAUSES.includes(seconds)) return;
+	app.resourcePause = seconds;
+	try { localStorage.setItem(PAUSE, String(seconds)); } catch { /* private mode: until the page is reloaded */ }
+	startResourceTimer();
+	void readGpus();
 }
 
 // The own jobs that were active at the last look. Their end is reported on every page, because a training runs for hours.
@@ -292,7 +324,10 @@ export function startApp(): () => void {
 	refreshGpus();
 	pollNow = poll;
 	void poll();
-	const t = setInterval(refreshGpus, 5000);
+	readResourcePause();
+	startResourceTimer();
+	// The end of a job is noticed as fast as ever, however seldom the resources are read.
+	const t = setInterval(watchRuns, 5000);
 	try {
 		const stored = localStorage.getItem('luntu-theme');
 		if (stored === 'light' || stored === 'dark') app.theme = stored;
@@ -303,6 +338,7 @@ export function startApp(): () => void {
 		stopped = true;
 		clearTimeout(timer);
 		clearInterval(t);
+		clearInterval(gpuTimer);
 	};
 }
 

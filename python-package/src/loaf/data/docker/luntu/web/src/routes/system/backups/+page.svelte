@@ -379,7 +379,7 @@
 				</div>
 			</Modal>
 		{/if}
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'table', head: ['Export', 'Created', 'Size', 'Contents', ''], cols: [180, 90, 56, 160, 60], rows: 4 }} />{/if}
 </SystemPage>
 
 <style>

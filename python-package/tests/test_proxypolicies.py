@@ -205,6 +205,9 @@ class GuardPolicyTests(Table):
         for host in ({}, {"DeviceRequests": [gpu]}, {"Mounts": [self.bind(self.root / "backups")]},
                      {"Mounts": [self.bind(self.root / "project/inside")]}, {"Binds": [f"{self.root}/sources:/sources:ro"]},
                      {"Binds": [f"{NS}-models:/m"]}, {"NetworkMode": "none", "CapDrop": ["ALL"], "CapAdd": ["CHOWN", "DAC_OVERRIDE"]},
+                     # training.remove_download: the guard deletes a Luntu dataset download in hub/ (no wider policy).
+                     {"Binds": [f"{NS}-research-datasets:/datasets"], "NetworkMode": "none", "CapDrop": ["ALL"],
+                      "CapAdd": ["DAC_OVERRIDE"], "ReadonlyRootfs": True},
                      {"Devices": [{"PathOnHost": "/dev/dxg", "PathInContainer": "/dev/dxg", "CgroupPermissions": "rwm"}]}):
             with self.subTest(host=host):
                 self.call("POST", "/containers/create?name=x", self.service(**host))

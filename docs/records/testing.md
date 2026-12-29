@@ -5,6 +5,93 @@
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 01:38:23 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 1757 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `RUN_BROWSER_TESTS=1`, `RUN_RESEARCH_TESTS=1`.
+
+| Suite | Passed / executed |
+| --- | ---: |
+| Configuration and credentials | 110/110 |
+| Setup, deployment and cleanup | 132/132 |
+| Command line | 95/95 |
+| Models | 60/60 |
+| WebUI, Open Terminal and MCPO | 116/116 |
+| Luntu and insight | 289/289 |
+| Archives and resources | 145/145 |
+| Packaging and documentation | 110/110 |
+| Research and training | 584/584 |
+| Model catalog | 1/1 |
+| Open WebUI accounts | 1/1 |
+| Docker and Debian package workflows | 53/53 |
+| Terminal and web search configuration | 5/5 |
+| OpenLIT accounts | 1/1 |
+| MCPO workflow | 1/1 |
+| Open Terminal workflows | 7/7 |
+| Model serving and transfer on CPU | 6/6 |
+| Model serving and transfer on GPU | 6/6 |
+| Research worker workflow | 12/12 |
+| Power loss in a virtual machine | 2/2 |
+| Browser workflow | 6/6 |
+
+## 2026-12-28 23:10:50 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.2.
+Unittest reported 1756 cases and 7 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `RUN_BROWSER_TESTS=1`, `RUN_RESEARCH_TESTS=1`.
+
+| Suite | Passed / executed |
+| --- | ---: |
+| Configuration and credentials | 110/110 |
+| Setup, deployment and cleanup | 132/132 |
+| Command line | 95/95 |
+| Models | 60/60 |
+| WebUI, Open Terminal and MCPO | 116/116 |
+| Luntu and insight | 289/289 |
+| Archives and resources | 145/145 |
+| Packaging and documentation | 110/110 |
+| Research and training | 582/582 |
+| Model catalog | 1/1 |
+| Open WebUI accounts | 1/1 |
+| Docker and Debian package workflows | 50/51 |
+| Terminal and web search configuration | 5/5 |
+| OpenLIT accounts | 1/1 |
+| MCPO workflow | 1/1 |
+| Open Terminal workflows | 7/7 |
+| Model serving and transfer on CPU | 6/6 |
+| Model serving and transfer on GPU | 6/6 |
+| Research worker workflow | 12/12 |
+| Browser workflow | 3/4 |
+
+## 2026-12-28 15:44:13 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 1717 cases and 15 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `RUN_BROWSER_TESTS=1`, `RUN_RESEARCH_TESTS=1`.
+
+| Suite | Passed / executed |
+| --- | ---: |
+| Configuration and credentials | 110/110 |
+| Setup, deployment and cleanup | 132/132 |
+| Command line | 95/95 |
+| Models | 60/60 |
+| WebUI, Open Terminal and MCPO | 116/116 |
+| Luntu and insight | 287/287 |
+| Archives and resources | 145/145 |
+| Packaging and documentation | 110/110 |
+| Research and training | 546/546 |
+| Open WebUI accounts | 1/1 |
+| Docker and Debian package workflows | 51/51 |
+| Terminal and web search configuration | 5/5 |
+| OpenLIT accounts | 1/1 |
+| MCPO workflow | 1/1 |
+| Open Terminal workflows | 7/7 |
+| Model serving and transfer on GPU | 6/6 |
+| Research worker workflow | 6/6 |
+| Power loss in a virtual machine | 2/2 |
+| Browser workflow | 6/6 |
+
 ## 2026-12-28 10:54:26 +0100 — Test badge run
 
 `loaf test --badges` failed on Linux with Python 3.13.2.

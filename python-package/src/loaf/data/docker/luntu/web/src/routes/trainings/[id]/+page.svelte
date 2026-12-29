@@ -682,7 +682,8 @@
 
 <div class="page">
 	{#if !project || !ready}
-		<Loading {loader} missing="This training does not exist any more, or it belongs to another account." back={{ href: '#/', text: 'Go to the start page' }} />
+		<Loading {loader} missing="This training does not exist any more, or it belongs to another account." back={{ href: '#/', text: 'Go to the start page' }}
+			skeleton={{ kind: 'cards', rows: 3, lines: 2 }} />
 	{:else}
 		<div class="row">
 			<div class="title-block">

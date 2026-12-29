@@ -217,7 +217,7 @@
 				</table>
 			</div>
 		</section>
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'table', head: ['Secret', 'Value', ''], cols: [150, 180, 60], rows: 5 }} />{/if}
 </SystemPage>
 
 <style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { datasetNames } from '../../lib/collections';
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { ACTIVE, api, type ComparedRun, type Comparison, type Metric, type Run } from '../../lib/api';
@@ -122,7 +123,7 @@
 	{#if !ready}
 		<p class="muted" role="status" data-testid="compare-hint">{a && a === b ? 'Choose two different training steps.' : 'Choose two training steps that have started.'}</p>
 	{:else if !data}
-		<Loading {loader} back={{ href: '#/jobs', text: 'All jobs' }} />
+		<Loading {loader} back={{ href: '#/jobs', text: 'All jobs' }} skeleton={{ kind: 'cards', rows: 2, columns: 2, lines: 3 }} />
 	{:else}
 		<div class="sides">
 			{#each [data.a, data.b] as r, i (i)}
@@ -130,7 +131,7 @@
 					<div class="row"><strong class="grow"><span class={i ? 'b' : 'a'}>{i ? 'B' : 'A'}</span> <a href="#/jobs/{r.id}">{r.title ?? r.recipe ?? r.id}</a></strong><span class="pill {r.status}">{r.status}</span></div>
 					<div class="small muted">Job <span class="mono">{r.id}</span> · {when(r.created)}</div>
 					<div class="small">Model <span class="mono" title={r.model}>{r.model?.split('/').slice(-2).join('/') ?? 'unknown'}</span></div>
-					<div class="small">Data {(r.datasets ?? []).map((d) => d.name).join(', ') || 'unknown'}</div>
+					<div class="small" title={(r.datasets ?? []).map((d) => d.name).join('\n')}>Data {datasetNames(r.datasets) || 'unknown'}</div>
 					{#if r.notes}<div class="small notes">{r.notes}</div>{/if}
 				</div>
 			{/each}

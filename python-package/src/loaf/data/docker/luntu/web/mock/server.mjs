@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { scale } from './scale.mjs';
 import { createSystem } from './system.mjs';
+import { presetRoute } from './presets.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', 'build');
@@ -136,9 +137,11 @@ const newestCheckpoint = (run) => {
 const resultCheckpoint = (run) => runCheckpoints(run).find((c) => c.best) ?? newestCheckpoint(run);
 const BUILTIN = [
 	['DoRA', { use_dora: true }, 'Weight-decomposed LoRA: often a little better than LoRA at the same rank, somewhat slower.'],
-	['rsLoRA', { use_rslora: true }, 'Rank-stabilized scaling (alpha / sqrt(rank)): keeps higher ranks stable.'],
+	['rsLoRA', { use_rslora: true, lora_alpha: 11 }, 'Rank-stabilized scaling (alpha / sqrt(rank)): keeps higher ranks stable.'],
 	['NEFTune', { neftune_noise_alpha: 5 }, 'Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets.']];
-const builtins = (command) => BUILTIN.filter(([name]) => name !== 'NEFTune' || command === 'sft').map(([name, overrides, description]) => ({ name, command, builtin: true, overrides, description }));
+// As luntu/recipes.py builtin_presets: rsLoRA's alpha differs for pt; without a command, those of every command.
+const builtins = (command) => command ? BUILTIN.filter(([name]) => name !== 'NEFTune' || command === 'sft').map(([name, overrides, description]) =>
+	({ name, command, builtin: true, overrides: name === 'rsLoRA' && command === 'pt' ? { ...overrides, lora_alpha: 8 } : overrides, description })) : ['pt', 'sft', 'rlhf'].flatMap(builtins);
 const defaultExportName = (run) => {
 	const project = fx.projects.find((p) => String(p.id) === String(run?.project));
 	const source = String(run?.model ?? '').split('/').filter(Boolean).pop() ?? '';
@@ -366,14 +369,15 @@ function research(m, path, [a, b, c], body, me, res) {
 	const reads = m === 'GET' || path === '/api/runs/plan' || check;
 	if ((!reads || check) && ['runs', 'projects', 'datasets', 'checkpoints', 'models', 'evaluations', 'sources'].includes(a) && c !== 'cancel' && c !== 'mock-finish') {
 		const needed = path.startsWith('/api/models/export') || (a === 'runs' && c === 'export') ? 'r.publish' : path === '/api/models/rename' ? 'm.edit'
-			: a === 'projects' || (a === 'datasets' && (c === 'rename' || m === 'DELETE')) ? 'r.view' : 'r.run';
+			: a === 'datasets' && m === 'DELETE' && decodeURIComponent(String(b)).startsWith('downloads:') ? 'm.edit'
+			: a === 'projects' || (a === 'datasets' && (c === 'rename' || b === 'collection' || m === 'DELETE')) ? 'r.view' : 'r.run';
 		if (!has(needed)) return [403, { error: `This account lacks the permission "${needed}".` }];
 	}
 	const by = (list, id) => (list ?? []).find((x) => String(x.id) === String(id));
 	const item = a === 'projects' && b ? by(fx.projects, b)
 		: a === 'runs' && b && !['plan', 'compare'].includes(b) ? by(fx.runs, b)
 		: a === 'runs' && b !== 'compare' ? by(fx.projects, body.project)
-		: a === 'datasets' && b ? by(fx.datasets, b)
+		: a === 'datasets' && b ? by(fx.datasets, b === 'collection' ? body.ids?.[0] : decodeURIComponent(b))
 		: a === 'checkpoints' && b === 'delete' ? fx.checkpoints.find((x) => x.path === body.path)
 		: a === 'checkpoints' || (a === 'models' && b === 'promote') ? by(fx.runs, body.run_id) : null;
 	const owner = item?._owner ?? (item && !String(item.id ?? '').includes(':') ? 'a-anna' : me.id);
@@ -381,7 +385,7 @@ function research(m, path, [a, b, c], body, me, res) {
 	if (c === 'mock-finish') return null;
 	if (foreign && !(has('r.all') && (reads || has('r.all.write')))) return [404, { error: { projects: 'no such training', datasets: 'no such dataset' }[a] ?? 'no such run' }];
 	// A dataset or training of another account than the owner is unknown to a job of that owner.
-	const used = a === 'runs' && !b ? body.datasets ?? [] : [body.dataset_id].filter(Boolean);
+	const used = a === 'runs' && !b ? body.datasets ?? [] : body.dataset_ids ?? [];
 	const strange = used.map((id) => by(fx.datasets, id)).find((d) => d && !d.readonly && !d.importable && (d._owner ?? 'a-anna') !== owner);
 	if (!reads && strange) return [404, { error: `no such dataset ${strange.id}` }];
 	if (reads) return null;
@@ -501,21 +505,28 @@ http.createServer(async (req, res) => {
 		const run = body.run_id === undefined ? null : fx.runs.find((r) => String(r.id) === String(body.run_id));
 		if (body.run_id !== undefined && !run) return json(res, { error: 'no such training step' }, 404);
 		if (!run && (!body.model || !body.base_model)) return json(res, { error: 'a model evaluation needs a model and a base model' }, 400);
-		if (!body.dataset_id && !String(body.prompts ?? '').trim()) return json(res, { error: 'choose a dataset or enter prompts' }, 400);
-		const data = fx.datasets.find((d) => d.id === body.dataset_id);
+		const ids = body.dataset_ids ?? [];
+		if (!ids.length && !String(body.prompts ?? '').trim()) return json(res, { error: 'choose a dataset or enter prompts' }, 400);
+		const chosen = fx.datasets.filter((d) => ids.includes(d.id)).sort((x, y) => x.name.localeCompare(y.name));
+		const data = chosen[0];
+		if (new Set(chosen.map((d) => d.format === 'text')).size > 1) return json(res, { error: 'evaluate text datasets apart from questions and answers' }, 400);
 		// A text dataset is scored by its loss, where lower is better; every other one by its answers.
 		const type = data?.format === 'text' ? 'text' : 'general_qa';
 		const first = type === 'text' ? { ok: true, score: 1.62, scores: { loss: 1.62 }, samples: 5 } : { ok: true, score: 0.42, scores: { 'BLEU-1': 0.42, 'Rouge-1-F': 0.5 }, samples: 5 };
 		const second = type === 'text' ? { ok: true, score: 1.94, scores: { loss: 1.94 }, samples: 5 } : { ok: true, score: 0.31, scores: { 'BLEU-1': 0.31, 'Rouge-1-F': 0.41 }, samples: 5 };
-		const name = data?.name ?? 'prompts';
+		const whole = data?.collection ? fx.datasets.filter((d) => d.collection === data.collection).length : 0;
+		const name = chosen.length < 2 ? data?.name ?? 'prompts' : data.collection && chosen.every((d) => d.collection === data.collection)
+			? data.collection + (chosen.length === whole ? '' : ` (${chosen.length} of ${whole})`) : `${data.name} and ${chosen.length - 1} more`;
+		if (chosen.length > 1) for (const [k, r] of [first, second].entries())
+			r.parts = chosen.map((d, i) => ({ name: d.name, ok: true, score: +(r.score + ((i * 7) % 5 - 2) * 0.03 * (k ? 1 : 1.4)).toFixed(3), scores: {}, samples: 5 }));
 		const item = {
 			id: nextRunId(), project: run?.project ?? null, type: 'evaluate', recipe: null, title: run ? 'Evaluate checkpoint' : 'Evaluate model',
 			model: run ? run.model : body.model, datasets: [], kind: 'evaluate', repository: null, status: 'succeeded',
 			progress: 1, created: new Date().toISOString(), finished: new Date().toISOString(), error: null,
 			arguments: { ...(run ? { run_id: run.id, checkpoint: body.checkpoint } : { model: body.model, base_model: body.base_model }),
-				models: body.models ?? ['checkpoint', 'base'], dataset_name: name, limit: body.limit ?? null },
+				models: body.models ?? ['checkpoint', 'base'], dataset_name: name, ...(ids.length ? { dataset_ids: ids } : {}), limit: body.limit ?? null },
 			result: {
-				evaluated: new Date().toISOString(), dataset: { name, type, limit: body.limit ?? null },
+				evaluated: new Date().toISOString(), dataset: { name, type, limit: body.limit ?? null, ...(chosen.length > 1 ? { sha256: ids.slice().sort().join('').length.toString(16).padStart(64, 'a'), parts: chosen.map((d) => ({ name: d.name, rows: d.rows })) } : {}) },
 				models: { [run ? 'checkpoint' : 'model']: first, base: second },
 				difference: +(first.score - second.score).toFixed(4), checkpoint: body.checkpoint ?? null, base_model: run?.model ?? body.base_model
 			}
@@ -603,7 +614,23 @@ http.createServer(async (req, res) => {
 			fx.datasets.push(n);
 			return json(res, { id: n.id, rows: 12, format: 'messages', errors: [], sample: [] }, 201);
 		}
+		// A Hugging Face download goes as a whole, with every dataset file of its folder in hub/; raw host files stay.
+		const fetched = m === 'DELETE' && b && fx.datasets.find((x) => x.id === decodeURIComponent(b) && x.source === 'downloads' && x.folder);
+		if (fetched) {
+			const user = (fx.runs ?? []).find((r) => ['waiting', 'queued', 'running'].includes(r.status) && JSON.stringify(r).includes(`/datasets/hub/${fetched.folder}/`));
+			if (user) return json(res, { error: `the job ${user.title} (${user.id}, ${user.status}) uses this download; cancel it or let it end first` }, 409);
+			// The command guard deletes it and lists it in Activity (system.mjs, dataset.delete).
+			const [status, answer] = system.handle('POST', ['system', 'commands'], url, { type: 'dataset.delete', entry: fetched.folder }, me);
+			return json(res, answer, status);
+		}
+		if (m === 'DELETE' && decodeURIComponent(String(b)).startsWith('sources:')) return json(res, { error: 'the raw files of the dataset sources are the host folder, which Luntu mounts read-only: change them on the host' }, 409);
 		const own = b && fx.datasets.find((x) => x.id === b && !x.readonly && !x.importable);
+		if (m === 'POST' && b === 'collection') {
+			const all = (body.ids ?? []).map((id) => fx.datasets.find((x) => x.id === id && !x.readonly && !x.importable));
+			if (!all.length || all.some((x) => !x)) return json(res, { error: 'no such dataset' }, 404);
+			for (const x of all) x.collection = body.collection;
+			return json(res, { collection: body.collection, ids: body.ids });
+		}
 		if (own && c === 'rename') return (own.name = body.name), json(res, own);
 		if (own && m === 'DELETE') return (fx.datasets = fx.datasets.filter((x) => x !== own)), json(res, { deleted: b });
 		if (c === 'generate' && m === 'POST') {
@@ -618,7 +645,7 @@ http.createServer(async (req, res) => {
 			return json(res, { id: n.id, rows: 1200, format: 'messages', errors: n.errors, sample: [{ messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi' }] }] }, 201);
 		}
 		if (!b) return json(res, system.view(me, fx.datasets));
-		const d = fx.datasets.find((x) => x.id === b);
+		const d = fx.datasets.find((x) => x.id === decodeURIComponent(b));
 		if (!d) return json(res, { error: 'no such dataset' }, 404);
 		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), ...(d.report ? { report: d.report } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
 	}
@@ -654,27 +681,39 @@ http.createServer(async (req, res) => {
 		return json(res, { error: c === 'import' ? 'this source holds other files than JSONL: prepare it instead' : 'this source holds only JSONL files: import it instead' }, 400);
 	}
 	if (a === 'recipes') return json(res, fx.recipes);
+	if (a === 'presets' && b) {
+		const answer = presetRoute(m, b, url, body, fx, schema, BUILTIN.map(([n]) => n));
+		return answer ? json(res, answer[1], answer[0]) : json(res, { error: 'no such API path' }, 404);
+	}
 	if (a === 'presets') {
 		const [command, name] = [url.searchParams.get('command'), url.searchParams.get('name')];
-		const others = (c, n) => (fx.presets ?? []).filter((x) => x.command !== c || x.name !== n);
-		if (m === 'GET') return json(res, [...(command ? builtins(command) : []), ...(fx.presets ?? []).filter((x) => !command || x.command === command)]);
+		const others = (c, n) => (fx.presets ?? []).filter((x) => (c && x.command !== c) || x.name !== n);
+		if (m === 'GET') return json(res, [...builtins(command), ...(fx.presets ?? []).filter((x) => !command || x.command === command)]);
 		if (BUILTIN.some(([n]) => n === (m === 'DELETE' ? name : body.name))) return json(res, { error: 'Built-in presets cannot be changed' }, 409);
 		if (m === 'DELETE') return (fx.presets = others(command, name)), json(res, { deleted: name });
 		const preset = { command: body.command, name: body.name, overrides: body.overrides, created: new Date().toISOString() };
 		return (fx.presets = [...others(body.command, body.name), preset]), json(res, preset, 201);
 	}
 	if (a === 'schema') return json(res, schema);
-	if (a === 'hub' && (b === 'models' || b === 'files') && m === 'GET') {
+	if (a === 'hub' && ['models', 'datasets', 'files'].includes(b) && m === 'GET') {
 		if (!me.permissions.includes('m.download')) return json(res, { error: 'This account lacks the permission "m.download".' }, 403);
 		if (!fx.online) return json(res, { error: 'downloads are not enabled ([online] enabled = false)' }, 403);
 		const kind = url.searchParams.get('kind') ?? 'chat';
-		if (!['chat', 'research'].includes(kind)) return json(res, { error: 'kind must be chat or research' }, 400);
+		if (b !== 'datasets' && !['chat', 'research'].includes(kind)) return json(res, { error: 'kind must be chat or research' }, 400);
+		const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+		if (b !== 'files' && !(q.length >= 1 && q.length <= 100)) return json(res, { error: 'q must be text of 1 to 100 characters' }, 400);
+		// As workers/hub.py: parameters for every model, the safetensors size of a research model, rows and bytes of a dataset.
+		if (b === 'datasets') {
+			const all = [{ id: 'tatsu-lab/alpaca', downloads: 166263, likes: 1030, rows: '10K<n<100K', size: 24256428 },
+				{ id: 'yahma/alpaca-cleaned', downloads: 36850, likes: 852, rows: '10K<n<100K', size: 44321497 },
+				{ id: 'mlabonne/harmless_alpaca', downloads: 86539, likes: 58, rows: null, size: null }];
+			return json(res, { datasets: all.filter((x) => x.id.toLowerCase().includes(q)) });
+		}
 		if (b === 'models') {
-			const q = (url.searchParams.get('q') ?? '').toLowerCase();
 			const all = kind === 'chat'
-				? [{ id: 'ggml-org/Qwen3.5-4B-GGUF', downloads: 453697, likes: 17 },
-					{ id: 'ibm-granite/granite-4.0-h-350m-GGUF', downloads: 1200, likes: 8 }]
-				: [{ id: 'Qwen/Qwen3.5-4B', downloads: 3496219, likes: 1402 }];
+				? [{ id: 'ggml-org/Qwen3.5-4B-GGUF', downloads: 453697, likes: 17, parameters: 4205828608, size: null },
+					{ id: 'ibm-granite/granite-4.0-h-350m-GGUF', downloads: 1200, likes: 8, parameters: null, size: null }]
+				: [{ id: 'Qwen/Qwen3.5-4B', downloads: 3496219, likes: 1402, parameters: 4205828608, size: 8424393664 }];
 			return json(res, { models: all.filter((x) => x.id.toLowerCase().includes(q)) });
 		}
 		const repository = url.searchParams.get('repository') ?? '';
@@ -691,7 +730,21 @@ http.createServer(async (req, res) => {
 				{ file: 'mmproj-Qwen3.5-4B-BF16.gguf', role: 'projector', size: 675569120 }]
 		});
 	}
-	if (a === 'downloads') return fx.online ? json(res, { id: 'r4' }, 201) : json(res, { error: 'Downloads are off.' }, 403);
+	if (a === 'downloads') {
+		if (!fx.online) return json(res, { error: 'Downloads are off.' }, 403);
+		if (body.kind === 'dataset' && /^[\w.-]+\/[\w.-]+$/.test(body.repository ?? '')) {
+			// What the finished download lists: the JSONL files of its folder in hub/, shared with every account.
+			const folder = body.repository.replace('/', '--');
+			fx.datasets = fx.datasets.filter((x) => x.folder !== folder);
+			for (const file of ['train.jsonl', 'data/test.jsonl'])
+				fx.datasets.push({ id: `downloads:${folder}:${file.replace('/', ':')}`, name: `${folder}/${file}`, project: null, rows: 52002, format: 'alpaca',
+					readonly: true, importable: false, source: 'downloads', folder, collection: body.repository, valid: true, errors: [], missing: false, status: 'ok' });
+		}
+		// The download box follows its job: a finished one, kept out of the job lists of the other checks.
+		fx.download = { id: 'r4', type: 'download', kind: body.kind, repository: body.repository, title: `Download ${body.repository}`, status: 'succeeded', progress: 1, error: null };
+		return json(res, { id: 'r4' }, 201);
+	}
+	if (a === 'runs' && b === 'r4' && !c && m === 'GET' && fx.download) return json(res, fx.download);
 	if (a === 'runs') {
 		if (b === 'plan') return json(res, plan(body));
 		if (m === 'POST' && !b) {

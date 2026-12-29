@@ -30,6 +30,8 @@ EVALUATE_TYPE = "evaluate"
 PROMOTE_TYPE = "promote"
 OLLAMA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
 RESEARCH_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+# What an account types as a name.
+NAME_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,80}")
 EXPORT_PENDING = ".pending-"
 SOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}")
 # Arguments that load code, reach outside or publish: never accepted (RUI-12), whatever the form or the YAML says.

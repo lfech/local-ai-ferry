@@ -9,6 +9,62 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 01:38 CET — v0.17.0: collections of datasets, evaluation on many datasets, all test groups on the merged state
+
+- Scope: collections, the dataset picker, evaluations on up to 200 datasets (RUI-21), the pace of System resources, and the
+  merge with the Presets page, the Hub search and the delete of downloads.
+- Environment: WSL2, Python 3.13.2 (`data/.venv`), NVIDIA RTX 4070 Ti SUPER; images built from the merged state in the namespace
+  `rc17` (`LOAF_TEST_TAG=rc17`); Node 24.24.0 and Playwright containers without network against the fixture server.
+- Expected: a benchmark of many small files stays one line, each dataset gets a score of its own, one that fails keeps the
+  others, and text and questions are not mixed in one evaluation; no regression in any test group.
+- Observed: `loaf test --badges` with every group passed 1757 of 1757 tests without a skip in 1 h 59 min, with the power loss
+  tests, the offline wheel check (`RUN_OFFLINE_WHEEL_CHECK=1`), the ROCm recipe and the schema of the worker image
+  (`LOAF_TEST_SWIFT_SCHEMA_IMAGE`). Every part of `luntu_browser.py` passed in light and dark; `svelte-check`, ruff and both mypy runs are
+  clean. 5 of the 18 files of `vincentkoc/tiny_qa_benchmark_pp` were read as `text-label` with the right rows.
+- Findings: the Secrets step of `luntu_browser.py` typed two addresses in a row, and the reload after the first lost the second;
+  it waits for the page now. 27 fast clicks on links all reached their page. The evaluation request had kept the former single
+  `dataset_id`; it takes `dataset_ids` only.
+- Findings of the first run (1747 passed, 2 failed, 7 skips, testing record 23:10): `test_luntu_presets` could not load on a plain
+  Debian without `aiohttp`, and the browser workflow used the dataset selection that the picker replaced. Both are fixed. The
+  workflow alone then failed once while images were built beside it: the chat had 2.3 tokens per second with a full swap.
+- Finding of a real worker: every evaluation of questions failed since f724b72, because `evaluate.py` took the pair of
+  `measure.dataset_type` as the name of the format; the tests replaced that call. Fixed with a test. A tiny model then got a score
+  for each of three benchmark files, as text and as questions through Ollama and EvalScope (no GPU, no network).
+- Skips: none in the suite. An evaluation of several datasets started from Luntu's page, and AMD hardware.
+
+## 2026-12-28 22:35 CET — Presets page, Hub search for datasets, deletable downloads, loading placeholders
+
+- Scope: the integrated working tree after f724b72: the evaluation view by training, the Presets page with editing and folding
+  (RUI-27), the Hub link and suggestions with sizes and the delete of downloads through the command guard (RUI-28), and the
+  loading placeholders (RUI-29).
+- Environment: WSL2, Python 3.13.2 (`data/.venv`), Node 24.24.0 and Playwright containers without network against the fixture
+  server at `/luntu/`; the guard's helper script against a disposable volume `loaf-dltest-research-datasets`.
+- Expected: no regression in the modules that cover the changed files; presets refuse unknown arguments and built-in names and
+  save nothing then; a download is deleted only by `m.edit`, only as a whole folder inside `hub/`, never while a job uses it, and
+  Activity lists it; placeholders keep the walk's loading checks working.
+- Observed: the badge run of the groups that failed before passed earlier the same day on f724b72 with the evaluation view
+  (1717 tests, 15 skips, testing record 15:44). On the integrated state 672 unit tests passed (`test_luntu_presets`,
+  `test_luntu_backend`, `test_luntu_runner`, `test_guard`, `test_commands`, `test_training`, `test_proxypolicies`,
+  `test_dockerproxy`, `test_luntu_gate`, `test_documentation`, `test_package`, `test_requirements`; 6 skips); ruff, mypy, mypy
+  for the containers and `git diff --check` clean; `svelte-check` 0 errors and 0 warnings, build passed; the full
+  `luntu_browser.py` walk in light and dark passed with 1208 checks. The guard helper removed a download folder, kept the others
+  and refused a link and a missing name. The default Luntu runs the built image.
+- Skips: `test_browser_workflow` runs in the following badge run of all groups on the merged state, with the dataset
+  collections of the other session. A placeholder seen while System → Models loads is not checked in a browser. Two earlier
+  walks of a developer stopped in the Secrets step with a `Page.goto` timeout: two typed addresses in a row reload the page and
+  the second is lost; a test race, fixed in the walk with the merge.
+
+## 2026-12-28 14:30 CET — Evaluation of one training with a comparison of its steps
+
+- Scope: the view *By training* of the Evaluation page and its final comparison.
+- Environment: WSL2; Node 24.24.0 and Playwright containers without network, against the fixture server, whose training
+  `datasheet-assistant-03` now has scores of all three steps on shared datasets, with one gap and one tie.
+- Expected: only the steps of the chosen training, the oldest first; differences to the start and to the step before in the
+  direction that is better; gaps and ties are named.
+- Observed: `svelte-check` clean, build passed, `test_documentation` OK. Every part of `luntu_browser.py` passed in light and
+  dark; after the last corrections the walk, `large_deployment` and the training chain steps were repeated and passed.
+- Skips: a rebuilt `loaf/luntu` image and results of a real evaluation worker. No Python code of Luntu changed.
+
 ## 2026-12-28 13:37 CET — Evaluation display with few and many results
 
 - Scope: the Evaluation page, the Evaluate stage of a training, the Checkpoints page and the checkpoints of a job.

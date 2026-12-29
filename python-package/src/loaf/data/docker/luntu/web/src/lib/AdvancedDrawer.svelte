@@ -1,11 +1,13 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type Plan, type Schema, type SchemaField } from './api';
+	import { api, type Plan, type Schema } from './api';
 	import { parseYaml, same, toYaml } from './util';
 	import { confirmAction, errorText } from './command.svelte';
 	import { helping } from './help.svelte';
 	import Icon from './Icon.svelte';
-	import { deletePreset, loadPresets, presetState, savePreset } from './presets.svelte';
+	import { deletePreset, importPresetFile, loadPresets, presetState, readPresetFile, savePreset } from './presets.svelte';
+	import SchemaForm from './SchemaForm.svelte';
+	import Skeleton from './Skeleton.svelte';
 	import baked from './baked-schema.json';
 
 	let {
@@ -34,7 +36,6 @@
 	// svelte-ignore state_referenced_locally
 	let schema = $state<Schema | null>(BAKED[command] ?? null);
 	let loadError = $state('');
-	let search = $state('');
 	let presetName = $state('');
 	let presetMessage = $state('');
 	let presetError = $state('');
@@ -88,46 +89,48 @@
 		onpreset?.(null);
 	}
 
-	// ---- form ----
 	const refused = $derived(new Set(schema?.refused ?? []));
-	const shown = $derived.by(() => {
-		const s = search.trim().toLowerCase();
-		return (schema?.groups ?? [])
-			.map((g) => ({
-				name: g.name,
-				fields: g.fields.filter(
-					(f) => !refused.has(f.name) && (!s || f.name.toLowerCase().includes(s) || (f.help ?? '').toLowerCase().includes(s))
-				)
-			}))
-			.filter((g) => g.fields.length);
-	});
 	const count = $derived(Object.keys(overrides).length);
 
-	type Kind = 'bool' | 'int' | 'float' | 'json' | 'text' | 'select';
-	function kind(f: SchemaField): Kind {
-		if (f.choices?.length) return 'select';
-		const t = (f.type ?? '').toLowerCase();
-		if (t.includes('bool')) return 'bool';
-		if (/list|dict|tuple|set/.test(t)) return 'json';
-		if (t.includes('int')) return 'int';
-		if (t.includes('float')) return 'float';
-		return 'text';
+	// ---- preset file ----
+	let fileInput: HTMLInputElement;
+	let imported = $state<{ file: unknown; name: string } | null>(null);
+	async function importFile(event: Event & { currentTarget: HTMLInputElement }) {
+		const chosen = event.currentTarget.files?.[0];
+		event.currentTarget.value = '';
+		if (!chosen) return;
+		presetBusy = true;
+		presetError = '';
+		presetMessage = '';
+		imported = null;
+		try {
+			const file = await readPresetFile(chosen);
+			const answer = await importPresetFile(file, { command });
+			overrides = { ...(answer.commands[command] ?? {}) };
+			onpreset?.(null);
+			imported = { file, name: answer.name };
+			presetMessage = [`Applied the ${command} values of "${answer.name}" from the file.`, ...answer.warnings].join(' ');
+		} catch (e) {
+			presetError = errorText(e);
+		} finally {
+			presetBusy = false;
+		}
 	}
-	const current = (f: SchemaField) => (f.name in overrides ? overrides[f.name] : plan?.arguments?.[f.name] ?? f.default);
-	const display = (v: unknown, k: Kind) => (v === null || v === undefined ? '' : k === 'json' ? JSON.stringify(v) : String(v));
-
-	function set(f: SchemaField, k: Kind, raw: string | boolean) {
-		if (raw === '' ) return reset(f.name);
-		let v: unknown = raw;
-		if (k === 'int' || k === 'float') v = Number(raw);
-		else if (k === 'json') {
-			try { v = JSON.parse(raw as string); } catch { return; } // keep the last valid value while typing
-		} else if (k === 'select') v = f.choices!.find((c) => String(c) === raw) ?? raw;
-		overrides = { ...overrides, [f.name]: v };
-	}
-	function reset(name: string) {
-		const { [name]: _, ...rest } = overrides;
-		overrides = rest;
+	async function saveImported() {
+		if (!imported) return;
+		presetBusy = true;
+		presetError = '';
+		try {
+			const answer = await importPresetFile(imported.file, { save: true });
+			await loadPresets(command, true);
+			onpreset?.(answer.commands[command] ? answer.name : null);
+			presetMessage = `Saved "${answer.name}" as your preset for ${Object.keys(answer.commands).join(', ')}.`;
+			imported = null;
+		} catch (e) {
+			presetError = errorText(e);
+		} finally {
+			presetBusy = false;
+		}
 	}
 
 	// ---- YAML ----
@@ -199,42 +202,9 @@
 		{/if}
 
 		{#if tab === 'form'}
-			<div class="search"><Icon name="search" /><input type="search" placeholder="Search {schema ? schema.groups.reduce((n, g) => n + g.fields.length, 0) : ''} settings" bind:value={search} aria-label="Search settings" /></div>
-			<div class="body">
-				{#if loadError}<div class="muted small" role="status">{loadError}</div>{/if}
-				{#if !schema}{#if !loadError}<div class="muted">Loading the schema...</div>{/if}
-				{:else if !shown.length}<div class="muted">No setting matches "{search}".</div>{/if}
-				{#each shown as g (g.name)}
-					<details open={!!search.trim() || g.fields.some((f) => f.name in overrides) || undefined} class="group">
-						<summary>{g.name} <span class="muted small">{g.fields.length}</span></summary>
-						{#each g.fields as f (f.name)}
-							{@const k = kind(f)}
-							{@const v = current(f)}
-							<div class="f" class:changed={f.name in overrides} data-note={f.help}>
-								<label for="f-{f.name}"><span class="mono">{f.name}</span>{#if f.help}<span class="muted small help">{f.help}</span>{/if}</label>
-								<div class="ctl">
-									{#if k === 'bool'}
-										<input id="f-{f.name}" type="checkbox" checked={!!v} onchange={(e) => set(f, k, e.currentTarget.checked)} />
-									{:else if k === 'select'}
-										<select id="f-{f.name}" value={display(v, k)} onchange={(e) => set(f, k, e.currentTarget.value)}>
-											{#each f.choices ?? [] as c}<option value={String(c)}>{String(c)}</option>{/each}
-										</select>
-									{:else}
-										<input id="f-{f.name}" type={k === 'int' || k === 'float' ? 'number' : 'text'} step={k === 'float' ? 'any' : undefined}
-											value={display(v, k)} placeholder={display(f.default, k)} onchange={(e) => set(f, k, e.currentTarget.value)} />
-									{/if}
-									{#if f.name in overrides}<button class="btn ghost" title="Back to the automatic or default value" onclick={() => reset(f.name)}>Reset</button>{/if}
-								</div>
-							</div>
-						{/each}
-					</details>
-				{/each}
-				{#if schema?.refused?.length}
-					<p class="muted small">Never accepted, for safety: <span class="mono">{schema.refused.join(', ')}</span></p>
-				{/if}
-			</div>
+			<SchemaForm {schema} bind:overrides base={plan?.arguments ?? {}} note={loadError} />
 		{:else if loading && !dirty}
-			<div class="body yaml"><div class="muted" role="status" data-testid="drawer-yaml-loading">Loading the settings of this step...</div></div>
+			<div class="body yaml"><Skeleton rows={8} label="Loading the settings of this step..." testid="drawer-yaml-loading" /></div>
 		{:else}
 			<div class="body yaml">
 				{#if !plan}<div class="muted small" role="status">Luntu has no plan for this step yet, so only the settings that you changed are listed.</div>{/if}
@@ -259,6 +229,11 @@
 				<button class="btn" type="button" onclick={saveCurrentPreset} data-testid="preset-save" disabled={presetBusy || builtinName || !presetName.trim()}>{existingPreset ? 'Update preset' : 'Save preset'}</button>
 				{#if existingPreset}<button class="btn ghost icon-btn danger" type="button" title="Delete preset" aria-label="Delete preset" onclick={removeCurrentPreset} data-testid="preset-delete" disabled={presetBusy}><Icon name="trash" /></button>{/if}
 			</div>
+			<div class="row wrap">
+				<input bind:this={fileInput} type="file" accept=".json,application/json" hidden onchange={importFile} data-testid="preset-file-input" />
+				<button class="btn" type="button" onclick={() => fileInput.click()} disabled={presetBusy} data-testid="preset-import" title="Apply the {command} values of a .loaf-preset.json file to this step"><Icon name="folder" /> Import preset file</button>
+				{#if imported}<button class="btn" type="button" onclick={saveImported} disabled={presetBusy} data-testid="preset-import-save">Save "{imported.name}" as my preset</button>{/if}
+			</div>
 			{#if builtinName}<span class="small muted" role="status" data-testid="preset-builtin">Built-in presets cannot be changed. Choose another name.</span>{/if}
 			{#if presetMessage}<span class="small muted" role="status">{presetMessage}</span>{/if}
 			{#if presetError}<span class="error small" role="alert">{presetError}</span>{/if}
@@ -282,16 +257,7 @@
 	.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); }
 	.tabs button.on { color: var(--text); border-color: var(--accent); }
 	.errs { margin: 0; padding: 8px 18px 8px 34px; background: var(--bg-sunk); }
-	.search { display: flex; align-items: center; gap: 8px; padding: 10px 18px; color: var(--muted); }
 	.body { flex: 1; overflow-y: auto; padding: 0 18px 14px; display: flex; flex-direction: column; gap: 8px; }
-	.group { border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
-	summary { cursor: pointer; padding: 9px 0; font-weight: 600; }
-	.f { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); align-items: start; }
-	.f.changed { border-left: 3px solid var(--accent); padding-left: 8px; margin-left: -11px; }
-	.f label { display: grid; gap: 2px; word-break: break-word; }
-	.help { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-	.ctl { display: flex; gap: 4px; align-items: center; }
 	.yaml { padding-top: 12px; }
 	.yaml textarea { flex: 1; min-height: 280px; font-family: var(--mono); font-size: 12.5px; tab-size: 2; white-space: pre; }
-	@media (max-width: 560px) { .f { grid-template-columns: 1fr; } }
 </style>

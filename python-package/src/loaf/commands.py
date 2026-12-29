@@ -237,6 +237,18 @@ def _check_model_delete(body: Mapping, view) -> dict:
     return {"kind": body.get("kind"), "name": row["name"]}
 
 
+# A Hugging Face download of Luntu's Datasets page, deleted as a whole for every account (CTL-10: m.edit, like models).
+def _check_dataset_delete(body: Mapping, view) -> dict:
+    try:
+        entry = training.download_entry(body.get("entry"))
+        found = training.download_exists(view.scope.project_dir, view.namespace, entry)
+    except training.TrainingError as exc:
+        raise CommandError(str(exc)) from None
+    if not found:
+        raise CommandError(f"There is no download {entry} in hub/ of the research datasets.")
+    return {"entry": entry}
+
+
 def _check_model_rename(body: Mapping, view) -> dict:
     kind, name = body.get("kind"), body.get("name")
     row = _find_model(_model_rows(view), kind, name)
@@ -933,6 +945,12 @@ def _preview_model_delete(body: dict, view) -> dict:
             "docker": [], "verb": "Delete", "danger": True}
 
 
+def _preview_dataset_delete(body: dict, view) -> dict:
+    return {"title": f"Delete the download {body['entry']}?",
+            "text": "Every account loses its dataset files. Jobs and checkpoints that used them stay.",
+            "docker": [], "verb": "Delete", "danger": True}
+
+
 def _preview_model_rename(body: dict, view) -> dict:
     return {"title": f"Rename {body['name']}?", "text": f"The new name is {body['new']}.",
             "docker": [], "verb": "Rename"}
@@ -965,6 +983,16 @@ def _run_model_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     reporter.set_progress(f"Deleting {body['name']}")
     cli.model_remove_command(_args(mode="model", research=research, yes=True), scope, runtime.compose(scope),
                              models_file, name)
+
+
+def _run_dataset_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    scope = runtime.scope()
+    reporter.set_progress(f"Deleting the download {body['entry']}")
+    with cli.project_lock(scope.project_dir):
+        try:
+            training.remove_download(scope.project_dir, scope.namespace, body["entry"])
+        except training.TrainingError as exc:
+            raise CommandError(str(exc)) from None
 
 
 def _run_model_rename(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -1533,6 +1561,7 @@ _COMMANDS: tuple[Command, ...] = (
     Command("model.download", "m.download", _check_model_download, _preview_model_download, _run_model_download),
     Command("model.delete", "m.edit", _check_model_delete, _preview_model_delete, _run_model_delete),
     Command("model.rename", "m.edit", _check_model_rename, _preview_model_rename, _run_model_rename),
+    Command("dataset.delete", "m.edit", _check_dataset_delete, _preview_dataset_delete, _run_dataset_delete),
     Command("model.keep", "r.publish", _check_model_keep, _preview_model_keep, _run_model_keep),
     Command("model.measure", "r.publish", _check_model_measure, _preview_model_measure, _run_model_measure),
     Command("model.import", "m.download", _check_model_import, _preview_model_import, _run_model_import),

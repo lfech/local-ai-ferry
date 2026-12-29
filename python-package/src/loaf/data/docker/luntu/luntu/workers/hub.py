@@ -1,6 +1,6 @@
-"""Hugging Face metadata for Luntu's download picker: repository search and the GGUF variants of a repository.
+"""Hugging Face metadata for Luntu's download pickers: model and dataset search and the GGUF variants of a repository.
 
-Input: the JSON in LOAF_LUNTU_HUB (`action`: `search` or `files`). Runs in a short-lived probe worker with a route out
+Input: the JSON in LOAF_LUNTU_HUB (`action`: `search`, `datasets` or `files`). Runs in a short-lived probe worker with a route out
 and reads only public metadata; it downloads no model or dataset files.
 """
 
@@ -21,6 +21,8 @@ AUXILIARY = re.compile(r"(?:^|[-._/])(mmproj|mtp)(?:[-._/]|$)", re.IGNORECASE)
 SHARD = re.compile(r"(?P<base>.+)-[0-9]+-of-[0-9]+\.gguf$", re.IGNORECASE)
 QUANT_TOKEN = re.compile(r"(?i)(?:^|[-._])((?:bf16|f16|f32|f64|mxfp4|iq\d+[a-z0-9_]*|q\d+[a-z0-9_]*))$")
 MAX_SEARCH = 20
+# The row-count class of a dataset card, as in the tag `size_categories:10K<n<100K`.
+ROWS = re.compile(r"n[<>][0-9]{1,4}[KMBT]?|[0-9]{1,4}[KMBT]?<n<[0-9]{1,4}[KMBT]?")
 
 
 def fail(message):
@@ -33,12 +35,15 @@ def open_url(url):
     return urllib.request.urlopen(request, timeout=30)
 
 
-def get_json(url):
+def get_json(url, tolerated=()):
+    """The JSON body and the Link header of a GET; (None, "") for an HTTP status in `tolerated`."""
     try:
         with open_url(url) as response:
             body = json.load(response)
             link = response.headers.get("Link", "") if response.headers is not None else ""
     except urllib.error.HTTPError as exc:
+        if exc.code in tolerated:
+            return None, ""
         hint = {401: "it is private or gated", 403: "it is private or gated",
                 404: "the repository does not exist"}.get(exc.code, f"HTTP {exc.code}")
         fail(f"cannot fetch {url}: {hint}")
@@ -178,18 +183,49 @@ def variants_from_entries(repository, entries):
     return sorted(options.values(), key=lambda option: option["quantization"].lower())
 
 
-def search(kind, query):
-    filter_tag = "gguf" if kind == "chat" else "safetensors"
-    url = f"{endpoint()}/api/models?{urllib.parse.urlencode({'search': query, 'filter': filter_tag, 'limit': MAX_SEARCH, 'sort': 'downloads', 'direction': -1})}"
-    entries, _ = get_json(url)
+def count(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def listing(path, parameters, expand, what):
+    """One page of a Hub search with the `expand[]` fields that carry sizes. An endpoint that refuses them (a mirror
+    answering 400) is asked once more without them: the sizes are then missing, the search still works."""
+    url = f"{endpoint()}{path}?{urllib.parse.urlencode(parameters)}"
+    entries, _ = get_json(f"{url}&{urllib.parse.urlencode([('expand[]', field) for field in expand])}", (400,))
+    if entries is None:
+        entries, _ = get_json(url)
     if not isinstance(entries, list):
-        fail("Hugging Face returned no model list")
+        fail(f"Hugging Face returned no {what} list")
+    return [entry for entry in entries
+            if isinstance(entry, dict) and isinstance(entry.get("id"), str) and not entry.get("private")][:MAX_SEARCH]
+
+
+def search(kind, query):
+    # GGUF metadata describes one file of the repository, so a chat model gets its parameters only: the size of the chosen
+    # quantization comes from the file list. The safetensors total is the whole download of a research model.
+    meta = "gguf" if kind == "chat" else "safetensors"
+    entries = listing("/api/models", {"search": query, "filter": meta, "limit": MAX_SEARCH, "sort": "downloads",
+                                      "direction": -1}, ("downloads", "likes", "private", meta), "model")
     models = []
     for entry in entries:
-        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or entry.get("private"):
-            continue
-        models.append({"id": entry["id"], "downloads": entry.get("downloads"), "likes": entry.get("likes")})
-    return {"models": models[:MAX_SEARCH]}
+        info = entry.get(meta) if isinstance(entry.get(meta), dict) else {}
+        models.append({"id": entry["id"], "downloads": count(entry.get("downloads")), "likes": count(entry.get("likes")),
+                       "parameters": count(info.get("total")),
+                       "size": count(info.get("totalFileSize")) if kind == "research" else None})
+    return {"models": models}
+
+
+def search_datasets(query):
+    entries = listing("/api/datasets", {"search": query, "limit": MAX_SEARCH, "sort": "downloads", "direction": -1},
+                      ("downloads", "likes", "private", "mainSize", "tags"), "dataset")
+    datasets = []
+    for entry in entries:
+        tags = entry.get("tags") if isinstance(entry.get("tags"), list) else []
+        rows = next((tag.removeprefix("size_categories:") for tag in tags
+                     if isinstance(tag, str) and tag.startswith("size_categories:")), None)
+        datasets.append({"id": entry["id"], "downloads": count(entry.get("downloads")), "likes": count(entry.get("likes")),
+                         "rows": rows if rows and ROWS.fullmatch(rows) else None, "size": count(entry.get("mainSize"))})
+    return {"datasets": datasets}
 
 
 def files(repository):
@@ -240,13 +276,18 @@ def main():
         if kind not in ("chat", "research") or not isinstance(query, str) or not query.strip():
             fail("search needs kind chat or research and a query")
         answer = search(kind, query.strip())
+    elif action == "datasets":
+        query = request.get("query")
+        if not isinstance(query, str) or not query.strip():
+            fail("datasets needs a query")
+        answer = search_datasets(query.strip())
     elif action == "files":
         repository, kind = request.get("repository"), request.get("kind")
         if kind not in ("chat", "research") or not isinstance(repository, str) or not REPOSITORY.fullmatch(repository):
             fail("files needs kind chat or research and owner/name")
         answer = files(repository)
     else:
-        fail("action must be search or files")
+        fail("action must be search, datasets or files")
     print(json.dumps(answer, separators=(",", ":")))
 
 

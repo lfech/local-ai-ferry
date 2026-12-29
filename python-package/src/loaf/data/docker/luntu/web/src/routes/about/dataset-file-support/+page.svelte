@@ -14,6 +14,8 @@
 			row: '{"query": "What is loaf?", "response": "A ferry for local AI."}',
 			note: 'Also accepted: prompt, input, instruction, question or problem with answer, output, solution or completion.' },
 		{ name: 'Text', keys: 'text', use: ['PT'], row: '{"text": "Plain text for continued pre-training."}' },
+		{ name: 'Text with label', keys: 'text and label, both text', use: ['Evaluation', 'PT'], row: '{"text": "What is the capital of France?", "label": "Paris"}',
+			note: 'Common for small benchmarks. An evaluation asks the text and expects the label; pre-training reads only the text.' },
 		{ name: 'Preference', keys: 'messages with rejected_response or rejected_messages', use: ['DPO', 'ORPO', 'SimPO', 'CPO'],
 			row: '{"messages": [{"role": "user", "content": "Hi"}, {"role": "assistant", "content": "Hello!"}], "rejected_response": "Go away."}' },
 		{ name: 'KTO', keys: 'messages with a boolean label (true desirable, false undesirable)', use: ['KTO'],

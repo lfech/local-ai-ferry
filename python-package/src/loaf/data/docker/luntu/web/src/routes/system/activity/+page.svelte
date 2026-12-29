@@ -108,7 +108,7 @@
 			<Pager {list} noun="commands" testid="activity-pages" />
 			{#if more}<div><button class="btn" onclick={older}>Load older commands</button></div>{/if}
 		{:else}<p class="muted">No command yet.</p>{/if}
-	{:else}<Loading {loader} />{/if}
+	{:else}<Loading {loader} skeleton={{ kind: 'table', head: ['Time', 'Account', 'What', 'Docker command', 'Result'], cols: [90, 70, 160, 220, 50], rows: 8 }} />{/if}
 </SystemPage>
 
 <style>

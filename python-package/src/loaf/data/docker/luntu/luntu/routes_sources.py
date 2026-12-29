@@ -9,7 +9,7 @@ import shutil
 from aiohttp import web
 
 from . import jobs
-from .common import extract_source_archive, fail, form_text, MAX_UPLOAD, NAME_TEXT
+from .common import extract_source_archive, fail, form_text, MAX_UPLOAD
 from .handlers import body, Handlers, route
 from .store import ACTIVE, new_id
 
@@ -118,7 +118,7 @@ class SourceRoutes(Handlers):
     async def import_source(self, request):
         data = await body(request)
         name = data.get("name")
-        if name is not None and not (isinstance(name, str) and NAME_TEXT.fullmatch(name.strip())):
+        if name is not None and not (isinstance(name, str) and jobs.NAME_TEXT.fullmatch(name.strip())):
             fail("the dataset name must be up to 80 characters")
         answer = await self.luntu.import_source(request["account"], request.match_info["name"], data.get("project") or None,
                                                 name.strip() if name else None)
@@ -131,7 +131,7 @@ class SourceRoutes(Handlers):
             fail("data preparation is not enabled ([luntu] prepare = false)", 403)
         data = await body(request)
         title, project = data.get("name"), data.get("project") or None
-        if title is not None and not (isinstance(title, str) and NAME_TEXT.fullmatch(title.strip())):
+        if title is not None and not (isinstance(title, str) and jobs.NAME_TEXT.fullmatch(title.strip())):
             fail("the dataset name must be up to 80 characters")
         if project and not self.store.project(account, project):
             fail("no such training", 404)

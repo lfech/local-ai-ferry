@@ -4,7 +4,21 @@ const day = (n, hour = 9) => new Date(Date.UTC(2026, 11, 18, hour) - n * 8640000
 const TOPICS = ['pcb', 'vhdl', 'datasheet', 'support', 'legal', 'recipes', 'firmware', 'meeting'];
 const digest = (n) => n.toString(16).padStart(8, '0').repeat(8);
 
+// Benchmarks of many small files, as Hugging Face has them, and a collection of the user's own: 18, 57, 6 and 30 datasets.
+const LANGUAGES = ['ar', 'de', 'en', 'es', 'fr', 'ja', 'ko', 'pt', 'ru', 'tr', 'zh-CN', 'zh-Hant'];
+export const TINY = ['core_en/core_en', ...['en_10', 'en_20', 'en_30', ...LANGUAGES.map((l) => `${l}_40`)].map((n) => `packs/pack_${n}`), 'packs/sup-ancientlang_en_10', 'packs/sup-medicine_en_10'];
+function collections(fx) {
+	const add = (d) => fx.datasets.push({ project: null, valid: true, errors: [], missing: false, status: 'ok', importable: false, ...d });
+	const hub = (folder, files, rows, format) => files.forEach((file, i) => add({ id: `downloads:${folder}:${file.replaceAll('/', ':')}`, name: `${folder}/${file}`,
+		rows: rows(i), format, readonly: true, source: 'downloads', folder, collection: folder.replace('--', '/') }));
+	hub('vincentkoc--tiny_qa_benchmark_pp', TINY.map((n) => `data/${n}.jsonl`), (i) => (i ? 50 - (i % 4) * 10 : 52), 'text-label');
+	hub('open-exams--subjects', Array.from({ length: 57 }, (_, i) => `test/subject_${String(i + 1).padStart(2, '0')}.jsonl`), (i) => 100 + i * 3, 'query-response');
+	hub('dpo-lab--pairs', ['train', 'validation', 'test', 'hard', 'long', 'safety'].map((n) => `${n}.jsonl`), (i) => 900 - i * 120, 'preference');
+	for (let i = 0; i < 30; i++) add({ id: `dc${i}`, name: `ticket-topic-${String(i + 1).padStart(2, '0')}`, project: i % 2 ? 'ps3' : 'ps4', rows: 12 + i, format: 'messages', readonly: false, source: 'upload', collection: 'support tickets' });
+}
+
 export function scale(fx, sys) {
+	collections(fx);
 	const evaluations = (fx.evaluations ??= []);
 	for (let i = 0; i < 44; i++) {
 		const id = `ps${i}`;
@@ -23,9 +37,33 @@ export function scale(fx, sys) {
 				lr: 5e-5, grad_norm: 1.4, token_acc: 0.6 + n * 0.05, eval: busy ? { loss: 1.2 + 0.004 * (n - 17) ** 2, token_acc: 0.8 - 0.001 * (n - 17) ** 2 } : { loss: 2.3 - n * 0.18, token_acc: 0.58 + n * 0.05 }, eval_step: n * 100, best: n === (busy ? 17 : 4), resumable: true
 			}));
 			fx.runs.push({ id: run, project: id, type: s ? 'sft' : 'pt', recipe: s ? 'sft-lora' : 'pt-lora', title: s ? 'Fine-tuning (SFT, LoRA)' : 'Continued pre-training (LoRA)',
-				model, datasets: [{ id: `ds${i}`, name: `${name}-qa` }], status: failed ? 'failed' : 'succeeded', last_loss: 1.4 + s / 10, attempts: 1, created: day(i, 8 + s), autobatch: null,
+				model, datasets: i === 4 && s === 1 ? fx.datasets.filter((d) => d.collection === 'support tickets').map(({ id, name }) => ({ id, name })) : [{ id: `ds${i}`, name: `${name}-qa` }], status: failed ? 'failed' : 'succeeded', last_loss: 1.4 + s / 10, attempts: 1, created: day(i, 8 + s), autobatch: null,
 				checkpoints: checkpoints.slice(-1), error: failed ? 'CUDA out of memory' : null, finished: day(i, 9 + s), progress: null, notes: '' });
 			fx.checkpoints.push(...checkpoints);
+			// The other steps of that training were scored on some of the same data.
+			for (const [k, [data, type, limit, score]] of (i === 2 && !busy ? s ? [['vhdl-tasks', 'general_qa', 50, 0.52]] : [['vhdl-tasks', 'general_qa', 50, 0.36], ['handbook-text', 'text', 100, 1.61]] : []).entries()) {
+				const text = type === 'text';
+				const base = text ? 1.92 : 0.4;
+				const at = checkpoints.at(-1);
+				const scores = (v) => (text ? { loss: v, perplexity: Math.exp(v) } : { 'Rouge-L-F': v, vhdl_pass: v * 0.8, vhdl_samples: 50 });
+				evaluations.push({ id: `rc${s}x${k}`, project: id, type: 'evaluate', model: at.path, datasets: [], status: 'succeeded', error: null, created: day(i, 1), finished: day(i, 2),
+					arguments: { run_id: run, checkpoint: at.path, dataset_name: data, limit, models: ['checkpoint', 'base'] },
+					result: { evaluated: day(i, 2), dataset: { name: data, type, limit, sha256: digest(text ? 2 : 1) }, difference: +(score - base).toFixed(4), base_model: model,
+						models: { checkpoint: { ok: true, score, scores: scores(score), samples: limit }, base: { ok: true, score: base, scores: scores(base), samples: limit } } } });
+			}
+			// Every step of one training was scored on the whole benchmark at once.
+			if (i === 4) {
+				const own = fx.datasets.filter((d) => d.folder === 'vincentkoc--tiny_qa_benchmark_pp');
+				const at = checkpoints.at(-1);
+				const parts = (gain) => own.map((d, k) => ({ name: d.name, ok: true, score: +(0.34 + ((k * 7) % 9) * 0.03 + gain * (((k * 5) % 7) - 1) / 4).toFixed(3), scores: {}, samples: Math.min(20, d.rows) }));
+				const result = (gain) => { const all = parts(gain); const score = +(all.reduce((sum, p) => sum + p.score, 0) / all.length).toFixed(4);
+					return { ok: true, score, scores: { 'Rouge-L-F': score, 'bleu-1': +(score * 0.8).toFixed(4) }, samples: 20 * all.length, parts: all }; };
+				const [now, before] = [result(0.05 + s * 0.06), result(0)];
+				evaluations.push({ id: `rt${i}x${s}`, project: id, type: 'evaluate', model: at.path, datasets: [], status: 'succeeded', error: null, created: day(i, 0), finished: day(i, 1),
+					arguments: { run_id: run, checkpoint: at.path, dataset_name: 'vincentkoc/tiny_qa_benchmark_pp', dataset_ids: own.map((d) => d.id), limit: 20, models: ['checkpoint', 'base'] },
+					result: { evaluated: day(i, 1), dataset: { name: 'vincentkoc/tiny_qa_benchmark_pp', type: 'general_qa', limit: 20, sha256: digest(9), parts: own.map((d) => ({ name: d.name, rows: d.rows })) },
+						difference: +(now.score - before.score).toFixed(4), base_model: model, models: { checkpoint: now, base: before } } });
+			}
 			if (failed || s === 0) continue;
 			const cp = checkpoints.at(-1).path;
 			fx.runs.push({ id: `rx${i}x${s}`, project: id, type: 'export', kind: 'export', name: `${name}:v${s}`, checkpoint: cp.replace(/^\/runs\//, ''), title: `Export ${name}`,

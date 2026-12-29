@@ -6,7 +6,7 @@ from pathlib import Path
 from aiohttp import web
 
 from . import jobs, recipes
-from .common import fail, NAME_TEXT, RunnerUnavailable
+from .common import fail, RunnerUnavailable
 from .handlers import body, Handlers, route
 
 
@@ -34,7 +34,7 @@ class SettingRoutes(Handlers):
         command, name, overrides = data.get("command"), data.get("name"), data.get("overrides")
         if command not in jobs.TRAIN_TYPES.values():
             fail("command must be pt, sft or rlhf", 400)
-        if not isinstance(name, str) or not NAME_TEXT.fullmatch(name.strip()):
+        if not isinstance(name, str) or not jobs.NAME_TEXT.fullmatch(name.strip()):
             fail("a preset needs a name of up to 80 characters", 400)
         if recipes.is_builtin_preset(name):
             fail("Built-in presets cannot be changed", 409)
@@ -51,8 +51,9 @@ class SettingRoutes(Handlers):
     @route.delete("/api/presets")
     async def delete_preset(self, request):
         account = request["account"]
+        # Without a command, the preset of every command goes (the Presets page).
         command, name = request.query.get("command"), request.query.get("name")
-        if command not in jobs.TRAIN_TYPES.values():
+        if command is not None and command not in jobs.TRAIN_TYPES.values():
             fail("command must be pt, sft or rlhf", 400)
         if not isinstance(name, str) or not name.strip():
             fail("preset name is required", 400)

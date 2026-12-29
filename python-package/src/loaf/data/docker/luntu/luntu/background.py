@@ -155,6 +155,7 @@ def reindex_datasets(luntu: Luntu) -> int:
                 if source is None:
                     source = {}
                 name = record["name"]
+                collection = record.get("collection")
                 if not isinstance(sha256, str) or not isinstance(format_name, (str, type(None))) \
                         or not isinstance(errors, list) or not all(isinstance(error, str) for error in errors) \
                         or not isinstance(source, dict) or not isinstance(name, str):
@@ -164,6 +165,8 @@ def reindex_datasets(luntu: Luntu) -> int:
                     raise TypeError("source type")
                 check = {"rows": rows, "format": format_name, "errors": errors}
                 luntu.store.add_dataset(account.name, folder.name, None, name[:80], check, sha256, origin or "upload")
+                if isinstance(collection, str) and collection:
+                    luntu.store.collect_dataset(account.name, folder.name, collection[:80])
                 added += 1
             except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sqlite3.Error):
                 LOG.info("the dataset record %s is unusable", folder / datasets.RECORD_FILE)

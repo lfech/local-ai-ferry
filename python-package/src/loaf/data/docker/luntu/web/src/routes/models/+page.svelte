@@ -7,6 +7,7 @@
 	import { system, type SystemExport, type SystemExports } from '../../lib/system';
 	import { bytes, checkpointName, num, withOwner } from '../../lib/util';
 	import Loading from '../../lib/Loading.svelte';
+	import Skeleton from '../../lib/Skeleton.svelte';
 	import Owner from '../../lib/Owner.svelte';
 	import Icon from '../../lib/Icon.svelte';
 	import Info from '../../lib/Info.svelte';
@@ -525,7 +526,7 @@
 		<p class="muted">Export a training checkpoint or a research model to Ollama, so that it can be chosen in Open WebUI. {#if mayOpen('models')}Every model of the deployment is under <a href="#/system/models">Models</a>.{/if}</p>
 	</div>
 	{#if m === null}
-		<Loading {loader} />
+		<Loading {loader} skeleton={{ kind: 'table', head: ['Name', 'Type', 'Size', 'Path', ''], cols: [140, 60, 56, 220, 0], rows: 4 }} />
 	{:else}
 		<Rail label="Steps" parts={[
 			{ id: 'publish-sources', text: 'Choose a source', count: m.models.length + m.checkpoints.length },
@@ -737,22 +738,8 @@
 			<div class="small muted" data-testid="exports-empty">No exports yet.</div>
 		{/if}
 		{#if ollama === null}
-			<div class="card" data-testid="ollama-skeleton" style="padding:0;overflow-x:auto">
-				<table aria-busy="true" aria-label="Loading Ollama models">
-					<thead><tr><th>Name</th><th>Size</th><th>Changed</th><th>Details</th><th></th></tr></thead>
-					<tbody>
-						{#each Array(4) as _, i (i)}
-							<tr class="placeholder-row">
-								<td><span class="skeleton" style="width:{120 + i * 18}px"></span></td>
-								<td><span class="skeleton" style="width:56px"></span></td>
-								<td><span class="skeleton" style="width:48px"></span></td>
-								<td><span class="skeleton" style="width:76px"></span></td>
-								<td></td>
-							</tr>
-						{/each}
-					</tbody>
-				</table>
-			</div>
+			<Skeleton kind="table" head={['Name', 'Size', 'Changed', 'Details', '']} cols={[130, 56, 48, 76, 0]} rows={4} now
+				label="Loading Ollama models..." testid="ollama-skeleton" />
 		{:else if ollamaLoadError}
 			<p class="muted">Ollama models unavailable: {ollamaLoadError}</p>
 			<Offer text={ollamaLoadError} onchanged={() => { ollamaError = ''; loadModels().catch(fail); loadOllama(); }} />
@@ -898,6 +885,4 @@
 	.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 	.checkpoint-group { display: grid; gap: 8px; padding: 6px 12px; }
 	.checkpoint-path { white-space: nowrap; }
-	.skeleton { display: inline-block; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%); background-size: 200% 100%; animation: shimmer 1.20s linear infinite; }
-	@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 </style>

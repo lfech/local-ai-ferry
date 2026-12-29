@@ -100,6 +100,8 @@ export interface Dataset extends Foreign {
 	readonly?: boolean;
 	importable?: boolean;
 	source?: DatasetSource;
+	collection?: string | null; // datasets that lists show as one: a download, or a name of the user's own
+	folder?: string; // downloads: the repository folder in hub/ that a delete removes with all its files
 	valid?: boolean;
 	errors?: string[];
 	missing?: boolean;
@@ -174,7 +176,10 @@ export interface ModelInfo extends Foreign {
 	error?: string | null;
 	export_name?: string;
 }
-export interface HubModel { id: string; downloads?: number | null; likes?: number | null }
+/** A search suggestion; `parameters` and `size` (bytes of the safetensors) when Hugging Face knows them. */
+export interface HubModel { id: string; downloads?: number | null; likes?: number | null; parameters?: number | null; size?: number | null }
+/** A dataset suggestion; `rows` is the size class of its card (`10K<n<100K`), `size` the bytes of its files. */
+export interface HubDataset { id: string; downloads?: number | null; likes?: number | null; rows?: string | null; size?: number | null }
 export interface HubVariant { quantization: string; file: string; size: number | null; split: boolean }
 export interface HubAuxiliary { file: string; role: 'draft' | 'projector'; size: number | null }
 export interface HubFiles { repository: string; commit: string; variants: HubVariant[]; auxiliary: HubAuxiliary[] }
@@ -192,6 +197,7 @@ export interface EvaluationResult {
 	score?: number;
 	scores?: Record<string, number>;
 	samples?: number;
+	parts?: ({ name: string } & Omit<EvaluationResult, 'parts'>)[]; // on several datasets: the result on each
 	error?: string;
 	ollama_digest?: string;
 	gguf_sha256?: string;
@@ -199,7 +205,7 @@ export interface EvaluationResult {
 export interface EvaluationRun extends Omit<Run, 'result'> {
 	result?: {
 		evaluated?: string;
-		dataset?: { name?: string; sha256?: string; type?: string; limit?: number | null };
+		dataset?: { name?: string; sha256?: string; type?: string; limit?: number | null; parts?: { name: string; rows?: number }[] };
 		models: Record<string, EvaluationResult>;
 		difference?: number | null;
 		checkpoint?: string | null;
@@ -220,6 +226,65 @@ export interface Preset {
 	created?: string;
 	builtin?: boolean; // shipped with Luntu: neither changed nor deleted
 	description?: string;
+}
+export type PresetCommand = 'pt' | 'sft' | 'rlhf';
+export type PresetKind = 'pt' | 'sft' | 'dpo' | 'orpo' | 'simpo' | 'cpo' | 'kto';
+export type PresetAim = 'quick' | 'balanced' | 'thorough';
+/** The answers of the Presets page; a size in billions stands for a model without folder, gpu_mib 0 is the CPU. */
+export interface PresetInputs {
+	kind: PresetKind;
+	aim: PresetAim;
+	model?: string | null;
+	size?: number | null;
+	dataset?: Id | null;
+	gpu_mib?: number | null;
+}
+/** The memory estimate at batch 1, its verdict (null: unknown) and the optimizer steps, per command. */
+export interface PresetCheck {
+	estimate_mib?: number;
+	free_mib?: number | null;
+	fits?: boolean | null;
+	steps?: number | null;
+	global_batch?: number;
+	method?: 'lora' | 'qlora' | 'full';
+	max_length?: number;
+	recipe?: string;
+	errors?: string[];
+}
+/** A preset file, `<name>.loaf-preset.json`. */
+export interface PresetFile {
+	format: 'loaf-preset';
+	version: 1;
+	name: string;
+	description: string;
+	created: string;
+	swift_version: string | null;
+	shared: Record<string, unknown>;
+	commands: Partial<Record<PresetCommand, Record<string, unknown>>>;
+	inputs: Record<string, unknown>;
+}
+export interface GeneratedPreset {
+	name: string;
+	description: string;
+	kind: PresetKind;
+	command: PresetCommand;
+	shared: Record<string, unknown>;
+	commands: Record<PresetCommand, Record<string, unknown>>;
+	values: Record<PresetCommand, Record<string, unknown>>; // shared and own values of each command
+	reasons: Record<PresetCommand, Record<string, string>>;
+	checks: Record<PresetCommand, PresetCheck>;
+	warnings: string[];
+	inputs: Record<string, unknown>;
+	swift_version?: string | null;
+	file: PresetFile;
+}
+export interface ImportedPreset {
+	name: string;
+	description: string;
+	commands: Record<string, Record<string, unknown>>; // the checked values of each command in the file
+	saved: boolean;
+	presets: Preset[];
+	warnings: string[];
 }
 export interface Recipe {
 	id: string;
@@ -377,7 +442,11 @@ export const api = {
 	dataset: (id: Id) => get<DatasetDetail>(`datasets/${q(id)}`),
 	renameDataset: (id: Id, name: string) => post<Dataset>(`datasets/${q(id)}/rename`, { name }),
 	renameResearchModel: (model: string, name: string) => post<ModelInfo>('models/rename', { model, name }),
+	/** Puts own datasets into a named collection, or takes them out of theirs (null). */
+	collectDatasets: (ids: Id[], collection: string | null) => post<{ collection: string | null }>('datasets/collection', { ids, collection }),
 	deleteDataset: (id: Id) => call<{ deleted: Id }>('DELETE', `datasets/${q(id)}`),
+	/** A Hugging Face download: the command guard deletes it as a whole and lists it in Activity; the answer is its command. */
+	deleteDownload: (id: Id) => call<{ id: string; title: string; status: string }>('DELETE', `datasets/${q(id)}`),
 	upload: (name: string, file: File, project?: Id) => {
 		const f = new FormData();
 		f.append('name', name);
@@ -411,6 +480,15 @@ export const api = {
 	presets: (command?: string) => get<Preset[]>('presets' + (command ? `?command=${q(command)}` : '')),
 	savePreset: (body: { command: string; name: string; overrides: Record<string, unknown> }) => post<Preset>('presets', body),
 	deletePreset: (command: string, name: string) => call<{ deleted: string }>('DELETE', `presets?command=${q(command)}&name=${q(name)}`),
+	/** Deletes the preset of every command of that name (the Presets page). */
+	deletePresetAll: (name: string) => call<{ deleted: string }>('DELETE', `presets?name=${q(name)}`),
+	generatePreset: (inputs: PresetInputs) => post<GeneratedPreset>('presets/generate', inputs),
+	checkPreset: (body: { inputs: PresetInputs; commands: Partial<Record<PresetCommand, Record<string, unknown>>>; name?: string; description?: string }) =>
+		post<{ checks: Partial<Record<PresetCommand, PresetCheck>>; errors: string[]; file: PresetFile }>('presets/check', body),
+	/** Checks a preset file; `save` makes it the account's preset, `command` asks for the values of one command. */
+	importPreset: (file: unknown, options: { save?: boolean; command?: string } = {}) =>
+		post<ImportedPreset>('presets/import', { file, ...options }),
+	presetFile: (name: string) => get<PresetFile>(`presets/file?name=${q(name)}`),
 	recipes: () => get<Recipe[]>('recipes'),
 	schema: (command: string) => get<Schema>(`schema/${q(command)}`),
 	plan: (b: PlanBody) => post<Plan>('runs/plan', b),
@@ -441,7 +519,7 @@ export const api = {
 	renameProject: (id: Id, name: string, description?: string) =>
 		post<Project>(`projects/${q(id)}/rename`, description === undefined ? { name } : { name, description }),
 	evaluateCheckpoint: (body: {
-		run_id?: Id; checkpoint?: string; model?: string; base_model?: string; dataset_id?: string; prompts?: string;
+		run_id?: Id; checkpoint?: string; model?: string; base_model?: string; dataset_ids?: string[]; prompts?: string;
 		models?: ('checkpoint' | 'model' | 'base')[]; limit?: number;
 	}) => post<Run>('checkpoints/evaluate', body),
 	/** Queues a job that creates a messages JSONL dataset from a text dataset with a teacher model. */
@@ -453,6 +531,7 @@ export const api = {
 		post<{ id?: Id }>('downloads', { kind, repository, ...(revision ? { revision } : {}) }),
 	hubModels: (kind: 'chat' | 'research', query: string) =>
 		get<{ models: HubModel[] }>(`hub/models?kind=${kind}&q=${encodeURIComponent(query)}`),
+	hubDatasets: (query: string) => get<{ datasets: HubDataset[] }>(`hub/datasets?q=${encodeURIComponent(query)}`),
 	hubFiles: (kind: 'chat' | 'research', repository: string) =>
 		get<HubFiles>(`hub/files?kind=${kind}&repository=${encodeURIComponent(repository)}`),
 	eventsUrl: (id: Id) => `api/runs/${q(id)}/events`

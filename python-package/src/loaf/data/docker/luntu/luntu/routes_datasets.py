@@ -5,14 +5,18 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 
 from aiohttp import web
 
-from . import datasets, files, jobs
-from .common import fail, form_text, MAX_UPLOAD, NAME_TEXT, read_record
+from . import control, datasets, jobs
+from .common import ApiError, fail, form_text, MAX_UPLOAD, read_record
 from .handlers import body, Handlers, route
 from .store import ACTIVE, new_id, UNFINISHED
+
+
+MAX_COLLECTION = 1000
 
 
 class DatasetRoutes(Handlers):
@@ -44,7 +48,7 @@ class DatasetRoutes(Handlers):
         data = await body(request)
         engine, model = data.get("engine"), data.get("model")
         project, title = data.get("project") or None, data.get("name")
-        if title is not None and not (isinstance(title, str) and NAME_TEXT.fullmatch(title.strip())):
+        if title is not None and not (isinstance(title, str) and jobs.NAME_TEXT.fullmatch(title.strip())):
             fail("the dataset name must be up to 80 characters")
         if project and not self.store.project(account, project):
             fail("no such training", 404)
@@ -58,7 +62,7 @@ class DatasetRoutes(Handlers):
             fail(f"dataset {item['name']} is missing: its file is gone", 400)
         if not item["valid"]:
             fail(f"dataset {item['name']} has errors: {item['errors'][0]}", 400)
-        if item["format"] != "text":
+        if item["format"] not in ("text", "text-label"):
             fail("generation needs a text dataset (PT JSONL with text rows)", 400)
         if engine == "ollama":
             if not isinstance(model, str) or not jobs.OLLAMA_NAME.fullmatch(model):
@@ -93,6 +97,26 @@ class DatasetRoutes(Handlers):
             self.luntu.submitting.discard(run_id)
         return web.json_response({"id": run_id, "dataset": dataset_id}, status=201)
 
+    @route.post("/api/datasets/collection")
+    async def collect_datasets(self, request):
+        """Put datasets into a named collection, which the lists show as one, or take them out of theirs (null)."""
+        data = await body(request)
+        ids, name = data.get("ids"), data.get("collection")
+        if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_COLLECTION or not all(isinstance(i, str) for i in ids):
+            fail(f"ids must list 1 to {MAX_COLLECTION} datasets")
+        if name is not None and not (isinstance(name, str) and jobs.NAME_TEXT.fullmatch(name.strip())):
+            fail("a collection needs a name of up to 80 characters")
+        name = name.strip() if name else None
+        # Every dataset is looked up before the first one changes.
+        self.acting(request, "datasets", ids[0])
+        account = request["account"]
+        if any(self.store.dataset(account, identifier) is None for identifier in ids):
+            fail("no such dataset", 404)
+        for identifier in ids:
+            self.store.collect_dataset(account, identifier, name)
+            datasets.set_record(self.luntu.dataset_folder(account, identifier), collection=name)
+        return web.json_response({"collection": name, "ids": ids})
+
     @route.post("/api/datasets/{id}/rename")
     async def rename_dataset(self, request):
         self.acting(request, "datasets", request.match_info["id"])
@@ -109,19 +133,16 @@ class DatasetRoutes(Handlers):
             fail("you already have a dataset with this name", 409)
         self.store.rename_dataset(account, identifier, name)
         folder = self.luntu.dataset_folder(account, identifier)
-        record = folder / datasets.RECORD_FILE
-        try:
-            data = json.loads(files.read_text(record))
-            data["name"] = name
-            temporary = folder / f".{datasets.RECORD_FILE}.part"
-            temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            os.replace(temporary, record)
-        except (OSError, ValueError):
-            pass
+        datasets.set_record(folder, name=name)
         return web.json_response(self.luntu.dataset_item(account, self.store.dataset(account, identifier)))
 
     @route.delete("/api/datasets/{id}")
     async def delete_dataset(self, request):
+        if request.match_info["id"].startswith("downloads:"):
+            return await self.delete_download(request, request.match_info["id"])
+        if request.match_info["id"].startswith("sources:"):
+            fail("the raw files of the dataset sources are the host folder, which Luntu mounts read-only: "
+                 "change them on the host", 409)
         self.acting(request, "datasets", request.match_info["id"])
         account, identifier = request["account"], request.match_info["id"]
         if self.store.dataset(account, identifier) is None:
@@ -136,12 +157,36 @@ class DatasetRoutes(Handlers):
         shutil.rmtree(self.luntu.dataset_folder(account, identifier), ignore_errors=True)
         return web.json_response({"deleted": identifier})
 
+    async def delete_download(self, request, identifier: str):
+        """A Hugging Face download is deleted as a whole: its repository folder in hub/ of the datasets volume (or a file
+        directly in hub/), with every dataset file in it. Downloads are shared by every account, so control.py asks for
+        m.edit, as for deleting models (CTL-10). Luntu only checks that no job uses it; the command guard checks the
+        account and the entry again, deletes it in a helper container and records it in Activity (command
+        dataset.delete). The answer is the queued command, which the page follows."""
+        source = await asyncio.to_thread(lambda: self.luntu.sources().get(identifier))
+        if source is None:
+            fail("no such dataset", 404)
+        entry = source["name"].split("/", 1)[0]
+        used = re.compile(re.escape(f"/datasets/hub/{entry}") + r'[/"#\\]|' + re.escape(f"downloads:{entry}") + r'[:"\\]')
+        for run in self.store.everyone("runs"):
+            if run["status"] in UNFINISHED and used.search(json.dumps(run, default=str)):
+                fail(f"the job {run['title']} ({run['id']}, {run['status']}) uses this download; "
+                     "cancel it or let it end first", 409)
+        try:
+            status, answer = await self.command_guard.call("POST", "/system/commands", account=request["account"],
+                                                           body={"type": "dataset.delete", "entry": entry})
+        except control.GuardUnavailable as exc:
+            raise ApiError(str(exc), 502) from exc
+        if not isinstance(answer, dict):
+            answer = {"error": f"the command guard answered {status}"}
+        return web.json_response(answer, status=status)
+
     @route.post("/api/datasets/import")
     async def import_dataset(self, request):
         data = await body(request)
         project = data.get("project") or None
         name = data.get("name")
-        if not isinstance(data.get("id"), str) or (name is not None and not (isinstance(name, str) and NAME_TEXT.fullmatch(name.strip()))):
+        if not isinstance(data.get("id"), str) or (name is not None and not (isinstance(name, str) and jobs.NAME_TEXT.fullmatch(name.strip()))):
             fail("import needs the id of a raw source and optionally a name")
         answer = await self.luntu.import_dataset(request["account"], data["id"], project, name.strip() if name else None)
         return web.json_response(answer, status=201)
@@ -166,7 +211,7 @@ class DatasetRoutes(Handlers):
                 if staged.stat().st_size > MAX_UPLOAD:
                     fail("the file is larger than 1 GiB", 413)
                 name = (requested or "").strip() or Path(filename).stem or "dataset"
-                if not NAME_TEXT.fullmatch(name):
+                if not jobs.NAME_TEXT.fullmatch(name):
                     fail("the dataset name must have up to 80 characters")
                 await asyncio.to_thread(folder.mkdir, parents=True)
                 sha256, size = await asyncio.to_thread(datasets.copy_with_digest, staged, folder / datasets.DATA_FILE)
@@ -208,7 +253,7 @@ class DatasetRoutes(Handlers):
             if project and not self.store.project(account, project):
                 fail("no such training", 404)
             name = (fields.get("name") or "").strip() or Path(fields["filename"]).stem or "dataset"
-            if not NAME_TEXT.fullmatch(name):
+            if not jobs.NAME_TEXT.fullmatch(name):
                 fail("the dataset name must have up to 80 characters")
             os.replace(received, folder / datasets.DATA_FILE)
             written = await asyncio.to_thread(self.luntu.write_dataset, account, identifier, name, folder,

@@ -4,9 +4,9 @@
 	import Meter from './Meter.svelte';
 	import Modal from './Modal.svelte';
 	import Working from './Working.svelte';
-	import { app, refreshGpus } from './app.svelte';
+	import { app, refreshGpus, RESOURCE_PAUSES, setResourcePause } from './app.svelte';
 
-	// The figures behind the sidebar's GPU field; the app refreshes them every five seconds.
+	// The figures behind the sidebar's GPU field; the app updates them as often as chosen here.
 	let { onclose }: { onclose: () => void } = $props();
 	onMount(() => { void refreshGpus(); });
 	const gib = (mib: number) => (mib / 1024).toFixed(1);
@@ -20,7 +20,10 @@
 	<div class="res" data-testid="resource-popup">
 		<div class="row">
 			<span class="badge"><Icon name="chip" size={18} /></span>
-			<div><h2>System resources</h2><div class="muted small">Updated every 5 seconds</div></div>
+			<div><h2>System resources</h2><label class="muted small every" title="Kept in this browser. The GPUs are checked at most every 5 seconds.">Update every
+				<select data-testid="resource-pause" value={app.resourcePause} onchange={(e) => setResourcePause(Number(e.currentTarget.value))}>
+					{#each RESOURCE_PAUSES as n (n)}<option value={n}>{n} seconds</option>{/each}
+				</select></label></div>
 			<span class="spacer"></span>
 			<button class="btn ghost icon-btn" title="Close" aria-label="Close" onclick={onclose}><Icon name="close" /></button>
 		</div>
@@ -68,6 +71,8 @@
 	.res { display: grid; gap: 16px; padding: 18px 20px 20px; }
 	.res h2 { font-size: 16px; }
 	.badge { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+	.every { display: inline-flex; align-items: center; gap: 6px; }
+	.every select { width: auto; padding: 1px 4px; font-size: 12px; }
 	section { display: grid; gap: 8px; }
 	h3 { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
 	.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px 24px; align-items: start; }

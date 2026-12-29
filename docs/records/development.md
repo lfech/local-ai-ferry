@@ -9,6 +9,56 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-28 23:20 CET — Collections of datasets, evaluation on many datasets, pace of the resource monitor
+
+- Datasets that belong together are one line, a collection (author request, for benchmarks of many small files such as
+  `vincentkoc/tiny_qa_benchmark_pp`): a Hugging Face download with several files, or own datasets with the same collection name
+  (new column `datasets.collection`, kept in `dataset.json` for a restore; `POST /api/datasets/collection`). The upload takes
+  several JSONL files at once.
+- Steps and evaluations choose datasets in one picker (`DatasetPicker.svelte`, `DatasetField.svelte`) instead of long selections;
+  what does not fit is hidden and says why on request. *Preview* names the steps and counts the evaluations that used a dataset.
+- One evaluation takes up to 200 datasets (`dataset_ids`): Luntu writes them as one `dataset.jsonl` with `parts.json`, the worker
+  loads each model once and scores every dataset. The overall score is weighted by rows (PT text: by tokens); the results and the
+  comparison of steps unfold to each dataset (`PartScores.svelte`). Rebuild `loaf/swift` for it.
+- New format `text-label` for rows with a question in `text` and a text answer in `label`: evaluated as question and answer, and
+  still accepted by continued pre-training. Files where only some rows have a label stay `text`.
+- The names of shared datasets in job lists come from their ids, without a walk through the volume for each.
+- System resources sets how often a browser updates the figures: 2, 5 (default), 10, 30 or 60 seconds (author request). The runner
+  still checks the GPUs at most every 5 seconds; the end of a job is noticed every 5 seconds as before.
+- Fixes found by the tests of the merged state: `evaluate.py` took the pair that `measure.dataset_type` returns since f724b72 as
+  the name of the format, so every evaluation of questions would have failed; `presetgen.py` loads without `aiohttp` again (the
+  pattern of names is in `jobs.py`), as the package tests on a plain Debian need it; the browser workflow uses the picker.
+
+## 2026-12-28 22:30 CET — Presets page, Hub search for datasets, deletable downloads, loading placeholders
+
+- Presets page (author request, RUI-27): a guided mode generates a preset for every training type from a few plain answers
+  (training type, model or size, optional dataset, free GPU memory, aim) by fixed, documented rules (`presetgen.py`), with a
+  reason per value, a memory estimate and warnings; the expert mode edits every argument with the form of the Advanced drawer
+  (`SchemaForm.svelte`, every group folded at the start with a count of its values) and checks it live. Presets save per account
+  (one row per command, in one transaction) and download or import as `NAME.loaf-preset.json`, also in the Advanced drawer;
+  an import refuses unknown or invalid arguments, built-in names and oversized files and then saves nothing. Own presets are
+  edited in place, built-in ones as a copy. Decision on the design: one preset with a section per training type, because the
+  arguments and learning rates differ per command and a preset per type would force duplicates; the store keeps one row per
+  command. A saved preset keeps no description (no new column).
+- Downloads (author request, RUI-28): the dataset field takes a Hugging Face link like the model field (shared `hub.ts`;
+  `/tree/REV` sets the revision) and suggests datasets while typing (`/api/hub/datasets` through the runner); both suggestion
+  lists show sizes from the same request (`safetensors`/`gguf` totals for models, `mainSize` and the `size_categories` tag for
+  datasets). A downloaded dataset is deleted as a whole by the command guard's typed command `dataset.delete` (permission
+  `m.edit`, as for models), which Activity lists; Luntu refuses first while an unfinished job uses it. The guard cannot see
+  Luntu's jobs, so a direct guard call skips that check (team lead decision: no guard-side idle check, which would
+  refuse during any unrelated training). Host files of `[luntu] sources_dir` stay read-only (RUI-5).
+- Loading placeholders (author request, RUI-29): one shared `.skeleton` in `app.css` and `Skeleton.svelte`; tables, cards,
+  values and the suggestion lists show them after 0.18 s while their data loads, with `aria-busy` and a hidden status text,
+  and without motion when the system asks for reduced motion.
+
+## 2026-12-28 14:30 CET — Evaluation of one training with a comparison of its steps
+
+- The Evaluation page has a third view (author request), *By training*: only the steps of one training, in their order, and a
+  final comparison of all of them (`StepComparison.svelte`, `compareSteps` in `evaluations.ts`).
+- The comparison has a table per dataset: every step with its best checkpoint, against the model that the training started from
+  and against the step before it that was scored on the same data. Equal scores share the first place. A step without a score
+  there is named, and *Evaluate* opens its form with the same data and limit.
+
 ## 2026-12-28 14:10 CET — Offline fine-tuning fixed, advanced-training decisions
 
 - Fine-tuning in Luntu failed a few seconds after the start on the default `cuda-slim` worker: MS-SWIFT 4.6.2 leaves

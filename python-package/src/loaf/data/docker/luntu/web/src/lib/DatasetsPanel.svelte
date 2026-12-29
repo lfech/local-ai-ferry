@@ -3,11 +3,13 @@
 	import {
 		ACTIVE, api, type Dataset, type DatasetDetail, type Foreign, type Id, type Run, type Source, type Upload
 	} from './api';
-	import { app, can, Loader, projectName } from './app.svelte';
+	import { app, can, commandStarted, Loader, projectName, reloadOnCommand } from './app.svelte';
 	import { cancelRun } from './actions';
 	import { confirmAction, errorText } from './command.svelte';
-	import { bytes, onBehalf, sourceLabel, usableFor } from './util';
+	import { entriesOf, formatsOfItems, found, isCollection, rowsOf, shortNames, type Entry } from './collections';
+	import { bytes, isTraining, onBehalf, runTitle, sourceLabel, usableFor } from './util';
 	import Loading from './Loading.svelte';
+	import Skeleton from './Skeleton.svelte';
 	import Modal from './Modal.svelte';
 	import DownloadBox from './DownloadBox.svelte';
 	import DatasetUpload from './DatasetUpload.svelte';
@@ -38,6 +40,11 @@
 	let previewError = $state('');
 	let editing = $state<string | null>(null);
 	let renameValue = $state('');
+	let collectionValue = $state('');
+	let open = $state<string[]>([]); // unfolded collections
+	let whole = $state<string[]>([]); // collections that show all their datasets
+	const flip = (list: string[], key: string) => (list.includes(key) ? list.filter((x) => x !== key) : [...list, key]);
+	const FEW = 20;
 	let busy = $state(false);
 	let acting = $state('');
 	// What the last action of a row did, shown in that row.
@@ -48,8 +55,9 @@
 	const loadSources = () => api.sources().then((s) => (sources = s)).catch(() => (sources = []));
 	const notify = async () => { if (onchanged) await onchanged(); };
 	const reloadAll = async () => { await Promise.all([load(), loadSources()]); await notify(); };
+	// Also after a command of the guard ends, such as the delete of a download.
+	reloadOnCommand(load);
 	onMount(() => {
-		void load();
 		void loadSources();
 		let seen = new Set<string>();
 		const timer = setInterval(async () => {
@@ -100,10 +108,16 @@
 	const mine = $derived(projectId === undefined ? ready : ready.filter((d) => String(d.project ?? '') === String(projectId)));
 	type Key = '' | 'name' | 'project' | 'rows' | 'format' | 'source';
 	const sort = new Sort<Key>('', { rows: -1 });
-	const cell = (d: Dataset, key: Key) => (key === 'project' ? (d.project ? projectName(d.project) : null) : key === 'source' ? `${location(d)} ${sourceLabel(d.source)}` : key ? d[key] : null);
+	const projectsOf = (items: Dataset[]) => [...new Set(items.filter((d) => d.project).map((d) => projectName(d.project!)))];
+	const cell = (e: Entry, key: Key) => (key === 'project' ? projectsOf(e.items)[0] ?? null : key === 'source' ? `${location(e.items[0])} ${sourceLabel(e.items[0].source)}`
+		: key === 'rows' ? rowsOf(e.items) : key === 'format' ? formatsOfItems(e.items) || null : key ? e.name : null);
+	const collections = $derived([...new Set((datasets ?? []).filter((d) => d.source !== 'downloads' && d.collection).map((d) => d.collection!))].sort());
 	const text = (d: Dataset) => `${d.name} ${d.format ?? ''} ${location(d)} ${sourceLabel(d.source)} ${d.project ? projectName(d.project) : ''} ${d.owner?.name ?? ''} ${d.status ?? ''}`;
-	const mineList = new List(() => sort.rows(mine, cell, (d) => d.name), text);
-	const otherList = new List(() => sort.rows(ready.filter((d) => !mine.includes(d)), cell, (d) => d.name), text);
+	const elsewhere = $derived(ready.filter((d) => !mine.includes(d)));
+	// A collection of many datasets is one line; the search looks at each of them.
+	const listOf = (items: () => Dataset[]) => new List(() => sort.rows(entriesOf(items()), cell, (e) => e.name), (e) => `${e.name} ${e.items.map(text).join(' ')}`);
+	const mineList = listOf(() => mine);
+	const otherList = listOf(() => elsewhere);
 	const project = (key: string) => projectId ?? (target[key] || undefined);
 	const types = (s: Source) => Object.entries(s.types).map(([k, v]) => `${k} ${v}`).join(', ');
 	const running = (s: Source) => !!s.prepared && ACTIVE.includes(s.prepared.status);
@@ -160,19 +174,65 @@
 	function startRename(d: Dataset) {
 		editing = String(d.id);
 		renameValue = d.name;
+		collectionValue = d.collection ?? '';
 	}
 	async function saveRename(d: Dataset) {
 		const name = renameValue.trim();
-		if (busy || !name || name === d.name) { editing = null; return; }
+		const collection = collectionValue.trim();
+		const moved = collection !== (d.collection ?? '');
+		if (busy || !name || (name === d.name && !moved)) { editing = null; return; }
 		busy = true;
 		note = null;
 		try {
-			await api.renameDataset(d.id, name);
+			if (name !== d.name) await api.renameDataset(d.id, name);
+			if (moved) await api.collectDatasets([d.id], collection || null);
 			editing = null;
 			await load(); await notify();
 		} catch (e) { note = { key: String(d.id), error: errorText(e) }; } finally { busy = false; }
 	}
+	/** The own collection of a line, whose datasets this account may change. */
+	const changeable = (e: Entry) => e.items.every((d) => !d.readonly && !d.read_only) && can('r.view');
+	async function saveCollection(e: Entry) {
+		const name = renameValue.trim();
+		if (busy || name === e.name) { editing = null; return; }
+		busy = true;
+		note = null;
+		try {
+			// Its datasets of other trainings are renamed with it: it stays one collection.
+			const all = (datasets ?? []).filter((d) => !d.readonly && d.collection === e.name && (d.owner?.id ?? '') === (e.items[0].owner?.id ?? ''));
+			await api.collectDatasets(all.map((d) => d.id), name || null);
+			editing = null;
+			await load(); await notify();
+		} catch (x) { note = { key: e.key, error: errorText(x) }; } finally { busy = false; }
+	}
+	async function removeCollection(e: Entry) {
+		if (e.items[0].source === 'downloads') return removeDownload(e.items[0]);
+		const ok = await confirmAction({
+			title: `Delete the ${e.items.length} datasets of ${e.name}?`,
+			text: 'Their rows are deleted. Jobs and checkpoints that used them stay, but a step cannot be repeated without them.',
+			points: [...(e.items[0].owner ? [onBehalf(e.items[0]).trim()] : []), ...e.items.slice(0, 8).map((d) => d.name), ...(e.items.length > 8 ? [`and ${e.items.length - 8} more`] : [])],
+			verb: 'Delete', danger: true, run: async () => { for (const d of e.items) await api.deleteDataset(d.id); }
+		});
+		// Also after an error: some of them may be gone.
+		await load(); await notify();
+		if (ok) open = open.filter((x) => x !== e.key);
+	}
+	// The raw files of the host folder are the owner's own files, which Luntu mounts read-only (RUI-5).
+	const HOST_READ_ONLY = 'Read-only: a file of the host folder for dataset sources, which Luntu mounts read-only. Change or delete it on the host; Import copies it into a dataset of your own.';
+	// A Hugging Face download is deleted as a whole, for every account: whoever may delete models may delete it (CTL-10).
+	const deletable = (d: Dataset) => (d.source === 'downloads' && !!d.folder ? can('m.edit') : !d.readonly && !d.read_only && can('r.view'));
+	async function removeDownload(d: Dataset) {
+		const parts = (datasets ?? []).filter((x) => x.source === 'downloads' && x.folder === d.folder);
+		const ok = await confirmAction({
+			title: `Delete the download ${d.folder}?`,
+			text: `The whole download is deleted from the research datasets volume, for every account${parts.length > 1 ? `, with its ${parts.length} dataset files` : ''}. Jobs and checkpoints that used it stay; download it again to repeat them. Activity lists the delete.`,
+			points: parts.length > 1 ? parts.slice(0, 8).map((x) => x.name) : [],
+			verb: 'Delete', danger: true, run: async () => commandStarted(await api.deleteDownload(d.id))
+		});
+		if (ok) await notify();
+	}
 	async function removeDataset(d: Dataset) {
+		if (d.source === 'downloads' && d.folder) return removeDownload(d);
 		const ok = await confirmAction({
 			title: `Delete dataset ${d.name}?`,
 			text: `${d.rows ? `Its ${d.rows} rows are deleted.` : 'Its rows are deleted.'} Jobs and checkpoints that used it stay, but a step cannot be repeated without it.`,
@@ -182,9 +242,20 @@
 		if (!ok) return;
 		await load(); await notify();
 	}
+	// Where a dataset is used, read when its preview opens.
+	let uses = $state<{ steps: Run[]; evaluations: number } | null>(null);
+	async function loadUses(id: Id) {
+		uses = null;
+		const [all, evals] = await Promise.all([api.runs(), api.evaluations()]).catch(() => [[], []] as [Run[], []]);
+		if (preview?.id !== id) return;
+		const has = (ids: unknown) => Array.isArray(ids) && ids.map(String).includes(String(id));
+		uses = { steps: all.filter((r) => isTraining(r) && has(r.datasets?.map((x) => x.id))).sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')),
+			evaluations: evals.filter((r) => String(r.arguments?.dataset_id ?? '') === String(id) || has(r.arguments?.dataset_ids)).length };
+	}
 	async function showPreview(d: { id: Id; name: string }) {
 		preview = { id: d.id, name: d.name };
 		detail = null;
+		void loadUses(d.id);
 		previewError = '';
 		try {
 			const answer = await api.dataset(d.id);
@@ -216,42 +287,93 @@
 	</select>
 {/snippet}
 
-{#snippet table(rows: Dataset[], testid: string)}
+{#snippet row(d: Dataset, name: string, testid: string, inside = false)}
+	<tr data-testid="dataset-row" class:inside>
+		<td>
+			{#if editing === String(d.id)}
+				<div class="edit">
+					<input bind:value={renameValue} aria-label="Dataset name" data-testid="dataset-rename-input" disabled={busy}
+						onkeydown={(e) => { if (e.key === 'Enter') saveRename(d); if (e.key === 'Escape') editing = null; }} />
+					<input bind:value={collectionValue} aria-label="Collection" placeholder="Collection (optional)" list="collections" maxlength="80" data-testid="dataset-collection-input" disabled={busy}
+						onkeydown={(e) => { if (e.key === 'Enter') saveRename(d); if (e.key === 'Escape') editing = null; }} />
+				</div>
+			{:else}
+				<span title={d.name}>{name}</span>{#if d.owner && !inside}{' '}<Owner item={d} />{/if} {#if d.readonly && d.source !== 'downloads'}<span class="pill" title={d.source === 'sources' ? HOST_READ_ONLY : 'Read-only: shared with every account.'}>read-only</span>{/if}
+				{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}
+			{/if}
+			{@render rowNote(String(d.id))}
+		</td>
+		{#if testid !== 'datasets-table' || projectId === undefined}<td>
+			{d.project ? projectName(d.project) : ''}
+		</td>{/if}
+		<td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td>
+		<td class="nowrap">{#if !inside}<span class="pill">{location(d)}</span>{#if d.source !== 'sources'}{' '}<span class="muted small">{sourceLabel(d.source)}</span>{/if}{/if}</td>
+		<td class="keep"><div class="btns">
+			{#if editing === String(d.id)}
+				<button class="btn ghost icon-btn" aria-label="Save name" data-testid="dataset-rename-save" disabled={busy} onclick={() => saveRename(d)}><Icon name="check" /></button>
+				<button class="btn ghost icon-btn" aria-label="Cancel" data-testid="dataset-rename-cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
+			{:else}
+				<button class="btn ghost" onclick={() => showPreview(d)}>Preview</button>
+				{#if !d.readonly && !d.read_only && can('r.view')}
+					<button class="btn ghost icon-btn" title="Rename or put into a collection" aria-label="Rename {d.name}" data-testid="dataset-rename" disabled={busy} onclick={() => startRename(d)}><Icon name="pencil" /></button>
+				{/if}
+				{#if deletable(d) && !(inside && d.source === 'downloads')}
+					<button class="btn ghost icon-btn danger" title={d.source === 'downloads' ? `Delete the download ${d.folder} for every account` : 'Delete dataset'}
+						aria-label="Delete {d.name}" data-testid="dataset-delete" disabled={busy} onclick={() => removeDataset(d)}><Icon name="trash" /></button>
+				{/if}
+			{/if}
+		</div></td>
+	</tr>
+{/snippet}
+
+{#snippet table(list: List<Entry>, testid: string)}
 	<div class="card flush" data-testid={testid}>
 		<table class="mid">
 			<thead><tr><SortHead {sort} key="name" label="Name" />{#if testid !== 'datasets-table' || projectId === undefined}<SortHead {sort} key="project" label="Training" />{/if}
 				<SortHead {sort} key="rows" label="Rows" /><SortHead {sort} key="format" label="Format" /><SortHead {sort} key="source" label="Source" /><th></th></tr></thead>
 			<tbody>
-				{#each rows as d (String(d.id))}
-					<tr data-testid="dataset-row">
-						<td>
-							{#if editing === String(d.id)}
-								<input bind:value={renameValue} aria-label="Dataset name" data-testid="dataset-rename-input" disabled={busy}
-									onkeydown={(e) => { if (e.key === 'Enter') saveRename(d); if (e.key === 'Escape') editing = null; }} />
-							{:else}
-								{d.name}{#if d.owner}{' '}<Owner item={d} />{/if} {#if d.readonly}<span class="pill">read-only</span>{/if}
-								{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}
-							{/if}
-							{@render rowNote(String(d.id))}
-						</td>
-						{#if testid !== 'datasets-table' || projectId === undefined}<td>
-							{d.project ? projectName(d.project) : ''}
-						</td>{/if}
-						<td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td>
-						<td class="nowrap"><span class="pill">{location(d)}</span>{#if d.source !== 'sources'}{' '}<span class="muted small">{sourceLabel(d.source)}</span>{/if}</td>
-						<td class="keep"><div class="btns">
-							{#if editing === String(d.id)}
-								<button class="btn ghost icon-btn" aria-label="Save name" data-testid="dataset-rename-save" disabled={busy} onclick={() => saveRename(d)}><Icon name="check" /></button>
-								<button class="btn ghost icon-btn" aria-label="Cancel" data-testid="dataset-rename-cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
-							{:else}
-								<button class="btn ghost" onclick={() => showPreview(d)}>Preview</button>
-								{#if !d.readonly && !d.read_only && can('r.view')}
-									<button class="btn ghost icon-btn" title="Rename dataset" aria-label="Rename {d.name}" data-testid="dataset-rename" disabled={busy} onclick={() => startRename(d)}><Icon name="pencil" /></button>
-									<button class="btn ghost icon-btn danger" title="Delete dataset" aria-label="Delete {d.name}" data-testid="dataset-delete" disabled={busy} onclick={() => removeDataset(d)}><Icon name="trash" /></button>
+				{#each list.shown as e (e.key)}
+					{#if !isCollection(e)}{@render row(e.items[0], e.items[0].name, testid)}
+					{:else}
+						{@const d = e.items[0]}
+						{@const items = found(e, list.query, text)}
+						{@const shown = open.includes(e.key) !== (!!list.query && items.length < e.items.length)}
+						{@const names = shortNames(e.items.map((x) => x.name))}
+						{@const bad = e.items.filter((x) => x.status && x.status !== 'ok').length}
+						{@const all = whole.includes(e.key)}
+						{@const trainings = projectsOf(e.items)}
+						<tr data-testid="dataset-collection">
+							<td>
+								{#if editing === e.key}
+									<input bind:value={renameValue} aria-label="Collection name" data-testid="collection-rename-input" maxlength="80" disabled={busy}
+										onkeydown={(k) => { if (k.key === 'Enter') saveCollection(e); if (k.key === 'Escape') editing = null; }} />
+								{:else}
+									<button class="fold" type="button" aria-expanded={shown} data-testid="collection-toggle" onclick={() => (open = flip(open, e.key))}>
+										<span class="chev" class:open={shown}><Icon name="chevron" size={14} /></span><span>{e.name}</span></button>
+									<span class="small muted nowrap">{e.items.length} datasets</span>{#if d.owner}{' '}<Owner item={d} />{/if}
+									{#if bad}<span class="pill invalid">{bad} not usable</span>{/if}
 								{/if}
-							{/if}
-						</div></td>
-					</tr>
+								{@render rowNote(e.key)}
+							</td>
+							{#if testid !== 'datasets-table' || projectId === undefined}<td>{trainings.length > 1 ? `${trainings.length} trainings` : trainings[0] ?? ''}</td>{/if}
+							<td>{rowsOf(e.items) ?? ''}</td><td>{formatsOfItems(e.items)}</td>
+							<td class="nowrap"><span class="pill">{location(d)}</span>{' '}<span class="muted small">{sourceLabel(d.source)}</span></td>
+							<td class="keep"><div class="btns">
+								{#if editing === e.key}
+									<button class="btn ghost icon-btn" aria-label="Save name" data-testid="collection-rename-save" disabled={busy} onclick={() => saveCollection(e)}><Icon name="check" /></button>
+									<button class="btn ghost icon-btn" aria-label="Cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
+								{:else}
+									{#if changeable(e)}<button class="btn ghost icon-btn" title="Rename the collection; without a name it is dissolved" aria-label="Rename {e.name}" data-testid="collection-rename" disabled={busy} onclick={() => { editing = e.key; renameValue = e.name; }}><Icon name="pencil" /></button>{/if}
+									{#if e.items.every(deletable)}<button class="btn ghost icon-btn danger" title={d.source === 'downloads' ? `Delete the download ${d.folder} for every account` : 'Delete all datasets of the collection'}
+										aria-label="Delete {e.name}" data-testid="collection-delete" disabled={busy} onclick={() => removeCollection(e)}><Icon name="trash" /></button>{/if}
+								{/if}
+							</div></td>
+						</tr>
+						{#if shown}
+							{#each all ? items : items.slice(0, FEW) as x (String(x.id))}{@render row(x, names.get(x.name) ?? x.name, testid, true)}{/each}
+							{#if items.length > FEW}<tr class="inside"><td colspan="6"><button class="link small" type="button" aria-expanded={all} onclick={() => (whole = flip(whole, e.key))}>{all ? `Show the first ${FEW} only` : `Show all ${items.length}`}</button></td></tr>{/if}
+						{/if}
+					{/if}
 				{/each}
 			</tbody>
 		</table>
@@ -280,7 +402,7 @@
 		</Section>
 	{/if}
 	{#if datasets === null || sources === null}
-		<Loading {loader} />
+		<Loading {loader} skeleton={{ kind: 'table', head: ['Name', 'Rows', 'Format', 'Source', ''], cols: [200, 40, 70, 120, 90], rows: 4 }} />
 	{:else}
 		<div class="panel" data-testid="dataset-sources">
 		{#if files.length}
@@ -298,7 +420,7 @@
 								<td><span class="mono">{d.name}</span><div class="muted small">{d.rows != null ? `${d.rows} rows` : '1 file'}</div>{@render rowNote(f.key)}</td>
 								{#if projectId === undefined}<td>{#if ownProjects.length}{@render choice(f.key, d.name)}{/if}</td>{/if}
 								<td>{d.format ?? 'JSONL'}</td>
-								<td class="nowrap"><span class="pill">Host folder</span></td>
+								<td class="nowrap"><span class="pill" title={HOST_READ_ONLY} data-testid="host-read-only">Host folder</span></td>
 								<td class="keep"><div class="btns">
 									<button class="btn ghost" onclick={() => showPreview(d)}>Preview</button>
 									<button class="btn" disabled={acting !== ''} onclick={() => importFile(d)}>{acting === f.key ? 'Importing...' : 'Import'}</button>
@@ -318,7 +440,7 @@
 								</td>
 								{#if projectId === undefined}<td>{#if ownProjects.length}{@render choice(s.name, s.name)}{/if}</td>{/if}
 								<td>{s.mode === 'import' ? 'JSONL' : 'text'}</td>
-								<td class="nowrap"><span class="pill">{s.storage ?? 'Host folder'}</span></td>
+								<td class="nowrap"><span class="pill" title={(s.storage ?? 'Host folder') === 'Host folder' ? 'Read-only: a folder of the host folder for dataset sources, which Luntu mounts read-only. Change or delete it on the host.' : undefined}>{s.storage ?? 'Host folder'}</span></td>
 								<td class="keep"><div class="btns">
 									{#if s.prepared}
 										<a href="#/jobs/{s.prepared.run}" class="pill {s.prepared.status}">{s.prepared.status}{#if running(s) && s.prepared.progress !== undefined}{' '}{Math.round(s.prepared.progress * 100)} %{/if}</a>
@@ -348,23 +470,24 @@
 		{#if mine.length || projectId !== undefined || !files.length}
 			<Section title={projectId === undefined ? 'Datasets' : 'Datasets of this training'} count={mine.length} topic="datasets.list" testid="dataset-group">
 				{#if mine.length}
-					<ListSearch list={mineList} noun="datasets" testid="datasets-search" />
-					{@render table(mineList.shown, 'datasets-table')}
-					<Pager list={mineList} noun="datasets" testid="datasets-pages" />
+					<ListSearch list={mineList} noun="datasets and collections" testid="datasets-search" />
+					{@render table(mineList, 'datasets-table')}
+					<Pager list={mineList} noun="entries" testid="datasets-pages" />
 				{:else}
 					<p class="muted">{projectId === undefined || !ready.length ? 'No datasets yet.' : 'None of its own yet.'} {#if ways.length}Upload a JSONL file above{#if ways.some((w) => w.id === 'download') && app.online}, or download one from Hugging Face{/if}{#if ready.length}. A training step can also use every dataset below{/if}.{/if}</p>
 				{/if}
 			</Section>
 		{/if}
 		{#if otherList.total}
-			<Section title="Other datasets, which this training can use too" count={otherList.total} topic="datasets.list" fold="datasets-other" folded={otherList.total > 10 && mine.length > 0} testid="dataset-group">
-				<ListSearch list={otherList} noun="datasets" />
-				{@render table(otherList.shown, 'datasets-other')}
-				<Pager list={otherList} noun="datasets" />
+			<Section title="Other datasets, which this training can use too" count={elsewhere.length} topic="datasets.list" fold="datasets-other" folded={otherList.total > 10 && mine.length > 0} testid="dataset-group">
+				<ListSearch list={otherList} noun="datasets and collections" />
+				{@render table(otherList, 'datasets-other')}
+				<Pager list={otherList} noun="entries" />
 			</Section>
 		{/if}
 		</div>
 	{/if}
+	<datalist id="collections">{#each collections as c}<option value={c}></option>{/each}</datalist>
 	{#if preview}
 		<Modal label="Preview of {preview.name}" size={860} onclose={() => (preview = null)}>
 			<div class="preview" data-testid="dataset-preview">
@@ -372,8 +495,9 @@
 				{#if previewError}
 					<div class="error" role="alert">{previewError}</div>
 					<div><button class="btn" onclick={() => preview && showPreview(preview)}>Try again</button></div>
-				{:else if !detail}<div class="muted" role="status">Loading...</div>
+				{:else if !detail}<Skeleton kind="lines" rows={6} testid="preview-skeleton" />
 				{:else}
+					{#if uses}<div class="small" data-testid="dataset-uses">{#if !uses.steps.length && !uses.evaluations}<span class="muted">Not used by a training step or an evaluation yet.</span>{:else}Used by {uses.steps.length} training step{uses.steps.length === 1 ? '' : 's'} and {uses.evaluations} evaluation{uses.evaluations === 1 ? '' : 's'}{#each uses.steps.slice(0, 3) as r, i (r.id)}{i ? ', ' : ': '}<a href="#/jobs/{r.id}">{r.project != null ? `${projectName(r.project)} · ` : ''}{runTitle(r)}</a>{/each}{uses.steps.length > 3 ? ' and others' : ''}.{/if}</div>{/if}
 					<div class="small muted">{detail.rows ?? '?'} rows, format {detail.format ?? 'unknown'}. The first rows:</div>
 					{#if detail.report}<PrepareSummary report={detail.report} />{/if}
 					{#if detail.errors?.length}<ul class="error small">{#each detail.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
@@ -392,6 +516,13 @@
 	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
 	table { min-width: 720px; }
 	td select { min-width: 150px; }
+	.edit { display: grid; gap: 4px; }
+	.inside > td:first-child { padding-left: 34px; }
+	.fold { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 0; font: inherit; color: inherit; text-align: left; cursor: pointer; overflow-wrap: anywhere; }
+	.fold:hover { color: var(--accent); }
+	.chev { display: flex; flex: none; color: var(--muted); transition: transform 0.15s; }
+	.chev.open { transform: rotate(90deg); }
+	@media (prefers-reduced-motion: reduce) { .chev { transition: none; } }
 	.tabs { justify-self: start; max-width: 100%; }
 	.tabs button { white-space: nowrap; }
 	p { margin: 0; }
