@@ -9,6 +9,14 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 02:56 CET — Release drafts without the signature of the tag, vLLM finding listed
+
+- The release jobs of GitHub and Gitea took the notes with `%(contents)`, which ends with the signature of a signed tag, and the
+  GitHub draft had no title. Both now take the subject and the body of the tag and name the draft "Local AI Ferry vX.Y.Z". The
+  draft of v0.17.0 was corrected by hand before it was published.
+- The [dependency inventory](../issues/dependencies.md) lists two critical FFmpeg findings in the vLLM image, which only the
+  `cuda` variant of the research worker uses. Not patched.
+
 ## 2026-12-28 23:20 CET — Collections of datasets, evaluation on many datasets, pace of the resource monitor
 
 - Datasets that belong together are one line, a collection (author request, for benchmarks of many small files such as

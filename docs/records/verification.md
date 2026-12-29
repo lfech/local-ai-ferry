@@ -9,6 +9,15 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 02:56 CET — Notes of a release draft from a signed tag
+
+- Scope: the notes and the title of the drafts of `release.yml` and `gitea-release.py`.
+- Environment: WSL2, Python 3.13.2 (`data/.venv`), a temporary repository and GnuPG key.
+- Expected: the notes of a signed tag as they were written, without the signature.
+- Observed: `test_release` reads the format from both files and gets the notes unchanged; `test_inventory` and
+  `test_documentation` OK, ruff clean. The format gives the notes of the real tag v0.17.0 without a signature.
+- Skips: a run of the release jobs; the next release tag is the first one.
+
 ## 2026-12-29 01:38 CET — v0.17.0: collections of datasets, evaluation on many datasets, all test groups on the merged state
 
 - Scope: collections, the dataset picker, evaluations on up to 200 datasets (RUI-21), the pace of System resources, and the

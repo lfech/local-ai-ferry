@@ -62,15 +62,15 @@ def publish(tag: str, directory: Path) -> None:
         if error.code != 404:
             raise
 
-        # Build a new draft from the tag's notes and commit.
+        # Build a new draft from the tag's notes, without its signature, and commit.
         notes = subprocess.check_output(
-            ["git", "for-each-ref", "--format=%(contents)", f"refs/tags/{tag}"], text=True,
+            ["git", "for-each-ref", "--format=%(contents:subject)%0a%0a%(contents:body)", f"refs/tags/{tag}"], text=True,
         ).strip()
         commit = subprocess.check_output(
             ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"], text=True,
         ).strip()
         release = request("POST", releases, json.dumps({
-            "tag_name": tag, "name": tag, "body": notes, "draft": True, "target_commitish": commit,
+            "tag_name": tag, "name": f"Local AI Ferry {tag}", "body": notes, "draft": True, "target_commitish": commit,
         }).encode())
 
     # Only modify drafts; published releases are treated as immutable.

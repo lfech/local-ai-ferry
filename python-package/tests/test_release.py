@@ -1,6 +1,7 @@
 """Exercise release tagging with temporary Git repositories."""
 
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -116,12 +117,18 @@ class ReleaseTests(unittest.TestCase):
         self.git("config", "gpg.program", gpg)
         self.git("config", "user.signingkey", email)
         self.git("config", "tag.gpgsign", "true")
-        self.release("-m", "Smoke release")
+        notes = "# Smoke release\n\nA summary.\n\n- A change"
+        self.release("-m", notes)
         verification = subprocess.run(
             ["git", "verify-tag", self.tag], cwd=self.project, env=self.env,
             capture_output=True, text=True, check=False, timeout=15,
         )
         self.assertEqual(verification.returncode, 0, verification.stdout + verification.stderr)
+        # Both release jobs take the notes from the tag without its signature.
+        for path in (".github/workflows/release.yml", "scripts/gitea-release.py"):
+            with self.subTest(path=path):
+                formats = re.findall(r"--format=[\"']?(%[^\"']+)[\"']", (ROOT / path).read_text(encoding="utf-8"))
+                self.assertEqual([self.git("for-each-ref", f"--format={form}", self.ref) for form in formats], [notes])
 
     # A failed push is retried with the same tag and no unrelated refs.
     def test_retries_a_failed_push_with_the_same_tag_and_no_other_refs(self):

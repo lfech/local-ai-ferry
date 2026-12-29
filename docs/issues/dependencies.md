@@ -283,6 +283,10 @@ For v0.17.0 the images were updated and scanned again with Grype on 2026-12-28:
 | `open-webui:v0.14.3-slim` | 0 | 2 |
 | `openlit:2.3.0` | 15 | 16 |
 | `searxng:2026.12.26-34c191342` | 1: Python 3.14.8 (CVE-2026-115557) | 1 |
+| `vllm-openai:v0.34.0` | 2: FFmpeg 8.1.1 in PyNvVideoCodec (CVE-2026-135736, CVE-2026-135743), fixed in 9.1 | not listed |
+
+The vLLM image was scanned on 2026-12-29. Only the `cuda` variant of the research worker starts from it ([D27](#d27-vllm-base-image));
+the default `cuda-slim` does not. It is not patched.
 
 OpenLIT and SearXNG have no release without them, so loaf patches both images ([D24](#d24-openlit), [D26](#d26-mcpo-and-searxng)).
 The built images, scanned on 2026-12-28: `loaf/searxng` has 0, and `loaf/insight-openlit` has 3, all in Next.js 14.2.35: two in the

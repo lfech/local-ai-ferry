@@ -69,7 +69,8 @@ jobs:
             fi
           else
             cd "$GITHUB_WORKSPACE"
-            notes=$(git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME")
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --notes "$notes" \
-              "${assets[@]}"
+            # %(contents) would append the signature of the tag.
+            notes=$(git for-each-ref --format='%(contents:subject)%0a%0a%(contents:body)' "refs/tags/$GITHUB_REF_NAME")
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
+              --title "Local AI Ferry $GITHUB_REF_NAME" --notes "$notes" "${assets[@]}"
           fi
