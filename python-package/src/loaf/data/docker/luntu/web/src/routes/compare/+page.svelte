@@ -9,6 +9,7 @@
 	import FilterField from '../../lib/FilterField.svelte';
 	import Info from '../../lib/Info.svelte';
 	import Loading from '../../lib/Loading.svelte';
+	import { loadLotse, lotseState, runLotse, slotRows } from '../../lib/lotse.svelte';
 
 	// Two training steps side by side: their curves in one chart each, the final values and the settings that differ.
 	const query = $derived((page.url, hashQuery()));
@@ -78,7 +79,8 @@
 		{ title: 'Loss', pick: (m: Metric) => m.loss },
 		{ title: 'Eval loss', pick: (m: Metric) => m.eval?.loss },
 		{ title: 'Token accuracy', pick: (m: Metric) => m.token_acc, format: percent },
-		{ title: 'Learning rate', pick: (m: Metric) => m.lr, format: (v: number) => (v === 0 ? '0' : v.toExponential(1)) }
+		{ title: 'Learning rate', pick: (m: Metric) => m.lr, format: (v: number) => (v === 0 ? '0' : v.toExponential(1)) },
+		{ title: 'Forgetting: KL to the start model on the reference text', pick: (m: Metric) => m.lotse_kl }
 	].map((c) => ({ ...c, points: series('a', c.pick), marks: series('b', c.pick) })).filter((c) => c.points.length || c.marks.length));
 
 	const names = $derived<[string, string]>([`A · ${a}`, `B · ${b}`]);
@@ -92,15 +94,29 @@
 			{ name: 'Train token accuracy', values: of((r) => r.final?.token_acc), low: null, text: percent },
 			{ name: 'Eval loss at the end', values: of((r) => r.final?.eval?.loss), low: true, text: (v: number) => num(v) },
 			{ name: 'Best eval loss', values: of((r) => r.final?.best?.value), low: true, text: (v: number) => num(v) },
-			{ name: 'Step of the best evaluation', values: of((r) => r.final?.best?.step), low: null, text: (v: number) => String(v) }
+			{ name: 'Step of the best evaluation', values: of((r) => r.final?.best?.step), low: null, text: (v: number) => String(v) },
+			{ name: 'KL to the start model at the end', values: (['a', 'b'] as const).map((side) => [...curves[side]].reverse().find((m) => m.lotse_kl !== undefined)?.lotse_kl ?? null), low: true, kl: true, text: (v: number) => num(v) }
 		].filter((row) => row.values.some((v) => v !== null));
 	});
 	// Eval losses say which step did better only when both were measured on the same data.
 	const wins = (row: { values: (number | null)[]; low: boolean | null }, i: number) => {
 		const [x, y] = [row.values[i], row.values[1 - i]];
-		return row.low && data?.same.datasets && x !== null && y !== null && x < y;
+		// The KL says which forgot less only when both measured it on the same reference text.
+		const same = 'kl' in row ? !!data?.a.lotse?.reference && data?.a.lotse?.reference === data?.b.lotse?.reference : data?.same.datasets;
+		return row.low && same && x !== null && y !== null && x < y;
 	};
 	const shown = (v: unknown) => (v === null || v === undefined ? 'not set' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+	// Lotse: one row per slot and one for the reference text, where the two steps differ (LTS-8).
+	$effect(() => { if (data?.a.lotse || data?.b.lotse) void loadLotse(); });
+	const lotseRows = $derived.by(() => {
+		const m = lotseState.manifest;
+		if (!data || !m || (!data.a.lotse && !data.b.lotse)) return [];
+		const [x, y] = [slotRows(data.a.lotse, m), slotRows(data.b.lotse, m)];
+		const rows = Object.keys(x).filter((k) => x[k] !== y[k]).map((k) => ({ name: `Lotse · ${k}`, a: x[k], b: y[k] }));
+		const ref = (r: ComparedRun) => r.lotse?.reference_name ?? r.lotse?.reference ?? 'not set';
+		if (ref(data.a) !== ref(data.b)) rows.push({ name: 'Lotse · reference text', a: ref(data.a), b: ref(data.b) });
+		return rows;
+	});
 	const optionText = (r: Run) => `${r.id} · ${r.title ?? runTitle(r)} · ${[r.owner?.name ?? '', r.project != null ? projectName(r.project) : '', runDetail(r)].filter(Boolean).join(' · ')}`;
 	$effect(() => { app.title = ready ? `Compare ${a} and ${b}` : 'Compare'; });
 </script>
@@ -132,6 +148,7 @@
 					<div class="small muted">Job <span class="mono">{r.id}</span> · {when(r.created)}</div>
 					<div class="small">Model <span class="mono" title={r.model}>{r.model?.split('/').slice(-2).join('/') ?? 'unknown'}</span></div>
 					<div class="small" title={(r.datasets ?? []).map((d) => d.name).join('\n')}>Data {datasetNames(r.datasets) || 'unknown'}</div>
+					{#if data.a.lotse || data.b.lotse}<div class="small" data-testid="compare-lotse">Lotse {runLotse(r, lotseState.manifest)?.text ?? 'none'}</div>{/if}
 					{#if r.notes}<div class="small notes">{r.notes}</div>{/if}
 				</div>
 			{/each}
@@ -166,7 +183,10 @@
 					{#each data.arguments as row (row.name)}
 						<tr><td title={row.name}>{label(row.name)}</td><td class="mono cell">{shown(row.a)}</td><td class="mono cell">{shown(row.b)}</td></tr>
 					{/each}
-					{#if data.same.recipe && data.same.model && !data.arguments.length}<tr><td colspan="3" class="muted">Both steps used the same settings.</td></tr>{/if}
+					{#each lotseRows as row (row.name)}
+						<tr data-testid="compare-lotse-row"><td>{row.name}</td><td class="cell">{row.a}</td><td class="cell">{row.b}</td></tr>
+					{/each}
+					{#if data.same.recipe && data.same.model && !data.arguments.length && !lotseRows.length}<tr><td colspan="3" class="muted">Both steps used the same settings.</td></tr>{/if}
 				</tbody>
 			</table>
 		</div>

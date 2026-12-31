@@ -33,7 +33,7 @@ FUNCTIONAL_GROUPS = (
     # What every deployment relies on: sign-in, permissions, commands, exports and the proxies in front of Docker.
     Group("Luntu and insight", "cli", 0.05, (
         "test_host_commands", "test_luntu_gate", "test_guard", "test_commands", "test_backups", "test_interrupted_import",
-        "test_dockerproxy", "test_proxypolicies")),
+        "test_dockerproxy", "test_proxypolicies", "test_lotse")),
     Group("Archives and resources", "cli", 0.04, ("test_resources", "test_transfer", "test_restore_destinations",
                                            "test_restore_secrets", "test_transfer_failures.ExportFailureTests",
                                            "test_transfer_failures.ImportFailureTests",
@@ -47,7 +47,7 @@ END_TO_END_GROUPS = (
     # Needs no Docker, but takes more than a third of the time of all tests without it.
     Group("Research and training", "research", 0.05, (
         "test_research", "test_training", "test_swift_export", "test_luntu_autobatch", "test_luntu_backend", "test_luntu_presets",
-        "test_luntu_runner", "test_dataprep"), "RUN_RESEARCH_TESTS"),
+        "test_luntu_runner", "test_luntu_lotse", "test_dataprep"), "RUN_RESEARCH_TESTS"),
     Group("Model catalog", "core", 0.05, ("test_catalog",)),
     Group("Open WebUI accounts", "core", 4.0, ("test_docker_native_accounts.WebUINativeAccountsTests",)),
     Group("Docker and Debian package workflows", "core", 2.0, (

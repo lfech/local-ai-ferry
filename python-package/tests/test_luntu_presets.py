@@ -144,7 +144,8 @@ class PresetFileTests(unittest.TestCase):
         result = generate(DATA_3000)
         document = presetgen.to_file(result["name"], result["description"], result["values"], swift_version="4.6.2",
                                      created="2026-12-28T10:00:00Z", inputs={"kind": "sft"})
-        self.assertEqual(set(document), presetgen.FILE_KEYS)
+        # A file has a lotse key only with a Lotse block (LTS-5).
+        self.assertEqual(set(document), presetgen.FILE_KEYS - {"lotse"})
         self.assertTrue(document["shared"])
         read, errors = presetgen.read_file(json.loads(json.dumps(document)))
         self.assertEqual(errors, [])

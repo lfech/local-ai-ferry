@@ -199,14 +199,32 @@ BUILTIN_PRESETS: list[dict] = [
                     "so that the adapter is as strong as in the recipe at its own rank."},
     {"name": "NEFTune", "commands": ("sft",), "overrides": {"neftune_noise_alpha": 5},
      "description": "Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets."},
+    # A bundle of Lotse modules without MS-SWIFT arguments of its own (LTS-5). Built-in presets carry no reference text
+    # and are listed only while every module of theirs is marked ready in the manifest (rule 8).
+    {"name": "Protect knowledge", "commands": ("pt", "sft", "rlhf"), "overrides": {},
+     "lotse": {"modules": {"input-projection": {}, "fisher-pullback": {}, "monitor": {}, "statistics": {}},
+               "reference": None},
+     "description": "Lotse: protected input directions, Fisher pull-back and the side-effect monitor."},
 ]
 
 
-def builtin_presets(command: str | None) -> list[dict]:
+def builtin_presets(command: str | None, manifest: dict | None = None) -> list[dict]:
+    """The built-in presets of a command, or of every command; one with Lotse modules only when the manifest marks all
+    of them ready and they fit the command."""
+    def offered(preset: dict, command: str) -> bool:
+        block = preset.get("lotse")
+        if block is None:
+            return True
+        if manifest is None:
+            return False
+        known = {module["id"]: module for module in manifest.get("modules", []) if isinstance(module, dict)}
+        return all(known.get(module_id, {}).get("stage") == "ready" and command in known[module_id]["commands"]
+                   for module_id in block["modules"])
+
     return [{"name": p["name"], "command": c, "builtin": True, "overrides": {**p["overrides"], **p.get("changes", {}).get(c, {})},
-             "description": p["description"]}
+             "description": p["description"], **({"lotse": p["lotse"]} if "lotse" in p else {})}
             for c in (("pt", "sft", "rlhf") if command is None else (command,)) for p in BUILTIN_PRESETS
-            if c in p["commands"]]
+            if c in p["commands"] and offered(p, c)]
 
 
 def is_builtin_preset(name: str) -> bool:

@@ -31,6 +31,9 @@ export interface Metric {
 	speed?: number; // iterations per second, averaged since the start
 	memory_gib?: number; // memory that PyTorch reserved so far
 	eval?: Record<string, number>;
+	lotse_kl?: number; // Lotse: measured KL to the start model on the reference text
+	lotse_predicted_kl?: number; // Lotse: the KL that the statistics predict
+	[lotse: `lotse_${string}`]: number | undefined; // every other lotse_* value of the training log
 }
 export interface Checkpoint extends Foreign {
 	path: string;
@@ -50,6 +53,17 @@ export interface Checkpoint extends Foreign {
 	evaluation_source?: string | null; // holdout share or validation dataset used
 	best?: boolean; // the best evaluation of its run
 	resumable?: boolean; // holds the optimizer state
+	lotse?: { modules: string[]; text?: string } | null; // a Lotse module changed or wrote it after training (its lotse.json)
+	lotse_kl?: number | null; // Lotse's measured KL to the start model on the reference text, at this checkpoint
+}
+/** The Lotse block of a step, preset or job: modules with their non-default settings and the reference text's dataset id. */
+export interface LotseBlock { modules: Record<string, Record<string, unknown>>; reference: string | null }
+/** What a run recorded about its Lotse block (run manifest, LTS-4). */
+export interface RunLotse extends LotseBlock {
+	version?: string; // the Lotse release that ran it
+	reference_name?: string | null;
+	reference_sha256?: string | null;
+	statistics?: 'cache' | 'measured' | null;
 }
 /** A step that starts after an earlier one, or that continues a stopped one. */
 export interface Origin { kind: 'after' | 'resume' | 'repeat'; run: Id; checkpoint?: string; step?: number }
@@ -87,6 +101,7 @@ export interface Run extends Foreign {
 	best?: Best | null;
 	repository?: string; // download runs: the Hugging Face repository; prepare runs: the dataset source
 	kind?: string;
+	lotse?: RunLotse | null; // training steps with Lotse modules
 }
 /** `upload` and `import` are the account's own datasets; `samples` and `downloads` are read-only in the datasets volume; `data` are
  *  the raw files of the host folder (read-only, `importable`, rows and format only after a preview). */
@@ -226,6 +241,7 @@ export interface Preset {
 	created?: string;
 	builtin?: boolean; // shipped with Luntu: neither changed nor deleted
 	description?: string;
+	lotse?: LotseBlock | null; // Lotse modules that the preset sets; none leaves a step's modules alone, an empty one removes them
 }
 export type PresetCommand = 'pt' | 'sft' | 'rlhf';
 export type PresetKind = 'pt' | 'sft' | 'dpo' | 'orpo' | 'simpo' | 'cpo' | 'kto';
@@ -262,6 +278,7 @@ export interface PresetFile {
 	shared: Record<string, unknown>;
 	commands: Partial<Record<PresetCommand, Record<string, unknown>>>;
 	inputs: Record<string, unknown>;
+	lotse?: Partial<Record<PresetCommand, { modules: Record<string, Record<string, unknown>> }>>; // without the reference text
 }
 export interface GeneratedPreset {
 	name: string;
@@ -321,6 +338,7 @@ export interface PlanBody {
 	datasets: Id[]; // the training datasets; every one must fit the recipe's command
 	val_dataset?: Id; // evaluation: a dataset id (not a raw /data file); the backend sets split_dataset_ratio to 0
 	overrides: Record<string, unknown>;
+	lotse?: LotseBlock; // Lotse modules; left out for a plain MS-SWIFT run
 }
 export interface Plan {
 	arguments: Record<string, unknown>;
@@ -336,6 +354,7 @@ export interface Plan {
 	after?: { run: Id; status?: RunStatus; title?: string; result?: string } | null;
 	early_stop?: { patience: number; text: string } | null;
 	template?: { value: string | null; choices: string[]; needed: boolean; reason: string } | null;
+	lotse?: { text: string } | null; // what Lotse adds to the step: work before and after training, extra passes
 }
 /** One side of the comparison of two training runs. */
 export interface ComparedRun {
@@ -343,6 +362,7 @@ export interface ComparedRun {
 	datasets?: { id: Id; name: string }[]; created?: string; finished?: string | null;
 	final?: { step?: number | null; train_loss?: number | null; token_acc?: number | null; eval?: Record<string, number> | null; best?: Best | null } | null;
 	notes?: string | null;
+	lotse?: RunLotse | null;
 }
 export interface Comparison {
 	a: ComparedRun; b: ComparedRun;
@@ -478,7 +498,7 @@ export const api = {
 	/** Queues a prepare job that turns the folder into a pt corpus; follow it as a run. */
 	prepareSource: (name: string, project?: Id) => post<{ id: Id; dataset: Id }>(`sources/${q(name)}/prepare`, project === undefined ? {} : { project }),
 	presets: (command?: string) => get<Preset[]>('presets' + (command ? `?command=${q(command)}` : '')),
-	savePreset: (body: { command: string; name: string; overrides: Record<string, unknown> }) => post<Preset>('presets', body),
+	savePreset: (body: { command: string; name: string; overrides: Record<string, unknown>; lotse?: Preset['lotse'] }) => post<Preset>('presets', body), // without lotse a stored Lotse block stays
 	deletePreset: (command: string, name: string) => call<{ deleted: string }>('DELETE', `presets?command=${q(command)}&name=${q(name)}`),
 	/** Deletes the preset of every command of that name (the Presets page). */
 	deletePresetAll: (name: string) => call<{ deleted: string }>('DELETE', `presets?name=${q(name)}`),

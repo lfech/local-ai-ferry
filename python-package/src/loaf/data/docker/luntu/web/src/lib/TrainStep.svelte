@@ -4,6 +4,9 @@
 	import { formatText, usable as fitsStep, fits as fitsFormat, type Draft } from './drafts';
 	import { label, matches } from './util';
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
+	import LotseLine from './LotseLine.svelte';
+	import LotsePanel from './LotsePanel.svelte';
+	import { applyPresetBlock, commandName, fitChoice, loadLotse, lotseOn, lotseState, methodName, methodOf, noLotse, presetListed, type LotseChoice } from './lotse.svelte';
 	import DatasetField from './DatasetField.svelte';
 	import DatasetOptions from './DatasetOptions.svelte';
 	import FilterField from './FilterField.svelte';
@@ -16,7 +19,7 @@
 	// A not-yet-started training step: five settings (model, datasets, evaluation, epochs and the batch) and, in a second,
 	// quieter row, the other essentials of its recipe. The page keeps the draft; every edit goes through onupdate.
 	let {
-		index, draft, recipe, models, datasets, base, chosen, steps, body, pending = '', startError = '', busy = false,
+		index, draft, recipe, models, datasets, base, chosen, steps, body, pending = '', startError = '', busy = false, suggestedReference = null,
 		onupdate, onready, onstart, onwantdata, onremove, onretype, ongrab, onnudge
 	}: {
 		index: number;
@@ -31,6 +34,7 @@
 		pending?: string; // the planned step that has to be started first
 		startError?: string;
 		busy?: boolean;
+		suggestedReference?: string | null; // the Lotse reference text (dataset id) of the nearest earlier step
 		onupdate: (change: Partial<Draft>) => void;
 		onready: (ready: boolean) => void;
 		onstart: () => void;
@@ -54,7 +58,8 @@
 	let planError = $state('');
 	let batchOpen = $state(false);
 	let drawer = $state(false);
-	const currentPresets = $derived(presetState.byCommand[recipe.command] ?? []);
+	// A built-in preset with Lotse modules is listed only while all of them are marked ready (LTS-5).
+	const currentPresets = $derived((presetState.byCommand[recipe.command] ?? []).filter((p) => presetListed(p, lotseState.manifest)));
 
 	const essentials = $derived(
 		recipe.essentials
@@ -75,11 +80,15 @@
 		const preset = currentPresets.find((p) => p.name === name);
 		const old = currentPresets.find((p) => p.name === selectedPreset);
 		// A built-in preset adds one technique to the step; a preset of your own replaces every setting.
+		// A preset with a Lotse block sets the step's modules (those that do not fit are then taken out with a notice);
+		// one without leaves them as they are.
+		const lotse = preset?.lotse && lotseState.manifest
+			? { lotse: applyPresetBlock($state.snapshot(choice) as LotseChoice, $state.snapshot(preset.lotse) as LotseChoice, !!preset.builtin, lotseState.manifest) } : {};
 		if (preset ? preset.builtin : old?.builtin) {
 			const kept = Object.entries(overrides).filter(([k]) => !old?.builtin || !(k in old.overrides));
-			return onupdate({ preset: preset ? name : '', overrides: { ...Object.fromEntries(kept), ...($state.snapshot(preset?.overrides ?? {}) as Record<string, unknown>) } });
+			return onupdate({ preset: preset ? name : '', overrides: { ...Object.fromEntries(kept), ...($state.snapshot(preset?.overrides ?? {}) as Record<string, unknown>) }, ...lotse });
 		}
-		onupdate({ preset: preset ? name : '', overrides: preset ? $state.snapshot(preset.overrides) as Record<string, unknown> : {} });
+		onupdate({ preset: preset ? name : '', overrides: preset ? $state.snapshot(preset.overrides) as Record<string, unknown> : {}, ...lotse });
 	}
 	function setEssential(name: string, raw: string) {
 		const { [name]: _, ...rest } = overrides;
@@ -156,6 +165,39 @@
 	}
 
 	const runnable = (m: { readable: boolean }) => m.readable;
+
+	// Lotse: the modules of the step, chosen in a panel shaped like the training loop. Only modules that fit the step's
+	// command (from the recipe) and method (from its tuner settings) are kept; when the kind of step changes, the ones that
+	// no longer fit are taken out and named in a notice, never dropped silently.
+	$effect(() => void loadLotse());
+	let lotseOpen = $state(false);
+	let dropped = $state<{ title: string; reason: string }[]>([]);
+	let droppedFor = $state('');
+	const manifest = $derived(lotseState.manifest);
+	const method = $derived(methodOf(recipe, overrides));
+	const choice = $derived<LotseChoice>(draft.lotse ?? noLotse());
+	$effect(() => {
+		if (!manifest) return;
+		const fitted = fitChoice($state.snapshot(choice) as LotseChoice, manifest, recipe.command, method);
+		if (JSON.stringify(fitted.choice) === JSON.stringify($state.snapshot(choice))) return;
+		if (fitted.removed.length) {
+			dropped = fitted.removed.map((r) => ({ title: r.title, reason: r.reason }));
+			droppedFor = `${commandName(recipe.command)} with ${methodName(method)}`;
+		}
+		onupdate({ lotse: fitted.choice });
+	});
+	const lotseCount = $derived(Object.keys(choice.modules).length);
+	// While Lotse is off on the server, only a step that already holds modules shows the line.
+	const showLotse = $derived(lotseState.status === 'ready' && !!manifest && (lotseOn(manifest) || lotseCount > 0));
+	// The reference text: a research dataset that the dataset picker offers, not one that this step trains or validates on.
+	const references = $derived(all.filter((d) => !d.importable && !d.missing && (!d.status || d.status === 'ok')).map((d) => ({
+		id: String(d.id), name: d.name, why: chosen.includes(String(d.id)) ? 'trains in this step' : valDataset === String(d.id) ? 'validates this step' : undefined
+	})));
+	const referenceName = $derived(references.find((d) => d.id === choice.reference && !d.why)?.name ?? null);
+	function applyLotse(next: LotseChoice) {
+		dropped = [];
+		onupdate({ lotse: next });
+	}
 
 	// What the step can start from. Checkpoints stand under their training, those of this training first; a filter narrows
 	// a long selection and always keeps the chosen one.
@@ -251,6 +293,21 @@
 		<Info topic="step.more" />
 	</div>
 
+	{#if showLotse && manifest}
+		<LotseLine {manifest} {choice} reference={referenceName} onchange={() => (lotseOpen = true)} />
+		{#if dropped.length}
+			<div class="notice small" role="status" data-testid="step-lotse-removed">
+				<span>⚠ Taken out for {droppedFor}: {#each dropped as d, i (d.title)}{i ? '; ' : ''}<strong>{d.title}</strong> ({d.reason}){/each}.</span>
+				<button class="btn ghost icon-btn" type="button" aria-label="Dismiss this notice" onclick={() => (dropped = [])}><Icon name="close" size={14} /></button>
+			</div>
+		{/if}
+	{:else if lotseState.status === 'error'}
+		<div class="lotse-err small" data-testid="step-lotse">
+			<span class="muted">Lotse</span><span class="warn small" role="alert">The Lotse modules could not be read: {lotseState.error}</span>
+			<span class="spacer"></span><button class="btn" type="button" onclick={() => loadLotse(true)}>Try again</button>
+		</div>
+	{/if}
+
 	{#if batchOpen && ab}
 		<div class="batch">
 			<p class="small">{ab.reason ?? 'No reason given.'}</p>
@@ -289,6 +346,7 @@
 					{#if long.keep_all > long.max_length}<button class="btn" type="button" data-testid="step-long-fix" onclick={() => setOverrides({ ...overrides, max_length: long.keep_all })}>Set max length to {long.keep_all}</button>{/if}</div>
 			{:else if plan.length?.over}<div>{plan.length.text}</div>{/if}
 			{#if plan.template?.reason && !template}<div data-testid="step-template-note">{plan.template.reason}</div>{/if}
+			{#if plan.lotse?.text}<div data-testid="step-lotse-plan">{plan.lotse.text}</div>{/if}
 			{#if plan.reference?.text && !pending}<div data-testid="step-reference">{plan.reference.text}</div>{/if}
 			{#if plan.early_stop?.text}<div>{plan.early_stop.text}</div>{/if}
 			{#if plan.after}<div>Takes the {plan.after.result ?? 'result'} of {plan.after.title ?? plan.after.run}.</div>{/if}
@@ -317,8 +375,13 @@
 	</div>
 </div>
 
+{#if lotseOpen && manifest}
+	<LotsePanel {manifest} {choice} command={recipe.command} {method} title="step {index} · {recipe.title}" {references} suggestion={suggestedReference}
+		models={models.models.filter(runnable).map((m) => m.path)} onapply={applyLotse} onclose={() => (lotseOpen = false)} />
+{/if}
+
 {#if drawer}
-	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} loading={!!body && !plan && !planError} bind:overrides={() => overrides, setOverrides} {selectedPreset} onpreset={(name) => onupdate({ preset: name ?? '' })} onclose={() => (drawer = false)} />
+	<AdvancedDrawer lotse={lotseState.status === 'ready' ? choice : undefined} command={recipe.command} title={recipe.title} {plan} loading={!!body && !plan && !planError} bind:overrides={() => overrides, setOverrides} {selectedPreset} onpreset={(name) => onupdate({ preset: name ?? '' })} onclose={() => (drawer = false)} />
 {/if}
 
 <style>
@@ -357,4 +420,8 @@
 	.batch p { margin: 0 0 4px; }
 	.ovr { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; align-items: end; margin-top: 8px; }
 	ul { margin: 0; padding-left: 18px; }
+	.notice { display: flex; align-items: flex-start; gap: 8px; color: var(--warn); background: var(--bg-sunk); border-radius: 8px; padding: 6px 4px 6px 10px; }
+	.notice span { flex: 1; }
+	.warn { color: var(--warn); }
+	.lotse-err { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; border-top: 1px dashed var(--line); padding-top: 10px; }
 </style>

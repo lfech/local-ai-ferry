@@ -660,6 +660,10 @@ class Settings:
     research_ui_sources_dir: Path | None = setting("luntu", optional_path_value, SOURCES_DIR)
     research_ui_prepare: bool = setting("luntu", boolean_value, False)
     research_ui_gpus: str = setting("luntu", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
+    # Lotse, the collateral-aware training modules for MS-SWIFT that loaf carries (LTS-1), and the host folder of the
+    # administrator's Lotse plugins, resolved like sources_dir; blank adds none (LTS-3).
+    research_ui_lotse: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_plugins: Path | None = setting("luntu", optional_path_value, None)
 
     # The [openlit] section switches OpenLIT and its OpenTelemetry Collector, with a bounded queue and bounded retries.
     insight_telemetry_enabled: bool = setting("openlit", boolean_value, False, key="telemetry_enabled")

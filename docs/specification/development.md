@@ -10,11 +10,13 @@ Skip empty steps:
 
 1. If working on a non-main branch, ask the author whether to merge the main branch with the latest changes into the current branch. Always test this merges before continuing.
 2. Resolve and carry out [Problem Fixes](#issue-fixing).
-3. Implement new [Core Functionality](#core-functionality).
+3. Implement new [Core Functionality](#core-functionality), split into work packages and dispatched by the
+   [team rules](../../AGENTS.md#agent-delegation): each package with its owned files, its namespace and an acceptance
+   test written before it starts.
 4. Always skip the [Optional Functionality](#future-functionality).
 5. Execute and record a few items in traceability according to [Assessment](../records/quality-assurance.md).
-6. Test according to [Testing](#testing).
-7. Run the additional [Audit](#audit).
+6. Test according to [Testing](#testing), by the verification line, independent of the package's developers.
+7. Run the additional [Audit](#audit), by an auditor started fresh by the team lead.
 8. Update record entries as necessary in the folder [Records](../records/).
 9. If necessary, do [Archiving](#archiving).
 10. If necessary, update the [documentation](#documentation-updating).

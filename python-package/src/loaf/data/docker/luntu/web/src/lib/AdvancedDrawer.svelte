@@ -17,6 +17,7 @@
 		loading = false,
 		overrides = $bindable(),
 		selectedPreset = '',
+		lotse,
 		onpreset,
 		onclose
 	}: {
@@ -26,6 +27,7 @@
 		loading?: boolean; // the first plan of the step is on its way
 		overrides: Record<string, unknown>;
 		selectedPreset?: string;
+		lotse?: { modules: Record<string, Record<string, unknown>>; reference: string | null }; // saved with a preset when Lotse is there
 		onpreset?: (name: string | null) => void;
 		onclose: () => void;
 	} = $props();
@@ -65,7 +67,7 @@
 		presetError = '';
 		presetMessage = '';
 		try {
-			await savePreset(command, name, $state.snapshot(overrides));
+			await savePreset(command, name, $state.snapshot(overrides), lotse ? $state.snapshot(lotse) : undefined);
 			onpreset?.(name);
 			dlg.close();
 		} catch (e) {
@@ -234,6 +236,7 @@
 				<button class="btn" type="button" onclick={() => fileInput.click()} disabled={presetBusy} data-testid="preset-import" title="Apply the {command} values of a .loaf-preset.json file to this step"><Icon name="folder" /> Import preset file</button>
 				{#if imported}<button class="btn" type="button" onclick={saveImported} disabled={presetBusy} data-testid="preset-import-save">Save "{imported.name}" as my preset</button>{/if}
 			</div>
+			{#if lotse && Object.keys(lotse.modules).length}<span class="small muted" data-testid="preset-lotse-note">The preset also keeps the step's {Object.keys(lotse.modules).length} Lotse module{Object.keys(lotse.modules).length === 1 ? '' : 's'} with their settings and reference text.</span>{/if}
 			{#if builtinName}<span class="small muted" role="status" data-testid="preset-builtin">Built-in presets cannot be changed. Choose another name.</span>{/if}
 			{#if presetMessage}<span class="small muted" role="status">{presetMessage}</span>{/if}
 			{#if presetError}<span class="error small" role="alert">{presetError}</span>{/if}

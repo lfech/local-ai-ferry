@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Sequence
 
-from . import jobs
+from . import jobs, lotse
 from .workers import source
 
 WORKER_USER = "1000:1000"
@@ -56,6 +56,9 @@ class Config:
     # The optional data-preparation worker: its image, and the host path of the dataset sources, whose subfolders it mounts.
     prepare_image: str = ""
     sources_host: str = ""
+    # [luntu] lotse, and the digest of the Lotse copy in the training volume (LTS-1, LTS-7).
+    lotse: bool = False
+    lotse_digest: str = ""
 
     def __post_init__(self):
         if not self.llm_network:
@@ -80,7 +83,8 @@ class Config:
             memory=int(env.get("LOAF_LUNTU_WORKER_MEMORY") or default_memory()),
             cpus=float(env.get("LOAF_LUNTU_WORKER_CPUS") or max(1, (os.cpu_count() or 2) - 1)),
             hf_endpoint=env.get("HF_ENDPOINT", ""), prepare_image=env.get("LOAF_LUNTU_PREPARE_IMAGE", ""),
-            sources_host=env.get("LOAF_LUNTU_SOURCES_HOST", ""))
+            sources_host=env.get("LOAF_LUNTU_SOURCES_HOST", ""), lotse=env.get("LOAF_RESEARCH_UI_LOTSE") == "true",
+            lotse_digest=env.get("LOAF_LUNTU_LOTSE_DIGEST", ""))
 
     @property
     def cpu_mode(self) -> bool:
@@ -144,7 +148,7 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
             "recipe": job.get("recipe"), "recipe_version": job.get("recipe_version"),
             "command": jobs.TRAIN_TYPES[job["type"]], "argv": jobs.argument_vector(arguments), "arguments": arguments,
             "inputs": inputs, "evaluation": jobs.evaluation_files(arguments), "model": job["model"], "attempt": attempt, "attempts": attempts, "batch": batch,
-            "image_id": image_id}
+            "image_id": image_id, "lotse": lotse.worker_spec(job)}
     mounts = [volume_mount(config.models_volume, "/models", readonly=True),
               volume_mount(config.training_volume, "/out", subpath=f"ui/{jobs.run_folder(job)}")]
     for target, subpath in jobs.dataset_mounts(job):
@@ -154,6 +158,12 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
     if job.get("resume"):
         mounts.append(volume_mount(config.training_volume, "/resume", subpath=f"ui/{jobs.resume_folder(job)}", readonly=True))
     env = {"LOAF_LUNTU_JOB": json.dumps(spec), "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    if spec["lotse"]:
+        # LTS-2: the volume's copy of Lotse and the plugins read-only, the account's statistics cache below ui/.
+        mounts += lotse_mounts(config)
+        mounts.append(volume_mount(config.training_volume, lotse.CACHE_PATH,
+                                   subpath=f"ui/{lotse.cache_folder(job['account'])}"))
+        env.update(lotse.worker_environment())
     if batch["nproc"] > 1:
         env["NPROC_PER_NODE"] = str(batch["nproc"])
     if batch.get("memory_limits"):
@@ -162,6 +172,11 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: str(attempt)}
     return container_body(config, entrypoint="python3", command=["-I", "-c", source("train")], mounts=mounts,
                           labels=labels, env=env, device_ids=devices)
+
+
+def lotse_mounts(config: Config) -> list[dict]:
+    """The training volume's lotse/ folder, read-only, for a training worker with Lotse modules and the manifest probe."""
+    return [volume_mount(config.training_volume, lotse.MOUNT, subpath=lotse.VOLUME_FOLDER, readonly=True)]
 
 
 def parked_body(config: Config, job: dict, queued: int | None = None) -> dict:

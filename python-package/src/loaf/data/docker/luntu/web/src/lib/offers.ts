@@ -24,7 +24,7 @@ export function offerFor(text: string | null | undefined): Offer | null {
 	if (/has no image yet|The worker image .* is missing|image is not built|image .* is missing/i.test(message)) {
 		return { kind: 'images' };
 	}
-	if (/Research is off|Research training is off|data preparation is not enabled/i.test(message)) {
+	if (/Research is off|Research training is off|data preparation is not enabled|Lotse is off on this server/i.test(message)) {
 		return { kind: 'config' };
 	}
 	return null;

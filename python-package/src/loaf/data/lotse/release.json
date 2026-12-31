@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "name": "lotse",
+  "version": "0.1.0",
+  "swift": "4.6.2",
+  "sha256": "24d19a5ccc8d4a6d6b439a0d02ebc60e725d755c73c301d868f2373a73445db0",
+  "files": 42,
+  "source": {
+    "commit": "9ff052bed3b185570912b5ca2c02eb9e0728bf39",
+    "modified": false
+  }
+}

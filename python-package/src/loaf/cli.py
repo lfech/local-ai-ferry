@@ -25,7 +25,7 @@ from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
 from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight, installcache,
-               integrations, interrupts, inventory, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
+               integrations, interrupts, inventory, lotse, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
                statusline, store, testdeps, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
 from .progress import wait_status
@@ -299,6 +299,12 @@ class Compose:
             variables["LOAF_WEB_SEARCH_ENABLE"] = "false"
         if (sources_dir := training.ui_sources_dir(self.project_dir, self.settings)) is not None:
             variables["LOAF_RESEARCH_SOURCES_DIR"] = str(sources_dir)
+        # LTS-1, LTS-3, LTS-7: the Lotse switch, the plugin folder, and what the training volume's Lotse copy holds.
+        variables["LOAF_RESEARCH_UI_LOTSE"] = "true" if self.settings.research_ui_lotse else "false"
+        if (plugins_dir := lotse.plugins_dir(self.project_dir, self.settings)) is not None:
+            variables["LOAF_LUNTU_LOTSE_PLUGINS"] = str(plugins_dir)
+        if (lotse_digest := lotse.current_digest(self.project_dir, self.settings)) is not None:
+            variables["LOAF_LUNTU_LOTSE_DIGEST"] = lotse_digest
         if self.deployment is not None:
             variables.update(self.deployment.variables())
         variables.update(insight.compose_variables(self.settings))

@@ -7,9 +7,10 @@
 
 	// The kinds of training steps: the phases in their usual order, a row per method, and a button per way to train with
 	// the GPU memory that it needs. The buttons get heavier from left to right.
-	let { recipes, change, onchoose, onclose }: {
+	let { recipes, change, drops = () => [], onchoose, onclose }: {
 		recipes: Recipe[];
 		change: boolean; // an existing step gets another kind
+		drops?: (r: Recipe) => string[]; // the Lotse modules of the changed step that this kind would take out
 		onchoose: (id: string) => void;
 		onclose: () => void;
 	} = $props();
@@ -103,12 +104,14 @@
 						<span class="cell">
 						{#each row.recipes.filter((x) => (x.method ?? 'lora') === w.method) as r (r.id)}
 							{@const over = card > 0 && need(r) > card}
+							{@const lost = change ? drops(r) : []}
 							<button class="opt" data-testid="recipe-{r.id}" title={r.description} disabled={r.available === false} onclick={() => onchoose(r.id)}
-								aria-label="{r.title}{r.available === false ? ', not available' : need(r) ? `, from ${gb(need(r))} of GPU memory${over ? ', over your GPU' : ''}` : ''}">
+								aria-label="{r.title}{r.available === false ? ', not available' : need(r) ? `, from ${gb(need(r))} of GPU memory${over ? ', over your GPU' : ''}` : ''}{lost.length ? `, drops ${lost.join(', ')}` : ''}">
 								<span class="short">{w.name}</span>
 								{#if r.available === false}<span class="small">not available</span>
 								{:else if need(r)}<span>from {gb(need(r))}</span>{#if over}<span class="small warn">over your GPU</span>{/if}
 								{:else}<span>Choose</span>{/if}
+								{#if lost.length}<span class="small warn" data-testid="recipe-drops">drops {lost.join(', ')}</span>{/if}
 							</button>
 						{:else}<span class="none muted" aria-hidden="true">–</span>{/each}
 						</span>

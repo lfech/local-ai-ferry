@@ -675,6 +675,36 @@ The API is `POST /api/presets/generate` (the answers: `kind` pt, sft, dpo, orpo,
 /api/presets/import` (`file`, with `save` true to keep it or `command` for the values of one type), `GET
 /api/presets/file?name=NAME` and `DELETE /api/presets?name=NAME` for every type of a preset.
 
+### Lotse
+
+Lotse is a set of collateral-aware training modules for MS-SWIFT: they limit what fine-tuning or continued
+pre-training forgets of what the model knew, measured on a reference text of general language, while it keeps what the
+step learns. `[luntu] lotse = true` (with `[luntu] enabled`) lets a training step choose modules under **Lotse** below
+its settings; the worker then runs `python -m lotse train COMMAND --config FILE -- ARGUMENTS` with the same MS-SWIFT
+arguments, and a step without modules runs MS-SWIFT as before. Off, a step, repeat or resume with modules is refused
+with that reason; it never runs as plain MS-SWIFT.
+
+loaf carries one Lotse release, pinned by version and SHA-256 (`python-package/src/loaf/data/lotse/release.json`;
+`scripts/vendor-lotse.py SOURCE` vendors a release). While research is enabled, every start of Luntu copies it without
+network into the `lotse/` folder of the training volume, with the files of `[luntu] lotse_plugins`; workers of the
+unchanged `loaf/swift` image mount that folder read-only, and the modules of one account share a statistics cache at
+`ui/lotse-cache/ACCOUNT`. A step with modules is refused when the worker image's MS-SWIFT version is not the one that
+the release names.
+
+The runner reads the slots, modules, parameters, pros and cons from `python -m lotse manifest` in a probe worker without
+a network, also while Lotse is off (`GET /api/lotse/manifest`, with `enabled`); Luntu hard-codes no module. A plugin is
+one `<id>.py` with a literal `MANIFEST` in the plugin folder: Lotse lists it without running it, and the Configuration
+page names each broken plugin with the reason. A plugin runs only in a training whose step chose it.
+
+A step's `lotse` block, `{"modules": {ID: {SETTING: VALUE}}, "reference": DATASET_ID}`, goes with `POST /api/runs/plan`
+and `POST /api/runs`. Luntu and the runner check it against the manifest for the step's type and method (one module per
+slot, the parameter ranges, unknown and planned modules, the reference text, which must be a research dataset other than
+the step's own training and validation datasets) and name every problem; the plan answers `lotse.text` with the extra
+work that the modules add. Repeat and resume carry the block unchanged. The run manifest (`manifest.json`) records it
+with Lotse's version and SHA-256, the reference text's id, name and SHA-256, and the SHA-256 of every plugin file that the
+run used. A checkpoint that a module changed after training holds `lotse.json` and is marked in its run. A preset may
+hold a block per type; a preset file carries it without the reference text, and its import checks it against the manifest.
+
 ### GPUs
 
 `[luntu] gpus` decides which GPUs the runner gives to training jobs: `all` (default), `none` (training on the CPU) or

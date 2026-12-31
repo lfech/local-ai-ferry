@@ -243,14 +243,16 @@
 		await load(); await notify();
 	}
 	// Where a dataset is used, read when its preview opens.
-	let uses = $state<{ steps: Run[]; evaluations: number } | null>(null);
+	let uses = $state<{ steps: Run[]; evaluations: number; reference: Run[] } | null>(null);
 	async function loadUses(id: Id) {
 		uses = null;
 		const [all, evals] = await Promise.all([api.runs(), api.evaluations()]).catch(() => [[], []] as [Run[], []]);
 		if (preview?.id !== id) return;
 		const has = (ids: unknown) => Array.isArray(ids) && ids.map(String).includes(String(id));
 		uses = { steps: all.filter((r) => isTraining(r) && has(r.datasets?.map((x) => x.id))).sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')),
-			evaluations: evals.filter((r) => String(r.arguments?.dataset_id ?? '') === String(id) || has(r.arguments?.dataset_ids)).length };
+			evaluations: evals.filter((r) => String(r.arguments?.dataset_id ?? '') === String(id) || has(r.arguments?.dataset_ids)).length,
+			// Steps that measured forgetting on it, as their Lotse reference text.
+			reference: all.filter((r) => isTraining(r) && String(r.lotse?.reference ?? '') === String(id)).sort((a, b) => (b.created ?? '').localeCompare(a.created ?? '')) };
 	}
 	async function showPreview(d: { id: Id; name: string }) {
 		preview = { id: d.id, name: d.name };
@@ -497,7 +499,7 @@
 					<div><button class="btn" onclick={() => preview && showPreview(preview)}>Try again</button></div>
 				{:else if !detail}<Skeleton kind="lines" rows={6} testid="preview-skeleton" />
 				{:else}
-					{#if uses}<div class="small" data-testid="dataset-uses">{#if !uses.steps.length && !uses.evaluations}<span class="muted">Not used by a training step or an evaluation yet.</span>{:else}Used by {uses.steps.length} training step{uses.steps.length === 1 ? '' : 's'} and {uses.evaluations} evaluation{uses.evaluations === 1 ? '' : 's'}{#each uses.steps.slice(0, 3) as r, i (r.id)}{i ? ', ' : ': '}<a href="#/jobs/{r.id}">{r.project != null ? `${projectName(r.project)} · ` : ''}{runTitle(r)}</a>{/each}{uses.steps.length > 3 ? ' and others' : ''}.{/if}</div>{/if}
+					{#if uses}<div class="small" data-testid="dataset-uses">{#if !uses.steps.length && !uses.evaluations}<span class="muted">Not used by a training step or an evaluation yet.</span>{:else}Used by {uses.steps.length} training step{uses.steps.length === 1 ? '' : 's'} and {uses.evaluations} evaluation{uses.evaluations === 1 ? '' : 's'}{#each uses.steps.slice(0, 3) as r, i (r.id)}{i ? ', ' : ': '}<a href="#/jobs/{r.id}">{r.project != null ? `${projectName(r.project)} · ` : ''}{runTitle(r)}</a>{/each}{uses.steps.length > 3 ? ' and others' : ''}.{/if}{#if uses.reference.length}<span data-testid="dataset-uses-reference"> Reference text of {uses.reference.length} step{uses.reference.length === 1 ? '' : 's'} with Lotse{#each uses.reference.slice(0, 3) as r, i (r.id)}{i ? ', ' : ': '}<a href="#/jobs/{r.id}">{r.project != null ? `${projectName(r.project)} · ` : ''}{runTitle(r)}</a>{/each}{uses.reference.length > 3 ? ' and others' : ''}.</span>{/if}</div>{/if}
 					<div class="small muted">{detail.rows ?? '?'} rows, format {detail.format ?? 'unknown'}. The first rows:</div>
 					{#if detail.report}<PrepareSummary report={detail.report} />{/if}
 					{#if detail.errors?.length}<ul class="error small">{#each detail.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}

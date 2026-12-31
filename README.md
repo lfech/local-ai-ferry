@@ -248,6 +248,7 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
 | [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
 | [Research](docs/research.md) | MS-SWIFT training and evaluation in the web UI, export of checkpoints as chat models and their measurement through Ollama |
+| [Lotse in Luntu](docs/proposals/lotse-in-luntu.md) | Where Lotse's training modules sit in Luntu's workflow, and the drafted specification wording that awaits approval |
 | [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat traces |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |

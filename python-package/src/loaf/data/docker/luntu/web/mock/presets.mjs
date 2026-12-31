@@ -4,16 +4,20 @@ const COMMANDS = ['pt', 'sft', 'rlhf'];
 const KINDS = { pt: ['pt', null], sft: ['sft', null], dpo: ['rlhf', 'dpo'], orpo: ['rlhf', 'orpo'], simpo: ['rlhf', 'simpo'], cpo: ['rlhf', 'cpo'], kto: ['rlhf', 'kto'] };
 const AIMS = { quick: 8, balanced: 16, thorough: 32 };
 const GLOBAL = { pt: 32, sft: 16, rlhf: 8 };
-const KEYS = ['format', 'version', 'name', 'description', 'created', 'swift_version', 'shared', 'commands', 'inputs'];
+import { fileBlock } from './lotse.mjs';
+const KEYS = ['format', 'version', 'name', 'description', 'created', 'swift_version', 'shared', 'commands', 'inputs', 'lotse'];
 
 function split(sections) {
 	const [first, ...others] = Object.values(sections);
 	const shared = others.length ? Object.fromEntries(Object.entries(first).filter(([k, v]) => others.every((o) => JSON.stringify(o[k]) === JSON.stringify(v)))) : {};
 	return [shared, Object.fromEntries(Object.entries(sections).map(([c, v]) => [c, Object.fromEntries(Object.entries(v).filter(([k]) => !(k in shared)))]))];
 }
-const toFile = (name, description, sections, inputs = {}) => {
+// A preset file carries each command's Lotse block without the reference text (LTS-5).
+const toFile = (name, description, sections, inputs = {}, lotse = {}) => {
 	const [shared, commands] = split(sections);
-	return { format: 'loaf-preset', version: 1, name, description, created: new Date().toISOString(), swift_version: '4.0.2', shared, commands, inputs };
+	const blocks = Object.entries(lotse).filter(([, b]) => b);
+	return { format: 'loaf-preset', version: 1, name, description, created: new Date().toISOString(), swift_version: '4.0.2', shared, commands, inputs,
+		...(blocks.length ? { lotse: Object.fromEntries(blocks.map(([c, b]) => [c, { modules: b.modules ?? {} }])) } : {}) };
 };
 function evaluate(command, args, size, gpu, rows) {
 	const factor = args.tuner_type === 'full' ? 16 : args.quant_method ? 0.7 : 2.2;
@@ -88,6 +92,14 @@ export function presetRoute(m, b, url, body, fx, schema, builtinNames) {
 		if (!f.commands || typeof f.commands !== 'object' || !Object.keys(f.commands).length) errors.push('commands must be an object with at least one of pt, sft and rlhf');
 		const sections = Object.fromEntries(Object.entries(f.commands ?? {}).map(([c, v]) => [c, { ...(f.shared ?? {}), ...v }]));
 		errors.push(...check(sections, schema));
+		const blocks = {};
+		if (f.lotse !== undefined && (typeof f.lotse !== 'object' || f.lotse === null)) errors.push('lotse must hold a block per command');
+		for (const [c, b] of Object.entries(f.lotse ?? {})) {
+			if (!sections[c]) { errors.push(`lotse: the file has no values for ${c}`); continue; }
+			const [block, problems] = fileBlock(b, c);
+			errors.push(...problems);
+			if (block) blocks[c] = block;
+		}
 		if (body.command && !sections[body.command] && !errors.length) errors.push(`the file has no values for ${body.command}`);
 		if (builtinNames.includes(String(f.name ?? '').trim())) return [409, { error: `the preset file is refused: ${f.name} is the name of a built-in preset`, errors: [`${f.name} is the name of a built-in preset`] }];
 		if (errors.length) return [400, { error: 'the preset file is refused: ' + errors.slice(0, 5).join('; '), errors }];
@@ -95,7 +107,8 @@ export function presetRoute(m, b, url, body, fx, schema, builtinNames) {
 		let presets = [];
 		if (body.save) {
 			const created = new Date().toISOString();
-			presets = Object.entries(sections).map(([command, overrides]) => ({ command, name, overrides, created }));
+			// The reference text is not in a file: the step (or the Expert tab) asks for it.
+			presets = Object.entries(sections).map(([command, overrides]) => ({ command, name, overrides, created, ...(blocks[command] ? { lotse: blocks[command] } : {}) }));
 			fx.presets = [...(fx.presets ?? []).filter((p) => p.name !== name), ...presets];
 		}
 		return [body.save ? 201 : 200, { name, description: f.description ?? '', commands: sections, saved: !!body.save, presets, warnings: f.swift_version && f.swift_version !== '4.0.2' ? [`The file was made for MS-SWIFT ${f.swift_version}.`] : [] }];
@@ -104,7 +117,7 @@ export function presetRoute(m, b, url, body, fx, schema, builtinNames) {
 		const name = url.searchParams.get('name') ?? '';
 		const rows = (fx.presets ?? []).filter((p) => p.name === name);
 		if (!rows.length) return [404, { error: 'no such preset' }];
-		return [200, toFile(name, '', Object.fromEntries(rows.map((p) => [p.command, p.overrides])))];
+		return [200, toFile(name, '', Object.fromEntries(rows.map((p) => [p.command, p.overrides])), {}, Object.fromEntries(rows.map((p) => [p.command, p.lotse])))];
 	}
 	return null;
 }

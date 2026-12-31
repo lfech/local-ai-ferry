@@ -115,6 +115,9 @@ def problem(settings: config.Settings) -> str | None:
     if prepare_enabled(settings) and settings.research_ui_sources_dir is None:
         return "Document preparation ([luntu] prepare) needs a dataset sources folder ([luntu] sources_dir)."
 
+    if settings.research_ui_lotse and not training.enabled(settings):
+        return "Lotse ([luntu] lotse) needs Research ([luntu] enabled): switch both on, or Lotse off."
+
     return None
 
 
@@ -230,6 +233,8 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
             files += (assets.DATA_DIR / "compose.research-prepare.yml",)
     if settings.online:
         files += (assets.DATA_DIR / "compose.research-online.yml",)
+    if training.enabled(settings) and settings.research_ui_lotse_plugins is not None:
+        files += (assets.DATA_DIR / "compose.research-lotse-plugins.yml",)
     return files
 
 

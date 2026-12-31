@@ -245,6 +245,7 @@
   "checkpoints": [
     {
       "path": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-200",
+      "lotse_kl": 0.027,
       "run_id": "r1",
       "step": 200,
       "train_loss": 1.88,
@@ -267,6 +268,7 @@
     },
     {
       "path": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
+      "lotse": {"modules": ["fisher-pullback"], "text": "Lotse changed this checkpoint after training (pull-back); it is the result of the step. Its evaluation values are from before the change: evaluate it again to compare."}, "lotse_kl": 0.031,
       "run_id": "r1",
       "step": 300,
       "train_loss": 1.82,
@@ -989,6 +991,7 @@
   "runs": [
     {
       "id": "r1",
+      "lotse": {"modules": {"input-projection": {"energy": 0.95}, "fisher-pullback": {}, "monitor": {}, "statistics": {}}, "reference": "samples:alpaca-de.jsonl", "version": "0.0.9", "reference_name": "alpaca-de.jsonl", "reference_sha256": "3f2a1c9e00000000000000000000000000000000000000000000000000000000", "statistics": "cache"},
       "project": "p1",
       "type": "pt",
       "recipe": "pt-lora",
@@ -1036,6 +1039,7 @@
     },
     {
       "id": "r2",
+      "lotse": {"modules": {"input-projection": {"energy": 0.95}, "monitor": {}, "statistics": {}}, "reference": "samples:alpaca-de.jsonl", "version": "0.1.0", "reference_name": "alpaca-de.jsonl", "reference_sha256": "3f2a1c9e00000000000000000000000000000000000000000000000000000000", "statistics": "measured"},
       "project": "p1",
       "type": "sft",
       "recipe": "sft-lora",

@@ -196,6 +196,14 @@ class RunnerApi:
         except KeyError:
             raise Refused("the command is pt, sft or rlhf", 404) from None
 
+    async def lotse_manifest(self, request):
+        """LTS-7: Lotse's manifest with the plugins and the pin of the release, for Luntu's lists and checks."""
+        try:
+            answer = await self.runner.lotse_manifest()
+        except RuntimeError as exc:
+            raise Refused(str(exc), 503) from None
+        return web.json_response({**answer["manifest"], "release": answer["release"]})
+
     async def models(self, request):
         fingerprint = request.query.get("fingerprint", "")
         if not FINGERPRINT.fullmatch(fingerprint):
@@ -280,6 +288,7 @@ class RunnerApi:
             web.get("/health", self.health), web.post("/jobs", self.post_job), web.get("/jobs/{id}", self.get_job),
             web.post("/jobs/{id}/cancel", self.cancel_job), web.post("/jobs/{id}/withdraw", self.withdraw_job),
             web.get("/jobs/{id}/log", self.job_log), web.get("/gpus", self.gpus), web.get("/schema/{command}", self.schema),
+            web.get("/lotse/manifest", self.lotse_manifest),
             web.get("/models", self.models), web.get("/ollama/models", self.ollama_models),
             web.get("/hub/models", self.hub_models), web.get("/hub/datasets", self.hub_datasets),
             web.get("/hub/files", self.hub_files),

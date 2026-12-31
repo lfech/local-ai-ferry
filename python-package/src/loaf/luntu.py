@@ -19,7 +19,7 @@ import socket
 import subprocess
 from typing import Mapping, Sequence
 
-from . import accounts, assets, config, dockeraccess, insight, locks, setup, store, training
+from . import accounts, assets, config, dockeraccess, insight, locks, lotse, setup, store, training
 from .deployment import GATE_SERVICE, GUARD_PROXY_SERVICE, GUARD_SERVICE, LUNTU_PROFILE, RUNNER_SERVICES, Step, UI_SERVICE
 
 IMAGE = "loaf/luntu"
@@ -587,6 +587,14 @@ def prepare(deployment: Deployment, settings: config.Settings, layer_dirs: Seque
         raise LuntuError(f"[luntu] sources_dir {sources} is not a folder.")
     if settings.online:
         training.ensure_online_network(project, namespace)
+    # LTS-2, LTS-3: while research is enabled, the shipped Lotse release and the plugins go into the training volume,
+    # also while [luntu] lotse is off: Luntu lists the modules from them either way.
+    if training.enabled(settings):
+        try:
+            lotse.install(project, namespace, settings, image=own_image(project) if in_guard() else image_name(namespace),
+                          verbose=verbose)
+        except (lotse.LotseError, OSError) as exc:
+            raise LuntuError(str(exc)) from None
     clear_settings_cache(project, namespace)
     return Prepared(settings, replace(deployment, facts=stored["facts"]), password)
 

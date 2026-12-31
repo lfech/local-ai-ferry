@@ -129,6 +129,10 @@ def dataset_mounts(job: dict) -> list[tuple[str, str]]:
     for name in DATASET_ARGUMENTS:
         value = (job.get("arguments") or {}).get(name)
         values.extend(value if isinstance(value, list) else [value])
+    # The reference text of the job's Lotse modules (LTS-4).
+    lotse = job.get("lotse")
+    if isinstance(lotse, dict) and lotse.get("modules"):
+        values.append(lotse.get("reference_path"))
     mounts = []
     for value in values:
         if not isinstance(value, str):

@@ -518,6 +518,8 @@ services:
     command: [python3, -m, luntu.app]
     environment:
       LOAF_LUNTU_GUARD: http://luntu-guard:8091
+      # [luntu] lotse: whether a training step may run Lotse modules (LTS-1).
+      LOAF_RESEARCH_UI_LOTSE: ${LOAF_RESEARCH_UI_LOTSE:-false}
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:
@@ -734,6 +736,10 @@ services:
       LOAF_LUNTU_DATASETS_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-datasets"
       LOAF_RESEARCH_UI_GPUS: ${LOAF_RESEARCH_UI_GPUS:-all}
       LOAF_LUNTU_DOCKER_SOCKET: /run/docker-proxy/docker.sock
+      # [luntu] lotse, and the digest of the Lotse copy in the training volume's lotse/ folder: a changed release or
+      # plugin recreates the runner, which then reads the manifest again (LTS-1, LTS-7).
+      LOAF_RESEARCH_UI_LOTSE: ${LOAF_RESEARCH_UI_LOTSE:-false}
+      LOAF_LUNTU_LOTSE_DIGEST: ${LOAF_LUNTU_LOTSE_DIGEST:-}
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:

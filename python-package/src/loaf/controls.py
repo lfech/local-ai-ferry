@@ -66,6 +66,8 @@ SECTIONS = (
         _switch("luntu.enabled", "Research (MS-SWIFT)", "Trains and evaluates models on this host.", "Research"),
         _switch("luntu.prepare", "Document preparation", "Turns documents into datasets. Part of Research; its image "
                 "takes about 10 GB.", "Research"),
+        _switch("luntu.lotse", "Lotse training modules", "Lets training steps choose modules that limit forgetting. "
+                "Part of Research; no image is built for it.", "Research", "luntu.enabled"),
         _switch("openlit.enabled", "Insight (OpenLIT)", "OpenLIT shows usage, speed and cost of the chats.", "Insight"),
         _switch("openlit.telemetry_enabled", "Chat traces (OpenTelemetry)", "Collects the traces that Insight shows.", "Insight"),
         _number("launcher.wait_timeout", "Wait for services", "Seconds until a start counts as failed. 0 waits without a limit."),
@@ -136,6 +138,8 @@ SECTIONS = (
                 *config.SWIFT_MODES),
         Row("luntu.sources_dir", "Dataset sources folder", "A folder on this host, read in place; each subfolder is one "
             "source. Blank turns it off."),
+        Row("luntu.lotse_plugins", "Lotse plugin folder", "A folder on this host with the administrators' own Lotse "
+            "modules, one <id>.py each. Blank adds none."),
     ), switch="luntu.enabled"),
     Section("insight", "Insight (OpenLIT)", "A change recreates OpenLIT and the collector.", ("openlit", "telemetry"), (
         _number("openlit.port", "Port"),
@@ -173,7 +177,8 @@ def owner(key: str) -> Section | None:
 
 # Further services of a setting in General that has no section of its own.
 SWITCHED = {"openwebui.enabled": ("webui", "terminal", "mcpo", "web-search"),
-            "luntu.prepare": ("luntu", "runner"), "openlit.telemetry_enabled": ("telemetry", "webui")}
+            "luntu.prepare": ("luntu", "runner"), "luntu.lotse": ("luntu", "runner"),
+            "openlit.telemetry_enabled": ("telemetry", "webui")}
 
 
 def recreated(changes: Sequence[str]) -> list[str]:
@@ -233,7 +238,7 @@ def webui_problem(settings: config.Settings) -> str | None:
 
 # Whether Luntu's own containers depend on a change: their mounts, networks and GPUs.
 LUNTU_FIELDS = ("online", "research_training_enabled", "research_ui_sources_dir", "research_ui_prepare", "research_ui_gpus",
-                "swift_mode")
+                "research_ui_lotse", "research_ui_lotse_plugins", "swift_mode")
 
 
 def changes_luntu(before: config.Settings, after: config.Settings) -> bool:

@@ -1,0 +1,48 @@
+{
+	"open": "#/trainings/p1",
+	"drafts": {
+		"p1": [
+			{
+				"key": 1,
+				"recipe": "pt-full",
+				"base": null,
+				"datasets": null,
+				"overrides": {},
+				"val": "",
+				"preset": "",
+				"lotse": {
+					"modules": {
+						"freeze-early-layers": {
+							"layers": 6
+						},
+						"head-epsilon": {
+							"epsilon": 0.0002
+						},
+						"terminal-averaging": {}
+					},
+					"reference": null
+				}
+			},
+			{
+				"key": 2,
+				"recipe": "sft-lora",
+				"base": null,
+				"datasets": null,
+				"overrides": {},
+				"val": "",
+				"preset": "",
+				"lotse": {
+					"modules": {
+						"input-projection": {
+							"energy": 0.95
+						},
+						"fisher-pullback": {},
+						"monitor": {},
+						"statistics": {}
+					},
+					"reference": "samples:alpaca-de.jsonl"
+				}
+			}
+		]
+	}
+}

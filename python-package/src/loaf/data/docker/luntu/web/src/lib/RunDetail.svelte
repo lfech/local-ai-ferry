@@ -14,6 +14,7 @@
 	import Icon from './Icon.svelte';
 	import Info from './Info.svelte';
 	import Offer from './Offer.svelte';
+	import { loadLotse, lotseState, metricLabel, runLotse, supportIds } from './lotse.svelte';
 
 	let { runId, waitsFor, embedded = false, onchanged, onclose }: {
 		runId: string; waitsFor?: number; embedded?: boolean; onchanged?: () => void; onclose?: () => void;
@@ -64,14 +65,21 @@
 			const v = pick(m);
 			return typeof v === 'number' && isFinite(v) ? [{ step: m.step, value: v }] : [];
 		});
+	// Lotse (LTS-8): forgetting second, after the loss; every other lotse_* value of the log after the built-in charts.
+	$effect(() => void loadLotse());
+	const lotse = $derived(run ? runLotse(run, lotseState.manifest) : null);
+	const lotseKeys = $derived([...new Set(metrics.flatMap((m) => Object.keys(m).filter((k) => k.startsWith('lotse_') && k !== 'lotse_kl' && k !== 'lotse_predicted_kl')))]);
+	const lotseValue = (k: string) => (m: Metric) => (m as unknown as Record<string, number | undefined>)[k];
 	const charts = $derived(
 		[
 			{ title: 'Loss', points: series((m) => m.loss), marks: series((m) => m.eval?.loss), markLabel: 'eval loss' },
+			{ title: 'Forgetting: KL to the start model on the reference text', points: series((m) => m.lotse_kl), marks: series((m) => m.lotse_predicted_kl), markLabel: 'predicted', zero: true },
 			{ title: 'Token accuracy', points: series((m) => m.token_acc), marks: series((m) => m.eval?.token_acc), markLabel: 'eval accuracy', format: (v: number) => `${num(v * 100)} %`, zero: true },
 			{ title: 'Learning rate', points: series((m) => m.lr), format: (v: number) => (v === 0 ? '0' : v.toExponential(1)) },
 			{ title: 'Gradient norm', points: series((m) => m.grad_norm) },
 			{ title: 'GPU memory (GiB)', points: series((m) => m.memory_gib), zero: true },
-			{ title: 'Speed (iterations/s)', points: series((m) => m.speed), zero: true }
+			{ title: 'Speed (iterations/s)', points: series((m) => m.speed), zero: true },
+			...lotseKeys.map((k) => ({ title: `Lotse: ${metricLabel(k, lotseState.manifest)}${lotseState.manifest?.metrics?.[k]?.unit ? ` (${lotseState.manifest.metrics[k].unit})` : ''}`, points: series(lotseValue(k)) }))
 		].filter((c) => c.points.length || c.marks?.length)
 	);
 	const pct = $derived(progress === undefined ? null : Math.round(progress * 100));
@@ -292,6 +300,7 @@
 			{#if run.origin?.kind === 'resume'}<span data-testid="run-origin">Resumed <a href="#/jobs/{run.origin.run}">{run.origin.run}</a>{#if run.origin.step} at step {run.origin.step}{/if}</span>{/if}
 			{#if run.best?.step != null}<span data-testid="run-best">Best checkpoint: step {run.best.step}{#if run.best.value != null}{' '}({run.best.metric_label ?? (run.best.metric === 'eval_loss' ? 'eval loss' : run.best.metric)} {num(run.best.value)}){/if}</span>{/if}
 			{#if ab}<span title={ab.reason ?? ''}>batch {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
+			{#if lotse}<span data-testid="run-lotse-fact" title={lotse.titles.join('\n')}>Lotse {lotse.count} module{lotse.count === 1 ? '' : 's'}</span>{/if}
 		</div>
 
 		{#if may}<Owner item={run} acting="notes and jobs from this page belong to that account." />{/if}
@@ -314,6 +323,35 @@
 					<div class="empty muted small">Charts appear here once training logs its first steps.</div>
 				{/if}
 				{#if lastEval}<div class="row wrap small" style="margin-top:8px">Evaluation {#each Object.entries(lastEval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span>{/each}</div>{/if}
+			</div>
+		{/if}
+
+		{#if lotse && run.lotse}
+			{@const m = lotseState.manifest}
+			{@const byId = new Map((m?.modules ?? []).map((x) => [x.id, x]))}
+			{@const auto = m ? supportIds(m) : new Set<string>()}
+			{@const changed = (run.checkpoints ?? []).filter((c) => c.lotse?.modules?.length)}
+			{@const lastKl = [...metrics].reverse().find((x) => x.lotse_kl !== undefined)}
+			<div class="card lotse-card" data-testid="run-lotse">
+				<div class="row wrap"><h2 class="grow">Lotse {lotse.version ?? ''}</h2>
+					{#if lotse.versionNote}<span class="small warn">{lotse.versionNote}</span>{/if}</div>
+				<dl class="small">
+					{#if run.lotse.reference}
+						<dt>Reference text</dt>
+						<dd>{run.lotse.reference_name ?? run.lotse.reference}{#if run.lotse.reference_sha256}{' '}<span class="mono muted">sha256 {run.lotse.reference_sha256.slice(0, 12)}…</span>{/if}{#if run.lotse.statistics}<span class="muted">, statistics {run.lotse.statistics === 'cache' ? 'from the cache' : 'measured for this run'}</span>{/if}</dd>
+					{/if}
+					{#each Object.entries(run.lotse.modules).filter(([id]) => byId.get(id)?.slot) as [id, values] (id)}
+						{@const mod = byId.get(id)!}
+						{@const slot = m?.slots.find((s) => s.id === mod.slot)}
+						{@const applied = changed.filter((c) => c.lotse!.modules.includes(id))}
+						<dt>{slot?.title ?? mod.slot}</dt>
+						<dd>{mod.number} {mod.title}{#if Object.keys(values).length}<span class="muted"> · {Object.entries(values).map(([k, v]) => `${mod.params.find((p) => p.name === k)?.label.toLowerCase() ?? k} ${v}`).join(', ')}</span>{/if}{#if applied.length}<span class="muted">, applied to {applied.map((c) => checkpointName(c.path)).join(', ')}</span>{/if}</dd>
+					{/each}
+					{#if Object.keys(run.lotse.modules).some((id) => !byId.get(id)?.slot)}
+						<dt>Instruments</dt>
+						<dd>{Object.keys(run.lotse.modules).filter((id) => !byId.get(id)?.slot).map((id) => `${byId.get(id)?.number ?? ''} ${byId.get(id)?.title ?? id}${auto.has(id) ? ' (auto)' : ''}${id === 'monitor' && lastKl ? ` (last KL ${num(lastKl.lotse_kl!)}${lastKl.lotse_predicted_kl !== undefined ? `, predicted ${num(lastKl.lotse_predicted_kl)}` : ''})` : ''}`).join(' · ')}</dd>
+					{/if}
+				</dl>
 			</div>
 		{/if}
 
@@ -340,6 +378,10 @@
 	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.3s; }
 	.facts { display: flex; gap: 6px 18px; flex-wrap: wrap; }
 	.warn { color: var(--warn); }
+	.lotse-card dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 14px; margin: 8px 0 0; }
+	.lotse-card dt { color: var(--muted); }
+	.lotse-card dd { margin: 0; overflow-wrap: anywhere; }
+	@media (max-width: 560px) { .lotse-card dl { grid-template-columns: minmax(0, 1fr); } .lotse-card dd { margin-bottom: 4px; } }
 	.charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 18px 24px; margin-top: 10px; }
 	.empty { margin-top: 10px; padding: 36px 0; text-align: center; background: var(--bg-sunk); border-radius: 8px; }
 	h1, .facts > span, .card.error { overflow-wrap: anywhere; }

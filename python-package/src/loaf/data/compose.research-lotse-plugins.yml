@@ -1,0 +1,12 @@
+# compose.research-lotse-plugins.yml - loaf adds this file when research is enabled and [luntu] lotse_plugins is not
+# blank. The command guard sees the administrator's plugin folder read-only at the same path, so that a start from the
+# guard copies the plugin files into the training volume's lotse/ folder like a start on the host (LTS-3). No other
+# service mounts it: workers read the copies.
+services:
+  luntu-guard:
+    volumes:
+      - type: bind
+        source: ${LOAF_LUNTU_LOTSE_PLUGINS:?}
+        target: ${LOAF_LUNTU_LOTSE_PLUGINS:?}
+        read_only: true
+        bind: {create_host_path: false}
