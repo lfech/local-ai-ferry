@@ -3,6 +3,7 @@
 // Act as another account with ?as=NAME on any request (a cookie keeps it) or MOCK_ACCOUNT=NAME.
 // MOCK_WORKER=0 starts without the MS-SWIFT worker image, so Research is not available.
 import { randomBytes } from 'node:crypto';
+import { backends as lotseBackends } from './lotse.mjs';
 
 const GROUPS = [
 	['Research', [
@@ -229,7 +230,17 @@ export function createSystem(getFx, later) {
 			guard: true
 		};
 	};
+	// Lotse's training backends: the sentence of each state, as Luntu's lotse.backend_state gives it; off names the switch.
+	const BACKEND_KEYS = { 'luntu.lotse_trl': 'trl', 'luntu.lotse_engine': 'lotse', 'luntu.lotse_vllm': 'vllm' };
+	const backendState = (s) => {
+		const b = lotseBackends()[BACKEND_KEYS[s.key]];
+		if (!b) return [null, null];
+		const unused = b.reason.endsWith(' No current module uses it.') ? ' No current module uses it.' : '';
+		if (b.state !== 'planned' && !applied(s.key)) return [`${b.title} is off on this server; an administrator can switch it on under Research.${unused}`, 'muted'];
+		return [b.reason, b.state === 'ready' ? 'ok' : 'warn'];
+	};
 	const rowState = (s) => {
+		if (s.key in BACKEND_KEYS) return backendState(s);
 		if (s.key === 'luntu.prepare') return !applied(s.key) ? ['Off', 'muted'] : imageState('prep') === 'building' ? [BUILDING, 'warn'] : ['Ready', 'ok'];
 		const svc = service(GENERAL[s.key]);
 		if (!svc) return [null, null];

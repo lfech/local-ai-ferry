@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { scale } from './scale.mjs';
 import { createSystem } from './system.mjs';
 import { presetRoute } from './presets.mjs';
-import { OFF_ERROR, manifest as lotseManifest, enabled as lotseEnabled, fileBlock, lotsePlanText, lotseProblems, lotseRoute, notReady, demoPage } from './lotse.mjs';
+import { OFF_ERROR, manifest as lotseManifest, enabled as lotseEnabled, backends as lotseBackends, fileBlock, lotsePlanText, lotseProblems, lotseRoute, needsLotse, notReady, demoPage, resetBackends, setBackends } from './lotse.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', 'build');
@@ -461,7 +461,9 @@ http.createServer(async (req, res) => {
 	const [, , a, b, c, d] = inner.split('/');
 	const m = req.method;
 	// The browser walk starts each pass from the fixtures again.
-	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
+	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), resetBackends(), json(res, {}));
+	// The states of Lotse's training backends during a walk (lotse-backends.json).
+	if (a === 'mock' && b === 'lotse-backends' && m === 'POST') { const [status, answer] = setBackends(body); return json(res, answer, status); }
 	if (a === 'mock' && b === 'scale') return (scale(fx, fx.system), json(res, {}));
 	if (a === 'restore-status') return json(res, system.restoreStatus());
 	const paused = system.paused();
@@ -775,7 +777,7 @@ http.createServer(async (req, res) => {
 			const pl = plan(body);
 			if (pl.errors.length) return json(res, { error: pl.errors.join('; '), errors: pl.errors }, 400);
 			const rec = fx.recipes.find((x) => x.id === body.recipe);
-			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, ...(Object.keys(body.lotse?.modules ?? {}).length ? { lotse: { ...body.lotse, version: lotseManifest.lotse, reference_name: fx.datasets.find((d) => d.id === String(body.lotse.reference))?.name ?? null, reference_sha256: body.lotse.reference ? '3f2a1c'.padEnd(64, '0') : null, statistics: 'measured' } } : {}), notes: '', status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
+			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, ...(needsLotse(body.lotse) ? { lotse: { ...body.lotse, modules: body.lotse.modules ?? {}, backend: body.lotse.backend || 'swift', backend_version: Object.values(lotseBackends()[body.lotse.backend || 'swift']?.versions ?? {})[0] ?? null, version: lotseManifest.lotse, reference_name: fx.datasets.find((d) => d.id === String(body.lotse.reference))?.name ?? null, reference_sha256: body.lotse.reference ? '3f2a1c'.padEnd(64, '0') : null, statistics: 'measured' } } : {}), notes: '', status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
 			if (body.after) {
 				const before = fx.runs.find((x) => x.id === String(body.after));
 				Object.assign(r, { after: { run: before.id, status: before.status }, origin: { kind: 'after', run: before.id } });
@@ -796,7 +798,8 @@ http.createServer(async (req, res) => {
 				return { id: r.id, title: r.title, recipe: r.recipe, status: r.status, model: r.model, datasets: r.datasets, created: r.created, finished: r.finished, notes: r.notes ?? '', lotse: r.lotse ?? null,
 					final: { step: cp?.step ?? null, train_loss: r.last_loss ?? cp?.train_loss ?? null, token_acc: cp?.token_acc ?? null, eval: cp?.eval ?? {}, best: r.best ?? null } };
 			};
-			const settings = (r) => ({ ...(fx.recipes.find((q) => q.id === r.recipe)?.defaults ?? {}), ...(r.overrides ?? {}) });
+			// The training backend by name, the default MS-SWIFT without one, as Luntu's compare gives it.
+			const settings = (r) => ({ ...(fx.recipes.find((q) => q.id === r.recipe)?.defaults ?? {}), ...(r.overrides ?? {}), lotse_backend: r.lotse?.backend || 'swift' });
 			const [p1, p2] = [settings(x), settings(y)];
 			const names = [...new Set([...Object.keys(p1), ...Object.keys(p2)])].filter((n) => JSON.stringify(p1[n]) !== JSON.stringify(p2[n]));
 			const ids = (r) => (r.datasets ?? []).map((d) => d.id).join(',');
@@ -821,7 +824,7 @@ http.createServer(async (req, res) => {
 			const run = fx.runs.find((r) => String(r.id) === b);
 			if (!run) return json(res, { error: 'no such run' }, 404);
 			if (!isStep(run) || !['failed', 'cancelled'].includes(run.status)) return json(res, { error: 'only a failed or cancelled training step can be resumed' }, 409);
-			if (Object.keys(run.lotse?.modules ?? {}).length && !lotseEnabled()) return json(res, { error: OFF_ERROR }, 409);
+			if (needsLotse(run.lotse) && !lotseEnabled()) return json(res, { error: OFF_ERROR }, 409);
 
 			const from = runCheckpoints(run).filter((x) => x.resumable).at(-1);
 			if (!from) return json(res, { error: 'the run has no checkpoint with optimizer state to resume from; repeat it instead' }, 409);
@@ -875,7 +878,7 @@ http.createServer(async (req, res) => {
 			const r = fx.runs.find((x) => String(x.id) === b);
 			if (!r) return json(res, { error: 'no such run' }, 404);
 			if (!['succeeded', 'failed', 'cancelled'].includes(r.status)) return json(res, { error: 'only a finished, failed or cancelled step can be repeated' }, 409);
-			if (Object.keys(r.lotse?.modules ?? {}).length && !lotseEnabled()) return json(res, { error: OFF_ERROR }, 409);
+			if (needsLotse(r.lotse) && !lotseEnabled()) return json(res, { error: OFF_ERROR }, 409);
 
 			const parked = isStep(r) && r.after && !r.result && r.model === '@result';
 			if (parked) {
@@ -907,6 +910,7 @@ http.createServer(async (req, res) => {
 		if (m === 'DELETE') {
 			fx.runs = fx.runs.filter((x) => String(x.id) !== b);
 			fx.evaluations = (fx.evaluations ?? []).filter((x) => String(x.id) !== b);
+			fx.checkpoints = (fx.checkpoints ?? []).filter((x) => String(x.run_id) !== b); // its folder goes with it
 			return json(res, { deleted: b });
 		}
 		const r = system.view(me, fx.runs).find((x) => String(x.id) === b);

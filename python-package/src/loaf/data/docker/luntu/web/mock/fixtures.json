@@ -1339,6 +1339,50 @@
               "group": "Research"
             },
             {
+              "key": "luntu.lotse",
+              "label": "Lotse training modules",
+              "help": "Lets training steps choose modules that limit forgetting. Part of Research; no image is built for it.",
+              "kind": "switch",
+              "value": "true",
+              "default": "false",
+              "applied": "true",
+              "group": "Research",
+              "depends": "luntu.enabled"
+            },
+            {
+              "key": "luntu.lotse_trl",
+              "label": "Training backend TRL",
+              "help": "Lets training steps train on TRL instead of MS-SWIFT. Needs the TRL image. MS-SWIFT is always on.",
+              "kind": "switch",
+              "value": "false",
+              "default": "false",
+              "applied": "false",
+              "group": "Research",
+              "depends": "luntu.lotse"
+            },
+            {
+              "key": "luntu.lotse_engine",
+              "label": "Training backend Lotse engine",
+              "help": "Lets training steps train on Lotse's own engine. Needs an NVIDIA GPU and an engine build in the engine folder.",
+              "kind": "switch",
+              "value": "false",
+              "default": "false",
+              "applied": "false",
+              "group": "Research",
+              "depends": "luntu.lotse"
+            },
+            {
+              "key": "luntu.lotse_vllm",
+              "label": "vLLM for text generation",
+              "help": "Lets modules that generate text use vLLM. It cannot train. Needs a GPU worker image.",
+              "kind": "switch",
+              "value": "false",
+              "default": "false",
+              "applied": "false",
+              "group": "Research",
+              "depends": "luntu.lotse"
+            },
+            {
               "key": "openlit.enabled",
               "label": "Insight",
               "help": "OpenLIT shows usage, speed and cost of the chats.",
@@ -1678,6 +1722,15 @@
               "value": "data/datasets",
               "default": "data/datasets",
               "applied": "data/datasets"
+            },
+            {
+              "key": "luntu.lotse_engine_dir",
+              "label": "Lotse engine folder",
+              "help": "A folder on this host with the engine build: engine.json and the files that it names. Missing, the engine is unavailable.",
+              "kind": "text",
+              "value": "data/lotse-engine",
+              "default": "data/lotse-engine",
+              "applied": "data/lotse-engine"
             }
           ],
           "switch": "luntu.enabled",

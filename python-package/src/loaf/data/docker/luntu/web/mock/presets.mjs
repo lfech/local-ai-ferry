@@ -17,7 +17,7 @@ const toFile = (name, description, sections, inputs = {}, lotse = {}) => {
 	const [shared, commands] = split(sections);
 	const blocks = Object.entries(lotse).filter(([, b]) => b);
 	return { format: 'loaf-preset', version: 1, name, description, created: new Date().toISOString(), swift_version: '4.0.2', shared, commands, inputs,
-		...(blocks.length ? { lotse: Object.fromEntries(blocks.map(([c, b]) => [c, { modules: b.modules ?? {} }])) } : {}) };
+		...(blocks.length ? { lotse: Object.fromEntries(blocks.map(([c, b]) => [c, { modules: b.modules ?? {}, ...(b.backend ? { backend: b.backend } : {}), ...(b.phases && Object.keys(b.phases).length ? { phases: b.phases } : {}) }])) } : {}) };
 };
 function evaluate(command, args, size, gpu, rows) {
 	const factor = args.tuner_type === 'full' ? 16 : args.quant_method ? 0.7 : 2.2;

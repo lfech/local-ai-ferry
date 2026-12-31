@@ -7,10 +7,11 @@
 
 	// The kinds of training steps: the phases in their usual order, a row per method, and a button per way to train with
 	// the GPU memory that it needs. The buttons get heavier from left to right.
-	let { recipes, change, drops = () => [], onchoose, onclose }: {
+	let { recipes, change, drops = () => [], moves = () => '', onchoose, onclose }: {
 		recipes: Recipe[];
 		change: boolean; // an existing step gets another kind
 		drops?: (r: Recipe) => string[]; // the Lotse modules of the changed step that this kind would take out
+		moves?: (r: Recipe) => string; // 'back to MS-SWIFT' when the step's training backend cannot run this kind
 		onchoose: (id: string) => void;
 		onclose: () => void;
 	} = $props();
@@ -105,12 +106,14 @@
 						{#each row.recipes.filter((x) => (x.method ?? 'lora') === w.method) as r (r.id)}
 							{@const over = card > 0 && need(r) > card}
 							{@const lost = change ? drops(r) : []}
+							{@const move = change ? moves(r) : ''}
 							<button class="opt" data-testid="recipe-{r.id}" title={r.description} disabled={r.available === false} onclick={() => onchoose(r.id)}
-								aria-label="{r.title}{r.available === false ? ', not available' : need(r) ? `, from ${gb(need(r))} of GPU memory${over ? ', over your GPU' : ''}` : ''}{lost.length ? `, drops ${lost.join(', ')}` : ''}">
+								aria-label="{r.title}{r.available === false ? ', not available' : need(r) ? `, from ${gb(need(r))} of GPU memory${over ? ', over your GPU' : ''}` : ''}{move ? `, ${move}` : ''}{lost.length ? `, drops ${lost.join(', ')}` : ''}">
 								<span class="short">{w.name}</span>
 								{#if r.available === false}<span class="small">not available</span>
 								{:else if need(r)}<span>from {gb(need(r))}</span>{#if over}<span class="small warn">over your GPU</span>{/if}
 								{:else}<span>Choose</span>{/if}
+								{#if move}<span class="small warn" data-testid="recipe-moves">{move}</span>{/if}
 								{#if lost.length}<span class="small warn" data-testid="recipe-drops">drops {lost.join(', ')}</span>{/if}
 							</button>
 						{:else}<span class="none muted" aria-hidden="true">–</span>{/each}

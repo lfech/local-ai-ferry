@@ -199,7 +199,7 @@ class RunnerApi:
     async def lotse_manifest(self, request):
         """LTS-7: Lotse's manifest with the plugins and the pin of the release, for Luntu's lists and checks."""
         try:
-            answer = await self.runner.lotse_manifest()
+            answer = await self.runner.lotse_view()  # with each training backend's state and sentence
         except RuntimeError as exc:
             raise Refused(str(exc), 503) from None
         return web.json_response({**answer["manifest"], "release": answer["release"]})

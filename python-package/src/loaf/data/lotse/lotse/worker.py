@@ -1,26 +1,20 @@
-"""One training process: install Lotse's optimizer, callback and loss, then run MS-SWIFT's pipeline.
+"""One training process: the backend's training with the hooks of the run's modules.
 
 `lotse train` calls `main` in its own process for one GPU; under torchrun every rank runs `python -m lotse.worker`.
+The backend is the plan's (LOTSE_RUN), MS-SWIFT without a plan.
 """
 
 import sys
 
+from . import backends
 from .runtime import Run
-from .swift_bridge import install
-
-PIPELINES = {"pt": "pretrain_main", "sft": "sft_main", "rlhf": "rlhf_main"}
 
 
 def main(argv: list[str]) -> int:
     command, arguments = argv[0], argv[1:]
-    from swift.cli.utils import try_use_single_device_mode
-    try_use_single_device_mode()
     run = Run.from_environment()
-    if run is not None:
-        install(run)
-    import swift.pipelines
-    getattr(swift.pipelines, PIPELINES[command])(arguments)
-    return 0
+    backend = run.plan.get("backend", backends.DEFAULT) if run is not None else backends.DEFAULT
+    return backends.shim(backend).train(command, arguments, run)
 
 
 if __name__ == "__main__":

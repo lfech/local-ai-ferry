@@ -229,12 +229,70 @@ def release_manifest(plugins: Path | None = None) -> dict[str, Any]:
     return document
 
 
+# --- The training backends ---
+# Luntu's states of the backends come from one function, `backend_state` of Luntu's lotse.py; the Configuration page
+# loads that file (pure: json, math, re) instead of saying the same in other words.
+LUNTU_LOTSE = assets.DATA_DIR / "docker" / "luntu" / "luntu" / "lotse.py"
+ENGINE_FILE = "engine.json"
+SWITCHED_BACKENDS = {"trl": "research_ui_lotse_trl", "lotse": "research_ui_lotse_engine", "vllm": "research_ui_lotse_vllm"}
+# The [luntu] switch of each backend, by the setting's name in the database.
+BACKEND_KEYS = {"luntu.lotse_trl": "trl", "luntu.lotse_engine": "lotse", "luntu.lotse_vllm": "vllm"}
+
+
+def luntu_lotse() -> ModuleType:
+    name = "loaf_luntu_lotse"
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, LUNTU_LOTSE)
+        if spec is None or spec.loader is None:
+            raise LotseError(f"Luntu's {LUNTU_LOTSE} cannot be loaded")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        sys.modules[name] = module
+    return sys.modules[name]
+
+
+def switched_backends(settings: config.Settings) -> list[str]:
+    """The backends besides MS-SWIFT that the administrator switched on, for the runner (LOAF_LUNTU_LOTSE_BACKENDS)."""
+    return [name for name, field in SWITCHED_BACKENDS.items() if getattr(settings, field)]
+
+
+def engine_dir(project: Path, settings: config.Settings) -> Path | None:
+    """The host folder of `[luntu] lotse_engine_dir`, resolved like `sources_dir`; None when blank."""
+    configured = settings.research_ui_lotse_engine_dir
+    return None if configured is None else assets.deployment_path(project, configured)
+
+
+def engine_build(project: Path, settings: config.Settings) -> dict | None:
+    """The engine build's engine.json, or None when the folder or the file is missing or unreadable: then the engine is
+    unavailable, and nothing else stops."""
+    folder = engine_dir(project, settings)
+    try:
+        document = json.loads((folder / ENGINE_FILE).read_text(encoding="utf-8")) if folder is not None else None
+    except (OSError, ValueError):
+        return None
+    return document if isinstance(document, dict) else None
+
+
+def backend_states(project: Path, settings: config.Settings, manifest: dict) -> dict[str, dict]:
+    """Each training backend's state and sentence as this host knows them: the switches, a GPU worker, the engine
+    folder. No TRL image is built (the authors' question B-Q1), so a switched-on TRL is "missing". Luntu's runner says
+    the same from its own probes."""
+    facts = {"on": set(switched_backends(settings)),
+             "gpu": settings.swift_mode != "cpu" and settings.research_ui_gpus != "none",
+             "images": {"trl": False}, "engine": engine_build(project, settings),
+             "engine_dir": str(settings.research_ui_lotse_engine_dir or "")}
+    shown = luntu_lotse().with_states(manifest, facts)["backends"]
+    return {name: {"title": entry.get("title", name), "kind": entry.get("kind", "training"), "state": entry["state"],
+                   "reason": entry["reason"]} for name, entry in shown.items()}
+
+
 def report(project: Path, settings: config.Settings) -> dict[str, Any]:
-    """What the Configuration page shows of Lotse: the switch, the release and the plugins with their problems."""
+    """What the Configuration page shows of Lotse: the switch, the release, the plugins with their problems, and the
+    training backends with their states."""
     from . import luntu
 
     found: dict[str, Any] = {"enabled": settings.research_ui_lotse, "version": None, "sha256": None, "swift": None,
-                             "plugins": [], "plugin_problems": [], "error": None}
+                             "plugins": [], "plugin_problems": [], "error": None, "backends": {}}
     try:
         release = pin()
         found.update(version=release["version"], sha256=release["sha256"], swift=release["swift"])
@@ -251,5 +309,9 @@ def report(project: Path, settings: config.Settings) -> dict[str, Any]:
     found["plugins"] = [{"id": module["id"], "title": module["title"], "file": module.get("plugin"),
                          "stage": module["stage"]} for module in document["modules"] if module.get("source") == "plugin"]
     found["plugin_problems"] = list(document["plugin_problems"])
+    try:
+        found["backends"] = backend_states(project, settings, document)
+    except (LotseError, OSError, SyntaxError, ValueError) as exc:
+        found["error"] = f"the training backends cannot be shown: {exc}"
     return found
 

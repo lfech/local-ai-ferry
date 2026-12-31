@@ -106,11 +106,13 @@ def read_json(path):
 
 
 def command_line(job):
-    """The program of the job: MS-SWIFT itself, or Lotse around it with the unchanged MS-SWIFT arguments."""
+    """The program of the job: MS-SWIFT itself, or Lotse around it with the unchanged MS-SWIFT arguments, with
+    `--backend` for any other training backend than MS-SWIFT."""
     lotse = job.get("lotse")
     if lotse:
-        return [sys.executable, "-m", "lotse", "train", job["command"], "--config", lotse["config_path"], "--",
-                *job["argv"]]
+        backend = lotse.get("backend") or "swift"
+        return [sys.executable, "-m", "lotse", "train", job["command"], "--config", lotse["config_path"],
+                *(["--backend", backend] if backend != "swift" else []), "--", *job["argv"]]
     return ["swift", job["command"], *job["argv"]]
 
 
@@ -124,7 +126,8 @@ def write_lotse_config(job):
 # LTS-4
 def lotse_record(job):
     """What the run manifest records of the job's Lotse modules: the block, the release by version and SHA-256, the
-    reference text by id, name and SHA-256, and the SHA-256 of every plugin file that the run used (from Lotse's plan)."""
+    reference text by id, name and SHA-256, the SHA-256 of every plugin file that the run used (from Lotse's plan), and
+    the training backend always by name, with the engine build's SHA-256 for the Lotse engine."""
     lotse = job.get("lotse")
     if not lotse:
         return None
@@ -137,7 +140,9 @@ def lotse_record(job):
             "reference": {"id": lotse.get("reference"), "name": lotse.get("reference_name"), "path": path,
                           "sha256": digest_of(SAMPLE_SUFFIX.sub("", path)) if path else None} if path else None,
             "plugins": {name: entry.get("sha256") for name, entry in plugins.items() if isinstance(entry, dict)},
-            "added": plan.get("added") if isinstance(plan.get("added"), list) else []}
+            "added": plan.get("added") if isinstance(plan.get("added"), list) else [],
+            "backend": lotse.get("backend") or "swift", "backend_version": plan.get("backend_version"),
+            "engine_sha256": digest_of(lotse["engine_file"]) if lotse.get("backend") == "lotse" and lotse.get("engine_file") else None}
 
 
 # RUI-14

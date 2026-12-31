@@ -6,7 +6,10 @@
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
 	import LotseLine from './LotseLine.svelte';
 	import LotsePanel from './LotsePanel.svelte';
-	import { applyPresetBlock, commandName, fitChoice, loadLotse, lotseOn, lotseState, methodName, methodOf, noLotse, presetListed, type LotseChoice } from './lotse.svelte';
+	import {
+		applyPresetBlock, backendProblem, backendTitle, commandName, defaultBackend, fitChoice, loadLotse, lotseOn, lotseState, methodName, methodOf,
+		needsLotse, noLotse, presetListed, type LotseChoice
+	} from './lotse.svelte';
 	import DatasetField from './DatasetField.svelte';
 	import DatasetOptions from './DatasetOptions.svelte';
 	import FilterField from './FilterField.svelte';
@@ -154,8 +157,10 @@
 	// The chat template is asked for only when nothing decides it, and stays changeable once it was chosen here.
 	const TEMPLATE = 'template';
 	const template = $derived(plan?.template && (plan.template.needed || TEMPLATE in overrides) ? plan.template : null);
-	const problems = $derived([...(plan?.errors ?? []).filter((e) => !template?.needed || e !== template.reason), ...(planError ? [planError] : [])]);
-	const ready = $derived(!!body && !!plan && !plan.errors?.length && !plan.template?.needed && recipe.available !== false);
+	// The chosen backend is not available: the Lotse line names why, so the plan's same sentence is not repeated below.
+	const unavailable = $derived(lotseState.status === 'ready' ? backendProblem(draft.lotse ?? noLotse(), lotseState.manifest) : '');
+	const problems = $derived([...(plan?.errors ?? []).filter((e) => (!template?.needed || e !== template.reason) && (!unavailable || e !== unavailable)), ...(planError ? [planError] : [])]);
+	const ready = $derived(!!body && !!plan && !plan.errors?.length && !plan.template?.needed && recipe.available !== false && !unavailable);
 	$effect(() => onready(ready));
 	const long = $derived(plan?.length && plan.length.over > 0 && plan.length.action !== 'split' ? plan.length : null);
 
@@ -168,10 +173,12 @@
 
 	// Lotse: the modules of the step, chosen in a panel shaped like the training loop. Only modules that fit the step's
 	// command (from the recipe) and method (from its tuner settings) are kept; when the kind of step changes, the ones that
-	// no longer fit are taken out and named in a notice, never dropped silently.
+	// no longer fit are taken out and named in a notice, never dropped silently. A backend that cannot run the new kind
+	// goes back to MS-SWIFT first, in the same notice; one that is only unavailable stays chosen and blocks the start.
 	$effect(() => void loadLotse());
 	let lotseOpen = $state(false);
 	let dropped = $state<{ title: string; reason: string }[]>([]);
+	let moved = $state<{ from: string; reason: string } | null>(null);
 	let droppedFor = $state('');
 	const manifest = $derived(lotseState.manifest);
 	const method = $derived(methodOf(recipe, overrides));
@@ -180,15 +187,20 @@
 		if (!manifest) return;
 		const fitted = fitChoice($state.snapshot(choice) as LotseChoice, manifest, recipe.command, method);
 		if (JSON.stringify(fitted.choice) === JSON.stringify($state.snapshot(choice))) return;
-		if (fitted.removed.length) {
+		if (fitted.removed.length || fitted.moved) {
 			dropped = fitted.removed.map((r) => ({ title: r.title, reason: r.reason }));
+			moved = fitted.moved;
 			droppedFor = `${commandName(recipe.command)} with ${methodName(method)}`;
 		}
 		onupdate({ lotse: fitted.choice });
 	});
-	const lotseCount = $derived(Object.keys(choice.modules).length);
-	// While Lotse is off on the server, only a step that already holds modules shows the line.
-	const showLotse = $derived(lotseState.status === 'ready' && !!manifest && (lotseOn(manifest) || lotseCount > 0));
+	// While Lotse is off on the server, only a step that already needs it (modules or another backend) shows the line.
+	const showLotse = $derived(lotseState.status === 'ready' && !!manifest && (lotseOn(manifest) || needsLotse(choice, manifest)));
+	const fallbackTitle = $derived(backendTitle(defaultBackend(manifest), manifest));
+	function trainOnDefault() {
+		const { backend: _, ...rest } = $state.snapshot(choice) as LotseChoice;
+		onupdate({ lotse: rest });
+	}
 	// The reference text: a research dataset that the dataset picker offers, not one that this step trains or validates on.
 	const references = $derived(all.filter((d) => !d.importable && !d.missing && (!d.status || d.status === 'ok')).map((d) => ({
 		id: String(d.id), name: d.name, why: chosen.includes(String(d.id)) ? 'trains in this step' : valDataset === String(d.id) ? 'validates this step' : undefined
@@ -196,6 +208,7 @@
 	const referenceName = $derived(references.find((d) => d.id === choice.reference && !d.why)?.name ?? null);
 	function applyLotse(next: LotseChoice) {
 		dropped = [];
+		moved = null;
 		onupdate({ lotse: next });
 	}
 
@@ -294,11 +307,11 @@
 	</div>
 
 	{#if showLotse && manifest}
-		<LotseLine {manifest} {choice} reference={referenceName} onchange={() => (lotseOpen = true)} />
-		{#if dropped.length}
+		<LotseLine {manifest} {choice} reference={referenceName} onchange={() => (lotseOpen = true)} onplain={trainOnDefault} />
+		{#if dropped.length || moved}
 			<div class="notice small" role="status" data-testid="step-lotse-removed">
-				<span>⚠ Taken out for {droppedFor}: {#each dropped as d, i (d.title)}{i ? '; ' : ''}<strong>{d.title}</strong> ({d.reason}){/each}.</span>
-				<button class="btn ghost icon-btn" type="button" aria-label="Dismiss this notice" onclick={() => (dropped = [])}><Icon name="close" size={14} /></button>
+				<span>⚠ {#if moved}Changed for {droppedFor}: back to {fallbackTitle} ({moved.reason.replace(/\.$/, '')}){dropped.length ? '. ' : '.'}{/if}{#if dropped.length}Taken out for {droppedFor}: {#each dropped as d, i (d.title)}{i ? '; ' : ''}<strong>{d.title}</strong> ({d.reason}){/each}.{/if}</span>
+				<button class="btn ghost icon-btn" type="button" aria-label="Dismiss this notice" onclick={() => ((dropped = []), (moved = null))}><Icon name="close" size={14} /></button>
 			</div>
 		{/if}
 	{:else if lotseState.status === 'error'}

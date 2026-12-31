@@ -1,5 +1,5 @@
 {
-  "format": 1,
+  "format": 3,
   "lotse": "0.1.0",
   "swift": "4.6.2",
   "commands": [
@@ -80,10 +80,120 @@
       "classical": "The tokens of the data"
     },
     {
+      "id": "stopping",
+      "phase": "step",
+      "title": "Stopping",
+      "classical": "Every trained matrix trains for every planned step"
+    },
+    {
       "id": "merge",
       "phase": "outer",
       "title": "Runs",
       "classical": "Keep the best run"
+    }
+  ],
+  "phases": [
+    {
+      "id": "before",
+      "title": "Before training",
+      "slots": [
+        "data",
+        "placement",
+        "init"
+      ],
+      "runs": "launcher",
+      "modules": [],
+      "choices": [
+        {
+          "id": "python",
+          "title": "Python",
+          "backend": null
+        }
+      ]
+    },
+    {
+      "id": "step",
+      "title": "Every step",
+      "slots": [
+        "batch",
+        "loss",
+        "gradient",
+        "optimizer",
+        "target",
+        "stopping"
+      ],
+      "runs": "backend",
+      "modules": [],
+      "choices": [
+        {
+          "id": "swift",
+          "title": "MS-SWIFT",
+          "backend": "swift"
+        },
+        {
+          "id": "trl",
+          "title": "TRL",
+          "backend": "trl"
+        },
+        {
+          "id": "lotse",
+          "title": "Lotse engine",
+          "backend": "lotse"
+        }
+      ]
+    },
+    {
+      "id": "after",
+      "title": "After training",
+      "slots": [
+        "estimator",
+        "pullback",
+        "transfer"
+      ],
+      "runs": "launcher",
+      "modules": [],
+      "choices": [
+        {
+          "id": "python",
+          "title": "Python",
+          "backend": null
+        }
+      ]
+    },
+    {
+      "id": "outer",
+      "title": "Across runs",
+      "slots": [
+        "merge"
+      ],
+      "runs": "launcher",
+      "modules": [],
+      "choices": [
+        {
+          "id": "python",
+          "title": "Python",
+          "backend": null
+        }
+      ]
+    },
+    {
+      "id": "generate",
+      "title": "Text generation",
+      "slots": [],
+      "runs": "module",
+      "modules": [],
+      "choices": [
+        {
+          "id": "model",
+          "title": "The model's own generation",
+          "backend": null
+        },
+        {
+          "id": "vllm",
+          "title": "vLLM",
+          "backend": "vllm"
+        }
+      ]
     }
   ],
   "modules": [
@@ -152,7 +262,15 @@
         "Only as good as the reference text: skills it does not cover may stay unprotected"
       ],
       "cost": "Once per model and reference text, then cached",
-      "reads_reference": true
+      "reads_reference": true,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "monitor",
@@ -211,147 +329,90 @@
         "Low KL on the reference text does not prove that other skills are intact"
       ],
       "cost": "Forward passes over the reference chunks on every log step",
-      "reads_reference": true
+      "reads_reference": true,
+      "needs": [
+        "model_forward"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "runs the model inside a training step"
+      },
+      "sets": []
     },
     {
-      "id": "fisher-selection",
-      "number": "M6a",
-      "slot": "data",
-      "title": "Fisher-guided data selection",
+      "id": "lean-loss",
+      "number": "M22",
+      "slot": null,
+      "title": "Lean cross-entropy",
       "stage": "experimental",
-      "summary": "Scores every row by its gradient in two views of the reference Fisher (anchor: where general text is sensitive; frontier: where it is not) and trains on the share of rows that greedily maximizes the paper's two log-determinant objective (2610.02593). Deviations: full-layer gradients at the start model instead of LoRA gradients after a warm-up, the K-FAC diagonal of the statistics as Fisher, a per-layer random sign projection, offline greedy instead of sieve streaming, no perplexity gate, views scaled to unit mean norm.",
-      "commands": [
-        "pt"
-      ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [
-        "statistics"
-      ],
-      "hooks": [
-        "pre"
-      ],
-      "papers": [
-        "2610.02593"
-      ],
-      "params": [
-        {
-          "name": "share",
-          "type": "float",
-          "default": 0.5,
-          "label": "Share of rows",
-          "help": "Share of the rows MS-SWIFT would take (a file's #N, else all) that is kept; the paper gives a token budget, not a share.",
-          "min": 0.01,
-          "max": 1.0
-        },
-        {
-          "name": "frontier_weight",
-          "type": "float",
-          "default": 1.0,
-          "label": "Frontier weight",
-          "help": "α: weight of the frontier term; the paper used 1 and tested 0.5 to 4.",
-          "min": 0.0,
-          "max": 10.0
-        },
-        {
-          "name": "scale",
-          "type": "float",
-          "default": 20.0,
-          "label": "Scale",
-          "help": "β = γ: scale of both covariance sums; the paper used 20 and tested 5 to 50.",
-          "min": 0.1,
-          "max": 1000.0
-        },
-        {
-          "name": "dimension",
-          "type": "int",
-          "default": 8192,
-          "label": "Projected size",
-          "help": "Coordinates the views are projected to; the paper used 8192 and tested 1024 to 16384.",
-          "min": 64,
-          "max": 65536
-        },
-        {
-          "name": "layers",
-          "type": "choice",
-          "default": "attention",
-          "label": "Layers",
-          "help": "attention: the q, k, v and o projections, as the paper's LoRA; all: every linear layer.",
-          "choices": [
-            "attention",
-            "all"
-          ]
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May adapt with less forgetting by training on fewer, better chosen rows",
-        "The paper reports large token savings on medical continued pre-training"
-      ],
-      "cons": [
-        "Needs a gradient pass over the candidate rows before training",
-        "Drops data; our simplified version is not yet measured"
-      ],
-      "cost": "A gradient pass over the training rows before training",
-      "reads_reference": false
-    },
-    {
-      "id": "cost-placement",
-      "number": "M1",
-      "slot": "placement",
-      "title": "Placement by side-effect cost",
-      "stage": "experimental",
-      "summary": "Ranks every linear layer by how much of the training signal it can carry per predicted side effect, cross-fitted on two halves of the data, and trains LoRA only on the best ones.",
+      "summary": "Computes the training cross-entropy from the final hidden states a chunk of positions at a time, recomputing each chunk in the backward pass, so the positions × vocabulary logits are never held (the idea of Cut Cross-Entropy, 2411.09009, in plain PyTorch). The same loss and gradients as MS-SWIFT's; frees the memory that gradient checkpointing would otherwise buy. Combines with the loss modules, which use it for their own losses. Reports the token accuracy as lotse_token_acc instead of MS-SWIFT's token_acc. Not for weighted loss scales, DFT or channel loss, a head trained by an adapter, or ZeRO-3.",
       "commands": [
         "pt",
         "sft"
       ],
       "methods": [
         "lora",
-        "qlora"
+        "qlora",
+        "full"
       ],
-      "requires": [
-        "statistics"
-      ],
+      "requires": [],
       "hooks": [
-        "pre"
+        "pre",
+        "loss",
+        "callback"
       ],
       "papers": [
-        "this study"
+        "2411.09009"
       ],
       "params": [
         {
-          "name": "share",
-          "type": "float",
-          "default": 0.25,
-          "label": "Share of layers",
-          "help": "Share of the linear layers that get an adapter.",
-          "min": 0.01,
-          "max": 1.0
+          "name": "chunk",
+          "type": "int",
+          "default": 0,
+          "label": "Positions per chunk",
+          "help": "Positions whose logits are formed at once; 0 chooses from the free memory (on a GPU an eighth of it, at most 1 GiB).",
+          "min": 0,
+          "max": 1048576
         },
         {
-          "name": "rows",
-          "type": "int",
-          "default": 64,
-          "label": "Data rows",
-          "help": "Training rows whose gradients are measured.",
-          "min": 4,
-          "max": 4096
+          "name": "checkpointing",
+          "type": "choice",
+          "default": "off",
+          "label": "Gradient checkpointing",
+          "help": "off: lean-loss switches MS-SWIFT's gradient checkpointing off, which the saved memory pays for; keep: leave it as the run sets it.",
+          "choices": [
+            "off",
+            "keep"
+          ]
         }
       ],
       "source": "lotse",
       "pros": [
-        "Fewer adapters: smaller files and fewer layers to disturb"
+        "The same loss and gradients, without holding the logits of the whole vocabulary",
+        "Lets a run train without gradient checkpointing, so the model is not recomputed"
       ],
       "cons": [
-        "Worse in our pilot (share 0.25): less gain and more forgetting",
-        "Needs statistics and a gradient pass first; no published support"
+        "The output head runs once more per step, in the backward pass",
+        "Not for weighted loss scales or ZeRO-3; token_acc becomes lotse_token_acc"
       ],
-      "cost": "A gradient pass over sample rows before training",
-      "reads_reference": false
+      "cost": "The head's matrix product once more per step; no gradient checkpointing",
+      "reads_reference": false,
+      "needs": [
+        "autograd_loss"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "computes its loss through autograd"
+      },
+      "sets": [
+        "gradient_checkpointing"
+      ]
     },
     {
       "id": "curvature-init",
@@ -426,7 +487,70 @@
         "Paper targets task accuracy, not forgetting; not yet measured by us"
       ],
       "cost": "A gradient pass before training",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "replay",
+      "number": "M20",
+      "slot": "batch",
+      "title": "Replay of general text",
+      "stage": "experimental",
+      "summary": "Mixes rows of the reference text into the training data, a share of the training rows: the plain, published way to forget less in continued pre-training (2403.08763), and the baseline the other modules must beat.",
+      "commands": [
+        "pt"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "pre"
+      ],
+      "papers": [
+        "2403.08763"
+      ],
+      "params": [
+        {
+          "name": "share",
+          "type": "float",
+          "default": 0.1,
+          "label": "Replay share",
+          "help": "Reference rows as a share of the training rows; the paper used 5 % for a weak shift and 25 % or more for a strong one.",
+          "min": 0.01,
+          "max": 1.0
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "The established way to forget less in continued pre-training, confirmed by several groups",
+        "Simple: no statistics, no extra passes"
+      ],
+      "cons": [
+        "More rows, so a longer run",
+        "Only for continued pre-training so far"
+      ],
+      "cost": "More training rows: the share longer",
+      "reads_reference": true,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": [
+        "dataset"
+      ]
     },
     {
       "id": "spaced-replay",
@@ -461,7 +585,15 @@
         "Needs replay data and per-row bookkeeping"
       ],
       "cost": "Bookkeeping per replayed row",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "replay-on-demand",
@@ -496,126 +628,15 @@
         "Scores extra candidates each step and needs a specialist model trained first"
       ],
       "cost": "Scores extra candidates every step",
-      "reads_reference": false
-    },
-    {
-      "id": "tfidf-loss",
-      "number": "M10",
-      "slot": "loss",
-      "title": "Information-weighted loss",
-      "stage": "experimental",
-      "summary": "Weights each token's loss by tf·idf: its count in its own sequence times its inverse document frequency in the training data, normalized to mean 1 per batch. Measured against memorization of spans, not against forgetting (2609.11029).",
-      "commands": [
-        "pt",
-        "sft"
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
       ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [],
-      "hooks": [
-        "pre",
-        "loss"
-      ],
-      "papers": [
-        "2609.11029"
-      ],
-      "params": [
-        {
-          "name": "strength",
-          "type": "float",
-          "default": 1.0,
-          "label": "Strength",
-          "help": "Exponent of the weights: 1 as in the paper, 0 is plain cross-entropy (Lotse's variant).",
-          "min": 0.0,
-          "max": 4.0
-        },
-        {
-          "name": "clip",
-          "type": "float",
-          "default": 0.0,
-          "label": "Largest weight",
-          "help": "No token weighs more than this many times the mean; 0 clips nothing, as in the paper.",
-          "min": 0.0,
-          "max": 100.0
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May reduce word-for-word memorization of training text",
-        "Almost free in compute"
-      ],
-      "cons": [
-        "In our pilot the gain was clearly worse than plain training",
-        "The paper did not show less forgetting"
-      ],
-      "cost": "Negligible",
-      "reads_reference": false
-    },
-    {
-      "id": "masked-input",
-      "number": "M9",
-      "slot": "loss",
-      "title": "Masked-input regularization",
-      "stage": "experimental",
-      "summary": "Adds λ times the next-token loss of a second forward pass on the batch with randomly masked inputs, each token masked with a rate drawn per sequence from U(r_min, r_max), for small corpora read for many epochs (2606.06888). Deviations: the tokenizer's mask, padding or end-of-text token instead of a new [MASK] token; tested by the paper in pre-training from scratch, not in continued pre-training. Costs a second forward pass per step.",
-      "commands": [
-        "pt"
-      ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [],
-      "hooks": [
-        "loss",
-        "callback"
-      ],
-      "papers": [
-        "2606.06888"
-      ],
-      "params": [
-        {
-          "name": "weight",
-          "type": "float",
-          "default": 0.4,
-          "label": "Weight λ",
-          "help": "Weight of the masked-input loss; the paper used 0.4, 0 is plain cross-entropy.",
-          "min": 0.0,
-          "max": 4.0
-        },
-        {
-          "name": "rate_min",
-          "type": "float",
-          "default": 0.0,
-          "label": "Lowest mask rate",
-          "help": "r_min; the paper used 0.",
-          "min": 0.0,
-          "max": 1.0
-        },
-        {
-          "name": "rate_max",
-          "type": "float",
-          "default": 0.5,
-          "label": "Highest mask rate",
-          "help": "r_max; the paper used 0.5.",
-          "min": 0.0,
-          "max": 1.0
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May generalize better when a small corpus is read for many epochs"
-      ],
-      "cons": [
-        "A second forward pass every step costs time",
-        "Tested in pre-training from scratch only; not yet measured by us"
-      ],
-      "cost": "A second forward pass every step",
-      "reads_reference": false
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "input-projection",
@@ -674,116 +695,15 @@
         "For full training it is an untested extrapolation"
       ],
       "cost": "A small projection after every step",
-      "reads_reference": false
-    },
-    {
-      "id": "self-probe",
-      "number": "M14",
-      "slot": "gradient",
-      "title": "Self-probe gradient scaling",
-      "stage": "experimental",
-      "summary": "Shrinks, coordinate by coordinate and smoothed over steps, the parts of each update that would raise the loss of reference-text anchors and of the start model's own greedy answers to probe texts it wrote after two anchors (CPLUS, 2609.32771); the preservation gradient is measured at the start of every epoch. Lotse's adaptation: anchors are chunks of the reference text instead of question-answer pairs, probes and answers have fixed token lengths, and the gradient is measured without dropout. Needs reference.dataset.",
-      "commands": [
-        "pt",
-        "sft"
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
       ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [],
-      "hooks": [
-        "pre",
-        "optimizer"
-      ],
-      "papers": [
-        "2609.32771"
-      ],
-      "params": [
-        {
-          "name": "anchors",
-          "type": "int",
-          "default": 32,
-          "label": "Anchors",
-          "help": "Chunks of reference text whose loss is protected; the paper swept 4 to 128 without a default.",
-          "min": 2,
-          "max": 4096
-        },
-        {
-          "name": "probes",
-          "type": "int",
-          "default": 512,
-          "label": "Self-probes",
-          "help": "Probe texts the start model writes and answers; the paper used 512.",
-          "min": 1,
-          "max": 8192
-        },
-        {
-          "name": "context",
-          "type": "int",
-          "default": 2,
-          "label": "Anchors per probe",
-          "help": "Anchors shown to the start model before it writes a probe; the paper used 2.",
-          "min": 1,
-          "max": 16
-        },
-        {
-          "name": "temperature",
-          "type": "float",
-          "default": 0.8,
-          "label": "Temperature",
-          "help": "Sampling temperature of the probe texts; the paper used 0.8.",
-          "min": 0.05,
-          "max": 2.0
-        },
-        {
-          "name": "probe_tokens",
-          "type": "int",
-          "default": 64,
-          "label": "Probe length",
-          "help": "Tokens of each probe text (Lotse's choice).",
-          "min": 4,
-          "max": 1024
-        },
-        {
-          "name": "answer_tokens",
-          "type": "int",
-          "default": 16,
-          "label": "Answer length",
-          "help": "Tokens of the start model's greedy answer to each probe (Lotse's choice).",
-          "min": 1,
-          "max": 1024
-        },
-        {
-          "name": "blend",
-          "type": "float",
-          "default": 0.5,
-          "label": "Anchor weight",
-          "help": "λ in λ·g_anchors + (1 − λ)·g_probes; the paper used 0.5.",
-          "min": 0.0,
-          "max": 1.0
-        },
-        {
-          "name": "smoothing",
-          "type": "float",
-          "default": 0.9,
-          "label": "Mask smoothing",
-          "help": "β of the moving average of the keep/drop mask; the paper used 0.9.",
-          "min": 0.0,
-          "max": 0.999
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May reduce forgetting even when only little reference data is available"
-      ],
-      "cons": [
-        "Anchor gradients and probe generation cost extra compute",
-        "May slow learning by shrinking updates; our variant is not yet measured"
-      ],
-      "cost": "Probe answers before training, anchor gradients every epoch, a mask every step",
-      "reads_reference": true
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "dual-null",
@@ -816,7 +736,15 @@
         "Restricting updates may limit learning; tested on few datasets"
       ],
       "cost": "Projections every step",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "head-epsilon",
@@ -860,153 +788,19 @@
         "May do little if the new data adds no new vocabulary"
       ],
       "cost": "Negligible",
-      "reads_reference": false
-    },
-    {
-      "id": "component-lr",
-      "number": "M12",
-      "slot": "optimizer",
-      "title": "Per-component learning rates",
-      "stage": "experimental",
-      "summary": "Gives every rank-one component of a LoRA adapter its own effective learning rate (AnLR-LoRA, 2609.05885): after each Adam step its change is scaled up when the component moves slowly and its Adam signal-to-noise ratio is high, with mean 1 per layer. The paper does not state its EMA coefficient and warmup; Lotse uses 0.9 and 500 steps from the paper's sweeps. Needs an Adam-type optimizer.",
-      "commands": [
-        "pt",
-        "sft",
-        "rlhf"
+      "reads_reference": false,
+      "needs": [
+        "full",
+        "optimizer_regroup"
       ],
-      "methods": [
-        "lora",
-        "qlora"
+      "backends": [
+        "swift",
+        "trl"
       ],
-      "requires": [],
-      "hooks": [
-        "optimizer"
-      ],
-      "papers": [
-        "2609.05885"
-      ],
-      "params": [
-        {
-          "name": "alpha",
-          "type": "float",
-          "default": 2.0,
-          "label": "Velocity weight",
-          "help": "α: how strongly slow components gain; the paper used 2.0.",
-          "min": 0.0,
-          "max": 10.0
-        },
-        {
-          "name": "beta",
-          "type": "float",
-          "default": 1.0,
-          "label": "SNR weight",
-          "help": "β: how strongly components with a reliable Adam direction gain; the paper used 1.0.",
-          "min": 0.0,
-          "max": 10.0
-        },
-        {
-          "name": "kappa",
-          "type": "float",
-          "default": 3.0,
-          "label": "Clamp",
-          "help": "κ: no multiplier leaves [1/κ, κ] before the mean normalization; the paper used 3.0.",
-          "min": 1.0,
-          "max": 100.0
-        },
-        {
-          "name": "ema",
-          "type": "float",
-          "default": 0.9,
-          "label": "Velocity EMA",
-          "help": "ρ of the velocity's moving average; the paper swept 0.9 to 0.999 without stating its value.",
-          "min": 0.0,
-          "max": 0.9999
-        },
-        {
-          "name": "warmup",
-          "type": "int",
-          "default": 500,
-          "label": "Warmup steps",
-          "help": "Steps with every multiplier 1; the paper swept 500 to 4000 without stating its value.",
-          "min": 0,
-          "max": 1000000
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May use the LoRA rank better and be less sensitive to the learning rate"
-      ],
-      "cons": [
-        "Aims at task quality, not at less forgetting",
-        "No effect in the first 500 steps by default; not yet measured by us"
-      ],
-      "cost": "Negligible: vector operations every step",
-      "reads_reference": false
-    },
-    {
-      "id": "step-search",
-      "number": "M13",
-      "slot": "optimizer",
-      "title": "Step-size search",
-      "stage": "experimental",
-      "summary": "Keeps the optimizer's step direction and chooses its length in [0, bound] times the step from a quadratic model of the loss on the same batch (ZFO, 2610.02190). MS-SWIFT gives no closure, so the batch is captured from the training forward and replayed: three extra forward passes per step instead of the paper's two, and the slope is a central difference instead of the backward pass's (the trainer's gradient is clipped). Third-order models are left out. Needs float32 trained weights.",
-      "commands": [
-        "pt",
-        "sft"
-      ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [],
-      "hooks": [
-        "optimizer"
-      ],
-      "papers": [
-        "2610.02190"
-      ],
-      "params": [
-        {
-          "name": "bound",
-          "type": "float",
-          "default": 3.0,
-          "label": "Search bound",
-          "help": "β: the longest step in multiples of the optimizer's; the paper's simple initial choice is 3.",
-          "min": 0.01,
-          "max": 100.0
-        },
-        {
-          "name": "epsilon",
-          "type": "float",
-          "default": 0.001,
-          "label": "Probe distance",
-          "help": "ε: distance of the two probes along the unit direction; the paper used 1e-3.",
-          "min": 1e-07,
-          "max": 1.0
-        },
-        {
-          "name": "model",
-          "type": "choice",
-          "default": "taylor2",
-          "label": "Local model",
-          "help": "taylor2: the quadratic model (the authors' code default); pade2: its [1/1] Padé form, endpoints only.",
-          "choices": [
-            "taylor2",
-            "pade2"
-          ]
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May reduce learning-rate tuning by choosing each step's length"
-      ],
-      "cons": [
-        "Three extra forward passes per step: clearly slower",
-        "Fits the current batch only, so it may not reduce forgetting"
-      ],
-      "cost": "Three extra forward passes every step",
-      "reads_reference": false
+      "lacks": {
+        "lotse": "needs full training and changes the optimizer's parameter groups"
+      },
+      "sets": []
     },
     {
       "id": "proximal-distillation",
@@ -1041,7 +835,18 @@
         "Needs a teacher pass and an information budget to tune"
       ],
       "cost": "A teacher pass every step",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [
+        "autograd_loss"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "computes its loss through autograd"
+      },
+      "sets": []
     },
     {
       "id": "speculative-distillation",
@@ -1075,7 +880,110 @@
         "Needs source documents and text generation during training"
       ],
       "cost": "Text generation during training",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [
+        "autograd_loss"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "computes its loss through autograd"
+      },
+      "sets": []
+    },
+    {
+      "id": "settle-stop",
+      "number": "M21",
+      "slot": "stopping",
+      "title": "Stop settled matrices",
+      "stage": "experimental",
+      "summary": "Freezes each trained matrix once its gradient has settled and ends the run when all have (GradES, 2509.01842, with a scale-free threshold); with the monitor it also ends the run when the measured forgetting passes a budget.",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "pre",
+        "callback"
+      ],
+      "papers": [
+        "2509.01842"
+      ],
+      "params": [
+        {
+          "name": "ratio",
+          "type": "float",
+          "default": 0.1,
+          "label": "Settled at",
+          "help": "A matrix settles when its smoothed mean absolute gradient falls below this share of its largest value.",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "start",
+          "type": "float",
+          "default": 0.55,
+          "label": "Earliest",
+          "help": "No matrix freezes before this share of the run (the paper's α).",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "smoothing",
+          "type": "float",
+          "default": 0.9,
+          "label": "Smoothing",
+          "help": "Weight of the past in the smoothed gradient.",
+          "min": 0.0,
+          "max": 0.999
+        },
+        {
+          "name": "every",
+          "type": "int",
+          "default": 0,
+          "label": "Every N steps",
+          "help": "How often to decide; 0 follows logging_steps.",
+          "min": 0,
+          "max": 100000
+        },
+        {
+          "name": "kl_budget",
+          "type": "float",
+          "default": 0.0,
+          "label": "Forgetting budget",
+          "help": "End the run when the monitor's measured KL passes this many nats per token; 0 is off. Needs the monitor.",
+          "min": 0.0,
+          "max": 100.0
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "May end a run early once nothing changes any more, saving its time",
+        "Attention matrices settle first, so they stop costing first"
+      ],
+      "cons": [
+        "One paper so far, with a scale-dependent threshold; Lotse's threshold is its own",
+        "Not for runs across several GPUs"
+      ],
+      "cost": "Negligible: one norm per matrix every step",
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "terminal-averaging",
@@ -1140,7 +1048,15 @@
         "Keeps extra weight snapshots in memory"
       ],
       "cost": "Negligible",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "fisher-pullback",
@@ -1201,7 +1117,15 @@
         "The LoRA form is our own heuristic; the weak pilot result may not repeat"
       ],
       "cost": "A closed-form step after training, seconds on a GPU",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "graft",
@@ -1253,7 +1177,15 @@
         "Paper used full training and an optional mask we lack; LoRA is untested"
       ],
       "cost": "Writes a complete model after training",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "id": "mix-merge",
@@ -1289,7 +1221,15 @@
         "Needs several comparable runs; shown for large-scale pre-training only"
       ],
       "cost": "Several complete runs",
-      "reads_reference": false
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
     },
     {
       "requires": [],
@@ -1317,6 +1257,7 @@
       "number": "P",
       "cost": "Negligible",
       "reads_reference": false,
+      "needs": [],
       "slot": "placement",
       "title": "Freeze the early layers",
       "summary": "Trains only the later layers and leaves the first ones as they are.",
@@ -1335,7 +1276,17 @@
       ],
       "id": "freeze-early-layers",
       "source": "plugin",
-      "plugin": "freeze_early_layers.py"
+      "plugin": "freeze_early_layers.py",
+      "sets": [
+        "freeze_parameters_regex",
+        "target_regex"
+      ],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {}
     }
   ],
   "metrics": {
@@ -1351,35 +1302,23 @@
       "module": "monitor",
       "help": "Predicted from the reference statistics: ½ tr(G ΔW Σ ΔWᵀ), summed over the layers"
     },
-    "lotse_masked_loss": {
-      "label": "Masked-input loss",
-      "unit": "nats per token",
-      "module": "masked-input",
-      "help": "Next-token loss on the inputs with masked tokens"
-    },
-    "lotse_component_lr_spread": {
-      "label": "Learning-rate spread",
-      "unit": "ratio",
-      "module": "component-lr",
-      "help": "Largest over smallest component multiplier"
-    },
-    "lotse_step_multiplier": {
-      "label": "Step length",
-      "unit": "× the optimizer's step",
-      "module": "step-search",
-      "help": "The step length that the search chose"
-    },
-    "lotse_self_probe_conflicts": {
-      "label": "Conflicting updates",
+    "lotse_token_acc": {
+      "label": "Token accuracy",
       "unit": "share",
-      "module": "self-probe",
-      "help": "Share of update coordinates scaled down for conflicting with the probes"
+      "module": "lean-loss",
+      "help": "Next tokens the model ranks first, as MS-SWIFT's token_acc"
     },
     "lotse_averaged_snapshots": {
       "label": "Averaged snapshots",
       "unit": "count",
       "module": "terminal-averaging",
       "help": "Snapshots in the final average"
+    },
+    "lotse_frozen_share": {
+      "label": "Settled matrices",
+      "unit": "share",
+      "module": "settle-stop",
+      "help": "Share of the trained matrices frozen because their gradient settled"
     },
     "lotse_protected_directions": {
       "label": "Protected directions",
@@ -1388,6 +1327,276 @@
       "help": "Input directions kept free of updates, mean over the layers"
     }
   },
+  "backends": {
+    "swift": {
+      "id": "swift",
+      "title": "MS-SWIFT",
+      "kind": "training",
+      "stage": "ready",
+      "image": "swift",
+      "package": "swift",
+      "versions": {
+        "ms-swift": "4.6.2"
+      },
+      "summary": "ModelScope's training framework, which Luntu trains with today; runs every Lotse module.",
+      "pros": [
+        "Every module, method and command",
+        "MS-SWIFT's own templates, evaluation and export"
+      ],
+      "cons": [
+        "Its training loop is generic Python: the slowest of the backends per step"
+      ],
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "model_types": "all",
+      "arguments": "all",
+      "ignored": [],
+      "hooks": [
+        "pre",
+        "optimizer",
+        "callback",
+        "loss",
+        "post"
+      ],
+      "features": [
+        "autograd_loss",
+        "token_weights",
+        "optimizer_regroup",
+        "model_forward",
+        "full",
+        "qlora",
+        "rlhf",
+        "multi_gpu"
+      ],
+      "available": true
+    },
+    "trl": {
+      "id": "trl",
+      "title": "TRL",
+      "kind": "training",
+      "stage": "planned",
+      "image": "trl",
+      "package": "trl",
+      "versions": {
+        "trl": "1.21.0",
+        "transformers": "5.27.1",
+        "peft": "0.22.0",
+        "torch": "2.16.0"
+      },
+      "summary": "Hugging Face's trainer library with its own image; every module that keeps to Lotse's plugin API.",
+      "pros": [
+        "A stable public API and a large community",
+        "Newer transformers and PEFT than MS-SWIFT allows"
+      ],
+      "cons": [
+        "Conversations use the tokenizer's chat template, not MS-SWIFT's",
+        "No preference training yet"
+      ],
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "model_types": "all",
+      "arguments": [
+        "model",
+        "model_type",
+        "template",
+        "dataset",
+        "val_dataset",
+        "split_dataset_ratio",
+        "output_dir",
+        "tuner_type",
+        "adapters",
+        "lora_rank",
+        "lora_alpha",
+        "lora_dropout",
+        "target_modules",
+        "target_regex",
+        "max_length",
+        "truncation_strategy",
+        "per_device_train_batch_size",
+        "per_device_eval_batch_size",
+        "gradient_accumulation_steps",
+        "num_train_epochs",
+        "max_steps",
+        "learning_rate",
+        "lr_scheduler_type",
+        "warmup_ratio",
+        "warmup_steps",
+        "weight_decay",
+        "adam_beta1",
+        "adam_beta2",
+        "adam_epsilon",
+        "max_grad_norm",
+        "seed",
+        "data_seed",
+        "save_steps",
+        "save_total_limit",
+        "logging_steps",
+        "eval_steps",
+        "torch_dtype",
+        "gradient_checkpointing",
+        "add_version",
+        "check_model",
+        "report_to",
+        "quant_bits",
+        "quant_method",
+        "freeze_parameters_regex",
+        "packing"
+      ],
+      "ignored": [
+        "add_version",
+        "check_model"
+      ],
+      "hooks": [
+        "pre",
+        "optimizer",
+        "callback",
+        "loss",
+        "post"
+      ],
+      "features": [
+        "autograd_loss",
+        "token_weights",
+        "optimizer_regroup",
+        "model_forward",
+        "full",
+        "qlora",
+        "multi_gpu"
+      ],
+      "available": false
+    },
+    "lotse": {
+      "id": "lotse",
+      "title": "Lotse engine",
+      "kind": "training",
+      "stage": "planned",
+      "image": "swift",
+      "package": "lotse_engine",
+      "versions": {},
+      "summary": "Lotse's own training loop in Rust and CUDA: LoRA on one GPU, the modules' Python before and after.",
+      "pros": [
+        "Faster steps: fused LoRA, loss and optimizer kernels"
+      ],
+      "cons": [
+        "LoRA on one GPU and Qwen3 models only",
+        "No resume: it writes no optimizer state",
+        "Modules that change the loss by autograd or run the model inside a step do not run"
+      ],
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora"
+      ],
+      "model_types": [
+        "qwen3"
+      ],
+      "arguments": [
+        "model",
+        "model_type",
+        "template",
+        "dataset",
+        "val_dataset",
+        "split_dataset_ratio",
+        "output_dir",
+        "tuner_type",
+        "adapters",
+        "lora_rank",
+        "lora_alpha",
+        "lora_dropout",
+        "target_modules",
+        "target_regex",
+        "max_length",
+        "truncation_strategy",
+        "per_device_train_batch_size",
+        "per_device_eval_batch_size",
+        "gradient_accumulation_steps",
+        "num_train_epochs",
+        "max_steps",
+        "learning_rate",
+        "lr_scheduler_type",
+        "warmup_ratio",
+        "warmup_steps",
+        "weight_decay",
+        "adam_beta1",
+        "adam_beta2",
+        "adam_epsilon",
+        "max_grad_norm",
+        "seed",
+        "data_seed",
+        "save_steps",
+        "save_total_limit",
+        "logging_steps",
+        "eval_steps",
+        "torch_dtype",
+        "gradient_checkpointing",
+        "add_version",
+        "check_model",
+        "report_to"
+      ],
+      "ignored": [
+        "add_version",
+        "check_model",
+        "report_to",
+        "gradient_checkpointing"
+      ],
+      "hooks": [
+        "pre",
+        "optimizer",
+        "callback",
+        "loss",
+        "post"
+      ],
+      "features": [
+        "token_weights"
+      ],
+      "available": false
+    },
+    "vllm": {
+      "id": "vllm",
+      "title": "vLLM",
+      "kind": "generation",
+      "stage": "planned",
+      "image": "swift",
+      "package": "vllm",
+      "versions": {
+        "vllm": "0.34.0"
+      },
+      "summary": "Generates and scores text for modules, with LoRA adapters from checkpoint folders; does not train. No current module uses it.",
+      "pros": [
+        "Much faster text generation than the model's own"
+      ],
+      "cons": [
+        "Shares the one GPU with the training: runs only before, after or between steps"
+      ],
+      "commands": [],
+      "methods": [],
+      "model_types": "all",
+      "arguments": [],
+      "ignored": [],
+      "hooks": [],
+      "features": [
+        "generate"
+      ],
+      "available": false
+    }
+  },
+  "default_backend": "swift",
   "plugin_problems": [],
-  "_mock": "Generated by `LOTSE_PLUGINS=examples/plugins python -m lotse manifest` (Lotse 0.1.0) in the Lotse repository; freeze-early-layers is Lotse's example admin plugin. The server adds enabled."
+  "_mock": "Generated by `LOTSE_PLUGINS=examples/plugins python -m lotse manifest` (Lotse 0.1.0, manifest format 3) from the working tree of /prj/lotse; freeze-early-layers is Lotse's example admin plugin. The server adds enabled and, per backend, state and reason (lotse-backends.json simulates the states)."
 }

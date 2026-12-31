@@ -12,7 +12,7 @@ The control center is walked too, as several accounts (?as=NAME on the fixture s
 entries, the confirmation dialog, sorting, configuration edits, secrets, the account panel, a Viewer without changing buttons,
 a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, a chain of
 training steps with resume, notes and the comparison, the audit events, load errors, row errors and notes, the Presets
-page with its preset file, and the Hugging Face fields (links, suggestions with sizes, deleting a download). --only NAME runs one.
+page with its preset file, the training backend of a step (Lotse panel), and the Hugging Face fields (links, suggestions with sizes, deleting a download). --only NAME runs one.
 A deployment as after a year of work (POST api/mock/scale) checks that every page stays short, with its lists below its work,
 searched and in pages. The Help tool is checked with disabled buttons, selections, dialogs and the keyboard, and the guide with it.
 """
@@ -20,6 +20,7 @@ searched and in pages. The Help tool is checked with disabled buttons, selection
 import argparse
 import json
 import pathlib
+import re
 import sys
 import time
 
@@ -2722,6 +2723,265 @@ def presets_page(page, url: str, theme: str, out: pathlib.Path, failures: list[s
           "the Advanced drawer imports the file's values of its training type", failures)
 
 
+def lotse_backends(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The training backend per step (lotse-in-luntu.md, U2): the Lotse panel, its right sidebar and Apply; TRL and the
+    engine unavailable with their sentence, then simulated ready, missing; greyed modules, the move back to MS-SWIFT on a
+    type change, Train on MS-SWIFT, the keyboard, and no overflow at 1280 and 390 px. U4: the switches in Configuration.
+    U3: the backend of a run in its card, detail, repeat and comparison; the Advanced drawer; presets and their files."""
+    project = "p1"
+    states = lambda **wanted: page.request.post(url + "api/mock/lotse-backends", data=wanted)
+    manifest = lambda: page.request.get(url + "api/lotse/manifest").json()
+    steps = page.get_by_test_id("train-step")
+    panel = page.get_by_test_id("lotse-panel")
+    backend = lambda name: panel.locator(f"[data-testid=lotse-backend][data-backend={name}]")
+
+    def add_step(recipe: str) -> None:
+        if page.get_by_test_id("recipe-picker").count() == 0:
+            page.get_by_test_id("add-step").click()
+        page.get_by_test_id(f"recipe-{recipe}").click()
+        step = steps.last
+        step.get_by_test_id("step-model").select_option("/models/Qwen3-4B")
+        if step.get_by_test_id("dataset-chip").count() == 0:
+            pick(page, step.get_by_test_id("step-dataset"), "pcb-qa v2")
+        step.get_by_test_id("step-plan").wait_for()
+
+    def open_panel(i: int) -> None:
+        steps.nth(i).get_by_test_id("step-lotse-change").click()
+        panel.wait_for()
+
+    def load(**wanted) -> None:
+        states(**wanted)
+        page.reload()
+        page.get_by_test_id("stage-train").click()
+        page.locator("[data-testid=train-step], [data-testid=add-step], [data-testid=recipe-picker]").first.wait_for()
+        page.wait_for_timeout(300)
+
+    states(trl="planned", lotse="planned")
+    # The drafts are cleared before the navigation: one from another query string reloads the page and would end a script.
+    open_page(page, url, "overview")
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}'); localStorage.setItem('luntu-lotse-experimental', '1')")
+    page.goto(url + f"#/trainings/{project}")
+    load(trl="planned", lotse="planned")
+    add_step("sft-lora")
+    # 1. By default nothing changes on the card; the panel names why TRL and the engine cannot be chosen.
+    check(page, steps.first.get_by_test_id("step-lotse-backend").count() == 0
+          and steps.first.get_by_test_id("step-lotse-summary").inner_text().strip() == "Plain MS-SWIFT",
+          "a default server shows no backend pill on the step card", failures)
+    open_panel(0)
+    lines = {b: backend(b).get_by_test_id("lotse-backend-line").inner_text() for b in ("trl", "lotse")}
+    check(page, all(backend(b).get_by_test_id("lotse-backend-radio").is_disabled() and "does not have this backend yet" in lines[b] for b in lines)
+          and backend("swift").get_by_test_id("lotse-backend-radio").is_checked(),
+          f"TRL and the engine are disabled with their sentence, MS-SWIFT is chosen ({lines})", failures)
+    backend("trl").get_by_test_id("lotse-backend-open").click()
+    side = panel.get_by_test_id("lotse-side")
+    check(page, side.get_attribute("data-backend") == "trl" and lines["trl"] in side.get_by_test_id("lotse-backend-state").inner_text(),
+          "the name of a backend opens it in the right sidebar with the same sentence", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-planned.png"))
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    panel.wait_for(state="detached")
+
+    # 2. Both ready: two steps of one training choose the engine and TRL, without modules; the plans carry them.
+    load(trl="ready", lotse="ready")
+    add_step("sft-lora")
+    asked: list[dict] = []
+    page.on("request", lambda r: r.url.endswith("/api/runs/plan") and asked.append((r.post_data_json or {}).get("lotse") or {}))
+    check(page, steps.first.get_by_test_id("step-lotse-backend").inner_text().strip() == "MS-SWIFT",
+          "with another backend ready, the card names MS-SWIFT", failures)
+    for i, name in ((0, "lotse"), (1, "trl")):
+        open_panel(i)
+        backend(name).get_by_test_id("lotse-backend-radio").check()
+        panel.get_by_test_id("lotse-apply").click()
+        panel.wait_for(state="detached")
+    page.wait_for_timeout(900)
+    check(page, {a.get("backend") for a in asked} >= {"lotse", "trl"} and all(not a.get("modules") for a in asked if a.get("backend")),
+          f"the plan requests carry the backends, also without modules ({asked[-3:]})", failures)
+    load(trl="ready", lotse="ready")
+    pills = [steps.nth(i).get_by_test_id("step-lotse-backend").inner_text().strip() for i in (0, 1)]
+    check(page, pills == ["Lotse engine", "TRL"] and steps.first.get_by_test_id("step-lotse-summary").inner_text().strip() == "No modules",
+          f"a reload keeps each step's backend ({pills})", failures)
+
+    # 3. The engine greys exactly the modules that it lacks, switches them off by name, and MS-SWIFT brings them back.
+    data = manifest()
+    open_panel(0)
+    backend("swift").get_by_test_id("lotse-backend-radio").check()
+    for module in ("monitor", "input-projection"):
+        panel.get_by_test_id(f"lotse-switch-{module}").first.check()
+    backend("lotse").get_by_test_id("lotse-backend-radio").check()
+    shown = {t.get_attribute("data-module") for t in panel.get_by_test_id("lotse-module").all()}
+    greyed = {t.get_attribute("data-module") for t in panel.locator("[data-testid=lotse-module].off").all()}
+    fits = lambda m: "sft" in m["commands"] and "lora" in m["methods"]
+    expected = {m["id"] for m in data["modules"] if m["id"] in shown and ("lotse" in m.get("lacks", {}) or not fits(m))}
+    notice = panel.get_by_test_id("lotse-panel-notice").inner_text()
+    check(page, greyed == expected and "Not on Lotse engine" in panel.locator("[data-module=monitor] .sub").first.inner_text(),
+          f"the engine greys exactly the modules that it lacks or that do not fit ({sorted(greyed ^ expected)})", failures)
+    check(page, "Side-effect monitor" in notice or "monitor" in notice.lower(), f"the switched-off module is named ({notice})", failures)
+    check(page, [w.inner_text() for w in panel.get_by_test_id("lotse-stage-where").all()].count("on Lotse engine") == 1,
+          "each stage says where it runs, the loop on the chosen backend", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-engine.png"))
+    backend("swift").get_by_test_id("lotse-backend-radio").check()
+    check(page, panel.get_by_test_id("lotse-switch-monitor").first.is_checked() and panel.get_by_test_id("lotse-switch-input-projection").first.is_checked(),
+          "choosing MS-SWIFT again switches the module back on", failures)
+    backend("lotse").get_by_test_id("lotse-backend-radio").check()
+    panel.get_by_test_id("lotse-apply").click()
+    panel.wait_for(state="detached")
+
+    # 4. Full training: the engine trains LoRA only, so the step goes back to MS-SWIFT, announced in the picker and the card.
+    steps.first.get_by_test_id("step-retype").click()
+    moves = page.get_by_test_id("recipe-sft-full").get_by_test_id("recipe-moves")
+    check(page, moves.count() == 1 and "back to MS-SWIFT" in moves.inner_text(), "the recipe picker announces the move back to MS-SWIFT", failures)
+    page.get_by_test_id("recipe-sft-full").click()
+    removed = steps.first.get_by_test_id("step-lotse-removed")
+    removed.wait_for()
+    check(page, "back to MS-SWIFT" in removed.inner_text() and "LoRA only" in removed.inner_text()
+          and steps.first.get_by_test_id("step-lotse-backend").inner_text().strip() == "MS-SWIFT",
+          f"a full-training step returns to MS-SWIFT with the notice ({removed.inner_text()})", failures)
+
+    # 5. A backend that becomes missing stays chosen and blocks Start; Train on MS-SWIFT is the user's own click.
+    load(trl="missing", lotse="ready")
+    second = steps.nth(1)
+    second.get_by_test_id("step-lotse-unavailable").wait_for()
+    page.wait_for_timeout(700)
+    check(page, "image is not built" in second.get_by_test_id("step-lotse-unavailable").inner_text()
+          and second.get_by_test_id("step-start").is_disabled()
+          and second.get_by_test_id("step-lotse-backend").inner_text().strip() == "TRL: not available",
+          "a missing backend stays chosen, names why and blocks Start", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-missing.png"))
+    second.get_by_test_id("step-lotse-plain").click()
+    page.wait_for_function("() => !document.querySelectorAll('[data-testid=train-step]')[1].querySelector('[data-testid=step-start]').disabled")
+    check(page, second.get_by_test_id("step-lotse-unavailable").count() == 0, "Train on MS-SWIFT clears the problem", failures)
+
+    # 6. By keyboard alone: choose a backend, open and close its details with the focus returning, Apply.
+    second.get_by_test_id("step-lotse-change").focus()
+    page.keyboard.press("Enter")
+    panel.wait_for()
+    backend("swift").get_by_test_id("lotse-backend-radio").focus()
+    page.keyboard.press("ArrowRight")  # TRL is missing, so its disabled radio is skipped
+    check(page, backend("lotse").get_by_test_id("lotse-backend-radio").is_checked(), "the arrow keys choose the next available backend", failures)
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    focused = lambda: page.evaluate("document.activeElement?.id || document.activeElement?.dataset.backend || ''")
+    check(page, focused() == "lotse-side-title" and panel.get_by_test_id("lotse-side").get_attribute("data-backend") == "lotse",
+          "Enter on the name opens the details and moves the focus to them", failures)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    check(page, panel.is_visible() and panel.get_by_test_id("lotse-side").count() == 0 and focused() == "lotse",
+          "Escape closes the details and returns the focus to the backend's name", failures)
+    panel.get_by_test_id("lotse-apply").focus()
+    page.keyboard.press("Enter")
+    panel.wait_for(state="detached")
+    check(page, second.get_by_test_id("step-lotse-backend").inner_text().strip() == "Lotse engine", "Apply by keyboard keeps the chosen backend", failures)
+
+    # 7. No overflow at 1280 px with the sidebar open, nor at 390 px; the card keeps at most five settings.
+    dialog_fits = lambda: page.evaluate("() => { const d = document.querySelector('dialog[open]'); return !!d && d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().right <= innerWidth; }")
+    open_panel(1)
+    backend("lotse").get_by_test_id("lotse-backend-open").click()
+    check(page, dialog_fits() and no_overflow(page), "at 1280 px the panel with its sidebar fits", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-side.png"))
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_panel(1)
+    page.wait_for_timeout(300)
+    check(page, dialog_fits() and no_overflow(page), "at 390 px the panel fits", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-narrow.png"))
+    page.keyboard.press("Escape")
+    check(page, all(steps.nth(i).locator(".fields > .fld").count() <= 5 for i in (0, 1)), "the step card still has at most five settings", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}'); localStorage.removeItem('luntu-lotse-experimental')")
+    states(trl="planned", lotse="planned")
+
+    # 8. Configuration (U4): the backends' switches stand under Lotse, show their state's sentence, and grey out while
+    # Lotse is off.
+    open_page(page, url, "config")
+    page.get_by_test_id("section-general").click()
+    page.get_by_test_id("settings").wait_for()
+    rows = {key: page.locator(f"[data-key='luntu.{key}']") for key in ("lotse", "lotse_trl", "lotse_engine", "lotse_vllm")}
+    check(page, all(r.count() == 1 for r in rows.values()) and "does not have this backend yet" in rows["lotse_trl"].inner_text(),
+          "Configuration lists the backends' switches with their sentence", failures)
+    rows["lotse"].get_by_role("button", name="Off", exact=True).click()
+    check(page, all("greyed" in (rows[k].get_attribute("class") or "") for k in ("lotse_trl", "lotse_engine", "lotse_vllm")),
+          "the backends' switches are greyed while Lotse is off", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-config.png"))
+    page.get_by_test_id("discard").click()
+
+    # 9. Showing (U3): a plain TRL run names its backend in its card, detail, comparison and repeat; the Advanced drawer
+    # marks what TRL does not take; a preset keeps its backend, and one without leaves the step's backend alone.
+    states(trl="ready", lotse="ready")
+    trl = {"modules": {}, "reference": None, "backend": "trl"}
+    started = page.request.post(url + "api/runs", data={"project": project, "recipe": "sft-lora", "model": "/models/Qwen3-4B",
+                                                        "datasets": ["d2"], "overrides": {}, "lotse": trl})
+    run = started.json().get("id")
+    page.request.post(f"{url}api/runs/{run}/mock-finish", data={"status": "succeeded"})
+    page.goto(url + f"#/jobs/{run}")
+    page.get_by_test_id("run-lotse").wait_for()
+    check(page, page.get_by_test_id("run-lotse-fact").inner_text().strip() == "TRL"
+          and page.get_by_test_id("run-lotse-backend").inner_text().strip().startswith("TRL "),
+          f"a plain TRL run names its backend with its version ({page.get_by_test_id('run-lotse-backend').inner_text()!r})", failures)
+    page.get_by_test_id("run-repeat").click()
+    page.get_by_test_id("confirm").wait_for()
+    check(page, "Trained by" in page.get_by_test_id("confirm").inner_text() and "TRL" in page.get_by_test_id("confirm").inner_text(),
+          "Train again names the backend among its facts", failures)
+    page.keyboard.press("Escape")
+    page.wait_for_selector("[data-testid=confirm]", state="detached")
+    page.goto(url + f"#/compare?a=r1&b={run}")
+    page.get_by_test_id("compare-arguments").wait_for()
+    row = page.get_by_test_id("compare-backend")
+    check(page, row.count() == 1 and "MS-SWIFT" in row.inner_text() and "TRL" in row.inner_text()
+          and "not directly comparable" in page.get_by_test_id("compare-backend-differs").inner_text(),
+          "the comparison has a Trained by row and says that losses of two backends do not compare", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-compare.png"))
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}')")
+    page.goto(url + f"#/trainings/{project}")
+    load(trl="ready", lotse="ready")
+    card = page.locator(f"[data-testid=run-card]:has(a[href='#/jobs/{run}'])")
+    check(page, card.get_by_test_id("run-lotse-pill").inner_text().strip() == "TRL", "the run card names the backend of a plain TRL run", failures)
+    swift_pill = page.locator("[data-testid=run-card]:has(a[href='#/jobs/r1'])").get_by_test_id("run-lotse-pill").inner_text().strip()
+    check(page, re.fullmatch(r"Lotse \d+", swift_pill) is not None, f"a run on MS-SWIFT names only its modules ({swift_pill!r})", failures)
+    page.request.post(url + "api/presets", data={"command": "sft", "name": "walk-plain", "overrides": {"max_length": 1024}})
+    page.request.post(url + "api/presets", data={"command": "sft", "name": "walk-trl", "overrides": {}, "lotse": trl})
+    load(trl="ready", lotse="ready")
+    add_step("sft-lora")
+    open_panel(0)
+    backend("trl").get_by_test_id("lotse-backend-radio").check()
+    panel.get_by_test_id("lotse-apply").click()
+    panel.wait_for(state="detached")
+    steps.first.get_by_test_id("step-preset").select_option("walk-plain")
+    page.wait_for_timeout(400)
+    check(page, steps.first.get_by_test_id("step-lotse-backend").inner_text().strip() == "TRL",
+          "a preset without a backend leaves the step's backend alone", failures)
+    steps.first.get_by_test_id("step-advanced").click()
+    drawer = page.locator("dialog[open]")
+    drawer.get_by_test_id("schema-group").first.wait_for()
+    check(page, drawer.get_by_test_id("schema-not-on").count() > 0 and "not on TRL" in drawer.get_by_test_id("schema-not-on").first.inner_text(),
+          "the Advanced drawer marks the arguments that TRL does not take", failures)
+    check(page, "backend TRL" in drawer.get_by_test_id("preset-lotse-note").inner_text(), "a preset saved from the step keeps its backend", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-drawer.png"))
+    page.keyboard.press("Escape")
+    document = page.request.get(url + "api/presets/file?name=walk-trl").json()
+    check(page, document.get("lotse", {}).get("sft", {}).get("backend") == "trl", "a preset file keeps its backend", failures)
+    refused = page.request.post(url + "api/presets/import", data={"file": {**document, "name": "walk-other", "lotse": {"sft": {"modules": {}, "backend": "deepspeed"}}}})
+    check(page, refused.status == 400 and "no training backend deepspeed" in refused.json().get("error", ""),
+          "a preset file with an unknown backend is refused", failures)
+    page.goto(url + "#/presets")
+    pill = page.locator("[data-testid=presets-lotse-backend][data-backend=trl]")
+    pill.first.wait_for()
+    states(trl="planned", lotse="planned")
+    page.reload()
+    pill.first.wait_for()
+    check(page, "not available" in pill.first.inner_text(), "a preset on a backend that this server lacks is marked", failures)
+    page.request.delete(f"{url}api/runs/{run}")
+    for name in ("walk-plain", "walk-trl"):
+        page.request.delete(f"{url}api/presets?command=sft&name={name}")
+
+    # 10. No module of this Lotse generates text: the vLLM switch says so.
+    states(trl="planned", lotse="planned")
+    open_page(page, url, "config")
+    page.get_by_test_id("section-general").click()
+    check(page, "No current module uses it." in page.locator("[data-key='luntu.lotse_vllm']").inner_text(), "the vLLM switch says that no current module uses it", failures)
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}'); localStorage.removeItem('luntu-lotse-experimental')")
+
+
 def hub_downloads(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     """The Hugging Face fields of System > Models and Datasets: a pasted link is read, suggestions show their sizes and are
     chosen with the keyboard, and a downloaded dataset is deleted as a whole after a question, by a command of the
@@ -2802,6 +3062,9 @@ def hub_downloads(page, url: str, theme: str, out: pathlib.Path, failures: list[
           "a raw file of the host folder says why it is read-only", failures)
 
 
+STEP_FLOW = ["step.batch", "step.forward", "step.loss", "step.backward", "step.gradient", "step.optimizer", "step.end"]
+
+
 def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str], only: str | None = None) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
@@ -2814,7 +3077,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     steps = (sidebar_and_dialogs, audit_events, sorting, worker_variants, settings_file, setup_images, locked_research, configuration, secrets, account_panel, image_versions, backups,
-             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, hub_downloads)
+             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, lotse_backends, hub_downloads)
     if theme == "light":
         steps = (parity_controls,) + steps
     if only:
@@ -2827,7 +3090,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
             page.screenshot(path=str(out / f"{theme}-failed-{step.__name__}.png"))
             page.keyboard.press("Escape")
             open_page(page, url, "overview")
-    for name in ("overview", "config", "models", "volumes", "backups"):
+    for name in () if only else ("overview", "config", "models", "volumes", "backups"):
         open_page(page, url, name)
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         page.screenshot(path=str(out / f"{theme}-{name}.png"))
@@ -2840,6 +3103,8 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
     context.close()
     page = None
+    if only:  # only the chosen steps
+        return
     other_research(browser, url, theme, out, failures)
     if theme == "light":
         limited(browser, url, out, failures)
@@ -3293,7 +3558,7 @@ def main() -> int:
     parser.add_argument("--out", default=".")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--control-only", action="store_true", help="walk only the control center (faster while working on it)")
-    parser.add_argument("--only", help="run only these steps of the control center, separated by commas (with --control-only)")
+    parser.add_argument("--only", help="run only these steps of the control center, separated by commas (implies --control-only)")
     args = parser.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -3301,11 +3566,11 @@ def main() -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         base = args.url.rstrip("/") + "/"
-        colors = {} if args.control_only else {t: walk(browser, base, t, out, args.offline, failures) for t in ("light", "dark")}
+        colors = {} if args.control_only or args.only else {t: walk(browser, base, t, out, args.offline, failures) for t in ("light", "dark")}
         for theme in () if args.offline else ("light", "dark"):
             control_center(browser, base, theme, out, failures, args.only)
         browser.new_context().new_page().request.post(base + "api/mock/reset")
-        if not args.control_only:
+        if colors:
             # System theme (the default) follows the browser's color scheme; the account menu switches it.
             context = browser.new_context(color_scheme="dark")
             page = context.new_page()

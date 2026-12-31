@@ -1,7 +1,10 @@
 """The Lotse modules as data: slots of the training loop, modules, their parameters and where they fit.
 
 Pure and free of torch, so that `lotse manifest` and the checks of a configuration run anywhere, and so that Luntu
-can read the same rules as JSON without importing Lotse.
+can read the same rules as JSON without importing Lotse. It imports nothing at import time, so that it also works
+loaded alone from another place (loaf vendors it); only `plugins()` needs the package. The backends are here as data
+too (`BACKENDS`, also the planned ones), with the phases of a training and each module's generated `needs`,
+`backends`, `lacks` and `sets` (document format 3).
 
 A **slot** is one step of the classical training loop that a module can take over. A slot holds at most one module:
 modules of one slot are alternatives, modules of different slots combine. An **instrument** (statistics, monitor)
@@ -51,9 +54,9 @@ def _p(name, kind, default, label, help_text, low=None, high=None, choices=None)
     return parameter
 
 
-# Every module: `requires` names instruments that Lotse adds by itself; `hooks` says where it plugs into MS-SWIFT
-# (pre: before the run, optimizer: the optimizer callback, callback: a trainer callback, loss: the loss function,
-# post: on the final checkpoint after the run).
+# Every module: `requires` names instruments that Lotse adds by itself; `hooks` says where it plugs into the training
+# (pre: before the run, optimizer: the optimizer, callback: a trainer callback, loss: the loss function, post: on the
+# final checkpoint after the run), through the plugin API of `lotse.api`.
 MODULES = [
     # ---- instruments ----
     {"id": "statistics", "number": "M0", "slot": None, "title": "Reference statistics", "stage": "ready",
@@ -92,41 +95,6 @@ MODULES = [
                    "gradient checkpointing off, which the saved memory pays for; keep: leave it as the run sets it.",
                    choices=("off", "keep"))]},
     # ---- before the run ----
-    {"id": "fisher-selection", "number": "M6a", "slot": "data", "title": "Fisher-guided data selection",
-     "stage": "experimental",
-     "summary": "Scores every row by its gradient in two views of the reference Fisher (anchor: where general text "
-                "is sensitive; frontier: where it is not) and trains on the share of rows that greedily maximizes "
-                "the paper's two log-determinant objective (2610.02593). Deviations: full-layer gradients at the "
-                "start model instead of LoRA gradients after a warm-up, the K-FAC diagonal of the statistics as "
-                "Fisher, a per-layer random sign projection, offline greedy instead of sieve streaming, no "
-                "perplexity gate, views scaled to unit mean norm.",
-     "commands": ["pt"], "methods": list(METHODS), "requires": ["statistics"], "hooks": ["pre"],
-     "papers": ["2610.02593"],
-     "params": [_p("share", "float", 0.5, "Share of rows", "Share of the rows MS-SWIFT would take (a file's #N, "
-                   "else all) that is kept; the paper gives a token budget, not a share.", 0.01, 1.0),
-                _p("frontier_weight", "float", 1.0, "Frontier weight", "α: weight of the frontier term; the paper "
-                   "used 1 and tested 0.5 to 4.", 0.0, 10.0),
-                _p("scale", "float", 20.0, "Scale", "β = γ: scale of both covariance sums; the paper used 20 and "
-                   "tested 5 to 50.", 0.1, 1000.0),
-                _p("dimension", "int", 8192, "Projected size", "Coordinates the views are projected to; the paper "
-                   "used 8192 and tested 1024 to 16384.", 64, 65536),
-                _p("layers", "choice", "attention", "Layers", "attention: the q, k, v and o projections, as the "
-                   "paper's LoRA; all: every linear layer.", choices=("attention", "all")),
-                _p("score", "choice", "fisher", "Scoring", "fisher: the paper's objective; random: the same number "
-                   "of rows at random by the run's seed, nothing measured (the control).",
-                   choices=("fisher", "random"))]},
-    {"id": "cost-placement", "number": "M1", "slot": "placement", "title": "Placement by side-effect cost",
-     "stage": "experimental",
-     "summary": "Ranks every linear layer by how much of the training signal it can carry per predicted side effect, "
-                "cross-fitted on two halves of the data, and trains LoRA only on the best ones.",
-     "commands": ["pt", "sft"], "methods": LORA, "requires": ["statistics"], "hooks": ["pre"],
-     "papers": ["this study"],
-     "params": [_p("share", "float", 0.25, "Share of layers", "Share of the linear layers that get an adapter.",
-                   0.01, 1.0),
-                _p("rows", "int", 64, "Data rows", "Training rows whose gradients are measured.", 4, 4096),
-                _p("choose", "choice", "cost", "Choice", "cost: the layers with the best cross-fitted cost; random: "
-                   "the same number of layers at random by the run's seed, without measuring (the control).",
-                   choices=("cost", "random"))]},
     {"id": "curvature-init", "number": "M11", "slot": "init", "title": "Curvature-whitened adapter start",
      "stage": "experimental",
      "summary": "Starts LoRA's A along the input directions of the training rows' gradient whitened by the reference "
@@ -167,30 +135,6 @@ MODULES = [
                 "each batch.",
      "commands": ["pt", "sft"], "methods": list(METHODS), "requires": [], "hooks": ["callback"],
      "papers": ["2609.40089"], "params": []},
-    {"id": "tfidf-loss", "number": "M10", "slot": "loss", "title": "Information-weighted loss",
-     "stage": "experimental",
-     "summary": "Weights each token's loss by tf·idf: its count in its own sequence times its inverse document "
-                "frequency in the training data, normalized to mean 1 per batch. Measured against memorization of "
-                "spans, not against forgetting (2609.11029).",
-     "commands": ["pt", "sft"], "methods": list(METHODS), "requires": [], "hooks": ["pre", "loss"],
-     "papers": ["2609.11029"],
-     "params": [_p("strength", "float", 1.0, "Strength", "Exponent of the weights: 1 as in the paper, 0 is plain "
-                   "cross-entropy (Lotse's variant).", 0.0, 4.0),
-                _p("clip", "float", 0.0, "Largest weight", "No token weighs more than this many times the mean; 0 "
-                   "clips nothing, as in the paper.", 0.0, 100.0)]},
-    {"id": "masked-input", "number": "M9", "slot": "loss", "title": "Masked-input regularization",
-     "stage": "experimental",
-     "summary": "Adds λ times the next-token loss of a second forward pass on the batch with randomly masked inputs, "
-                "each token masked with a rate drawn per sequence from U(r_min, r_max), for small corpora read for "
-                "many epochs (2606.06888). Deviations: the tokenizer's mask, padding or end-of-text token instead "
-                "of a new [MASK] token; tested by the paper in pre-training from scratch, not in continued "
-                "pre-training. Costs a second forward pass per step.",
-     "commands": ["pt"], "methods": list(METHODS), "requires": [], "hooks": ["loss", "callback"],
-     "papers": ["2606.06888"],
-     "params": [_p("weight", "float", 0.4, "Weight λ", "Weight of the masked-input loss; the paper used 0.4, 0 is "
-                   "plain cross-entropy.", 0.0, 4.0),
-                _p("rate_min", "float", 0.0, "Lowest mask rate", "r_min; the paper used 0.", 0.0, 1.0),
-                _p("rate_max", "float", 0.5, "Highest mask rate", "r_max; the paper used 0.5.", 0.0, 1.0)]},
     {"id": "input-projection", "number": "M3", "slot": "gradient", "title": "Protected input directions",
      "stage": "experimental",
      "summary": "Keeps the LoRA down factor A orthogonal to the main input directions of general text, before training "
@@ -202,32 +146,6 @@ MODULES = [
                    "are protected, limited by the directions kept by the statistics.", 0.0, 0.999),
                 _p("max_directions", "int", 512, "At most", "Upper limit of protected directions per layer; the "
                    "statistics keep `rank` directions.", 0, 4096)]},
-    {"id": "self-probe", "number": "M14", "slot": "gradient", "title": "Self-probe gradient scaling",
-     "stage": "experimental",
-     "summary": "Shrinks, coordinate by coordinate and smoothed over steps, the parts of each update that would raise "
-                "the loss of reference-text anchors and of the start model's own greedy answers to probe texts it "
-                "wrote after two anchors (CPLUS, 2609.32771); the preservation gradient is measured at the start of "
-                "every epoch. Lotse's adaptation: anchors are chunks of the reference text instead of question-"
-                "answer pairs, probes and answers have fixed token lengths, and the gradient is measured without "
-                "dropout. Needs reference.dataset.",
-     "commands": ["pt", "sft"], "methods": list(METHODS), "requires": [], "hooks": ["pre", "optimizer"],
-     "papers": ["2609.32771"],
-     "params": [_p("anchors", "int", 32, "Anchors", "Chunks of reference text whose loss is protected; the paper "
-                   "swept 4 to 128 without a default.", 2, 4096),
-                _p("probes", "int", 512, "Self-probes", "Probe texts the start model writes and answers; the paper "
-                   "used 512.", 1, 8192),
-                _p("context", "int", 2, "Anchors per probe", "Anchors shown to the start model before it writes a "
-                   "probe; the paper used 2.", 1, 16),
-                _p("temperature", "float", 0.8, "Temperature", "Sampling temperature of the probe texts; the paper "
-                   "used 0.8.", 0.05, 2.0),
-                _p("probe_tokens", "int", 64, "Probe length", "Tokens of each probe text (Lotse's choice).", 4,
-                   1024),
-                _p("answer_tokens", "int", 16, "Answer length", "Tokens of the start model's greedy answer to each "
-                   "probe (Lotse's choice).", 1, 1024),
-                _p("blend", "float", 0.5, "Anchor weight", "λ in λ·g_anchors + (1 − λ)·g_probes; the paper used 0.5.",
-                   0.0, 1.0),
-                _p("smoothing", "float", 0.9, "Mask smoothing", "β of the moving average of the keep/drop mask; the "
-                   "paper used 0.9.", 0.0, 0.999)]},
     {"id": "dual-null", "number": "M15", "slot": "gradient", "title": "Dual-null LoRA",
      "stage": "planned",
      "summary": "Keeps LoRA updates in the null space that leaves the chat behaviour of an instruct model unchanged.",
@@ -241,41 +159,6 @@ MODULES = [
      "papers": ["2610.09835"],
      "params": [_p("epsilon", "float", 1e-4, "Head epsilon", "Adam epsilon of the output projection; the paper used "
                    "1e-4 and tested 1e-5 to 1e-3.", 1e-10, 1e-2)]},
-    {"id": "component-lr", "number": "M12", "slot": "optimizer", "title": "Per-component learning rates",
-     "stage": "experimental",
-     "summary": "Gives every rank-one component of a LoRA adapter its own effective learning rate (AnLR-LoRA, "
-                "2609.05885): after each Adam step its change is scaled up when the component moves slowly and its "
-                "Adam signal-to-noise ratio is high, with mean 1 per layer. The paper does not state its EMA "
-                "coefficient and warmup; Lotse uses 0.9 and 500 steps from the paper's sweeps. Needs an Adam-type "
-                "optimizer.",
-     "commands": ["pt", "sft", "rlhf"], "methods": LORA, "requires": [], "hooks": ["optimizer"],
-     "papers": ["2609.05885"],
-     "params": [_p("alpha", "float", 2.0, "Velocity weight", "α: how strongly slow components gain; the paper used "
-                   "2.0.", 0.0, 10.0),
-                _p("beta", "float", 1.0, "SNR weight", "β: how strongly components with a reliable Adam direction "
-                   "gain; the paper used 1.0.", 0.0, 10.0),
-                _p("kappa", "float", 3.0, "Clamp", "κ: no multiplier leaves [1/κ, κ] before the mean "
-                   "normalization; the paper used 3.0.", 1.0, 100.0),
-                _p("ema", "float", 0.9, "Velocity EMA", "ρ of the velocity's moving average; the paper swept 0.9 to "
-                   "0.999 without stating its value.", 0.0, 0.9999),
-                _p("warmup", "int", 500, "Warmup steps", "Steps with every multiplier 1; the paper swept 500 to 4000 "
-                   "without stating its value.", 0, 1000000)]},
-    {"id": "step-search", "number": "M13", "slot": "optimizer", "title": "Step-size search",
-     "stage": "experimental",
-     "summary": "Keeps the optimizer's step direction and chooses its length in [0, bound] times the step from a "
-                "quadratic model of the loss on the same batch (ZFO, 2610.02190). MS-SWIFT gives no closure, so "
-                "the batch is captured from the training forward and replayed: three extra forward passes per step "
-                "instead of the paper's two, and the slope is a central difference instead of the backward pass's "
-                "(the trainer's gradient is clipped). Third-order models are left out. Needs float32 trained "
-                "weights.",
-     "commands": ["pt", "sft"], "methods": list(METHODS), "requires": [], "hooks": ["optimizer"],
-     "papers": ["2610.02190"],
-     "params": [_p("bound", "float", 3.0, "Search bound", "β: the longest step in multiples of the optimizer's; "
-                   "the paper's simple initial choice is 3.", 0.01, 100.0),
-                _p("epsilon", "float", 1e-3, "Probe distance", "ε: distance of the two probes along the unit "
-                   "direction; the paper used 1e-3.", 1e-7, 1.0),
-                _p("model", "choice", "taylor2", "Local model", "taylor2: the quadratic model (the authors' code "
-                   "default); pade2: its [1/1] Padé form, endpoints only.", choices=("taylor2", "pade2"))]},
     {"id": "proximal-distillation", "number": "M8", "slot": "target", "title": "Information-proximal self-distillation",
      "stage": "planned",
      "summary": "Trains toward the closest distribution within a budget of teacher information. Research only.",
@@ -373,25 +256,6 @@ NOTES = {
             "Not for weighted loss scales or ZeRO-3; token_acc becomes lotse_token_acc",
         ],
     },
-    "fisher-selection": {
-        "pros": [
-            "May adapt with less forgetting by training on fewer, better chosen rows",
-            "The paper reports large token savings on medical continued pre-training",
-        ],
-        "cons": [
-            "Needs a gradient pass over the candidate rows before training",
-            "Drops data; our simplified version is not yet measured",
-        ],
-    },
-    "cost-placement": {
-        "pros": [
-            "Fewer adapters: smaller files and fewer layers to disturb",
-        ],
-        "cons": [
-            "Worse in our pilot (share 0.25): less gain and more forgetting",
-            "Needs statistics and a gradient pass first; no published support",
-        ],
-    },
     "curvature-init": {
         "pros": [
             "May learn faster or better than a random start",
@@ -440,25 +304,6 @@ NOTES = {
             "Scores extra candidates each step and needs a specialist model trained first",
         ],
     },
-    "tfidf-loss": {
-        "pros": [
-            "May reduce word-for-word memorization of training text",
-            "Almost free in compute",
-        ],
-        "cons": [
-            "In our pilot the gain was clearly worse than plain training",
-            "The paper did not show less forgetting",
-        ],
-    },
-    "masked-input": {
-        "pros": [
-            "May generalize better when a small corpus is read for many epochs",
-        ],
-        "cons": [
-            "A second forward pass every step costs time",
-            "Tested in pre-training from scratch only; not yet measured by us",
-        ],
-    },
     "input-projection": {
         "pros": [
             "May cut forgetting strongly: KL 1.17 to 0.20 in our single pilot",
@@ -467,15 +312,6 @@ NOTES = {
         "cons": [
             "May learn less: gain fell from 0.38 to 0.24 nats in our pilot",
             "For full training it is an untested extrapolation",
-        ],
-    },
-    "self-probe": {
-        "pros": [
-            "May reduce forgetting even when only little reference data is available",
-        ],
-        "cons": [
-            "Anchor gradients and probe generation cost extra compute",
-            "May slow learning by shrinking updates; our variant is not yet measured",
         ],
     },
     "dual-null": {
@@ -495,24 +331,6 @@ NOTES = {
         "cons": [
             "Full training only; a frozen LoRA head has nothing to protect",
             "May do little if the new data adds no new vocabulary",
-        ],
-    },
-    "component-lr": {
-        "pros": [
-            "May use the LoRA rank better and be less sensitive to the learning rate",
-        ],
-        "cons": [
-            "Aims at task quality, not at less forgetting",
-            "No effect in the first 500 steps by default; not yet measured by us",
-        ],
-    },
-    "step-search": {
-        "pros": [
-            "May reduce learning-rate tuning by choosing each step's length",
-        ],
-        "cons": [
-            "Three extra forward passes per step: clearly slower",
-            "Fits the current batch only, so it may not reduce forgetting",
         ],
     },
     "proximal-distillation": {
@@ -577,21 +395,14 @@ COSTS = {
     "statistics": "Once per model and reference text, then cached",
     "monitor": "Forward passes over the reference chunks on every log step",
     "lean-loss": "The head's matrix product once more per step; no gradient checkpointing",
-    "fisher-selection": "A gradient pass over the training rows before training",
-    "cost-placement": "A gradient pass over sample rows before training",
     "curvature-init": "A gradient pass before training",
     "replay": "More training rows: the share longer",
     "settle-stop": "Negligible: one norm per matrix every step",
     "spaced-replay": "Bookkeeping per replayed row",
     "replay-on-demand": "Scores extra candidates every step",
-    "tfidf-loss": "Negligible",
-    "masked-input": "A second forward pass every step",
     "input-projection": "A small projection after every step",
-    "self-probe": "Probe answers before training, anchor gradients every epoch, a mask every step",
     "dual-null": "Projections every step",
     "head-epsilon": "Negligible",
-    "component-lr": "Negligible: vector operations every step",
-    "step-search": "Three extra forward passes every step",
     "proximal-distillation": "A teacher pass every step",
     "speculative-distillation": "Text generation during training",
     "terminal-averaging": "Negligible",
@@ -599,8 +410,12 @@ COSTS = {
     "graft": "Writes a complete model after training",
     "mix-merge": "Several complete runs",
 }
+# Backend features that a module needs beyond what its hooks, methods and commands imply (`needs` below adds those;
+# `complete` generates each module's `needs` and `backends`): optimizer_regroup changes the optimizer's parameter
+# groups or reads its state, model_forward runs the model inside a step (the monitor for its measured KL).
+NEEDS = {"head-epsilon": ["optimizer_regroup"], "monitor": ["model_forward"]}
 # Modules that read the reference text themselves; a module that requires the statistics reads it through them.
-READS_REFERENCE = {"statistics", "monitor", "self-probe", "replay"}
+READS_REFERENCE = {"statistics", "monitor", "replay"}
 # The values that modules add to MS-SWIFT's training log.
 METRICS = {
     "lotse_kl": {"label": "Forgetting, measured", "unit": "nats per token", "module": "monitor",
@@ -609,14 +424,6 @@ METRICS = {
                            "help": "Predicted from the reference statistics: ½ tr(G ΔW Σ ΔWᵀ), summed over the layers"},
     "lotse_token_acc": {"label": "Token accuracy", "unit": "share", "module": "lean-loss",
                         "help": "Next tokens the model ranks first, as MS-SWIFT's token_acc"},
-    "lotse_masked_loss": {"label": "Masked-input loss", "unit": "nats per token", "module": "masked-input",
-                          "help": "Next-token loss on the inputs with masked tokens"},
-    "lotse_component_lr_spread": {"label": "Learning-rate spread", "unit": "ratio", "module": "component-lr",
-                                  "help": "Largest over smallest component multiplier"},
-    "lotse_step_multiplier": {"label": "Step length", "unit": "× the optimizer's step", "module": "step-search",
-                              "help": "The step length that the search chose"},
-    "lotse_self_probe_conflicts": {"label": "Conflicting updates", "unit": "share", "module": "self-probe",
-                                   "help": "Share of update coordinates scaled down for conflicting with the probes"},
     "lotse_averaged_snapshots": {"label": "Averaged snapshots", "unit": "count", "module": "terminal-averaging",
                                  "help": "Snapshots in the final average"},
     "lotse_frozen_share": {"label": "Settled matrices", "unit": "share", "module": "settle-stop",
@@ -626,19 +433,199 @@ METRICS = {
 }
 SWIFT = "4.6.2"  # the MS-SWIFT version that this release is tested with
 
+# ---------------------------------------------------------------- backends
+
+FORMAT = 3  # of the manifest document
+# The features a backend may have and a module may need (lotse-backend.md, section 3.5.3).
+FEATURES = ("autograd_loss", "token_weights", "optimizer_regroup", "model_forward", "full", "qlora", "rlhf",
+            "multi_gpu", "generate")
+DEFAULT_BACKEND = "swift"
+# The keys of a backend that its shim declares as CAPABILITIES (tests/test_backends.py keeps them equal); the others
+# describe it for Luntu.
+CAPABILITY_KEYS = ("title", "package", "commands", "arguments", "hooks", "features")
+# What Luntu sends to every training besides the modules' own (lotse-in-luntu.md, "What Lotse provides first", L3).
+_LORA_RUN = ["model", "model_type", "template", "dataset", "val_dataset", "split_dataset_ratio", "output_dir",
+             "tuner_type", "adapters", "lora_rank", "lora_alpha", "lora_dropout", "target_modules", "target_regex",
+             "max_length", "truncation_strategy", "per_device_train_batch_size", "per_device_eval_batch_size",
+             "gradient_accumulation_steps", "num_train_epochs", "max_steps", "learning_rate", "lr_scheduler_type",
+             "warmup_ratio", "warmup_steps", "weight_decay", "adam_beta1", "adam_beta2", "adam_epsilon",
+             "max_grad_norm", "seed", "data_seed", "save_steps", "save_total_limit", "logging_steps", "eval_steps",
+             "torch_dtype", "gradient_checkpointing", "add_version", "check_model", "report_to"]
+# Every backend, also the planned ones: as data, so that the manifest reads them without importing a shim. `stage` as
+# for modules; `kind` training or generation; `image` the kind of image it runs in (the runner maps it to its pinned
+# image); `package` what must be installed; `arguments` the MS-SWIFT names it takes ("all", or a list; BKD-4) and
+# `ignored` those it takes without effect; `model_types` "all" or the `model_type`s of config.json it trains.
+BACKENDS = {
+    "swift": {
+        "title": "MS-SWIFT", "kind": "training", "stage": "ready", "image": "swift", "package": "swift",
+        "versions": {"ms-swift": SWIFT},
+        "summary": "ModelScope's training framework, which Luntu trains with today; runs every Lotse module.",
+        "pros": ["Every module, method and command", "MS-SWIFT's own templates, evaluation and export"],
+        "cons": ["Its training loop is generic Python: the slowest of the backends per step"],
+        "commands": ["pt", "sft", "rlhf"], "methods": ["lora", "qlora", "full"], "model_types": "all",
+        "arguments": "all", "ignored": [],
+        "hooks": ["pre", "optimizer", "callback", "loss", "post"],
+        "features": ["autograd_loss", "token_weights", "optimizer_regroup", "model_forward", "full", "qlora", "rlhf",
+                     "multi_gpu"],
+    },
+    "trl": {
+        "title": "TRL", "kind": "training", "stage": "planned", "image": "trl", "package": "trl",
+        "versions": {"trl": "1.21.0", "transformers": "5.27.1", "peft": "0.22.0", "torch": "2.16.0"},
+        "summary": "Hugging Face's trainer library with its own image; every module that keeps to Lotse's plugin API.",
+        "pros": ["A stable public API and a large community", "Newer transformers and PEFT than MS-SWIFT allows"],
+        "cons": ["Conversations use the tokenizer's chat template, not MS-SWIFT's", "No preference training yet"],
+        "commands": ["pt", "sft"], "methods": ["lora", "qlora", "full"], "model_types": "all",
+        "arguments": _LORA_RUN + ["quant_bits", "quant_method", "freeze_parameters_regex", "packing"],
+        "ignored": ["add_version", "check_model"],
+        "hooks": ["pre", "optimizer", "callback", "loss", "post"],
+        "features": ["autograd_loss", "token_weights", "optimizer_regroup", "model_forward", "full", "qlora",
+                     "multi_gpu"],
+    },
+    "lotse": {
+        "title": "Lotse engine", "kind": "training", "stage": "planned", "image": "swift", "package": "lotse_engine",
+        "versions": {},
+        "summary": "Lotse's own training loop in Rust and CUDA: LoRA on one GPU, the modules' Python before and after.",
+        "pros": ["Faster steps: fused LoRA, loss and optimizer kernels"],
+        "cons": ["LoRA on one GPU and Qwen3 models only", "No resume: it writes no optimizer state",
+                 "Modules that change the loss by autograd or run the model inside a step do not run"],
+        "commands": ["pt", "sft"], "methods": ["lora"], "model_types": ["qwen3"],
+        "arguments": list(_LORA_RUN),
+        "ignored": ["add_version", "check_model", "report_to", "gradient_checkpointing"],
+        "hooks": ["pre", "optimizer", "callback", "loss", "post"],
+        "features": ["token_weights"],
+    },
+    "vllm": {
+        "title": "vLLM", "kind": "generation", "stage": "planned", "image": "swift", "package": "vllm",
+        "versions": {"vllm": "0.34.0"},
+        "summary": "Generates and scores text for modules, with LoRA adapters from checkpoint folders; does not train. "
+                   "No current module uses it.",
+        "pros": ["Much faster text generation than the model's own"],
+        "cons": ["Shares the one GPU with the training: runs only before, after or between steps"],
+        "commands": [], "methods": [], "model_types": "all", "arguments": [], "ignored": [],
+        "hooks": [], "features": ["generate"],
+    },
+}
+# Why a module does not run on a backend, as the end of "Not on <backend>: …", for each hook or feature it lacks.
+LACKS = {"pre": "prepares the training", "optimizer": "acts on the optimizer", "callback": "acts in the training loop",
+         "loss": "replaces the loss", "post": "works on the checkpoint",
+         "autograd_loss": "computes its loss through autograd", "token_weights": "weights the tokens of the loss",
+         "optimizer_regroup": "changes the optimizer's parameter groups",
+         "model_forward": "runs the model inside a training step", "full": "needs full training",
+         "qlora": "needs QLoRA", "rlhf": "needs preference training", "multi_gpu": "needs several GPUs",
+         "generate": "generates text"}
+# The MS-SWIFT arguments that a module's `prepare` may set (tests/test_backends.py reads them from the sources; a
+# plugin's are read from its file), so that Luntu refuses an argument the backend does not take before the start.
+SETS = {"lean-loss": ["gradient_checkpointing"], "replay": ["dataset"]}
+# Modules that generate text: the phase "generate" offers them a choice of generator. None yet; the phase and the vllm
+# backend give a generating module or plugin its place.
+GENERATES = ()
+
+
+def training_backends() -> list:
+    return [name for name, backend in BACKENDS.items() if backend["kind"] == "training"]
+
+
+def needs(entry: dict) -> list:
+    """The features that a module needs: its declared `needs` (NEEDS, or a plugin's own), `autograd_loss` for a loss
+    hook unless it declares the `token_weights` form, and the method or command it is limited to (`full`, `qlora`,
+    `rlhf`)."""
+    found = list(entry.get("needs", []))
+    if "loss" in entry["hooks"] and "token_weights" not in found:
+        found.append("autograd_loss")
+    methods = entry["methods"]
+    if "lora" not in methods and len(methods) == 1:
+        found.append(methods[0])
+    if entry["commands"] == ["rlhf"]:
+        found.append("rlhf")
+    return sorted(set(found))
+
+
+def missing(entry: dict, backend: str) -> list:
+    """The hooks and features of a module that the backend lacks; empty when the module runs there."""
+    capability = BACKENDS[backend]
+    return ([h for h in entry["hooks"] if h not in capability["hooks"]]
+            + [f for f in needs(entry) if f not in capability["features"]])
+
+
+def complete(entry: dict) -> dict:
+    """The module with its generated `needs`, `backends` (the training backends whose hooks and features cover it),
+    `lacks` (each other training backend: why not) and `sets`."""
+    entry["needs"] = needs(entry)
+    entry["backends"], entry["lacks"] = [], {}
+    for name in training_backends():
+        lacking = missing(entry, name)
+        if lacking:
+            entry["lacks"][name] = " and ".join(LACKS[x] for x in lacking)
+        else:
+            entry["backends"].append(name)
+    entry["sets"] = sorted(set(entry.get("sets", [])) | set(SETS.get(entry["id"], [])))
+    return entry
+
+
+def backends_table() -> dict:
+    """The manifest's top-level `backends`, in the order Luntu offers them: each backend's description, capabilities
+    and whether it is installed here (a planned backend never is)."""
+    import importlib.util
+    return {name: {"id": name, **backend, "available": backend["stage"] != "planned"
+                   and importlib.util.find_spec(backend["package"]) is not None}
+            for name, backend in BACKENDS.items()}
+
+
+def phases() -> list:
+    """The phases of a training and where each runs: `launcher` (Lotse's Python before or after the backend's
+    training, the same on every backend), `backend` (the step's backend) or `module` (inside a module, by the first of
+    its `choices` unless the step chooses another). `modules` names those that use the phase besides its slots'."""
+    python = [{"id": "python", "title": "Python", "backend": None}]
+    found = []
+    for phase, title in (("before", "Before training"), ("step", "Every step"), ("after", "After training"),
+                         ("outer", "Across runs")):
+        step = phase == "step"
+        found.append({"id": phase, "title": title, "slots": [s["id"] for s in SLOTS if s["phase"] == phase],
+                      "runs": "backend" if step else "launcher", "modules": [],
+                      "choices": [{"id": n, "title": BACKENDS[n]["title"], "backend": n} for n in training_backends()]
+                      if step else python})
+    found.append({"id": "generate", "title": "Text generation", "slots": [], "runs": "module",
+                  "modules": list(GENERATES),
+                  "choices": [{"id": "model", "title": "The model's own generation", "backend": None},
+                              *({"id": n, "title": b["title"], "backend": n} for n, b in BACKENDS.items()
+                                if "generate" in b["features"])]})
+    return found
+
+
+def sets_in(path: str) -> list:
+    """The literal argument names of the `step.set(...)` calls in a plugin's file, read without running it."""
+    import ast
+    with open(path, encoding="utf-8") as stream:
+        tree = ast.parse(stream.read())
+    return sorted({node.args[0].value for node in ast.walk(tree) if isinstance(node, ast.Call)
+                   and isinstance(node.func, ast.Attribute) and node.func.attr == "set"
+                   and isinstance(node.func.value, ast.Name) and node.func.value.id == "step" and node.args
+                   and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str)})
+
+
 for _module in MODULES:
     _module["source"] = "lotse"
     _module["pros"], _module["cons"] = NOTES[_module["id"]]["pros"], NOTES[_module["id"]]["cons"]
     _module["cost"] = COSTS[_module["id"]]
     _module["reads_reference"] = _module["id"] in READS_REFERENCE
+    _module["needs"] = list(NEEDS.get(_module["id"], []))
+    complete(_module)
 BY_ID = {module["id"]: module for module in MODULES}
 INSTRUMENTS = tuple(module["id"] for module in MODULES if module["slot"] is None)
 
 
 def plugins(value: str | None = None) -> tuple[dict, dict, list]:
-    """`(entries, paths, problems)` of the admin plugins in LOTSE_PLUGINS (see `lotse.plugins`)."""
-    from . import plugins as found
-    return found.discover(BY_ID, SLOT_IDS, COMMANDS, METHODS, STAGES, INSTRUMENTS, value)
+    """`(entries, paths, problems)` of the admin plugins in LOTSE_PLUGINS (see `lotse.plugins`), each entry with its
+    generated `needs` and `backends`. This file loaded alone, outside the package, offers no plugins."""
+    try:
+        from . import plugins as found
+    except ImportError:
+        return {}, {}, []
+    entries, paths, problems = found.discover(BY_ID, SLOT_IDS, COMMANDS, METHODS, STAGES, INSTRUMENTS, value)
+    for module_id, entry in entries.items():
+        entry["sets"] = sets_in(paths[module_id])
+        complete(entry)
+    return entries, paths, problems
 
 
 def by_id() -> dict:
@@ -651,6 +638,6 @@ def manifest(version: str) -> dict:
     """The document that `lotse manifest` prints and Luntu reads; `plugin_problems` lists the plugins that were left
     out and why, for the admin."""
     entries, _paths, problems = plugins()
-    return {"format": 1, "lotse": version, "swift": SWIFT, "commands": list(COMMANDS), "methods": list(METHODS),
-            "slots": SLOTS, "modules": MODULES + list(entries.values()), "metrics": METRICS,
-            "plugin_problems": problems}
+    return {"format": FORMAT, "lotse": version, "swift": SWIFT, "commands": list(COMMANDS), "methods": list(METHODS),
+            "slots": SLOTS, "phases": phases(), "modules": MODULES + list(entries.values()), "metrics": METRICS,
+            "backends": backends_table(), "default_backend": DEFAULT_BACKEND, "plugin_problems": problems}

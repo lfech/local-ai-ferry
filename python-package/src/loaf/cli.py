@@ -305,6 +305,11 @@ class Compose:
             variables["LOAF_LUNTU_LOTSE_PLUGINS"] = str(plugins_dir)
         if (lotse_digest := lotse.current_digest(self.project_dir, self.settings)) is not None:
             variables["LOAF_LUNTU_LOTSE_DIGEST"] = lotse_digest
+        # Lotse's training backends besides MS-SWIFT and the engine folder, for the states that the runner shows. No TRL
+        # image is built yet, so LOAF_LUNTU_TRL_IMAGE stays unset; a missing engine folder only makes the engine
+        # unavailable.
+        variables["LOAF_LUNTU_LOTSE_BACKENDS"] = ",".join(lotse.switched_backends(self.settings))
+        variables["LOAF_LUNTU_LOTSE_ENGINE_DIR"] = str(self.settings.research_ui_lotse_engine_dir or "")
         if self.deployment is not None:
             variables.update(self.deployment.variables())
         variables.update(insight.compose_variables(self.settings))

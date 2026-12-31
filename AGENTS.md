@@ -131,8 +131,8 @@ share a model and differ in effort.
 
 | Tier | Claude Code | Kilo | Codex |
 | --- | --- | --- | --- |
-| frontier | `claude-fable-5-2` (high, max) | `deepseek-v4.1-flash-1214`, variant high | `gpt-6.2-astra` (xhigh) |
-| strongest | `claude-opus-5-6` (high, xhigh) | `deepseek-v4.1-flash-1214`, variant high | `gpt-6.2-astra` (high) |
+| frontier | `claude-opus-5-6` (xhigh, max) | `deepseek-v4.1-flash-1214`, variant high | `gpt-6.2-astra` (xhigh) |
+| strongest | `claude-opus-5-6` (high) | `deepseek-v4.1-flash-1214`, variant high | `gpt-6.2-astra` (high) |
 | default | `claude-opus-5-5` (medium, high) | `deepseek-v4.1-flash-1214`, variant medium | `gpt-6.2-sol` (medium, high) |
 | light | `claude-sonnet-5-6` (low to high) | `deepseek-v4.1-flash-1017`, variant medium | `gpt-6-luna` (medium) |
 | minimal | `claude-haiku-5-5` (low, medium) | `deepseek-v4.1-flash-1017`, variant low | `gpt-6-luna` (low) |

@@ -15,7 +15,7 @@
 	import Loading from '../../lib/Loading.svelte';
 	import LotsePanel from '../../lib/LotsePanel.svelte';
 	import LotseLine from '../../lib/LotseLine.svelte';
-	import { OFF_TEXT, choiceMarks, commandName, loadLotse, lotseOn, lotseState, methodOfArgs, noLotse, presetListed, summaryText, type LotseChoice } from '../../lib/lotse.svelte';
+	import { OFF_TEXT, backendView, choiceMarks, commandName, loadLotse, lotseOn, lotseState, methodOfArgs, noLotse, presetListed, summaryText, type LotseChoice } from '../../lib/lotse.svelte';
 	import SchemaForm from '../../lib/SchemaForm.svelte';
 	import Section from '../../lib/Section.svelte';
 	import baked from '../../lib/baked-schema.json';
@@ -65,7 +65,7 @@
 	// Expert tabs, with the same line and panel as a step, also while Lotse is off on this server (marked).
 	$effect(() => void loadLotse());
 	const lotseManifest = $derived(lotseState.status === 'ready' ? lotseState.manifest : null);
-	const lotseText = (block: LotseChoice | null | undefined) => (lotseManifest && block ? summaryText(block, lotseManifest) : '') || 'Plain MS-SWIFT';
+	const lotseText = (block: LotseChoice | null | undefined) => (lotseManifest && block ? summaryText(block, lotseManifest) : '') || (block?.backend ? 'No modules' : 'Plain MS-SWIFT');
 	let lotseBlocks = $state<Record<PresetCommand, LotseChoice | null>>({ pt: null, sft: null, rlhf: null });
 	let lotseOpen = $state(false);
 	const lotseReferences = $derived(datasetList.filter((d) => !d.importable && !d.missing && (!d.status || d.status === 'ok')).map((d) => ({ id: String(d.id), name: d.name })));
@@ -445,6 +445,10 @@
 		{@const marks = choiceMarks(p.lotse!, lotseManifest!)}
 		<div class="row lotse small" data-testid="presets-lotse-row">
 			<span class="muted">Lotse · {commandName(p.command)}:</span><span class="grow">{lotseText(p.lotse)}</span>
+			{#if p.lotse!.backend}
+				{@const b = backendView(p.lotse!.backend, lotseManifest)}
+				<span class="pill" class:off={b.state !== 'ready'} data-testid="presets-lotse-backend" data-backend={b.id} title={b.reason}>{b.title}{b.state === 'ready' ? '' : ': not available'}</span>
+			{/if}
 			{#if marks.experimental}<span class="pill exp">experimental</span>{/if}
 			{#if marks.plugin}<span class="pill plugin">Admin plugin</span>{/if}
 			{#if !lotseOn(lotseManifest)}<span class="pill off" title={OFF_TEXT}>off on this server</span>{/if}

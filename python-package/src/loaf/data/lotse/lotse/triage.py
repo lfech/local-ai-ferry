@@ -223,7 +223,10 @@ def analyse(results: list[dict], rules: dict) -> dict:
     plain_steps = mean(r.get("time_steps") for r in plain)
     plain_seconds = mean(r.get("train_seconds") for r in plain)
     plain_memory = mean(r.get("time_peak_memory_bytes") for r in plain)
-    reads_reference = {m["id"] for m in manifest.MODULES if m.get("reads_reference")}
+    # A module reads the reference text itself, or through an instrument it requires (the statistics are measured
+    # on the reference fit part): the plan's rule F = min(F, F_w) covers both (method-triage.md section 3.2).
+    direct = {m["id"] for m in manifest.MODULES if m.get("reads_reference")}
+    reads_reference = direct | {m["id"] for m in manifest.MODULES if set(m.get("requires") or []) & direct}
 
     def judge_cells(cells, hull, kl_key):
         dgs, ratios = [], []
@@ -358,6 +361,61 @@ def gate(row: dict, arms: dict, band: float):
     row["status"], row["gate"] = "pass", ("pass; E = -1 needs Φ ≥ 2 in confirmation" if row["E"] < 0 else "pass")
 
 
+# ---------------------------------------------------------------- confirmation
+
+T_975 = {1: 12.706, 2: 4.303, 3: 3.182, 4: 2.776, 5: 2.571, 6: 2.447, 7: 2.365, 8: 2.306, 9: 2.262}
+
+
+def interval(values: list[float]):
+    """Mean and the two-sided 95 % t interval of `values`; None for fewer than two."""
+    if len(values) < 2:
+        return None
+    m = stats.mean(values)
+    half = T_975.get(len(values) - 1, 1.96) * stats.stdev(values) / math.sqrt(len(values))
+    return m, m - half, m + half
+
+
+def confirm(results: list[dict], rules: dict) -> dict:
+    """The confirmation rule of the rules file: each arm's unscaled cell against the envelope of the same seed
+    (plain and scaled plain of that seed only), the 95 % interval of the paired Δg per rate, a pass at 2 of 3
+    rates with the interval above 0; a speed arm passes with time ratio ≤ 0.85 and every lower bound ≥ -0.10."""
+    gain_key = rules.get("gain", "cloze_gain")
+    prefixes = tuple(rules.get("baseline", ["plain"]))
+
+    def baseline(arm):
+        return arm in prefixes or any(arm.startswith(p + "-x") for p in prefixes)
+
+    seeds = sorted({r["seed"] for r in results if r["arm"] == rules.get("plain", "plain")})
+    hulls = {seed: envelope([r for r in results if r["seed"] == seed], baseline, gain_key) for seed in seeds}
+    plain = [r for r in results if r["arm"] == rules.get("plain", "plain")]
+    plain_seconds = mean(r.get("train_seconds") for r in plain)
+    out = {}
+    for arm, meta in rules["arms"].items():
+        cells = [r for r in results if r["arm"] == arm]
+        if not cells:
+            continue
+        rates = {}
+        for rate in sorted({c["rate"] for c in cells}):
+            deltas = []
+            for c in (c for c in cells if c["rate"] == rate):
+                hull = hulls.get(c["seed"])
+                e = at_x(hull, math.log(c["kl"])) if hull and c.get("kl") else None
+                if e is not None:
+                    deltas.append(c[gain_key] - e)
+            rates[rate] = {"deltas": deltas, "interval": interval(deltas)}
+        time_ratio = (mean(c.get("train_seconds") for c in cells) / plain_seconds) if plain_seconds else None
+        above = sum(1 for v in rates.values() if v["interval"] and v["interval"][1] > 0)
+        judged = sum(1 for v in rates.values() if v["interval"])
+        if meta.get("speed"):
+            lows = [v["interval"][1] for v in rates.values() if v["interval"]]
+            passed = bool(lows) and time_ratio is not None and time_ratio <= 0.85 and min(lows) >= -0.10
+        else:
+            passed = above >= min(2, judged) and judged >= 2
+        out[arm] = {"rates": rates, "above_zero": above, "judged_rates": judged, "time_ratio": time_ratio,
+                    "result": "ready" if passed else "out"}
+    return out
+
+
 # ---------------------------------------------------------------- report
 
 def fmt(value, digits=2):
@@ -395,11 +453,26 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--out")
     parser.add_argument("--json")
     parser.add_argument("--title", default="Method triage")
+    parser.add_argument("--confirm", action="store_true", help="apply the confirmation rule (per-seed envelope)")
     args = parser.parse_args(argv)
     with open(args.rules, encoding="utf-8") as stream:
         rules = json.load(stream)
-    result = analyse(read_results(args.folders), rules)
-    text = report(result, args.title)
+    results = read_results(args.folders)
+    if args.confirm:
+        confirmed = confirm(results, rules)
+        lines = [f"# {args.title}", "", "| Arm | Rate | Paired Δg per seed | Mean (95 % CI) | Time ratio | Result |",
+                 "| --- | --- | --- | --- | --- | --- |"]
+        for arm, row in confirmed.items():
+            for rate, v in row["rates"].items():
+                ci = v["interval"]
+                lines.append(f"| {arm} | {rate:g} | {', '.join(f'{d:+.2f}' for d in v['deltas'])} | "
+                             + (f"{ci[0]:+.2f} ({ci[1]:+.2f} to {ci[2]:+.2f})" if ci else "–")
+                             + f" | {fmt(row['time_ratio'])} | {row['result']} |")
+        text = "\n".join(lines) + "\n"
+        result = confirmed
+    else:
+        result = analyse(results, rules)
+        text = report(result, args.title)
     if args.out:
         with open(args.out, "w", encoding="utf-8") as stream:
             stream.write(text)

@@ -206,6 +206,8 @@ def kind_of(kernel: str, chain: list[str]) -> tuple[str, str]:
         if is_gemm(kernel, chain):
             return "base_gemm", "other gemm"
         return "norms_elementwise", "decoder"
+    if label is None and any(a in n.lower() for n in chain for a in ATTENTION):
+        return "attention", "sdpa outside the decoder range"
     if label == "lotse::head":
         return "logits_loss", "head gemm" if is_gemm(kernel, chain) else "head other"
     if label == "lotse::forward":
@@ -242,13 +244,16 @@ def chains(records: list[dict]) -> dict[int, list[str]]:
     for r in cpu:
         if r["seq"] >= 0 and not r["name"].startswith(EVALUATE) and r["activity"] == "cpu_op":
             key = (r["thread"], r["seq"])
-            path = own(r["id"])
-            if key not in forward or len(path) > len(forward[key]):
-                forward[key] = path
-    out = {}
-    for r in cpu:
-        path = own(r["id"])
-        names = []
+            if key not in forward or len(own(r["id"])) > len(own(forward[key]["id"])):
+                forward[key] = r
+    memo = {}
+
+    def resolve(identifier, depth=0):
+        # A forward operator can itself sit in a backward (a recomputed forward under reentrant checkpointing):
+        # its chain is resolved the same way, so it reaches the ranges of the original forward.
+        if identifier in memo:
+            return memo[identifier]
+        path, names = own(identifier), []
         for i, event in enumerate(path):
             names.append(event["name"])
             if event["name"] in LABELS:
@@ -256,11 +261,13 @@ def chains(records: list[dict]) -> dict[int, list[str]]:
                 break
             if event["name"].startswith(EVALUATE) and event["seq"] >= 0:
                 source = forward.get((event["fwd_thread"], event["seq"]))
-                if source is not None:
-                    names.extend(e["name"] for e in source)
+                if source is not None and source["id"] != identifier and depth < 16:
+                    names.extend(resolve(source["id"], depth + 1))
                     break
-        out[r["id"]] = names
-    return out
+        memo[identifier] = names
+        return names
+
+    return {r["id"]: resolve(r["id"]) for r in cpu}
 
 
 def union_length(intervals: list[tuple[float, float]]) -> float:
@@ -276,8 +283,10 @@ def union_length(intervals: list[tuple[float, float]]) -> float:
     return total
 
 
-def breakdown(records: list[dict], wall_ms: float, steps: int) -> dict:
-    """The step's time by kind, in ms per step, from flat profiler records (`records`)."""
+def breakdown(records: list[dict], wall_ms: float, steps: int, step_ms: float | None = None) -> dict:
+    """The step's time by kind, in ms per step, from flat profiler records (`records`). The profiler slows the host
+    side; with `step_ms`, the step time measured without it, the host gaps and shares are also given against that
+    step (`at_unprofiled_step`), the device times taken as measured."""
     names = chains(records)
     device = [r for r in records if r["activity"] in ("kernel", "gpu_memcpy", "gpu_memset")]
     kinds = {k: 0.0 for k in KINDS}
@@ -297,7 +306,7 @@ def breakdown(records: list[dict], wall_ms: float, steps: int) -> dict:
     per_step["host_gaps"] = max(wall_ms - busy, 0.0) / steps
     inside = per_step["base_gemm"] + per_step["attention"]
     head = details.get("logits_loss", {}).get("head gemm", 0.0) / steps
-    return {"steps": steps, "step_ms": step, "gpu_busy_ms": busy / steps, "kernel_sum_ms": sum(kinds.values()) / steps,
+    out = {"steps": steps, "step_ms": step, "gpu_busy_ms": busy / steps, "kernel_sum_ms": sum(kinds.values()) / steps,
             "ms_per_step": per_step, "share": {k: v / step for k, v in per_step.items()},
             "share_outside_base_gemm_and_attention": 1 - inside / step,
             "share_outside_base_gemm_head_gemm_and_attention": 1 - (inside + head) / step,
@@ -305,6 +314,15 @@ def breakdown(records: list[dict], wall_ms: float, steps: int) -> dict:
                                    for k, ds in details.items()},
             "top_kernels_ms_per_step": {k: dict(sorted(((n, v / steps) for n, v in ns.items()),
                                                        key=lambda x: -x[1])[:6]) for k, ns in top.items()}}
+    if step_ms:
+        fixed = {**{k: v for k, v in per_step.items() if k != "host_gaps"},
+                 "host_gaps": max(step_ms - busy / steps, 0.0)}
+        out["at_unprofiled_step"] = {"step_ms": step_ms, "ms_per_step": fixed,
+                                     "share": {k: v / step_ms for k, v in fixed.items()},
+                                     "share_outside_base_gemm_and_attention": 1 - inside / step_ms,
+                                     "share_outside_base_gemm_head_gemm_and_attention":
+                                         1 - (inside + head) / step_ms}
+    return out
 
 
 def kineto_records(profiler) -> list[dict]:
@@ -427,7 +445,8 @@ def run_profile(spec_path: str, arm: str, rate: float, seed: int, out: str, firs
                 report["unprofiled_step_ms"] = 1e3 * stats.mean(plain) if plain else None
                 report["unprofiled_steps"] = [3, first - 1]
                 report["peak_gib"] = torch.cuda.max_memory_allocated() / 2 ** 30
-                report.update(breakdown(kineto_records(self.profiler), wall, last - first + 1))
+                report.update(breakdown(kineto_records(self.profiler), wall, last - first + 1,
+                                        report["unprofiled_step_ms"]))
                 write_json(out, report)
 
     try_use_single_device_mode()

@@ -90,13 +90,15 @@ class RepeatRoutes(Handlers):
         reference = shown.get("ref_adapters")
         if isinstance(reference, list) and len(reference) == 1:
             job["reference"] = reference[0]
-        # LTS-4: the Lotse block goes along unchanged; the reference text is found again by its dataset id (rule 10: off,
-        # the repeat is refused like the first start).
+        # LTS-4: the Lotse block goes along unchanged, with its backend by name;
+        # the reference text is found again by its dataset id (rule 10: off, the repeat is refused like the first start).
+        # A backend that is not ready is refused by the runner's check with its sentence, never replaced.
         block = runmeta.get(self.store, run["id"])["lotse"]
-        if lotse.has_modules(block):
+        if lotse.needs_lotse(block):
             if not self.settings.lotse:
                 fail(lotse.OFF_ERROR, 409)
-            job["lotse"] = {"modules": block["modules"], "reference": block.get("reference")}
+            job["lotse"] = {"modules": block.get("modules") or {}, "reference": block.get("reference"),
+                            "backend": lotse.backend_of(block), **({"phases": block["phases"]} if block.get("phases") else {})}
             if block.get("reference"):
                 dataset = self.luntu.lotse_reference(account, block["reference"])
                 if dataset is None or not dataset["usable"]:

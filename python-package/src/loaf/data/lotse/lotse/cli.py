@@ -2,8 +2,8 @@
 
     lotse manifest                                  print the slots and modules as JSON (for Luntu)
     lotse plugins                                   list the admin plugins of LOTSE_PLUGINS and their problems
-    lotse check  pt|sft|rlhf --config C -- ARGS     resolve a configuration for an MS-SWIFT run, print the plan
-    lotse train  pt|sft|rlhf --config C -- ARGS     run MS-SWIFT with the modules of the configuration
+    lotse check  pt|sft|rlhf --config C [--backend B] -- ARGS   resolve a configuration, print the plan
+    lotse train  pt|sft|rlhf --config C [--backend B] -- ARGS   train with the modules of the configuration
     lotse statistics --model M --reference R --out DIR
     lotse pullback CHECKPOINT --statistics S [--start M] [--keep 0.5] [--form auto]
     lotse graft CHECKPOINT --start M --target T --out DIR [--scale 1]
@@ -11,7 +11,8 @@
     lotse experiment SPEC.json --rescore NAME --heldout FILE [--rows N]   a second gain measure for finished runs
     lotse experiment SPEC.json --scale ARM --factors F...   finished runs of ARM scaled toward the start, evaluated
 
-ARGS are the arguments of `swift pt|sft|rlhf`, unchanged. Without modules, `train` runs plain MS-SWIFT.
+ARGS are the arguments of `swift pt|sft|rlhf`, unchanged. The backend (`lotse.backends`, default MS-SWIFT) trains;
+without modules, `train` runs the plain backend.
 """
 
 import argparse
@@ -21,16 +22,35 @@ import subprocess
 import sys
 import time
 
-from . import __version__, arguments, config, manifest
+from . import __version__, arguments, backends, config, manifest
 
 
 
 # ---------------------------------------------------------------- train
 
-def prepare(command: str, cfg: dict, argv: list[str], work: str | None, log=print) -> tuple[dict, list[str], dict]:
-    """Resolve the configuration, run the modules' `prepare` hooks and return `(plan, argv, environment)`."""
+def resolve(cfg: dict, command: str, argv: list[str], backend: str) -> dict:
+    """The resolved plan for `backend`, or ConfigError with every module or argument that the backend refuses."""
     given = arguments.parse(argv)
     plan = config.resolve(cfg, command, config.method_of(given))
+    problems = backends.problems(backend, plan, manifest.by_id())
+    refused = backends.refused(backend, given) if not problems else []
+    if refused:
+        problems.append(f"{backends.capabilities(backend)['title']} does not take "
+                        f"{', '.join('--' + name for name in refused)}")
+    if problems:
+        raise config.ConfigError(problems)
+    plan["backend"] = backend
+    return plan
+
+
+def prepare(command: str, cfg: dict, argv: list[str], work: str | None, log=print,
+            backend: str = backends.DEFAULT) -> tuple[dict, list[str], dict]:
+    """Resolve the configuration for `backend`, run the modules' `prepare` hooks and return `(plan, argv,
+    environment)`."""
+    plan = resolve(cfg, command, argv, backend)
+    if not backends.shim(backend).available():
+        raise config.ConfigError([f"the backend {backend} is not installed in this environment"])
+    given = arguments.parse(argv)
     output = given.get("output_dir")
     if not work:
         if not output:
@@ -51,9 +71,16 @@ def prepare(command: str, cfg: dict, argv: list[str], work: str | None, log=prin
         import torch
         from . import modules
         step = modules.Prepare(plan, list(argv), work, "cuda" if torch.cuda.is_available() else "cpu", log)
-        for _id, code, _settings in modules.active(plan):
+        for module_id, code, _settings in modules.active(plan):
             if hasattr(code, "prepare"):
+                before = arguments.parse(step.argv)
                 code.prepare(step)
+                after = arguments.parse(step.argv)
+                changed = [name for name in after if after[name] != before.get(name)]
+                refused = backends.refused(backend, changed)
+                if refused:
+                    raise config.ConfigError([f"{module_id} sets {', '.join('--' + name for name in refused)}, "
+                                              f"which the backend {backend} does not take"])
         argv = step.argv
         if torch.cuda.is_available():
             # The passes before training ran in this process: give their cached memory back to the training.
@@ -61,22 +88,7 @@ def prepare(command: str, cfg: dict, argv: list[str], work: str | None, log=prin
             gc.collect()
             torch.cuda.empty_cache()
     environment = dict(step.environment) if step else {}
-    from .swift_bridge import BASE_ENV, NAME, needs
-    use = needs(plan)
-    given = arguments.parse(argv)
-    if use["optimizer"]:
-        base = given.get("optimizer")
-        if base and base != NAME:
-            environment[BASE_ENV] = base
-        argv = arguments.set_arg(argv, "optimizer", NAME)
-    if use["callback"]:
-        callbacks = [c for c in arguments.as_list(given.get("callbacks")) if c != NAME] + [NAME]
-        argv = arguments.set_arg(argv, "callbacks", callbacks)
-    if use["loss"]:
-        if given.get("loss_type") not in (None, NAME):
-            raise config.ConfigError([f"the run sets loss_type {given['loss_type']}, which a Lotse loss module "
-                                      f"would replace; choose one"])
-        argv = arguments.set_arg(argv, "loss_type", NAME)
+    argv = backends.shim(backend).configure(plan, argv, environment)
     plan["argv"] = argv
     path = os.path.join(work, "plan.json")
     with open(path, "w", encoding="utf-8") as stream:
@@ -86,13 +98,13 @@ def prepare(command: str, cfg: dict, argv: list[str], work: str | None, log=prin
     return plan, argv, environment
 
 
-def run_swift(command: str, argv: list[str], environment: dict) -> int:
-    """MS-SWIFT's pipeline in this process (one process) or under torchrun with Lotse in every rank."""
+def run_training(backend: str, command: str, argv: list[str], environment: dict) -> int:
+    """The backend's training in this process (one process) or under torchrun with Lotse in every rank."""
     os.environ.update(environment)
     if os.environ.get("NPROC_PER_NODE") or os.environ.get("NNODES"):
-        from swift.cli.main import get_torchrun_args
-        return subprocess.call([sys.executable, "-m", "torch.distributed.run", *get_torchrun_args(),
-                                "-m", "lotse.worker", command, *argv])
+        launch = backends.shim(backend).torchrun_args()
+        return subprocess.call([sys.executable, "-m", "torch.distributed.run", *launch, "-m", "lotse.worker", command,
+                                *argv])
     from . import worker
     return worker.main([command, *argv])
 
@@ -174,9 +186,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("manifest", help="print the slots and modules as JSON")
     sub.add_parser("plugins", help="list the admin plugins of LOTSE_PLUGINS; exit code 1 when one has a problem")
     for name in ("check", "train"):
-        p = sub.add_parser(name, help=f"{name} a configuration for an MS-SWIFT run; its arguments follow --")
+        p = sub.add_parser(name, help=f"{name} a configuration for a training; its MS-SWIFT arguments follow --")
         p.add_argument("command", choices=manifest.COMMANDS)
-        p.add_argument("--config", help="the Lotse configuration (JSON); without it the run is plain MS-SWIFT")
+        p.add_argument("--backend", choices=list(backends.SHIMS), default=backends.DEFAULT,
+                       help=f"the training backend (default {backends.DEFAULT})")
+        p.add_argument("--config", help="the Lotse configuration (JSON); without it the run is the plain backend")
         p.add_argument("--work", help="folder for the plan and caches (default: OUTPUT_DIR/lotse)")
     p = sub.add_parser("statistics", help="measure the reference statistics of a model")
     p.add_argument("--model", required=True)
@@ -226,15 +240,15 @@ def main(argv: list[str] | None = None) -> int:
         if args.action in ("check", "train"):
             cfg = read_config(args.config) if args.config else {"modules": {}}
             if args.action == "check":
-                plan = config.resolve(cfg, args.command, config.method_of(arguments.parse(swift_argv)))
+                plan = resolve(cfg, args.command, swift_argv, args.backend)
                 json.dump(plan, sys.stdout, indent=2, sort_keys=True)
                 sys.stdout.write("\n")
                 return 0
             started = time.time()
-            plan, final_argv, environment = prepare(args.command, cfg, swift_argv, args.work)
+            plan, final_argv, environment = prepare(args.command, cfg, swift_argv, args.work, backend=args.backend)
             prepared = time.time()
             reset_peak_memory()
-            code = run_swift(args.command, final_argv, environment)
+            code = run_training(args.backend, args.command, final_argv, environment)
             trained = time.time()
             if code == 0:
                 finish(plan)

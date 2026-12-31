@@ -7,6 +7,7 @@
 	import Icon from './Icon.svelte';
 	import { deletePreset, importPresetFile, loadPresets, presetState, readPresetFile, savePreset } from './presets.svelte';
 	import SchemaForm from './SchemaForm.svelte';
+	import { backendTakes, backendTitle, lotseState, type LotseChoice } from './lotse.svelte';
 	import Skeleton from './Skeleton.svelte';
 	import baked from './baked-schema.json';
 
@@ -27,7 +28,7 @@
 		loading?: boolean; // the first plan of the step is on its way
 		overrides: Record<string, unknown>;
 		selectedPreset?: string;
-		lotse?: { modules: Record<string, Record<string, unknown>>; reference: string | null }; // saved with a preset when Lotse is there
+		lotse?: LotseChoice; // saved with a preset when Lotse is there; its backend marks the arguments that it does not take
 		onpreset?: (name: string | null) => void;
 		onclose: () => void;
 	} = $props();
@@ -204,7 +205,7 @@
 		{/if}
 
 		{#if tab === 'form'}
-			<SchemaForm {schema} bind:overrides base={plan?.arguments ?? {}} note={loadError} />
+			<SchemaForm {schema} bind:overrides base={plan?.arguments ?? {}} note={loadError} backend={backendTakes(lotse, lotseState.manifest)} />
 		{:else if loading && !dirty}
 			<div class="body yaml"><Skeleton rows={8} label="Loading the settings of this step..." testid="drawer-yaml-loading" /></div>
 		{:else}
@@ -236,7 +237,10 @@
 				<button class="btn" type="button" onclick={() => fileInput.click()} disabled={presetBusy} data-testid="preset-import" title="Apply the {command} values of a .loaf-preset.json file to this step"><Icon name="folder" /> Import preset file</button>
 				{#if imported}<button class="btn" type="button" onclick={saveImported} disabled={presetBusy} data-testid="preset-import-save">Save "{imported.name}" as my preset</button>{/if}
 			</div>
-			{#if lotse && Object.keys(lotse.modules).length}<span class="small muted" data-testid="preset-lotse-note">The preset also keeps the step's {Object.keys(lotse.modules).length} Lotse module{Object.keys(lotse.modules).length === 1 ? '' : 's'} with their settings and reference text.</span>{/if}
+			{#if lotse && (Object.keys(lotse.modules).length || lotse.backend)}
+				{@const count = Object.keys(lotse.modules).length}
+				<span class="small muted" data-testid="preset-lotse-note">The preset also keeps {[lotse.backend ? `the step's backend ${backendTitle(lotse.backend, lotseState.manifest)}` : '', count ? `the step's ${count} Lotse module${count === 1 ? '' : 's'} with their settings and reference text` : ''].filter(Boolean).join(' and ')}.</span>
+			{/if}
 			{#if builtinName}<span class="small muted" role="status" data-testid="preset-builtin">Built-in presets cannot be changed. Choose another name.</span>{/if}
 			{#if presetMessage}<span class="small muted" role="status">{presetMessage}</span>{/if}
 			{#if presetError}<span class="error small" role="alert">{presetError}</span>{/if}

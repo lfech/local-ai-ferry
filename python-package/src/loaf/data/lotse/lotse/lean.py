@@ -8,7 +8,7 @@ recomputes each chunk. The numbers are MS-SWIFT's: the same per-token cross-entr
 (`per_token_loss_func`), logits computed in the head's dtype and then in fp32, as MS-SWIFT does.
 
 The head keeps its normal forward pass outside training (evaluation, prediction, generation) and whenever gradients
-are off (`torch.no_grad`, as in step-search's extra evaluations), so only the training loss sees hidden states.
+are off (`torch.no_grad`, as in a module's extra evaluations), so only the training loss sees hidden states.
 """
 
 import types
@@ -111,7 +111,7 @@ def chunked_token_loss(hidden: torch.Tensor, weight: torch.Tensor, bias, labels:
 
 def per_token_loss(outputs, labels: torch.Tensor, run=None) -> torch.Tensor:
     """MS-SWIFT's per-token loss of `outputs`: from the hidden states in chunks when the head was bypassed, else
-    MS-SWIFT's own `per_token_loss_func`.
+    `lotse.api.per_token_loss`, the same as MS-SWIFT's `per_token_loss_func` on every backend.
 
     In the chunked case `outputs.logits` is set to None, so that MS-SWIFT does not take an accuracy of hidden
     states; the token accuracy (next-token argmax against labels != -100, MS-SWIFT's `token` strategy) is reported
@@ -120,8 +120,8 @@ def per_token_loss(outputs, labels: torch.Tensor, run=None) -> torch.Tensor:
     head = active()
     logits = outputs.logits
     if head is None or logits is None or not head.bypassed(logits):
-        from swift.trainers import per_token_loss_func
-        return per_token_loss_func(outputs, labels)
+        from .api import per_token_loss as full_logits_loss
+        return full_logits_loss(outputs, labels)
     weight = head.head.weight
     loss, predicted = chunked_token_loss(logits, weight, head.head.bias, labels, head.chunk)
     outputs.logits = None

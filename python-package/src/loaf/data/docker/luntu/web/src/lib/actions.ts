@@ -4,14 +4,15 @@ import { ACTIVE, api, type Foreign, type Run } from './api';
 import { can } from './app.svelte';
 import { confirmAction } from './command.svelte';
 import { checkpointName, isTraining, onBehalf, runDetail, runTitle } from './util';
-import { runLotse } from './lotse.svelte';
+import { DEFAULT_BACKEND, runLotse } from './lotse.svelte';
 
 type Item = Pick<Run, 'id' | 'type' | 'title' | 'recipe' | 'kind' | 'status' | 'progress'> & Partial<Run>;
 /** The job that a question is about, for its rows. */
 const job = (run: Item) => {
 	const lotse = runLotse(run);
 	return [{ label: 'Job', value: [runDetail(run as Run), run.id].filter(Boolean).join(' · ') },
-		...(lotse ? [{ label: 'Lotse', value: `${lotse.text}${lotse.reference ? `; reference text ${lotse.reference}` : ''}` }] : [])];
+		...(lotse && lotse.backend !== DEFAULT_BACKEND ? [{ label: 'Trained by', value: lotse.trainedBy }] : []),
+		...(lotse && (lotse.count || lotse.reference) ? [{ label: 'Lotse', value: `${lotse.text}${lotse.reference ? `; reference text ${lotse.reference}` : ''}` }] : [])];
 };
 /** The note of a repeat or resume when another Lotse version is installed than the one that ran the step. */
 const lotseWarning = (run: Item) => runLotse(run)?.versionNote || undefined;

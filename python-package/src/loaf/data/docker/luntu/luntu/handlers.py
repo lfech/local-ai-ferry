@@ -137,7 +137,7 @@ class Handlers:
 
     async def submit(self, account: str, run: dict, job: dict, folder: Path | None):
         """Queue the job at the runner; on refusal remove the run and its folder and report the reasons."""
-        if lotse.has_modules(job.get("lotse")) and isinstance(job.get("account"), str):
+        if lotse.needs_lotse(job.get("lotse")) and isinstance(job.get("account"), str):
             # LTS-2: the account's Lotse statistics cache below ui/, which the worker mounts writable.
             try:
                 (Path(self.settings.runs) / lotse.cache_folder(job["account"])).mkdir(parents=True, exist_ok=True)

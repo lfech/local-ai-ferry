@@ -11,7 +11,7 @@ export interface Draft {
 	overrides: Record<string, unknown>;
 	val: string; // the validation dataset
 	preset: string;
-	lotse: NonNullable<PlanBody['lotse']>; // the Lotse modules of the step; none is a plain MS-SWIFT run
+	lotse: NonNullable<PlanBody['lotse']>; // the Lotse modules and backend of the step; none on MS-SWIFT is a plain MS-SWIFT run
 }
 export const newDraft = (key: number, recipe: string): Draft =>
 	({ key, recipe, base: null, datasets: null, overrides: {}, val: '', preset: '', lotse: { modules: {}, reference: null } });

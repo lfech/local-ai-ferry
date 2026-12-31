@@ -2,9 +2,10 @@
 	import { tick, untrack } from 'svelte';
 	import { mayOpen } from './app.svelte';
 	import {
-		OFF_BAND, PHASES, STATISTICS, commandName, crossProblems, explainLotse, fitReason, instrumentPhase, listed, paperLink,
-		lotseOn, lotseView, methodName, paramProblem, readsReference, showExperimental, valueOf,
-		type LotseChoice, type LotseManifest, type LotseModule, type LotseParam
+		OFF_BAND, PHASES, STATISTICS, backendFit, backendLack, backendMethods, backendView, commandName, crossProblems, defaultBackend,
+		explainLotse, fitReason, instrumentPhase, listed, paperLink, lotseOn, lotseView, methodName, paramProblem, phaseChoices, phasesOf,
+		readsReference, showExperimental, stageRuns, trainingBackends, valueOf,
+		type LotseBackendView, type LotseChoice, type LotseManifest, type LotseModule, type LotseParam
 	} from './lotse.svelte';
 	import { helping } from './help.svelte';
 	import Icon from './Icon.svelte';
@@ -16,9 +17,11 @@
 	// training (→ across runs), built only from the manifest's slots and the modules' hooks, so admin plugins and modules of
 	// other packages land in their place without a line here. Each module is a tile with a switch; a slot holds one module,
 	// so its switches act as a radio group. Instruments sit on a line under the loop. A click on a tile opens its full view
-	// in a sidebar on the left; the same tile, × or Escape closes it. Lotse's stage decides what is shown (ready;
+	// in a sidebar on the right; the same tile, × or Escape closes it. Lotse's stage decides what is shown (ready;
 	// experimental after the toggle or while chosen; planned never), the step's command and method what can be switched on.
-	// Changes apply with Apply; Cancel keeps the old.
+	// Above the loop, *Trained by* chooses the backend that runs the loop: it greys the modules that it does not run, and
+	// each stage says where it runs. A backend's name opens it in the same sidebar. Changes apply with Apply; Cancel keeps
+	// the old.
 	let { manifest, choice, command, method, title, references, suggestion = null, models, onapply, onclose }: {
 		manifest: LotseManifest;
 		choice: LotseChoice;
@@ -46,6 +49,16 @@
 	}))));
 	let reference = $state<string | null>(start.reference);
 	let failed = $state(false); // Apply was pressed while something is invalid
+	// The training backend and the choices of phases other than the loop (only those that differ from the first are stored).
+	const fallback = defaultBackend(opened.manifest);
+	let backend = $state(start.backend || fallback);
+	let phaseSel = $state<Record<string, string>>({ ...(start.phases ?? {}) });
+	let suspended = $state<string[]>([]); // modules switched off by a change of the backend, switched on again by changing back
+	// The training backends of the manifest, and the chosen one even when this Lotse no longer has it.
+	const known = trainingBackends(opened.manifest);
+	const startBackend = start.backend || fallback;
+	const backends = known.some((b) => b.id === startBackend) ? known : [...known, backendView(startBackend, opened.manifest)];
+	const backendNow = $derived(backendView(backend, manifest));
 
 	const chosen = $derived([...Object.values(sel).filter(Boolean), ...Object.entries(picked).filter(([, on]) => on).map(([id]) => id)]);
 	const needed = $derived(new Set(chosen.flatMap((id) => byId.get(id)?.requires ?? [])));
@@ -73,7 +86,8 @@
 			// Only what differs from the default is stored.
 			modules[id] = Object.fromEntries(m.params.map((p) => [p.name, parse(p, raw[key(m, p)])]).filter(([name, v]) => v !== m.params.find((p) => p.name === name)!.default));
 		}
-		return { modules, reference: reads ? reference : null };
+		const phases = Object.fromEntries(Object.entries(phaseSel).filter(([id, value]) => manifest.phases?.find((p) => p.id === id)?.choices[0]?.id !== value));
+		return { modules, reference: reads ? reference : null, ...(backend !== fallback ? { backend } : {}), ...(Object.keys(phases).length ? { phases } : {}) };
 	});
 	const cross = $derived(crossProblems(result, manifest, method));
 	const chosenReference = $derived(references.find((d) => d.id === reference));
@@ -93,7 +107,33 @@
 	function plain() {
 		for (const s of Object.keys(sel)) sel[s] = '';
 		for (const i of Object.keys(picked)) picked[i] = false;
+		backend = fallback;
+		phaseSel = {};
+		suspended = [];
 		notice = '';
+	}
+	const names = (ids: string[]) => ids.map((id) => `${byId.get(id)!.number} ${byId.get(id)!.title}`).join(', ');
+	/** Another backend switches off the chosen modules that it does not run and names them; the modules that an earlier
+	 *  change switched off come back when the new backend runs them and their place is still free. */
+	function chooseBackend(id: string) {
+		if (id === backend) return;
+		backend = id;
+		const back: string[] = [];
+		suspended = suspended.filter((mid) => {
+			const m = byId.get(mid)!;
+			if (backendLack(m, id, manifest) || fitReason(m, command, method)) return true;
+			if (m.slot === null) picked[m.id] = true;
+			else if (!sel[m.slot]) sel[m.slot] = m.id;
+			else return false; // its place holds another module now
+			back.push(mid);
+			return false;
+		});
+		const off: string[] = [];
+		for (const [slot, mid] of Object.entries(sel)) if (mid && backendLack(byId.get(mid)!, id, manifest)) { sel[slot] = ''; off.push(mid); }
+		for (const [mid, on] of Object.entries(picked)) if (on && backendLack(byId.get(mid)!, id, manifest)) { picked[mid] = false; off.push(mid); }
+		suspended = [...suspended, ...off];
+		const title = backendView(id, manifest).title;
+		notice = [off.length ? `Switched off for ${title}: ${names(off)}.` : '', back.length ? `Switched on again: ${names(back)}.` : ''].filter(Boolean).join(' ');
 	}
 	// A slot holds one module: switching one on switches the other off, and says so.
 	let notice = $state('');
@@ -109,25 +149,40 @@
 	}
 	const isOn = (m: LotseModule) => (m.slot === null ? active.has(m.id) : sel[m.slot] === m.id);
 
-	// The full view of one tile, in the sidebar. Focus goes to its heading and back to the tile when it closes.
+	// The full view of one tile or backend, in the sidebar. Focus goes to its heading and back to the tile or the backend's
+	// name when it closes.
 	let openId = $state<string | null>(null);
+	let openBackendId = $state<string | null>(null);
 	let panel: HTMLDivElement;
 	const openModule = $derived(openId ? byId.get(openId) ?? null : null);
+	const openBackend = $derived(openBackendId ? backends.find((b) => b.id === openBackendId) ?? backendView(openBackendId, manifest) : null);
+	const sideOpen = $derived(!!openModule || !!openBackend);
 	async function openTile(id: string) {
 		if (openId === id) return closeSide();
 		openId = id;
+		openBackendId = null;
+		await tick();
+		panel.querySelector<HTMLElement>('#lotse-side-title')?.focus();
+	}
+	async function openBackendSide(id: string) {
+		if (openBackendId === id) return closeSide();
+		openBackendId = id;
+		openId = null;
 		await tick();
 		panel.querySelector<HTMLElement>('#lotse-side-title')?.focus();
 	}
 	async function closeSide() {
 		const id = openId;
+		const bid = openBackendId;
 		openId = null;
+		openBackendId = null;
 		await tick();
-		panel.querySelector<HTMLElement>(`[data-testid=lotse-module][data-module="${id}"] .tile-open`)?.focus();
+		const back = bid ? `[data-testid=lotse-backend-open][data-backend="${bid}"]` : `[data-testid=lotse-module][data-module="${id}"] .tile-open`;
+		panel.querySelector<HTMLElement>(back)?.focus();
 	}
 	function keydown(e: KeyboardEvent) {
 		// Escape closes the sidebar first; the dialog closes only on the next one.
-		if (e.key === 'Escape' && openId) {
+		if (e.key === 'Escape' && (openId || openBackendId)) {
 			e.preventDefault();
 			e.stopPropagation();
 			closeSide();
@@ -137,8 +192,26 @@
 		helping.armed = false;
 		helping.open = { id: 'step.advanced', topic: { title, text }, name: '', note: '', at: el.getBoundingClientRect() };
 	}
-	const why = (m: LotseModule) => fitReason(m, command, method);
+	/** Why a module cannot be switched on: the training type first (another backend would not help), then the backend. */
+	const why = (m: LotseModule) => {
+		const lack = backendLack(m, backend, manifest);
+		return fitReason(m, command, method) || (lack ? `not on ${backendNow.title}: ${lack}` : '');
+	};
 	const cap = (t: string) => t[0].toUpperCase() + t.slice(1);
+	// The modules that a backend is measured against: every listed one that can be chosen (not the automatic helpers).
+	const countable = $derived(manifest.modules.filter((m) => shown(m) && !(m.slot === null && support.has(m.id))));
+	const lacking = (b: LotseBackendView) => countable.filter((m) => backendLack(m, b.id, manifest));
+	/** Why a backend cannot be chosen for this step, or ''. */
+	const backendWhy = (b: LotseBackendView) => (b.state !== 'ready' ? b.reason : backendFit(b, command, method));
+	/** The line under a backend's name: the reason when it cannot be chosen, else how many of the listed modules it runs. */
+	const backendLine = (b: LotseBackendView) => {
+		const no = backendWhy(b);
+		if (no) return no;
+		const n = countable.length - lacking(b).length;
+		return n === countable.length ? 'Runs every module' : `Runs ${n} of ${countable.length} modules`;
+	};
+	/** Where a stage runs: the loop on the backend, everything else as Python in Lotse's launcher. */
+	const where = (stage: string) => (stageRuns(stage, manifest) === 'backend' ? `on ${backendNow.title}` : 'in Python');
 
 	// A slot shows while one of its modules is listed; Across runs only with a listed slot. Instruments go on the line
 	// under the loop, automatic helpers in their phase; the reference statistics open the loop.
@@ -275,6 +348,17 @@
 				<span class="small">{auto ? sub(m) : isOn(m) ? 'On' : off ? 'Cannot be switched on' : slot ? `Off: ${slot.classical}` : 'Off'}</span></div>
 			{#if off}<p class="why small" id="why-{m.id}-side">{cap(off)}</p>{/if}
 			<p class="summary">{m.summary}</p>
+			{#each phasesOf(m, manifest) as ph (ph.id)}
+				{@const choices = phaseChoices(ph, manifest)}
+				{@const value = phaseSel[ph.id] ?? ph.choices[0].id}
+				<div class="phase-choice" data-testid="lotse-phase" data-phase={ph.id}>
+					<label class="check"><span>{ph.title}: from</span>
+						<select data-testid="lotse-phase-{ph.id}" value={value} aria-describedby="phase-{ph.id}-why" onchange={(e) => (phaseSel = { ...phaseSel, [ph.id]: e.currentTarget.value })}>
+							{#each choices as c (c.id)}<option value={c.id} disabled={!!c.why && c.id !== value}>{c.title}{c.why ? ' (not available)' : ''}</option>{/each}
+						</select></label>
+					{#if choices.some((c) => c.why)}<span class="small muted" id="phase-{ph.id}-why">{choices.filter((c) => c.why).map((c) => c.why).join(' ')}</span>{/if}
+				</div>
+			{/each}
 			{#if readsReference(m) && reads}{@render referenceBox()}{/if}
 			{#if m.params.length}
 				<h4>Settings</h4>
@@ -300,8 +384,60 @@
 	</aside>
 {/snippet}
 
+{#snippet backendSide(b: LotseBackendView)}
+	{@const no = backendWhy(b)}
+	{@const missing = lacking(b)}
+	{@const methods = backendMethods(b)}
+	<aside class="side" id="lotse-side" aria-labelledby="lotse-side-title" data-testid="lotse-side" data-backend={b.id}>
+		<div class="side-head">
+			<h3 id="lotse-side-title" tabindex="-1">{b.title}</h3>
+			<button class="btn ghost icon-btn" type="button" aria-label="Close the details of {b.title}" data-testid="lotse-side-close" onclick={closeSide}><Icon name="close" /></button>
+		</div>
+		<div class="side-body">
+			<p class="small muted place">Training backend{#if b.stage === 'experimental'}<span class="pill stage">experimental</span>{/if}</p>
+			<p class="small" class:warn={b.state !== 'ready'} data-testid="lotse-backend-state">{b.state === 'ready' ? '' : '⚠ '}{b.reason}</p>
+			{#if b.state === 'ready' && no}<p class="why small">{no}</p>{/if}
+			{#if b.summary}<p class="summary">{b.summary}</p>{/if}
+			{#if b.commands || methods}
+				<p class="small">Trains {(b.commands ?? []).map(commandName).join(', ') || 'every type'}{methods ? ` with ${methods.map(methodName).join(', ')}` : ''}{Array.isArray(b.model_types) && b.model_types.length ? `; ${b.model_types.join(', ')} models only` : ''}.</p>
+			{/if}
+			{#if b.pros?.length || b.cons?.length}
+				<h4>Probable advantages and disadvantages</h4>
+				<ul class="pc small">
+					{#each b.pros ?? [] as t (t)}<li class="pro"><span aria-hidden="true">+</span><span class="sr">Advantage:</span> {t}</li>{/each}
+					{#each b.cons ?? [] as t (t)}<li class="con"><span aria-hidden="true">−</span><span class="sr">Disadvantage:</span> {t}</li>{/each}
+				</ul>
+			{/if}
+			<p class="small" data-testid="lotse-backend-lacks">{#if missing.length}<strong>Does not run:</strong> {missing.map((m) => m.number).join(', ')}{:else}Runs every listed module.{/if}</p>
+			{#if b.versions && Object.keys(b.versions).length}<p class="small muted">Versions: {Object.entries(b.versions).map(([k, v]) => `${k} ${v}`).join(', ')}</p>{/if}
+			<p class="small muted">Before and after training, modules run as Python on every backend; this backend runs the loop of every step.</p>
+		</div>
+	</aside>
+{/snippet}
+
+{#snippet trainedBy()}
+	<fieldset class="backends" data-testid="lotse-backends">
+		<legend>Trained by <button class="info" type="button" aria-haspopup="dialog" aria-label="What is this? Trained by" title="What is this?" onclick={(e) => explainLotse('lotse.backends', e.currentTarget)}><span aria-hidden="true">i</span></button></legend>
+		<div class="backend-list">
+			{#each backends as b (b.id)}
+				{@const no = backendWhy(b)}
+				<div class="backend" class:chosen={backend === b.id} class:off={!!no} data-testid="lotse-backend" data-backend={b.id} data-state={b.state}>
+					<input type="radio" name="lotse-backend" id="lb-{b.id}" value={b.id} checked={backend === b.id} disabled={!!no && backend !== b.id}
+						aria-label={b.title} aria-describedby="lb-{b.id}-line" data-testid="lotse-backend-radio" onchange={() => chooseBackend(b.id)} />
+					<span class="backend-text">
+						<span class="backend-name"><button class="link name" type="button" data-testid="lotse-backend-open" data-backend={b.id} aria-expanded={openBackendId === b.id}
+							aria-controls="lotse-side" aria-describedby="lb-{b.id}-line" onclick={() => openBackendSide(b.id)}>{b.title}</button>
+							{#if b.stage === 'experimental'}<span class="pill stage">experimental</span>{/if}</span>
+						<span class="small" class:muted={!no} class:warn={!!no} id="lb-{b.id}-line" data-testid="lotse-backend-line">{backendLine(b)}</span>
+					</span>
+				</div>
+			{/each}
+		</div>
+	</fieldset>
+{/snippet}
+
 <!-- The details open beside the loop on the right; the dialog grows by their width, so the loop keeps its own. -->
-<Modal label="Lotse modules of {title}" size={openModule ? 1180 + SIDE_WIDTH : 1180} {onclose}>
+<Modal label="Lotse modules of {title}" size={sideOpen ? 1180 + SIDE_WIDTH : 1180} {onclose}>
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div class="panel" data-help="step.advanced" data-testid="lotse-panel" bind:this={panel} onkeydown={keydown}>
 		<header>
@@ -317,13 +453,14 @@
 			<p class="small muted intro">MS-SWIFT's training loop from left to right; each tile is a module where it works. A place holds one module,
 				so switching one on switches the other off. Greyed tiles do not fit {commandName(command)} with {methodName(method)}. Click a tile for everything about it.
 				<button class="info" type="button" aria-haspopup="dialog" aria-label="What is this? The Lotse panel" title="What is this?" onclick={(e) => explainLotse('lotse.panel', e.currentTarget)}><span aria-hidden="true">i</span></button></p>
+			{#if backends.length > 1}{@render trainedBy()}{/if}
 		</header>
 		{#if !on}
 			<div class="offband small" role="status" data-testid="lotse-panel-off"><span>⚠ {OFF_BAND}</span>
 				{#if mayOpen('config')}<a class="btn" href="#/system/config" onclick={onclose}>Open Configuration</a>{/if}</div>
 		{/if}
 
-		<div class="body" class:with-side={!!openModule} style:--side-width="{SIDE_WIDTH}px">
+		<div class="body" class:with-side={sideOpen} style:--side-width="{SIDE_WIDTH}px">
 			<div class="diagram">
 				{#if notice}<p class="notice small" role="status" data-testid="lotse-panel-notice">⚠ {notice}</p>{/if}
 				{#if nothingListed}
@@ -335,13 +472,13 @@
 					<ol class="flow" aria-label="The training loop">
 						{#if showReference && statistics}
 							<li class="phase reference-stage" data-testid="lotse-stage" data-stage="reference">
-								<h3>Reference text</h3>
+								<h3>Reference text</h3><span class="where small muted" data-testid="lotse-stage-where">{where('reference')}</span>
 								{@render tile(statistics)}
 							</li>
 						{/if}
 						{#each columns as c (c.id)}
 							<li class="phase" data-testid="lotse-stage" data-stage={c.id}>
-								<h3>{c.title}</h3>
+								<h3>{c.title}</h3><span class="where small muted" data-testid="lotse-stage-where">{where(c.id)}</span>
 								{#each c.support as m (m.id)}{@render tile(m)}{/each}
 								{#each c.slots as s (s.id)}{@render slotGroup(s)}{/each}
 							</li>
@@ -361,17 +498,18 @@
 					{/if}
 				{/if}
 			</div>
-			{#if openModule}{@render side(openModule)}{/if}
+			{#if openModule}{@render side(openModule)}{:else if openBackend}{@render backendSide(openBackend)}{/if}
 			<datalist id="lotse-models">{#each models as path (path)}<option value={path}></option>{/each}</datalist>
 		</div>
 
 		<footer class="row wrap">
 			<span class="small grow" role="status" aria-live="polite">
 				{#if failed && invalid}<span class="err">Correct the marked settings first{referenceProblem ? ': the reference text is on the reference statistics tile' : ''}.</span>
-				{:else if count}{count} module{count === 1 ? '' : 's'} chosen{needed.size ? `, ${[...needed].map((id) => `the ${byId.get(id)!.title.toLowerCase()}`).join(' and ')} added automatically` : ''}.
+				{:else if count}{count} module{count === 1 ? '' : 's'} chosen{needed.size ? `, ${[...needed].map((id) => `the ${byId.get(id)!.title.toLowerCase()}`).join(' and ')} added automatically` : ''}{backend !== fallback ? `, trained by ${backendNow.title}` : ''}.
+				{:else if backend !== fallback}No module, trained by {backendNow.title}.
 				{:else}<span class="muted">No module: plain MS-SWIFT.</span>{/if}
 			</span>
-			<button class="btn" type="button" data-testid="lotse-plain" disabled={!count} onclick={plain}>Plain MS-SWIFT</button>
+			<button class="btn" type="button" data-testid="lotse-plain" disabled={!count && backend === fallback && !Object.keys(phaseSel).length} onclick={plain}>Plain MS-SWIFT</button>
 			<button class="btn" type="button" onclick={onclose}>Cancel</button>
 			<button class="btn primary" type="button" data-testid="lotse-apply" aria-disabled={invalid} onclick={apply}>Apply</button>
 		</footer>
@@ -438,6 +576,21 @@
 	.rail-tiles { display: flex; flex-wrap: wrap; gap: 8px; }
 	.instrument { display: grid; gap: 2px; width: 240px; }
 	.notice { margin: 0; color: var(--warn); }
+	/* Trained by: one row of backends above the loop; under 900 px below each other. */
+	.backends { border: 0; margin: 4px 0 0; padding: 0; min-width: 0; }
+	.backends legend { padding: 0; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; display: inline-flex; align-items: center; gap: 2px; }
+	.backend-list { display: flex; flex-wrap: wrap; gap: 6px 22px; margin-top: 2px; }
+	.backend { display: flex; align-items: flex-start; gap: 6px; min-width: 0; flex: 0 1 260px; }
+	.backend input { margin: 3px 0 0; flex: none; }
+	.backend-text { display: grid; gap: 1px; min-width: 0; }
+	.backend-name { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+	.name { font-weight: 600; font-size: 13px; padding: 0; text-align: left; }
+	.backend.chosen .name { color: var(--accent); }
+	.backend.off .name { color: var(--muted); }
+	.where { margin-top: -6px; font-size: 11.5px; }
+	.warn { color: var(--warn); }
+	.phase-choice { display: grid; gap: 2px; }
+	.phase-choice select { width: auto; padding: 3px 6px; font-size: 12px; }
 	.reference { display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: var(--bg-card); }
 	.ref-label { font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 2px; }
 	.no { display: inline-block; min-width: 30px; padding: 0 4px; border-radius: 5px; background: var(--bg-sunk); font: 600 11px/1.6 var(--mono); text-align: center; color: var(--muted); }
@@ -473,6 +626,8 @@
 		.body.with-side { grid-template-columns: minmax(0, 1fr); }
 		.side { position: absolute; inset: 0; z-index: 2; border-left: 0; box-shadow: var(--shadow); }
 		.instrument { width: 100%; }
+		.backend-list { flex-direction: column; }
+		.backend { flex: none; }
 	}
 	/* The small i of lib/Info.svelte, for help that comes from the Lotse manifest. */
 	.info { flex: none; display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; vertical-align: middle; }

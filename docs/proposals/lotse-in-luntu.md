@@ -6,7 +6,8 @@
 2026-12-31 · **System engineer decision and drafted specification wording, awaiting the author's review.** This file does
 not change the requirements: [the drafted wording](#drafted-specification-wording) goes into `requirements.md` only after
 the author approves it. Lotse is the optional training backend in the separate project `lotse`
-(`python-package/src/lotse`, design in `docs/proposals/collateral-aware-training.md` of that project).
+(`python-package/src/lotse`, design in `docs/proposals/collateral-aware-training.md` of that project). The choice between
+MS-SWIFT, TRL and the Lotse engine has [its own section](#choosing-the-training-backend-per-step).
 
 ## The author's decisions that this builds on
 
@@ -453,3 +454,412 @@ These are not author decisions; the manifest should carry them so that Luntu har
 - **MS-SWIFT version.** The MS-SWIFT version that the release supports.
 - **Cost.** Optionally, a short cost hint for the plan text: extra passes per step, work before and after training.
 - **Pros and cons.** Keep them at two short lines each, because Luntu shows them all.
+
+## Choosing the training backend per step
+
+2026-12-31 · **System engineer decision and drafted wording, awaiting the author's review.** Nothing of this section is
+built. It rests on the backend plan of the Lotse project (`docs/proposals/lotse-backend.md` there, sections 3 to 6).
+Where it differs from the wireframes above, this section is newer. The details sidebar of the Lotse panel, for example,
+is on the right since 2026-12-31, not on the left as in W3.
+
+> **Author request (2026-12-31):** "Let me be able to enable all three backends and then choose even within one
+> training which to use for which phase/step. Use a UX developer to integrate it."
+
+### Decision on backends
+
+1. **One backend per training step.** Each step of a training chooses MS-SWIFT, TRL or the Lotse engine. Steps with
+   different backends can follow each other, because all of them read and write PEFT adapters.
+2. **Within a step, the backend decides the *Every step* phase only.** What Lotse does before and after training is
+   Python that is the same on every backend. "Statistics and pull-back in Python, the loop on the engine" is therefore
+   what choosing the engine means, not a second setting. The panel shows for each phase where it runs.
+3. **A phase gets a choice of its own as soon as it has two implementations.** The first will be text generation (the
+   module's own, or vLLM). The data model and the panel take it from Lotse's manifest without a further redesign.
+4. **MS-SWIFT is always on and is the default.** TRL, the Lotse engine and vLLM have a switch each, off by default.
+5. **Unavailable is shown with its reason and never replaced.** TRL, the engine and vLLM cannot train or generate in
+   Luntu today. A step whose backend is not available does not start, and never falls back to MS-SWIFT by itself.
+
+### What exists today
+
+Checked in both checkouts on 2026-12-31:
+
+| Backend | State | What is missing |
+| --- | --- | --- |
+| MS-SWIFT (`swift`) | Works. In Lotse it runs through the plugin API (milestone A1). | The Lotse release that loaf carries (0.1.0, commit `9ff052b`) predates A1: it has no `--backend` and no `backends` in its manifest. |
+| TRL (`trl`) | Not built (milestone T1). | The shim, its argument translation and the image. |
+| Lotse engine (`lotse`) | Not built. One layer is measured (M1), there is no training loop yet (M3) and no module hooks (M4). | The loop, the shim and a build script. |
+| vLLM (`vllm`) | Not built (milestone V1, lowest priority). It generates and scores text; it cannot train. | The shim. vLLM itself is in the GPU variants of `loaf/swift`. |
+
+### Settings and what each backend needs
+
+All rows stand in System → Configuration → Research, under *Lotse training modules*, and are greyed while
+`[luntu] lotse` is off, because Lotse's launcher starts every backend except plain MS-SWIFT.
+
+| Setting | Default | Turns on | Needs on the server |
+| --- | --- | --- | --- |
+| (none) | always on | MS-SWIFT | `loaf/swift`, as today. A switch would save nothing: Luntu takes its settings schema, evaluation, export and promotion from this image. |
+| `[luntu] lotse_trl` | `false` | TRL | The image `loaf/trl` (TRL 1.x, PyTorch, PEFT; no MS-SWIFT). `loaf build` builds it only while the switch is on, from the Dockerfile and hash lock that the Lotse release carries, as it does for `loaf/dataprep`. MS-SWIFT pins `trl<1.0`, so both cannot share an image. |
+| `[luntu] lotse_engine` | `false` | Lotse engine | An NVIDIA GPU and a build of the engine. No image: it runs in `loaf/swift`. |
+| `[luntu] lotse_engine_dir` | `data/lotse-engine` | (folder) | The host folder with the engine build: `engine.json` and the files that it names. loaf copies it to `lotse/engine/` of the training volume with the Lotse release; workers mount that read-only. A missing folder makes the engine unavailable and never stops a start of loaf. |
+| `[luntu] lotse_vllm` | `false` | vLLM for text generation | A GPU variant of `loaf/swift` (`cuda-slim` or `cuda`). |
+
+`engine.json` names the engine version, the Lotse version that it belongs to, the platform and the SHA-256 of each file.
+loaf copies only named regular files whose digest matches. The build is native code from the administrator and runs like
+a plugin: only in a training worker, with that job's rights.
+
+**States.** Luntu gives every backend one state and one sentence. The first row that applies wins, so nobody is told to
+switch on something that does not exist. The sentences come from one function of Luntu's backend; the pages show them
+unchanged.
+
+| State | When | Sentence (example) | Offer |
+| --- | --- | --- | --- |
+| `planned` | Lotse's manifest has no such backend, or marks it `planned` | TRL: Lotse 0.2.0 does not have this backend yet. | — |
+| `off` | the switch is off | TRL is off on this server; an administrator can switch it on under Research. | Open Configuration |
+| `host` | the engine or vLLM without an NVIDIA GPU | The Lotse engine needs an NVIDIA GPU. | — |
+| `missing` | no image, or no engine build | The TRL image is not built yet. / There is no engine build in `data/lotse-engine`. | Open Images / Open Configuration |
+| `mismatch` | the versions differ | The engine build belongs to Lotse 0.3.0; this server has 0.2.0. | Open Configuration |
+| `ready` | otherwise | Ready: TRL 1.21.0 | — |
+
+A switch can be turned on while the backend is `planned`. It then says so, and the backend becomes available with the
+Lotse release that brings it.
+
+```text
+Lotse training modules    [On |Off]
+Lotse plugin folder       [                    ]
+Training backends
+  MS-SWIFT                always on     Ready: MS-SWIFT 4.6.2
+  TRL                     [On |Off]     ⚠ Lotse 0.2.0 does not have this backend yet.
+  Lotse engine            [On |Off]     ⚠ Lotse 0.2.0 does not have this backend yet.
+    Engine folder         [data/lotse-engine   ]
+  vLLM, generates text    [On |Off]     ⚠ Lotse 0.2.0 does not have this backend yet.
+```
+
+### Which phase runs where
+
+What binds a module to the backend is the hook it uses, not the column in which the panel shows it:
+
+| Hooks of the module | Runs | Choice |
+| --- | --- | --- |
+| only `pre` or `post` (statistics, placement, data selection, replay, pull-back, graft) | in Lotse's launcher, before or after the backend's training, as Python on files | none: one implementation for all backends |
+| any of `optimizer`, `callback`, `loss` (protected directions, monitor, settle-stop, all loss modules) | inside the training loop of the backend | the step's backend |
+| text generation that a module asks for | the module's own `model.generate`, later also vLLM | one choice until V1, then two |
+
+*Terminal averaging* shows the difference. It stands under *After training*, but it takes its snapshots during the loop
+through `callback`, so the backend must support it.
+
+A module that only uses `pre` can still depend on the backend, because it may set training arguments
+(`target_modules`, `dataset`). Lotse refuses such an argument today only after the module's work, for example after
+minutes of measuring. The manifest therefore has to name the arguments that a module may set (`sets`), so that Luntu can
+refuse before the start.
+
+**Not offered: changing the backend inside the loop** ("epoch 1 on the engine, then TRL"). Two steps do this: the second
+continues the first one's adapter. The optimizer state does not carry over, which the plan text says.
+
+### Checks before the start
+
+The plan, the runner at submission and the runner again when a waiting or queued step begins all use the same checks.
+Every problem is named at once:
+
+1. The backend is `ready`; otherwise its sentence.
+2. It runs the command and the method: *The Lotse engine trains LoRA only.*
+3. It supports the model, by `model_type` of the model's `config.json`: *The Lotse engine does not support gemma3 models.*
+4. It takes every argument of the step and every argument in `sets` of the chosen modules:
+   *TRL does not take neftune_noise_alpha (Advanced).* Arguments that Luntu sets itself are named as on the card
+   ("a validation dataset"), not by their MS-SWIFT name.
+5. It can continue the start checkpoint. The engine reads plain LoRA only, so an adapter with DoRA, rsLoRA or
+   `modules_to_save` is refused.
+6. It runs every chosen module: the reason from the manifest (`lacks`).
+
+A backend without `multi_gpu` is no error: the automatic batch then plans one GPU and says so.
+
+### Data model
+
+The step's `lotse` block gets two optional fields:
+
+```json
+{"backend": "trl", "phases": {"generate": "vllm"}, "modules": {"monitor": {}}, "reference": "DATASET_ID"}
+```
+
+- `backend` is `swift`, `trl` or `lotse`. `phases` maps a phase other than the loop to one of the choices that the
+  manifest lists for it. Only values that differ from the first choice are stored; with today's Lotse it is always empty.
+- **A block without modules can now matter.** Every place that asks "has this step modules?" must ask "does this step
+  need Lotse?": modules, or a backend other than MS-SWIFT. Otherwise a plain TRL step silently trains on MS-SWIFT. The
+  places are `read_block`, `worker_spec`, `job_errors` and `file_block` in `lotse.py`; `runner.py` (three), `handlers.py`,
+  `planning.py`, `routes_repeats.py`; `run_lotse` and `compare` in `backend.py`; and in the web UI `bodyOf` of the
+  training page, `runLotse`, `showLotse` and `editedDraft`.
+
+| Object | `backend` missing means | Written |
+| --- | --- | --- |
+| Planned step (browser draft) | MS-SWIFT | only when chosen |
+| Job, run record | MS-SWIFT; all runs until now were | **always, by name**, so that a later change of the default never changes what a repeat does |
+| Preset, preset file | leaves the step's backend alone | when the preset was saved from a step with another backend than MS-SWIFT, or chosen in the preset editor |
+
+Built-in presets never set a backend. A preset file with an unknown backend is refused at import; one that this server
+does not have is imported and marked.
+
+**Dispatch.** The job names no image. The manifest gives each backend an image kind (`swift` or `trl`), and the runner
+maps it to its own pinned image.
+
+| Step | Image | Command in the worker | Added mounts |
+| --- | --- | --- | --- |
+| MS-SWIFT, no modules | `loaf/swift` | `swift COMMAND …` (unchanged) | none |
+| MS-SWIFT with modules | `loaf/swift` | `python -m lotse train COMMAND --config FILE -- …` (unchanged) | Lotse, statistics cache |
+| TRL | `loaf/trl` | the same with `--backend trl` | Lotse, statistics cache |
+| Lotse engine | `loaf/swift` | the same with `--backend lotse` | Lotse with `engine/` on `PYTHONPATH`, statistics cache |
+
+- The runner's Docker socket proxy must allow `loaf/trl` as a second worker image, and the guard's proxy must accept
+  that variable, both as for `loaf/dataprep`. Without this every TRL job is refused.
+- A probe in one image says nothing about another one. `loaf/swift` contains the old TRL 0.29.1, so "is a package
+  called `trl` importable" would report TRL as installed there. The runner asks each backend in its own image, and Lotse
+  compares the version.
+- An out-of-memory retry keeps the backend. The batch estimate is MS-SWIFT's for all backends, and the card says so for
+  the others.
+- `measured_speed` compares only runs of the same backend. Otherwise the time estimate of an engine step comes from an
+  MS-SWIFT run.
+
+**Run record and repeat.** `manifest.json` adds the backend's name and version, the image that ran and, for the engine,
+the SHA-256 of `engine.json`. Repeat and resume keep the backend and are refused with its sentence when it is not `ready`.
+When its version differs, the confirmation says so, as for Lotse's version today. Resume needs `optimizer.pt`,
+`scheduler.pt` and `trainer_state.json`; the engine writes no optimizer state at first, so Luntu does not offer it there.
+
+**From one backend to the next.**
+
+| Result of the earlier step | Next on MS-SWIFT | Next on TRL | Next on the engine |
+| --- | --- | --- | --- |
+| LoRA adapter (PEFT layout) | yes | yes | plain LoRA only |
+| Adapter trained with QLoRA | yes | yes | yes, on the unquantized base model |
+| Full checkpoint (Hugging Face layout) | yes | yes | yes, as the frozen base of a new adapter |
+
+- Every backend must write `args.json` with MS-SWIFT's names (`model`, `tuner_type`, `model_type`, `template`). Luntu
+  refuses a checkpoint without it.
+- Every backend must accept `adapters` with one PEFT folder. That is how Luntu continues a LoRA checkpoint, and the
+  argument list of the engine and TRL in the backend plan does not name it.
+- TRL formats conversations with the tokenizer's chat template, MS-SWIFT with its own. When a fine-tuning step on TRL
+  follows or precedes one on MS-SWIFT, the plan text says: *TRL uses the tokenizer's chat template; the step before used
+  MS-SWIFT's qwen3 template.*
+
+### Layout
+
+**Chosen in the Lotse panel, shown on the step card.** This keeps one place to edit. In the panel, the user sees at once
+which modules a backend lacks.
+
+**B1: the panel.** The choice is a row above the diagram, because it decides which tiles below are greyed. It stays
+visible while the diagram scrolls. Example: a later Lotse in which both backends exist.
+
+```text
+┌ Lotse · step 4 · Fine-tuning (SFT, LoRA)      [x] Show experimental modules (17)   Lotse 0.4.0  ✕ ┐
+│ Trained by ⓘ                                                                                      │
+│ ( ) MS-SWIFT          (•) Lotse engine [experimental]   ( ) TRL                                   │
+│     Runs every module     Runs 11 of 18 modules             The TRL image is not built yet.       │
+├──────────────────────────────────────────────────────────────────────┬────────────────────────────┤
+│ REFERENCE TEXT   BEFORE TRAINING    EVERY STEP         AFTER TRAINING│ Lotse engine             ✕ │
+│ in Python        in Python          on Lotse engine    in Python     │ Training backend           │
+│ ┌ M0 … ──── ◉┐  ┌ Where to train ┐  ┌ Update dir. ──┐  ┌ Pull-back ┐ │ Ready: engine 0.1.0        │
+│ │ khan.jsonl │→ │▐M1 Placement ◉ │→ │▐M3 Protec… ◉  │→ │▐M5 …    ◉ │ │ Trains LoRA on one GPU;    │
+│ └────────────┘  └────────────────┘  │ M14 … ○ greyed│  └───────────┘ │ Qwen3 models.              │
+│                                     │ Not on Lotse  │                │ + Faster steps             │
+│                                     │ engine: runs  │                │ − No resume                │
+│                                     │ the model in… │                │ Does not run: M2, M9, M10, │
+│                                     └───────────────┘                │ M12, M13, M14, M22         │
+├──────────────────────────────────────────────────────────────────────┴────────────────────────────┤
+│ 3 modules chosen, trained by Lotse engine.                  [Plain MS-SWIFT] [Cancel] [Apply]     │
+└───────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+- **Trained by** lists the training backends of the manifest in its order, MS-SWIFT first. Each has a radio button, its
+  name as a button and one line: the reason when it cannot be chosen, else how many of the listed modules it runs. The
+  name opens the backend in the existing right sidebar: state, what it trains, pros, cons, modules it does not run.
+- **Phases:** one quiet line under each stage title, *in Python* or *on BACKEND*. When the manifest lists two choices
+  for a phase, the line becomes a small select. vLLM never stands under *Trained by*; it appears as the choice *Text
+  from [the model ▾]* on the sidebar of a module that generates text.
+- **Modules that the backend lacks** are greyed like modules that do not fit the training type, with *Not on BACKEND:
+  reason* as the line of the tile. Type reasons come first, because another backend would not help.
+- **Changing the backend** switches off the modules that it lacks and names them in the existing notice line. Changing
+  back before Apply switches them on again.
+- **Plain MS-SWIFT** clears the modules and returns to MS-SWIFT. Switching off the last tile keeps the backend.
+- The dialog keeps its widths: 1180 px, and 360 px more while the sidebar is open. Below 900 px the backends stand below
+  each other.
+
+**B2: the line on the step card.**
+
+```text
+Default server, nothing chosen:  Lotse  Plain MS-SWIFT                                              [Choose…] ⓘ
+Engine with modules:             Lotse  [Lotse engine]  Protected input directions · Fisher pull-back
+                                        on cosmopedia-khan.jsonl  [experimental]                    [Change…] ⓘ
+TRL without modules:             Lotse  [TRL]  No modules                                           [Change…] ⓘ
+Not available any more:          Lotse  [TRL: not available]  No modules                            [Change…] ⓘ
+                                 ✕ The TRL image is not built yet.   [Open Images] [Train on MS-SWIFT]
+Type changed to full training:   ⚠ Changed for fine-tuning with full training: back to MS-SWIFT (the Lotse engine
+                                   trains LoRA only).                                                ✕
+```
+
+- The backend is a pill before the modules. It is left out for MS-SWIFT while no other training backend is `ready`, so a
+  default server looks as it does today.
+- A change of the training type first moves the step to MS-SWIFT when the backend cannot run the new type, then checks
+  the modules. Both are named in one notice, and the recipe picker announces it (`back to MS-SWIFT`).
+- An **unavailable** backend, by contrast, stays chosen: the server may get it back. *Train on MS-SWIFT* is the user's
+  own click.
+
+**Elsewhere.** All through the same title of the manifest:
+
+| Place | Shows |
+| --- | --- |
+| Run card, Jobs, Checkpoints | pill `Lotse engine`, or `Lotse engine · 3 modules`; nothing for plain MS-SWIFT |
+| Run detail, Lotse card | first row *Trained by*, with the version |
+| Compare | a row *Trained by*; when it differs, the note *Different backends: loss and speed are not directly comparable.* |
+| Train again, Resume | the backend among the facts, with the version note |
+| Presets | the same line and panel; an unavailable backend is marked and does not prevent saving |
+| Advanced drawer | arguments that the step's backend does not take are marked *not on TRL*; a set one can be reset there |
+
+**Accessibility.**
+
+- *Trained by* is a `fieldset` with a `legend` and native radio buttons. A backend that cannot be chosen has a disabled
+  radio button, but its name button stays in the tab order and carries the reason through `aria-describedby`, as the
+  module tiles do.
+- Reasons are visible text, never only a tooltip or a colour. The notice after a change is the existing `role="status"`.
+- Opening a backend moves the focus to the sidebar heading; Escape closes it and returns the focus, as for a tile.
+
+### Rejected alternatives for backends
+
+- **A backend per phase as three selects:** two of them would always have one entry.
+- **One backend per training:** the request asks for the choice within a training.
+- **A sixth field or a select on the step card:** it breaks the five settings of RUI-12, and modules would vanish from a
+  card that does not show why.
+- **Backend tiles inside *Every step*:** that column is already the longest, and the cause would stand beside its effects.
+- **Hiding backends that are off or not built:** the setting would seem to do nothing.
+- **Falling back to MS-SWIFT:** the run would differ from its card.
+- **A new recipe per backend:** it multiplies the 13 training types.
+- **A switch for MS-SWIFT:** its image stays necessary, and a server without a default backend could not train.
+
+### What Lotse provides first
+
+| Id | Lotse delivers | Why Luntu needs it | Blocks |
+| --- | --- | --- | --- |
+| L1 | In the manifest, per backend also when it is planned: `stage`, `kind` (`training`, `generation`), `image`, `versions`, `summary`, `pros`, `cons`, `methods`, `model_types`, `ignored`. Per module: `lacks` (backend → reason as a sentence part) and `sets`. A `phases` list with the choices of each phase. A new version number. | Luntu hard-codes no module and no capability. | U1 with real data; the mock can start before |
+| L2 | `available` compares versions, not only whether the package is importable. | TRL 0.29.1 in `loaf/swift` | TRL |
+| L3 | TRL and the engine take what Luntu always sends, or list it in `ignored`: `add_version`, `check_model`, `report_to`, `eval_steps`, `save_total_limit`, for pre-training `truncation_strategy`, and `adapters` for a chain. | The engine's list in the backend plan names none of `add_version`, `check_model`, `report_to`, `eval_steps`, `truncation_strategy` and `adapters`. By BKD-4 every Luntu step would be refused. | TRL, engine |
+| L4 | The same outputs on every backend: MS-SWIFT's log line with `global_step/max_steps` and `train_speed(s/it)`, `trainer_state.json`, `args.json`, an exception named `OutOfMemoryError`, exit code 0 only on success. | Progress, charts, time left, the memory retry and chains read exactly these. | TRL, engine |
+| L5 | Correct `needs` of the monitor (M7): it runs the model in `on_step_end` for the measured KL, but declares no `model_forward`. | The manifest would offer it on the engine, where it would fail during training. | engine |
+| L6 | `scripts/build-engine.sh` writes a folder with `engine.json`. | the installation | engine |
+| L7 | Dockerfile and hash lock of the TRL image in the Lotse release. | `loaf build` | TRL |
+
+"Runs 11 of 18 modules" in B1 follows from today's `hooks` and `needs` and the engine's capabilities in the backend plan.
+With L5 the monitor needs either a forward pass of the engine or leaves that list.
+
+### Work packages
+
+U1 to U4 go to **one UX developer** (`developer`, frontend/UI, with Luntu's backend), one after another, because they
+share files. U5 goes to an infrastructure developer. No package changes `requirements.md`.
+
+**U1 — Block, checks and dispatch.** Needs L1 for its last test.
+
+- *Files:* `luntu/` `lotse.py`, `planning.py`, `runner.py`, `template.py`, `handlers.py`, `backend.py`, `routes_repeats.py`,
+  `routes_settings.py`, `routes_presets.py`, `common.py`, `workers/train.py`; `tests/test_luntu_lotse.py`; the vendored release
+  through `scripts/vendor-lotse.py`.
+- *Accepted when* these tests pass with a manifest fixture in which TRL and the engine are ready:
+  1. A step without modules on TRL keeps its block from the plan to the worker command, which contains `--backend trl`;
+     the body uses the TRL image.
+  2. The container body of a plain MS-SWIFT step is identical to the one before the change.
+  3. Each of the six checks refuses with its sentence, in the plan and in the runner; also when the switch goes off
+     while the step waits. No path starts MS-SWIFT instead.
+  4. Each state is reported in the order of the table; `trl` importable in `loaf/swift` does not make TRL ready.
+  5. A run records its backend by name; an old run without one repeats on MS-SWIFT; the speed of an MS-SWIFT run is
+     not used for the engine.
+  6. The old manifest without `backends` gives MS-SWIFT `ready` and the others `planned`.
+
+**U2 — Choosing.** Can start on the mock before L1.
+
+- *Files:* `web/src/lib/` `lotse.svelte.ts`, `LotsePanel.svelte`, `LotseLine.svelte`, `TrainStep.svelte`, `RecipePicker.svelte`,
+  `drafts.ts`, `offers.ts`, `api.ts`; `routes/trainings/[id]/+page.svelte`; `web/mock/` `lotse.mjs`, `server.mjs`, new
+  `lotse-backends.json`; `tests/luntu_browser.py`.
+- *Mock:* `lotse-manifest.json` stays the output of the pinned Lotse. `lotse-backends.json` holds the simulated backends
+  with the capabilities of the backend plan. `MOCK_LOTSE_BACKENDS=trl=ready,lotse=missing` sets their states, and
+  `POST api/mock/lotse-backends` changes them during a walk; `api/mock/reset` restores them. Without either, the mock shows
+  the truth: all but MS-SWIFT `planned`.
+- *Accepted when* a new step `lotse_backends` of `luntu_browser.py` passes in light and dark. The file has no Lotse step
+  yet, so it also covers opening the panel, its right sidebar and Apply:
+  1. By default the card has no backend pill; the panel shows TRL and the engine disabled with their sentence, and a
+     name opens the sidebar with the same sentence.
+  2. With both ready: two steps of one training choose the engine and TRL; the plan requests carry them, also without
+     modules; a reload keeps them.
+  3. Choosing the engine greys exactly the modules that the fixture lacks, names those switched off, and choosing
+     MS-SWIFT again restores them.
+  4. Changing the step to full training returns it to MS-SWIFT with the notice.
+  5. A backend that becomes `missing` blocks Start, stays chosen, and *Train on MS-SWIFT* clears the problem.
+  6. By keyboard alone: choose a backend, open and close its details with the focus returning, Apply.
+  7. At 1280 px with the sidebar open and at 390 px, no page or dialog overflow; the card still has at most five
+     settings.
+
+**U3 — Showing.**
+
+- *Files:* `RunCard.svelte`, `RunDetail.svelte`, `AdvancedDrawer.svelte`, `SchemaForm.svelte`; `routes/compare/+page.svelte`,
+  `routes/presets/+page.svelte`; `luntu/presetgen.py`, `tests/test_luntu_presets.py`; `web/mock/presets.mjs`, `fixtures.json`.
+- *Accepted when* the browser steps `notes_and_compare`, `presets_page` and `lotse_backends` check: the pill of a plain engine
+  run; the *Trained by* rows and the note in the comparison; the repeat facts; a preset file that keeps its backend, one
+  with an unknown backend refused; a preset without one leaving the step's backend alone; *not on TRL* in the drawer.
+
+**U4 — Switches and states in Configuration.**
+
+- *Files:* `config.py`, `controls.py`, `system.py`, `lotse.py` (`report`), `cli.py` (the environment), `data/config/luntu.ini`,
+  `data/compose.yml`; `routes/system/config/+page.svelte`, `web/src/lib/system.ts`, `web/mock/system.mjs`; `docs/configuration.md`;
+  `tests/test_lotse.py`, `tests/luntu_browser.py`.
+- *Accepted when* the switches are greyed while Lotse is off, a switch turned on for a planned backend shows its
+  sentence, a change recreates only Luntu and its runner, the settings table test of `test_documentation` passes, and a
+  start works with a missing engine folder.
+
+**U5 — Installing TRL and the engine** (infrastructure).
+
+- *TRL part*, after T1, L2 to L4, L7 and the author's answer to B-Q1: `services.py`, `training.py`, `insight.py`,
+  `transfer.py`, `dockerproxy.py`, `proxypolicies.py`, a `compose.research-trl.yml`.
+- *Engine part*, after M3, L3 to L6: the copy of the engine folder in `lotse.py`, and a compose file like
+  `compose.research-lotse-plugins.yml` for a folder outside the project.
+- *Accepted when*, in a disposable namespace on the GPU: a training of three steps on MS-SWIFT, TRL and the engine, each
+  continuing the last adapter, finishes with charts and progress in Luntu; its result exports to Ollama; the runner's
+  proxy still refuses any other image.
+
+Order: L1 → U1 → U2 → U3 → U4, with U2 on the mock beside L1 if the developer is free. U1 to U4 can ship before any
+other backend exists: a server then shows honestly what is not there yet.
+
+### Drafted wording for backends
+
+**Drafted by the system engineer on 2026-12-31 for the author's review; not in force.** It extends the
+[drafted section 9.5](#new-section).
+
+Amendments:
+
+- **RES-2**, instead of the amendment above: "… or, for a step with Lotse modules **or another training backend**, Lotse's
+  launcher, which takes the same arguments and runs MS-SWIFT's own pipeline**, TRL or the Lotse engine (LTS-9)**; loaf adds
+  no training code of its own …"
+- **LTS-1**: "a step without modules **on MS-SWIFT** runs MS-SWIFT as before"; "Off, no job runs Lotse, a job with modules
+  **or another backend** is refused with that reason".
+- **LTS-2**: "No image is built, rebuilt or patched for Lotse's **modules and its engine; only the TRL backend has an image
+  of its own (LTS-9)**"; "… is not the one that the release names **for the job's backend**".
+- **RUI-10**: "pinned local image" of a training worker is `loaf/swift` **or, for a step on TRL, `loaf/trl`**.
+
+```markdown
+- [ ] **LTS-9** MS-SWIFT is the default training backend and always on. `[luntu] lotse_trl`, `[luntu] lotse_engine` and `[luntu] lotse_vllm` (each default `false`; they need `[luntu] lotse`) switch on TRL, the Lotse engine, and vLLM as text generator for modules. TRL runs in the image `loaf/trl`, which `loaf build` builds only while its switch is on. The engine runs in `loaf/swift` from the build in the host folder `[luntu] lotse_engine_dir` (default `data/lotse-engine`), which loaf copies, checked against its `engine.json`, with the Lotse release (LTS-2). Luntu shows each backend as ready or with the one reason why it is not (not part of the installed Lotse, off, no GPU, not installed, another version); a backend that is not ready never stops loaf or the other backends.
+- [ ] **LTS-10** Every training step chooses its backend; steps of one training may use different ones and continue each other's adapters. The backend runs the training loop; what modules do before and after it is the same on every backend, and a phase is offered a choice only where the manifest lists more than one. Luntu and the runner check the backend's state, command, method, model type, arguments, start checkpoint and modules against the manifest before the start and name every problem; a job never runs on another backend than the chosen one. The run manifest (RUI-14) records the backend, its version and its image; repeat and resume keep it.
+- [ ] **LTS-11** The Lotse panel offers the backends above the training loop, marks at each phase where it runs, and shows backends that are not ready and modules that the backend lacks disabled with the reason. Changing the backend or the training type names every module and backend that it takes out. The step card, run, comparison and presets name the backend when it is not MS-SWIFT or when it differs.
+```
+
+### Risks of the backend choice
+
+- **Nothing to choose at first.** Until T1 and M3 the panel lists two backends that cannot be used. This is the honest
+  state; the row costs two lines.
+- **Results differ between backends** through templates, dropout and precision. The backend plan's equivalence tests come
+  first; until then the comparison carries its note, and the engine stays `experimental`.
+- **Two PyTorch versions** (2.14 in `loaf/swift`, 2.16 planned for TRL) share one statistics cache. Its key holds the model,
+  the text and the settings, not the version. The effect should be far below the sampling noise (assumed; T2 can check
+  it).
+- **Disk space:** `loaf/trl` is another large image. Its size is not measured; `loaf/swift` takes 9.3 GB here.
+
+### Questions on backends
+
+1. **B-Q1, the TRL image.** Decision D2 says "no new image". TRL 1.x cannot be installed beside MS-SWIFT 4.6.2. May loaf
+   build `loaf/trl` while `[luntu] lotse_trl` is on? *Default until answered: no image is built; U1 to U4 go on, and TRL
+   stays unavailable.*
+2. **B-Q2, "all three".** Read as MS-SWIFT, TRL and the Lotse engine, with vLLM as a fourth switch for text generation,
+   because vLLM cannot train. Is that what you meant? *Default: yes.*
+3. **B-Q3, per phase.** Is it enough that a phase gets its own choice once it has a second implementation (first vLLM for
+   generation)? *Default: yes.*
+4. **B-Q4, wording.** May the amendments and LTS-9 to LTS-11 go into `requirements.md` together with LTS-1 to LTS-8?
+   *Default: they stay here.*

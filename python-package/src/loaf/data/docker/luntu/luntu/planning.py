@@ -198,7 +198,8 @@ class StepPlan:
 
     async def check_lotse(self, command: str, arguments: dict, ids: list[str], schema: dict) -> tuple[dict | None, str | None]:
         """LTS-4: the step's `lotse` block checked against the manifest; `(job block, plan text)`. Off, a block with
-        modules is refused (rule 10), never run as plain MS-SWIFT."""
+        modules or another backend is refused (rule 10), never run as plain MS-SWIFT. The backend's six checks name
+        every problem at once; the job and the run record carry the backend always by name."""
         self.lotse_record = None
         block, errors = lotse.read_block(self.body.get("lotse"))
         self.errors += errors
@@ -217,7 +218,11 @@ class StepPlan:
                                f"worker image has MS-SWIFT {schema['swift_version']}: build the worker image of this "
                                "loaf release")
         self.errors += lotse.problems(block, command, arguments, manifest)
-        job_block: dict = {"modules": block["modules"], "reference": block["reference"]}
+        detected = self.luntu.detection.get("types", {}).get(self.model["model"] if self.model else "", {})
+        self.errors += lotse.backend_problems(block, command, arguments, manifest, model_type=detected.get("model_type"),
+                                              start_adapter=(self.model or {}).get("adapter_config"))
+        job_block: dict = {"modules": block["modules"], "reference": block["reference"], "backend": lotse.backend_of(block),
+                           **({"phases": block["phases"]} if block.get("phases") else {})}
         record = {**job_block, "version": manifest.get("lotse"), "reference_name": None}
         if lotse.needs_reference(block, manifest):
             dataset = self.luntu.lotse_reference(self.account, block["reference"]) if block["reference"] else None
@@ -403,5 +408,6 @@ class StepPlan:
             self.errors.append(f"no row would be trained: all {length['rows']} rows are longer than max length {max_length}. "
                                + length["advice"])
         model = self.body.get("model")
-        speed = self.luntu.measured_speed(self.account, str(model), self.recipe) if model != "@result" else None
+        speed = self.luntu.measured_speed(self.account, str(model), self.recipe, lotse.backend_of(self.body.get("lotse"))) \
+            if model != "@result" else None
         return length, plan_cost(stats, arguments, length, global_batch, batch, speed)

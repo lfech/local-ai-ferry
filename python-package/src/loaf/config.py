@@ -74,6 +74,7 @@ WEB_SEARCH_IMAGE_HASH = "65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0
 # Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
 # system deployment (RUI-5).
 SOURCES_DIR = Path("data/datasets")
+LOTSE_ENGINE_DIR = Path("data/lotse-engine")
 SYSTEM_SOURCES_DIR = Path("datasets")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
@@ -664,6 +665,14 @@ class Settings:
     # administrator's Lotse plugins, resolved like sources_dir; blank adds none (LTS-3).
     research_ui_lotse: bool = setting("luntu", boolean_value, False)
     research_ui_lotse_plugins: Path | None = setting("luntu", optional_path_value, None)
+    # Lotse's training backends besides MS-SWIFT, which is always on: TRL, the Lotse engine and vLLM as the text
+    # generator of modules, each off by default; and the host folder of the engine build, resolved like sources_dir
+    # (lotse-in-luntu.md, "Settings and what each backend needs"). A missing folder makes the engine unavailable in
+    # Luntu and never stops a start of loaf.
+    research_ui_lotse_trl: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_engine: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_vllm: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_engine_dir: Path | None = setting("luntu", optional_path_value, LOTSE_ENGINE_DIR)
 
     # The [openlit] section switches OpenLIT and its OpenTelemetry Collector, with a bounded queue and bounded retries.
     insight_telemetry_enabled: bool = setting("openlit", boolean_value, False, key="telemetry_enabled")

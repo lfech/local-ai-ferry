@@ -34,14 +34,16 @@ def prepare(step):
 class Runtime(Module):
     """Bypasses the output head while the model trains and computes the cross-entropy in chunks of positions.
 
-    The loss hook belongs to this module only when no loss-slot module (tfidf-loss, masked-input) is chosen; those
-    compute their per-token losses through `lotse.lean` themselves, so lean-loss combines with them.
+    The loss hook belongs to this module only when no loss-slot module (today only an admin plugin's) is chosen;
+    such a module's per-token loss goes through `lotse.lean` (the `token_weights` form always does), so lean-loss
+    combines with it.
     """
 
     def __init__(self, run, settings):
         super().__init__(run, settings)
         from .. import manifest
-        self.owns_loss = not any(manifest.BY_ID[m]["slot"] == "loss" for m in run.plan.get("modules", {}))
+        by_id = manifest.by_id()
+        self.owns_loss = not any(by_id[m]["slot"] == "loss" for m in run.plan.get("modules", {}))
 
     def __getattribute__(self, name):
         # `loss` is visible only when this module owns the loss, so the bridge finds exactly one loss owner.

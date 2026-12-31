@@ -12,7 +12,7 @@
 	import { Reorder } from '../../../lib/reorder.svelte';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
-	import { fitChoice, lotseState, methodOf, type LotseChoice } from '../../../lib/lotse.svelte';
+	import { backendTitle, defaultBackend, fitChoice, lotseState, methodOf, needsLotse, type LotseChoice } from '../../../lib/lotse.svelte';
 	import RecipePicker from '../../../lib/RecipePicker.svelte';
 	import RunCard from '../../../lib/RunCard.svelte';
 	import Owner from '../../../lib/Owner.svelte';
@@ -244,7 +244,7 @@
 		if (!base) return null;
 		const from = base.startsWith('@run:') ? { model: '@result', after: base.slice('@run:'.length) } : { model: base };
 		return { project: project!.id, recipe: d.recipe, ...from, datasets: chosen, overrides: { ...(template ? { template } : {}), ...$state.snapshot(d.overrides) } as Record<string, unknown>, ...(d.val ? { val_dataset: d.val } : {}),
-			...(Object.keys(d.lotse?.modules ?? {}).length ? { lotse: $state.snapshot(d.lotse) } : {}) };
+			...(needsLotse(d.lotse, lotseState.manifest) ? { lotse: $state.snapshot(d.lotse) } : {}) }; // modules or another backend than MS-SWIFT
 	}
 	/** The Lotse reference text of the nearest earlier step of this training, planned or run: the only suggestion. */
 	function referenceBefore(i: number): string | null {
@@ -252,13 +252,16 @@
 		for (let n = trainRuns.length - 1; n >= 0; n--) if (trainRuns[n].lotse?.reference) return trainRuns[n].lotse!.reference;
 		return null;
 	}
-	// The recipe picker names the modules that another type of an edited step would drop (W5).
+	// The recipe picker names the modules that another type of an edited step would drop (W5), and the move back to
+	// MS-SWIFT when the step's backend cannot run that type (B2).
 	const editedDraft = $derived(editingKey === null ? null : drafts.find((d) => d.key === editingKey) ?? null);
-	function dropsOf(r: Recipe): string[] {
+	function fitOf(r: Recipe) {
 		const m = lotseState.manifest;
-		if (!m || !editedDraft || !Object.keys(editedDraft.lotse?.modules ?? {}).length || r.id === editedDraft.recipe) return [];
-		return fitChoice($state.snapshot(editedDraft.lotse) as LotseChoice, m, r.command, methodOf(r, {})).removed.map((x) => x.title);
+		if (!m || !editedDraft || !needsLotse(editedDraft.lotse, m) || r.id === editedDraft.recipe) return null;
+		return fitChoice($state.snapshot(editedDraft.lotse) as LotseChoice, m, r.command, methodOf(r, {}));
 	}
+	const dropsOf = (r: Recipe): string[] => fitOf(r)?.removed.map((x) => x.title) ?? [];
+	const movesOf = (r: Recipe): string => (fitOf(r)?.moved ? `back to ${backendTitle(defaultBackend(lotseState.manifest), lotseState.manifest)}` : '');
 	const numberOfRun = (id?: Run['id']) => trainRuns.findIndex((r) => String(r.id) === String(id)) + 1 || undefined;
 	const numberOf = (i: number) => trainRuns.length + order.place(i) + 1;
 	const stepsBefore = (i: number) => [
@@ -786,7 +789,7 @@
 					</div>
 				{/if}
 				{#if picking}
-					<RecipePicker {recipes} change={editingKey !== null} drops={dropsOf} onchoose={chooseRecipe} onclose={closePicker} />
+					<RecipePicker {recipes} change={editingKey !== null} drops={dropsOf} moves={movesOf} onchoose={chooseRecipe} onclose={closePicker} />
 				{:else if canRun}
 					<div class="row wrap">
 						<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>

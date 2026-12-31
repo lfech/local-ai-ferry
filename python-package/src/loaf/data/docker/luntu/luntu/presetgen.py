@@ -350,10 +350,12 @@ def generate(request: dict, fields: dict[str, dict[str, dict]], *, info: autobat
 # --- The preset file ---
 def to_file(name: str, description: str, sections: dict[str, dict], *, swift_version: str | None, created: str,
             inputs: dict | None = None, lotse: dict[str, dict | None] | None = None) -> dict:
-    """The preset file; `lotse` maps a command to its Lotse block, of which the file keeps the modules only."""
+    """The preset file; `lotse` maps a command to its Lotse block, of which the file keeps the modules, and the backend
+    and phase choices when the block has them; never the reference text."""
     shared, commands = split_shared(sections)
-    blocks = {command: {"modules": dict(block.get("modules") or {})} for command, block in (lotse or {}).items()
-              if isinstance(block, dict)}
+    blocks = {command: {"modules": dict(block.get("modules") or {}),
+                        **{key: block[key] for key in ("backend", "phases") if block.get(key)}}
+              for command, block in (lotse or {}).items() if isinstance(block, dict)}
     return {"format": FILE_FORMAT, "version": FILE_VERSION, "name": name, "description": description, "created": created,
             "swift_version": swift_version, "shared": shared, "commands": commands, "inputs": inputs or {},
             **({"lotse": blocks} if blocks else {})}

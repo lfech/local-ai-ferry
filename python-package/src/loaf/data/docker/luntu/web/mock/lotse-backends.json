@@ -1,0 +1,10 @@
+{
+	"_mock": "The training backends that the mock simulates. lotse-manifest.json is the output of the vendored Lotse, in which every backend but MS-SWIFT is planned. MOCK_LOTSE_BACKENDS=trl=ready,lotse=missing or POST api/mock/lotse-backends {\"trl\": \"ready\"} gives a backend one of Luntu's states (planned, off, host, missing, mismatch, ready); a simulated backend that is not planned takes the fields below, as a later Lotse release that has it. api/mock/reset restores the truth.",
+	"simulated": {
+		"trl": { "stage": "ready" },
+		"lotse": { "stage": "experimental", "versions": { "engine": "0.1.0" } },
+		"vllm": { "stage": "experimental" }
+	},
+	"engine_dir": "data/lotse-engine",
+	"engine_lotse": "0.3.0"
+}

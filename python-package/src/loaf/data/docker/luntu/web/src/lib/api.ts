@@ -56,11 +56,18 @@ export interface Checkpoint extends Foreign {
 	lotse?: { modules: string[]; text?: string } | null; // a Lotse module changed or wrote it after training (its lotse.json)
 	lotse_kl?: number | null; // Lotse's measured KL to the start model on the reference text, at this checkpoint
 }
-/** The Lotse block of a step, preset or job: modules with their non-default settings and the reference text's dataset id. */
-export interface LotseBlock { modules: Record<string, Record<string, unknown>>; reference: string | null }
-/** What a run recorded about its Lotse block (run manifest, LTS-4). */
+/** The Lotse block of a step, preset or job: modules with their non-default settings, the reference text's dataset id,
+ *  the training backend (missing: MS-SWIFT) and the choices of phases other than the loop (only those not the first). */
+export interface LotseBlock {
+	modules: Record<string, Record<string, unknown>>;
+	reference: string | null;
+	backend?: string;
+	phases?: Record<string, string>;
+}
+/** What a run recorded about its Lotse block (run manifest, LTS-4); a run records its backend always by name. */
 export interface RunLotse extends LotseBlock {
 	version?: string; // the Lotse release that ran it
+	backend_version?: string; // the version of the backend that ran it
 	reference_name?: string | null;
 	reference_sha256?: string | null;
 	statistics?: 'cache' | 'measured' | null;
@@ -338,7 +345,7 @@ export interface PlanBody {
 	datasets: Id[]; // the training datasets; every one must fit the recipe's command
 	val_dataset?: Id; // evaluation: a dataset id (not a raw /data file); the backend sets split_dataset_ratio to 0
 	overrides: Record<string, unknown>;
-	lotse?: LotseBlock; // Lotse modules; left out for a plain MS-SWIFT run
+	lotse?: LotseBlock; // Lotse modules or another backend; left out for a plain MS-SWIFT run
 }
 export interface Plan {
 	arguments: Record<string, unknown>;

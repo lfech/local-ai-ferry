@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 
-from . import control, datasets, files, jobs, metrics, models, runmeta
+from . import control, datasets, files, jobs, lotse, metrics, models, runmeta
 from .common import (ApiError, default_model_export_name, LOG, MAX_SOURCE_FILES, NO_FOLDER, real_dirs, Runner,
                      RunnerUnavailable, Settings, signing_time)
 from .planning import StepPlan
@@ -641,12 +641,13 @@ class Luntu:
 
     def run_lotse(self, run: dict, recorded) -> dict | None:
         """A run's Lotse block as its card shows it (LTS-8): the block, the reference text's current name, the Lotse
-        version and the reference text's SHA-256 from the run manifest once the worker wrote it."""
-        if not isinstance(recorded, dict) or not recorded.get("modules"):
+        version and the reference text's SHA-256 from the run manifest once the worker wrote it, and the training
+        backend by name with its version."""
+        if not lotse.needs_lotse(recorded):
             return None
-        shown = {"modules": recorded["modules"], "reference": recorded.get("reference"),
+        shown = {"modules": recorded.get("modules") or {}, "reference": recorded.get("reference"),
                  "version": recorded.get("version"), "reference_name": recorded.get("reference_name"),
-                 "reference_sha256": None}
+                 "reference_sha256": None, "backend": lotse.backend_of(recorded), "backend_version": None}
         if shown["reference"]:
             # The current name of the dataset; the recorded one when it is gone.
             name = self.dataset_name(run["account"], shown["reference"])
@@ -659,6 +660,7 @@ class Luntu:
         if isinstance(written, dict):
             shown["version"] = written.get("version") or shown["version"]
             shown["reference_sha256"] = (written.get("reference") or {}).get("sha256")
+            shown["backend_version"] = written.get("backend_version")
         shown["statistics"] = None
         try:
             # The statistics are measured or read before the first step: the start of the log tells.
@@ -756,8 +758,12 @@ class Luntu:
             entry = next((m for m in self.model_list() if m["path"] == base_model), None)
             if not entry:
                 raise ApiError(f"the checkpoint's base model {base_model} is no longer available")
+            try:
+                adapter = json.loads(files.read_text(folder / "adapter_config.json"))
+            except (OSError, ValueError):
+                adapter = {}
             return {"model": base_model, "adapters": f"/ckpt/{name}", "folder": self.local_model(base_model), "source": source,
-                    "extra": extra}
+                    "extra": extra, "adapter_config": adapter if isinstance(adapter, dict) else {}}
         return {"model": f"/ckpt/{name}", "adapters": None, "folder": folder, "source": source, "extra": extra}
 
     # --- Lotse (LTS-4, LTS-7) ---
@@ -848,14 +854,16 @@ class Luntu:
             if status in (200, 404, 409):
                 del self.withdrawn[run_id]
 
-    def measured_speed(self, account: str, model: str, recipe: dict) -> dict | None:
-        """The seconds per 1000 estimated tokens of the newest succeeded run of the account with the same model and recipe
-        that logged a speed (T6), or None."""
+    def measured_speed(self, account: str, model: str, recipe: dict, backend: str = lotse.DEFAULT_BACKEND) -> dict | None:
+        """The seconds per 1000 estimated tokens of the newest succeeded run of the account with the same model, recipe
+        and training backend that logged a speed (T6), or None: an engine step is never estimated from an MS-SWIFT run."""
         for run in self.store.runs(account):
             if run["type"] not in jobs.TRAIN_TYPES.values() or run["status"] != "succeeded" or run["model"] != model:
                 continue
             # The same recipe: the same command, tuner, quantization and preference method (KTO is no SimPO).
             if run.get("recipe") != recipe["id"] or not run.get("project"):
+                continue
+            if lotse.backend_of(runmeta.get(self.store, run["id"])["lotse"]) != backend:
                 continue
             per_step = (runmeta.get(self.store, run["id"])["request"] or {}).get("tokens_per_step")
             if not isinstance(per_step, (int, float)) or per_step <= 0:
@@ -945,6 +953,8 @@ def compare(luntu: Luntu, a: dict, b: dict) -> dict:
         block = runmeta.get(luntu.store, run["id"])["lotse"]
         if isinstance(block, dict) and block.get("modules"):
             found["lotse"] = block["modules"]
+        # The training backend by name, the default MS-SWIFT without one: a row when the two differ.
+        found["lotse_backend"] = lotse.backend_of(block)
         return found
     left, right = settings(a), settings(b)
     names = sorted(set(left) | set(right))

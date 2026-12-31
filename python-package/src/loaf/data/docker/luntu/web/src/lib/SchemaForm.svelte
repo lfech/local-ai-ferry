@@ -13,7 +13,8 @@
 		base = {},
 		note = '',
 		errors = [],
-		folded = false
+		folded = false,
+		backend = null
 	}: {
 		schema: Schema | null;
 		overrides: Record<string, unknown>;
@@ -21,6 +22,7 @@
 		note?: string; // a load message above the form
 		errors?: string[]; // what Luntu refuses, shown at the field it names
 		folded?: boolean; // groups start closed and open only by a search or by the user
+		backend?: { title: string; takes: (name: string) => boolean } | null; // the step's backend when it does not take every argument
 	} = $props();
 
 	let search = $state('');
@@ -92,7 +94,7 @@
 				{@const v = current(f)}
 				{@const wrong = f.name in overrides ? fieldError(f.name) : undefined}
 				<div class="f" class:changed={f.name in overrides} data-note={f.help}>
-					<label for="f-{f.name}"><span class="mono">{f.name}</span>{#if f.help}<span class="muted small help">{f.help}</span>{/if}</label>
+					<label for="f-{f.name}"><span class="mono">{f.name}</span>{#if backend && !backend.takes(f.name)}<span class="small not-on" class:warn={f.name in overrides} data-testid="schema-not-on">not on {backend.title}{f.name in overrides ? ': reset it, or the step does not start' : ''}</span>{/if}{#if f.help}<span class="muted small help">{f.help}</span>{/if}</label>
 					<div class="ctl">
 						{#if k === 'bool'}
 							<input id="f-{f.name}" type="checkbox" checked={!!v} onchange={(e) => set(f, k, e.currentTarget.checked)} />
@@ -128,5 +130,6 @@
 	.help { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 	.ctl { display: flex; gap: 4px; align-items: center; }
 	.wrong { grid-column: 1 / -1; }
+	.not-on:not(.warn) { color: var(--muted); }
 	@media (max-width: 560px) { .f { grid-template-columns: 1fr; } }
 </style>

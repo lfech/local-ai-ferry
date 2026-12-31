@@ -58,7 +58,7 @@
 		{#if run.status === 'running' && etaText(run.eta)}<span class="muted small" data-testid="run-eta">ETA {etaText(run.eta)}</span>{/if}
 		{#if run.status === 'running' && run.failed}<span class="muted small" data-testid="prepare-failed">{run.failed} failed ({run.failed_percent ?? 0} %)</span>{/if}
 		{#if run.last_loss != null}<span class="muted small">loss {num(run.last_loss)}</span>{/if}
-		{#if lotse}<span class="pill" data-testid="run-lotse-pill" title={lotse.titles.join('\n')}>Lotse {lotse.count}</span>{/if}
+		{#if lotse}<span class="pill" data-testid="run-lotse-pill" data-backend={lotse.backend} title={lotse.hint}>{lotse.pill}</span>{/if}
 	</a>
 	{#if cancelable}<button class="btn ghost act icon-btn" title="Cancel job" aria-label="Cancel job" data-testid="run-cancel" onclick={() => then(cancelRun(run))}><Icon name="stop" /></button>{/if}
 	{#if repeatable}<button class="btn ghost act icon-btn" title={again} aria-label={again} data-testid="run-repeat" disabled={repeating} onclick={repeat}><Icon name="repeat" /></button>{/if}

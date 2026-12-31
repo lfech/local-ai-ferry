@@ -300,7 +300,7 @@
 			{#if run.origin?.kind === 'resume'}<span data-testid="run-origin">Resumed <a href="#/jobs/{run.origin.run}">{run.origin.run}</a>{#if run.origin.step} at step {run.origin.step}{/if}</span>{/if}
 			{#if run.best?.step != null}<span data-testid="run-best">Best checkpoint: step {run.best.step}{#if run.best.value != null}{' '}({run.best.metric_label ?? (run.best.metric === 'eval_loss' ? 'eval loss' : run.best.metric)} {num(run.best.value)}){/if}</span>{/if}
 			{#if ab}<span title={ab.reason ?? ''}>batch {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
-			{#if lotse}<span data-testid="run-lotse-fact" title={lotse.titles.join('\n')}>Lotse {lotse.count} module{lotse.count === 1 ? '' : 's'}</span>{/if}
+			{#if lotse}<span data-testid="run-lotse-fact" title={lotse.hint}>{lotse.backend === 'swift' ? `Lotse ${lotse.count} module${lotse.count === 1 ? '' : 's'}` : lotse.pill}</span>{/if}
 		</div>
 
 		{#if may}<Owner item={run} acting="notes and jobs from this page belong to that account." />{/if}
@@ -336,6 +336,8 @@
 				<div class="row wrap"><h2 class="grow">Lotse {lotse.version ?? ''}</h2>
 					{#if lotse.versionNote}<span class="small warn">{lotse.versionNote}</span>{/if}</div>
 				<dl class="small">
+					<dt>Trained by</dt>
+					<dd data-testid="run-lotse-backend">{lotse.trainedBy}</dd>
 					{#if run.lotse.reference}
 						<dt>Reference text</dt>
 						<dd>{run.lotse.reference_name ?? run.lotse.reference}{#if run.lotse.reference_sha256}{' '}<span class="mono muted">sha256 {run.lotse.reference_sha256.slice(0, 12)}…</span>{/if}{#if run.lotse.statistics}<span class="muted">, statistics {run.lotse.statistics === 'cache' ? 'from the cache' : 'measured for this run'}</span>{/if}</dd>

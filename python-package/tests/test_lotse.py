@@ -1,8 +1,10 @@
 # tests/test_lotse.py - the Lotse release that loaf carries, its plugins and its copy into the training volume (LTS-1 to LTS-3).
 """Pure tests of loaf.lotse and the settings around it; the copy's helper container is a mocked subprocess."""
 
+import copy
 import hashlib
 import io
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -153,6 +155,66 @@ class SettingTests(unittest.TestCase):
         self.assertNotIn("compose.research-lotse-plugins.yml",
                          names(config.Settings(research_ui_lotse_plugins=Path("p"))))
         self.assertTrue(training.enabled(settings()))
+
+
+# The switches of Lotse's training backends (lotse-in-luntu.md, U4): greyed while Lotse is off, a state sentence each
+# from Luntu's own function, a change recreates only Luntu and its runner, and a missing engine folder stops nothing.
+class BackendSettingTests(unittest.TestCase):
+    KEYS = ("luntu.lotse_trl", "luntu.lotse_engine", "luntu.lotse_vllm")
+
+    def setUp(self):
+        self.project = Path(tempfile.mkdtemp(prefix="lotse-backends-"))
+        self.addCleanup(shutil.rmtree, self.project, ignore_errors=True)
+        self.manifest = lotse.release_manifest()
+
+    def released(self) -> dict:
+        """The shipped manifest as a later release that has TRL and the engine would list it."""
+        changed = copy.deepcopy(self.manifest)
+        for name in ("trl", "lotse"):
+            changed["backends"][name]["stage"] = "ready"
+        return changed
+
+    def test_the_switches_are_off_by_default_greyed_without_lotse_and_recreate_luntu_only(self):
+        defaults = config.Settings()
+        self.assertEqual((defaults.research_ui_lotse_trl, defaults.research_ui_lotse_engine, defaults.research_ui_lotse_vllm,
+                          defaults.research_ui_lotse_engine_dir), (False, False, False, Path("data/lotse-engine")))
+        for key in self.KEYS:
+            with self.subTest(key):
+                self.assertEqual((controls.ROWS[key].kind, controls.ROWS[key].depends), (controls.SWITCH, "luntu.lotse"))
+                self.assertEqual(set(controls.recreated([key])), set(controls.recreated(["luntu.prepare"])))
+        self.assertIn("luntu.lotse_engine_dir", controls.ROWS)
+        self.assertEqual(set(controls.recreated(["luntu.lotse_engine_dir"])), set(controls.recreated(["luntu.prepare"])))
+        self.assertTrue(controls.changes_luntu(settings(), settings(research_ui_lotse_engine=True)))
+        self.assertEqual(lotse.switched_backends(settings(research_ui_lotse_trl=True, research_ui_lotse_vllm=True)), ["trl", "vllm"])
+        self.assertEqual(lotse.switched_backends(settings()), [])
+
+    def test_a_switch_turned_on_for_a_planned_backend_shows_its_sentence(self):
+        shown = lotse.backend_states(self.project, settings(research_ui_lotse=True, research_ui_lotse_trl=True), self.manifest)
+        version = self.manifest["lotse"]
+        self.assertEqual(shown["swift"]["state"], "ready")
+        self.assertEqual(shown["trl"]["reason"], f"TRL: Lotse {version} does not have this backend yet.")
+        report = lotse.report(self.project, settings(research_ui_lotse=True))
+        self.assertEqual(set(report["backends"]), {"swift", "trl", "lotse", "vllm"})
+
+    def test_the_states_follow_the_switches_the_gpu_and_the_engine_folder(self):
+        released = self.released()
+        states = lambda **changes: {n: (e["state"], e["reason"]) for n, e in  # noqa: E731
+                                    lotse.backend_states(self.project, settings(research_ui_lotse=True, **changes), released).items()}
+        self.assertEqual(states()["trl"][0], "off")
+        self.assertEqual(states(research_ui_lotse_trl=True)["trl"], ("missing", "The TRL image is not built yet."))
+        self.assertEqual(states(research_ui_lotse_engine=True, swift_mode="cpu")["lotse"][0], "host")
+        # A missing engine folder makes the engine unavailable and raises nothing.
+        self.assertIsNone(lotse.engine_build(self.project, settings()))
+        self.assertEqual(states(research_ui_lotse_engine=True)["lotse"], ("missing", "There is no engine build in data/lotse-engine."))
+        folder = self.project / "data" / "lotse-engine"
+        folder.mkdir(parents=True)
+        (folder / "engine.json").write_text(json.dumps({"lotse": "0.3.0", "version": "0.1.0"}))
+        self.assertEqual(states(research_ui_lotse_engine=True)["lotse"],
+                         ("mismatch", f"The engine build belongs to Lotse 0.3.0; this server has {released['lotse']}."))
+        (folder / "engine.json").write_text(json.dumps({"lotse": released["lotse"], "version": "0.1.0"}))
+        self.assertEqual(states(research_ui_lotse_engine=True)["lotse"], ("ready", "Ready: Lotse engine 0.1.0"))
+        (folder / "engine.json").write_text("{broken")
+        self.assertEqual(states(research_ui_lotse_engine=True)["lotse"][0], "missing")
 
 
 if __name__ == "__main__":

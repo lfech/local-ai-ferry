@@ -1,17 +1,16 @@
-"""What the modules share inside the MS-SWIFT trainer: the run, the base of their `Runtime` and the model helpers.
+"""What the modules share inside the training: the run, the base of their `Runtime` and the model helpers.
 
 A `Run` is built in every training process from the resolved plan that the launcher wrote (LOTSE_RUN). Each module's
-`Runtime` (in `lotse.modules`) has the hooks it needs; the bridge in `swift_bridge` calls them. A module never
-changes what it does not own: the optimizer's groups, the weights it protects, or the loss it weights.
+`Runtime` (in `lotse.modules`) has the hooks it needs; the backend's shim calls them through `lotse.api`. A module
+never changes what it does not own: the optimizer's groups, the weights it protects, or the loss it weights.
 """
 
 import json
-import math
 import os
 
 import torch
 
-from . import statistics
+from . import api, statistics
 
 PLAN_ENV = "LOTSE_RUN"
 
@@ -55,8 +54,8 @@ class Run:
     def __init__(self, plan: dict):
         self.plan = plan
         self._factors = None
-        self.trainer = None
-        self._pending = {}  # name: (sum, count) of tensor metrics, on their device
+        self.trainer = None  # the `lotse.api.Context` of the training, under the name hooks have always used
+        self.metrics = api.Metrics()
         self.state = {}  # values that modules share during the run, e.g. the monitor's last measured KL (a tensor)
         self.stop_reason = None
         from . import modules
@@ -81,7 +80,7 @@ class Run:
         return self._factors
 
     def request_stop(self, reason: str):
-        """Ends the training after this step, with a checkpoint: the bridge sets the trainer's stop and save flags."""
+        """Ends the training after this step, with a checkpoint: the shim sets the trainer's stop and save flags."""
         if self.stop_reason is None:
             self.stop_reason = reason
             print(f"lotse: {reason}", flush=True)
@@ -90,29 +89,12 @@ class Run:
         return [m for m in self.modules if hasattr(m, name)]
 
     def metric(self, name: str, value):
-        """Report a value in the training log as `lotse_<name>`, averaged since the last log line; values that are not
-        finite are left out. A tensor stays on its device until `flush_metrics`, so a module that reports every step
-        costs no host sync per step."""
-        if self.trainer is None:
-            return
-        if isinstance(value, torch.Tensor):
-            value = value.detach().float().reshape(())
-            finite = torch.isfinite(value)
-            total, count = self._pending.get(name, (0.0, 0.0))
-            self._pending[name] = (total + torch.where(finite, value, 0.0), count + finite.float())
-        elif math.isfinite(value):
-            self.trainer.custom_metrics["train"][f"lotse_{name}"].update(float(value))
+        """Report a value in the training log as `lotse_<name>` (see `lotse.api.Metrics`)."""
+        self.metrics.add(name, value)
 
     def flush_metrics(self):
-        """Hand the tensor values reported since the last log line to the trainer, as their means: the callback calls
-        it on the steps where the trainer logs."""
-        pending, self._pending = self._pending, {}
-        if self.trainer is None:
-            return
-        for name, (total, count) in pending.items():
-            count = float(count)
-            if count:
-                self.trainer.custom_metrics["train"][f"lotse_{name}"].update(float(total) / count)
+        """Hand the tensor values reported since the last log line to the log, as their means."""
+        self.metrics.flush()
 
 
 class Module:

@@ -266,6 +266,8 @@ class Runner:
                 if not (isinstance(answer, dict) and isinstance(answer.get("manifest"), dict)
                         and isinstance(answer.get("release"), dict)):
                     raise ValueError("the probe printed no manifest")
+                if problem := lotse.manifest_problem(answer["manifest"]):
+                    raise ValueError(problem)
             except Exception as exc:
                 reason = f"Lotse's manifest cannot be read: {str(exc)[-300:] or type(exc).__name__}"
                 LOG.warning("%s", reason)
@@ -274,15 +276,40 @@ class Runner:
             self.lotse_answer = (key, answer, None, time.monotonic())
             return answer
 
+    async def lotse_facts(self, answer: dict) -> dict:
+        """What the states of the training backends depend on here: the switches, an NVIDIA GPU, the pinned images of
+        the backends' image kinds, and the engine build that the probe found. A probe in one image says nothing about
+        another one, so the TRL image counts only when its own pinned image exists."""
+        images = {}
+        for kind in ("trl",):
+            image = self.config.image_of(kind)
+            try:
+                images[kind] = bool(image) and bool(await self.docker.image_id(image))
+            except Exception:
+                images[kind] = False
+        gpu = False
+        if not self.config.cpu_mode:
+            try:
+                gpu = bool((await self.gpu_info())["gpus"])
+            except Exception:
+                gpu = False
+        return {"on": set(self.config.lotse_backends), "gpu": gpu, "images": images, "engine": answer.get("engine"),
+                "engine_dir": self.config.lotse_engine_dir}
+
+    async def lotse_view(self) -> dict:
+        """The probe's answer with every backend's state and sentence in the manifest, as Luntu shows and checks it."""
+        answer = await self.lotse_manifest()
+        return {**answer, "manifest": lotse.with_states(answer["manifest"], await self.lotse_facts(answer))}
+
     async def lotse_errors(self, spec: dict) -> list[str]:
-        """The runner's check of a training job's Lotse block (LTS-1, LTS-2, LTS-4)."""
+        """The runner's check of a training job's Lotse block (LTS-1, LTS-2, LTS-4), with the backend's six checks."""
         block = spec.get("lotse")
         if block is None:
             return []
         manifest, reason = None, None
-        if self.config.lotse and lotse.has_modules(block):
+        if self.config.lotse and lotse.needs_lotse(block):
             try:
-                manifest = (await self.lotse_manifest())["manifest"]
+                manifest = (await self.lotse_view())["manifest"]
             except RuntimeError as exc:
                 reason = str(exc)
         command = jobs.TRAIN_TYPES.get(str(spec.get("type")), "sft")
@@ -691,10 +718,26 @@ class Runner:
 
     async def run_train(self, job: Job):
         spec = job.spec
-        if lotse.has_modules(spec.get("lotse")) and not self.config.lotse:
+        block = spec.get("lotse")
+        if lotse.needs_lotse(block) and not self.config.lotse:
             # A step that waited or queued while an administrator switched Lotse off never runs as plain MS-SWIFT.
             return self.finish(job, "failed", lotse.OFF_ERROR)
-        image_id = await self.get_image_id()
+        image, image_id = None, None
+        if lotse.backend_of(block) != lotse.DEFAULT_BACKEND:
+            # The same checks again when a waiting or queued step begins: the backend may have gone; never MS-SWIFT
+            # instead. The job names no image: the backend's image kind maps to this runner's pinned image.
+            errors = await self.lotse_errors(spec)
+            if errors:
+                return self.finish(job, "failed", "; ".join(errors)[:300])
+            manifest = (await self.lotse_view())["manifest"]
+            image = self.config.image_of(lotse.image_kind(block, manifest))
+            if not image:
+                return self.finish(job, "failed", f"no image for the backend {lotse.backend_of(block)}")
+            if image != self.config.image:
+                image_id = await self.docker.image_id(image)
+            else:
+                image = None
+        image_id = image_id or await self.get_image_id()
         gpus = await self.gpu_info(fresh=True)
         if not self.config.cpu_mode and not gpus["gpus"]:
             gpus = await self.gpu_info(fresh=True)  # one more probe: a busy driver often answers the second time
@@ -716,7 +759,7 @@ class Runner:
             if job.cancelled:
                 return self.finish(job, "cancelled")
             job.status = "running"
-            body = train_body(self.config, spec, batch, attempt, job.attempts, image_id)
+            body = train_body(self.config, spec, batch, attempt, job.attempts, image_id, image)
             guard: dict = {}
             code, text, killed = await self.run_container(
                 job, f"{self.config.namespace}-luntu-{job.id}-{attempt}", body,

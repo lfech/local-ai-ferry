@@ -16,6 +16,10 @@ a built-in module file (see `lotse.modules`), with a literal `MANIFEST` dictiona
 The manifest is read without running the file (`ast.literal_eval`), so listing the modules never runs an admin's
 code; the file runs only in a training whose configuration chooses the plugin, with the rights of that training. A
 plugin's id must not be one of Lotse's own, and its file is named after its id (`my-loss` → `my_loss.py`).
+
+A plugin's hooks use only the plugin API of `lotse.api`. The optional `needs` names the backend features it needs
+beyond what its hooks imply (`model_forward`, `optimizer_regroup`, …); the manifest adds the generated `needs` and
+the `backends` it runs on (`lotse.manifest.complete`).
 """
 
 import ast
@@ -23,11 +27,12 @@ import hashlib
 import os
 import re
 
+
 ENV = "LOTSE_PLUGINS"
 ID_PATTERN = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 REQUIRED = ("slot", "title", "summary", "commands", "methods", "hooks")
 OPTIONAL = {"requires": [], "params": [], "stage": "experimental", "pros": [], "cons": [], "papers": [],
-            "number": "P", "cost": "", "reads_reference": False}
+            "number": "P", "cost": "", "reads_reference": False, "needs": []}
 HOOKS = ("pre", "optimizer", "callback", "loss", "post")
 PARAM_TYPES = ("int", "float", "bool", "choice", "path")
 
@@ -92,6 +97,10 @@ def check(module_id: str, entry: dict, file_name: str, builtin: dict, slot_ids, 
     for need in entry.get("requires", []):
         if need not in instruments:
             problems.append(f"{name}: requires {need}, which is not one of Lotse's instruments")
+    from .manifest import FEATURES
+    needs = entry.get("needs", [])
+    if not isinstance(needs, list) or any(n not in FEATURES for n in needs):
+        problems.append(f"{name}: needs must be a list of {', '.join(FEATURES)}")
     for key in ("pros", "cons", "papers"):
         values = entry.get(key, [])
         if not isinstance(values, list) or any(not isinstance(v, str) for v in values):

@@ -1,14 +1,16 @@
 """Lotse's modules, one file each: the file is the module's whole code, the manifest (`lotse.manifest`) its
 description.
 
-A module file is named after its id (`tfidf-loss` → `tfidf_loss.py`) and defines `ID` and any of these hooks,
+A module file is named after its id (`lean-loss` → `lean_loss.py`) and defines `ID` and any of these hooks,
 matching the manifest's `hooks`:
 
-    prepare(step: Prepare)   "pre"       in the launcher, before training: may change MS-SWIFT's arguments
+    prepare(step: Prepare)   "pre"       in the launcher, before training: may change MS-SWIFT's arguments (those in
+                                         the manifest's SETS)
     class Runtime(Module)    "optimizer" setup_optimizer(model, optimizer), before_step(), after_step()
-                             "loss"      loss(trainer, outputs, labels, num_items_in_batch, loss_scale)
-                             "callback"  on_train_begin(trainer, model), on_step_end(trainer, model, state),
-                                         on_train_end(trainer, model, state)
+                             "loss"      loss(ctx, outputs, labels, num_items_in_batch, loss_scale), or
+                                         token_weights(ctx, batch) on every backend (see lotse.api)
+                             "callback"  on_train_begin(ctx, model), on_step_end(ctx, model, state),
+                                         on_train_end(ctx, model, state)
     finish(step: Finish)     "post"      after training, on the final checkpoint
 
 Every hook of a run is called in the order of `order`: the instruments first, then the slots in the order of the
@@ -28,11 +30,12 @@ from .. import arguments, manifest
 
 
 def file_name(module_id: str) -> str:
-    """The file of a module: its id with underscores, `tfidf-loss` → `tfidf_loss.py`."""
+    """The file of a module: its id with underscores, `lean-loss` → `lean_loss.py`."""
     return module_id.replace("-", "_")
 
 
-RUNTIME_HOOKS = {"optimizer": ("setup_optimizer", "before_step", "after_step"), "loss": ("loss",),
+RUNTIME_HOOKS = {"optimizer": ("setup_optimizer", "before_step", "after_step"),
+                 "loss": ("loss", "token_weights"),
                  "callback": ("on_train_begin", "on_step_end", "on_train_end")}
 
 
