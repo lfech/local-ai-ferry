@@ -236,7 +236,7 @@ class PlainTests(unittest.TestCase):
         seconds = {"FixtureTests.test_a": 0.1, "FixtureTests.test_b": 0.3, "PlainTests.test_c": 0.2, "PlainTests.test_d": 0.6,
                    "FixtureTests.setUpClass": 0.5}
         stored = {f"{self.package}.test_config.{name}": value for name, value in seconds.items()}
-        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps(stored), encoding="utf-8")
+        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps({"tests": stored}), encoding="utf-8")
         suite = unittest.defaultTestLoader.discover(str(self.tests), top_level_dir=str(self.tests.parent))
         tests = list(testing.test_cases(suite))
         estimates = testing.Estimates(tests, testing.load_measurements(self.runtime / testing.RUNTIME_FILE))
@@ -317,7 +317,7 @@ class ConfigTests(unittest.TestCase):
         stored = {f"{self.package}.test_config.ConfigTests.test_grew": 9.0,
                   f"{self.package}.test_config.ConfigTests.test_shrank": 0.0,
                   f"{self.package}.test_config.ConfigTests.test_fine": 0.0}
-        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps(stored), encoding="utf-8")
+        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps({"tests": stored}), encoding="utf-8")
         code, text, _ = self.run_suite(parts=("baseline", "slow"))
         self.assertEqual(code, 0, text)
         self.assertIn('Note: 1 baseline tests take more than 1 s; mark them @optional("slow"):\n'
@@ -375,7 +375,7 @@ class PowerLossTests(unittest.TestCase):
         self.assertIsNotNone(stored[name + "[full]"])
         # A small run keeps the full runtimes, and each profile estimates with its own.
         stored[name], stored[name + "[full]"] = 1.0, 900.0
-        testing.write_json(self.runtime / testing.RUNTIME_FILE, stored)
+        testing.write_json(self.runtime / testing.RUNTIME_FILE, {"tests": stored})
         for full, seconds in ((False, "1.000s"), (True, "900.000s")):
             _, _, shown = self.run_suite(verbose=1, parts=("power-loss",), full=full, dry_run=True)
             self.assertIn(f"{seconds}  power-loss", shown)

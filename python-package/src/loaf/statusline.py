@@ -26,13 +26,16 @@ from threading import Event, Thread
 from time import monotonic
 from typing import Any
 
+from . import runtimes
+
 STATES = {"working": None, "ok": 32, "kept": 32, "skip": 33, "warn": 33, "fail": 31, "error": 31, "abort": 31}
 # A previous successful run must be at least this long before its duration is worth showing as an estimate.
 MIN_ESTIMATE = 15.0
+# The durations file of each command log before runtimes.json; a step's first update moves its values there.
 TIMINGS_SUFFIX = ".timings.json"
 
 
-# Load the moving-average durations of the steps that already succeeded once.
+# Load the moving-average durations of a file of the format before runtimes.json.
 def load_timings(path: Path) -> dict[str, float]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -47,15 +50,6 @@ def load_timings(path: Path) -> dict[str, float]:
             and isfinite(seconds) and seconds >= 0}
 
 
-# Save the durations atomically so an interrupted write cannot leave a half JSON file.
-def save_timings(path: Path, timings: dict[str, float]) -> None:
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(json.dumps(timings, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(temporary, path)
-    except OSError:
-        pass
 
 # How much of the end of a step's log the progress text is taken from, once per second.
 PROGRESS_TAIL = 4096
@@ -258,11 +252,23 @@ class Steps:
     """Run steps behind status lines. The first step of a command replaces the previous log at log_path."""
 
     # Remember the requested log path and verbosity; the active path starts unset.
-    def __init__(self, log_path: Path, *, verbose: bool = False):
+    def __init__(self, log_path: Path, *, verbose: bool = False, runtimes_path: Path | None = None):
+        """runtimes_path is the project's runtimes file (runtimes.path_for); by default it lies beside the log. The steps
+        of a log are measured under the log's name."""
         self.requested, self.verbose = log_path, verbose
         self.path: Path | None = None
-        self.timings_path = log_path.with_suffix(TIMINGS_SUFFIX)
-        self.timings = load_timings(self.timings_path)
+        self.runtimes_path = runtimes_path or log_path.with_name(runtimes.FILE.name)
+        self.name = log_path.stem
+        self.entries: dict[str, dict] = dict(runtimes.load_or_empty(self.runtimes_path)["steps"].get(self.name, {}))
+        # The durations of an older launcher count until the step's first update moves them.
+        self.legacy_path = log_path.with_suffix(TIMINGS_SUFFIX)
+        self.legacy = {name: seconds for name, seconds in load_timings(self.legacy_path).items()
+                       if name not in self.entries}
+
+    # The moving-average duration of each step that succeeded before.
+    @property
+    def timings(self) -> dict[str, float]:
+        return {**self.legacy, **{name: entry["mean"] for name, entry in self.entries.items() if "mean" in entry}}
 
     # The context manager needs no setup beyond construction.
     def __enter__(self):
@@ -289,9 +295,38 @@ class Steps:
 
     # Fold one successful duration into the moving average used for the next run's estimate.
     def _record(self, description: str, elapsed: float) -> None:
-        previous = self.timings.get(description)
-        self.timings[description] = elapsed if previous is None else previous * 0.7 + elapsed * 0.3
-        save_timings(self.timings_path, self.timings)
+        legacy = self.legacy
+
+        def change(document: dict) -> None:
+            steps = document["steps"].setdefault(self.name, {})
+            for name, seconds in legacy.items():
+                steps.setdefault(name, {"mean": seconds})
+            steps[description] = runtimes.sample(steps.get(description), elapsed, runtimes.STEP_WEIGHT)
+            self.entries = dict(steps)
+
+        if runtimes.try_update(self.runtimes_path, change):
+            if legacy:
+                runtimes.retire(self.legacy_path)
+            self.legacy = {}
+        else:
+            # The estimate still improves within this command.
+            self.entries[description] = runtimes.sample(
+                self.entries.get(description) or ({"mean": legacy[description]} if description in legacy else None),
+                elapsed, runtimes.STEP_WEIGHT)
+
+    # The step's duration and its estimate at the end of its log section, for a later look at slow steps.
+    def _log_runtime(self, log, description: str, state: str, elapsed: float) -> None:
+        text = f"-- {state} after {elapsed:.1f} s"
+        entry = self.entries.get(description) or ({"mean": self.legacy[description]} if description in self.legacy else None)
+        if entry is not None:
+            text += f" (estimate {entry['mean']:.1f} s"
+            if entry.get("runs"):
+                text += f" from {entry['runs']} run{'s' if entry['runs'] != 1 else ''}"
+            if "min" in entry and "max" in entry:
+                text += f", {entry['min']:.1f}-{entry['max']:.1f} s"
+            text += ")"
+        with suppress(OSError, ValueError):
+            log.write((text + "\n").encode())
 
     # Run a step, returning its state and converting accepted errors into a skip.
     def run(self, description: str, action: Callable[[], Any], *,
@@ -326,24 +361,29 @@ class Steps:
             # An accepted error ends the step as a skip; all other errors are reported and re-raised.
             if skip(exc):
                 log.write(f"Skip: {exc}\n".encode("utf-8", "replace"))
+                self._log_runtime(log, description, "skip", monotonic() - started)
                 self._finish(out, tty, description, "skip", results)
                 log.close()
                 return "skip"
 
             self._finish(out, tty, description, failure_state(exc), results, everything=True)
+            self._log_runtime(log, description, failure_state(exc), monotonic() - started)
             log.close()
             self._tail(start)
             raise
         except BaseException as exc:
             self._finish(out, tty, description, failure_state(exc), results, everything=True)
+            self._log_runtime(log, description, failure_state(exc), monotonic() - started)
             log.close()
             raise
 
-        log.close()
+        elapsed = monotonic() - started
         state = state if state in RESULT_STATES else "ok"
+        self._log_runtime(log, description, state, elapsed)
+        log.close()
         self._finish(out, tty, description, state, results)
         if state == "ok":
-            self._record(description, monotonic() - started)
+            self._record(description, elapsed)
 
         return state
 

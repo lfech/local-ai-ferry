@@ -443,22 +443,25 @@ class PackageTests(ProjectCase):
             result = self.invoke_project(folder, "test")
             self.assertEqual(result.returncode, 0, result.stderr)
 
-            timing = Path(folder) / "data/tests/runtime_measurements.json"
+            timing = Path(folder) / "data/runtimes.json"
             case = "tests.test_fixture.FixtureTests.test_"
-            first_times = json.loads(timing.read_text())
-            self.assertGreaterEqual(first_times[case + "example"], 0)
+            first_times = json.loads(timing.read_text())["tests"]
+            self.assertGreaterEqual(first_times[case + "example"]["mean"], 0)
+            self.assertEqual(first_times[case + "example"]["runs"], 1)
             self.assertIsNone(first_times[case + "skipped"])
 
-            timing.write_text(json.dumps({case + "example": 8, case + "skipped": 3, case + "removed": 4}))
-            log = timing.with_name("test.log")
+            timing.write_text(json.dumps({"tests": {case + "example": {"mean": 8, "runs": 3}, case + "skipped": 3,
+                                                    case + "removed": 4}}))
+            log = Path(folder) / "data/tests/test.log"
             log.write_text("Previous test log\n", encoding="utf-8")
             result = self.invoke_project(folder, "test")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"Total [----------] 0/2 | 0 ok  0 skipped  0 failed | ETA 8s", result.stderr)
             self.assertNotIn("Previous test log", log.read_text(encoding="utf-8"))
-            stored = json.loads(timing.read_text())
-            self.assertAlmostEqual(stored[case + "example"], 6, places=1)
-            self.assertEqual(stored[case + "skipped"], 3)
+            stored = json.loads(timing.read_text())["tests"]
+            self.assertAlmostEqual(stored[case + "example"]["mean"], 6, places=1)
+            self.assertEqual(stored[case + "example"]["runs"], 4)
+            self.assertEqual(stored[case + "skipped"], {"mean": 3})
             self.assertNotIn(case + "removed", stored)
             with (tests / "test_fixture.py").open("a", encoding="utf-8") as fixture:
                 fixture.write("    def test_new(self): pass\n")
@@ -466,9 +469,9 @@ class PackageTests(ProjectCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertRegex(result.stderr, rb"Total \[----------\] 0/3 \| 0 ok  0 skipped  0 failed \| ETA \d+s")
             self.assertIn(b"Note: real runtime measurements do not exist for 1/2 test cases.", result.stderr)
-            self.assertIn(case + "new", json.loads(timing.read_text()))
+            self.assertIn(case + "new", json.loads(timing.read_text())["tests"])
 
-    # Unmeasured tests get a host-scaled estimate.
+    # Unmeasured tests get a host-scaled estimate; the runtimes of an older launcher move to runtimes.json.
     @optional("slow")
     def test_unmeasured_tests_get_a_host_scaled_estimate(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -491,7 +494,9 @@ class PackageTests(ProjectCase):
             disabled = self.invoke_project(folder, "test")
             self.assertEqual(disabled.returncode, 0, disabled.stderr)
             self.assertIn(b"Total [----------] 0/2 | 0 ok  0 skipped  0 failed | ETA 8s", disabled.stderr)
-            self.assertIsNone(json.loads(timing.read_text(encoding="utf-8"))[optional])
+            # The launcher before runtimes.json kept the test runtimes in their own file, which the run moves.
+            self.assertFalse(timing.exists())
+            self.assertIsNone(json.loads((Path(folder) / "data/runtimes.json").read_text(encoding="utf-8"))["tests"][optional])
 
             enabled = self.invoke_project(folder, "test", "baseline", "network", "-v")
             repeated = self.invoke_project(folder, "test", "last")

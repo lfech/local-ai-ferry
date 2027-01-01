@@ -8,6 +8,11 @@ from threading import Event, Thread
 from time import monotonic
 from typing import Any, Callable, Iterator, Sequence
 
+from . import runtimes
+
+# Seconds before a transfer's own rate replaces the stored rate of its kind in the ETA.
+WARMUP = 2.0
+
 
 # Emit periodic elapsed-time lines only for non-terminal output, where Compose is not redrawing itself.
 @contextmanager
@@ -62,12 +67,23 @@ def format_duration(seconds: float) -> str:
     return f"{hours} h {minutes:02d} min"
 
 
+# The stored rate of each kind of transfer that the stages name; None when one of them has none yet.
+def stage_rates(stages: Sequence[tuple]) -> dict[str, float] | None:
+    rates = {stage[2]: runtimes.rate(stage[2]) for stage in stages if len(stage) > 2}
+    return None if any(rate is None for rate in rates.values()) else {kind: rate for kind, rate in rates.items() if rate}
+
+
 # Track a backup across its stages by the bytes each stage processes and report overall progress with a total ETA.
 class StageProgress:
-    def __init__(self, stages: Sequence[tuple[str, int]], rate: float, report: Callable[[str], None] | None = None,
+    """Each stage is (name, expected bytes) or (name, expected bytes, kind of transfer). A stage with a kind is estimated
+    with the stored rate of that kind (runtimes.rate), any other with rate."""
+
+    def __init__(self, stages: Sequence[tuple], rate: float, report: Callable[[str], None] | None = None,
                  interval: float = 0.5) -> None:
-        self.stages: list[dict[str, Any]] = [{"name": name, "total": max(0, int(total)), "processed": 0, "finished": False}
-                       for name, total in stages]
+        self.stages: list[dict[str, Any]] = [{"name": stage[0], "total": max(0, int(stage[1])), "processed": 0,
+                                              "finished": False, "rate": (runtimes.rate(stage[2]) if len(stage) > 2
+                                                                          else None) or rate}
+                                             for stage in stages]
         self.rate = rate
         self.report = report
         self.interval = interval
@@ -119,11 +135,12 @@ class StageProgress:
             min(100, stage["processed"] * 100 // stage_total)
         overall = 100 if total_bytes == 0 and all(item["finished"] for item in self.stages) else \
             (100 * done_bytes // total_bytes if total_bytes else 0)
-        remaining = max(0, total_bytes - done_bytes)
         line = (f"{overall}% · Stage {self.current + 1}/{len(self.stages)} {stage['name']}: "
                 f"{stage_percent}% ({format_bytes(stage_processed)} / {format_bytes(stage_total)})")
-        if self.rate > 0 and not all(item["finished"] for item in self.stages):
-            line += f" · Total ETA {format_duration(remaining / self.rate)}"
+        unfinished = [item for item in self.stages if not item["finished"]]
+        if unfinished and all(item["rate"] > 0 for item in unfinished):
+            seconds = sum(max(0, item["total"] - min(item["processed"], item["total"])) / item["rate"] for item in unfinished)
+            line += f" · Total ETA {format_duration(seconds)}"
         return line
 
     def _emit(self, *, force: bool = False) -> None:
@@ -144,11 +161,14 @@ class StageProgress:
 class Progress:
     # Configure the label, optional total, and terminal/log rendering interval.
     def __init__(self, label: str, total: int | None = None, *, docker: bool = False,
-                 on_advance: Callable[[int], None] | None = None) -> None:
+                 on_advance: Callable[[int], None] | None = None, kind: str | None = None) -> None:
+        """kind names the sort of transfer, such as "hash" or "docker-load": its stored rate estimates the first
+        seconds, and a successful transfer adds its own rate (runtimes.note)."""
         self.label = label
         self.total = total
         self.docker = docker
         self.on_advance = on_advance
+        self.kind = kind
         self.bytes = 0
 
         # A wide terminal gets an in-place bar; narrower or logged output gets plain lines.
@@ -160,6 +180,7 @@ class Progress:
 
     # Start timing and, for Docker, begin polling because its pipe can be idle.
     def __enter__(self) -> "Progress":
+        self.known_rate = runtimes.rate(self.kind)
         self.started = monotonic()
         self.last_update = self.started
         self.last_bytes = 0
@@ -181,7 +202,10 @@ class Progress:
             self.finished.set()
             self.reporter.join()
 
-        self.render(monotonic(), "failed" if error else "done")
+        finished = monotonic()
+        self.render(finished, "failed" if error else "done")
+        if not error:
+            runtimes.note(self.kind, self.bytes, finished - self.started)
 
     # Redraw at the configured interval while Docker's progress pipe is quiet.
     def refresh(self) -> None:
@@ -222,7 +246,13 @@ class Progress:
             # Floor the percentage so it reaches 100 only after all bytes move.
             percent = 100 * min(transferred, self.total) // self.total if self.total else 100
             amount = f"{percent:3}% {amount}/{format_bytes(self.total)}"
-            if remaining and rate and not status:
+            # Until the transfer's own average settles, the stored rate of its kind estimates it, marked with ~.
+            average = transferred / elapsed if elapsed >= WARMUP and transferred else 0
+            if remaining and not status and average:
+                timing = f"ETA {remaining / average:.0f}s"
+            elif remaining and not status and self.known_rate:
+                timing = f"ETA ~{remaining / self.known_rate:.0f}s"
+            elif remaining and not status and rate:
                 timing = f"ETA {remaining / rate:.0f}s"
 
         label = f"{self.label}: "

@@ -99,7 +99,9 @@ Each part shows one status line, such as
 `[skipped]` with the reason, or `[failed]`. The paths and hints that a part
 reports follow its line. The output of package managers and builds goes to
 `logs/setup.log` in the deployment's data directory, which the last line names;
-each setup replaces the previous log. A failed part also shows the end of its
+each setup replaces the previous log. A part that took 15 s or more before
+shows a bar with an ETA from its earlier runs, and the log notes each part's
+runtime beside that estimate. A failed part also shows the end of its
 output. `loaf --verbose setup` shows the full output instead. APT installs run
 without questions and keep locally changed configuration files; sudo asks for
 its password on a line of its own.
@@ -964,9 +966,10 @@ test name and result. Both end with a `Total` of the results of all suites. The 
 too little room in the terminal. A suite holds the tests of one group in one
 part; the baseline runs first, then the optional parts, each in group order and
 fastest first. Tests that the selection leaves out are not run and not counted.
-Non-verbose runs save timings in `tests/runtime_measurements.json` under the
-system data directory or in `data/tests/` for a checkout or portable project,
-also of the class and module fixtures. Each new run
+Non-verbose runs save timings in the `tests` section of the
+[runtimes file](configuration.md#runtimes-file), also of the class and module
+fixtures; those in the `tests/runtime_measurements.json` of an older launcher
+move there with the next run. Each new run
 contributes a quarter of the moving average. Skipped and unselected tests keep their
 previous timing, and removed cases are dropped. After the run, a note names each
 baseline test whose moving mean is above 1 s and each slow test below 0.25 s, so

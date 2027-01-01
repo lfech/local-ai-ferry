@@ -332,12 +332,13 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertEqual(self.run_cli("test")[0], 0)
             command = run.call_args.args[0]
             self.assertIn(str(tests), command)
-            self.assertEqual(command[-4:-1], [str(self.state / "tests")] * 2 + [str(self.state / "tests/test.log")])
+            self.assertEqual(command[-5:-1], [str(self.state / "tests")] * 2 + [str(self.state / "tests/test.log"),
+                                                                                str(self.state / "dist/runtimes.json")])
             self.assertEqual(run.call_args.kwargs["cwd"], verification)
 
             (self.system_config / "cli.ini").write_text("[tests]\nlog_file = reports/run.log\n", encoding="utf-8")
             self.assertEqual(self.run_cli("test")[0], 0)
-            self.assertEqual(run.call_args.args[0][-2], str(self.state / "reports/run.log"))
+            self.assertEqual(run.call_args.args[0][-3], str(self.state / "reports/run.log"))
 
     # Debian setup uses the installed test environment rather than the checkout's.
     def test_debian_setup_tests_uses_the_installed_environment_inside_a_checkout(self):

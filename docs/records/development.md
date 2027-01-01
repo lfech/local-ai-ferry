@@ -9,6 +9,16 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-01 21:20 CET — One runtimes file for steps, transfers and tests
+
+- `runtimes.json` in the data folder (`runtimes.py`) replaces `logs/*.timings.json` and `tests/runtime_measurements.json`
+  (author request). Each entry keeps the moving mean, the last sample, the range, the run count and the update time.
+- Transfer bars (`Progress`, with a `kind`) record their rate per kind and command; until their own rate settles, their
+  ETA uses the stored rate, marked `~`. Luntu's backup and restore stages use the rates of their kinds, and the probe
+  backup runs only while a kind has none. Each status line step writes its runtime and estimate to the command log.
+- The older files move into `runtimes.json` with their next update and are removed. Writes are best effort: a read-only
+  project, such as the guard's, or a busy lock only loses the sample. Guide: configuration.md#runtimes-file.
+
 ## 2027-01-01 18:30 CET — Verify on the v0.18.0 pull request
 
 - The first Verify run of lotse-integration against main (pull request 1) failed in four jobs; the local runs had

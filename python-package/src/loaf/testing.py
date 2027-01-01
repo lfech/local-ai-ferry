@@ -19,7 +19,7 @@ from traceback import format_exc
 from typing import Callable
 import unittest
 
-from . import testgroups
+from . import runtimes, testgroups
 from .badges import BadgeResult, update_badges
 from .locks import AlreadyRunningError, lock_file, shared_directory
 from .statusline import shorten
@@ -31,7 +31,10 @@ COLORS = {"PASS": 32, "OK": 32, "SKIP": 33, "SKIPPED": 33, "XFAIL": 33,
 FAILURE_STATUSES = {"FAIL", "ERROR", "XPASS"}
 COUNT_LABELS = {"PASS": "passed", "FAIL": "failed", "ERROR": "with errors", "SKIP": "skipped",
                 "XFAIL": "expected failures", "XPASS": "unexpected passes"}
-RUNTIME_FILE = "runtime_measurements.json"
+# The runtimes file in the runtime directory when the caller names none; the launcher names the project's (runtimes.path_for).
+RUNTIME_FILE = runtimes.FILE.name
+# The test runtimes file in the runtime directory before runtimes.json; a saved run moves its values there.
+LEGACY_RUNTIME_FILE = "runtime_measurements.json"
 # The tests that failed or erred in the most recent run, for loaf test failed.
 FAILED_FILE = "failed.json"
 # The most recent selection with words or runtime options, for loaf test last.
@@ -202,8 +205,8 @@ def parallel_groups(groups):
     return eligible
 
 
-# Read stored runtimes, rejecting an unsafe path and dropping unusable entries.
-def load_measurements(path):
+# Read the file of test runtimes that an older launcher wrote: test IDs with seconds or null.
+def load_legacy_measurements(path):
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise OSError(f"Test measurements must be a regular file: {path}")
 
@@ -216,6 +219,21 @@ def load_measurements(path):
 
     return {name: seconds for name, seconds in stored.items()
             if seconds is None or (type(seconds) in (int, float) and 0 <= seconds and isfinite(seconds))}
+
+
+# The test runtimes file of an older launcher in the runtime directory, while it exists.
+def legacy_file(runtime_dir):
+    legacy = Path(runtime_dir) / LEGACY_RUNTIME_FILE
+    return legacy if legacy.exists() or legacy.is_symlink() else None
+
+
+# Read the mean runtime of each test from the tests of the runtimes file, or from the older file while it has none.
+def load_measurements(path, legacy=None):
+    """A test that was found but not measured yet maps to None. Unusable entries are dropped."""
+    tests = runtimes.load(path)["tests"]
+    if not tests and legacy is not None:
+        return load_legacy_measurements(legacy)
+    return {name: runtimes.mean(entry) for name, entry in tests.items()}
 
 
 # Replace a small JSON file of the runtime folder atomically, so that readers never see a partial file.
@@ -235,24 +253,32 @@ def write_json(path, value):
             temporary.unlink(missing_ok=True)
 
 
-# Merge the current samples into stored timings and replace the file atomically under a lock; return the new timings.
-def save_measurements(path, discovered, samples):
+# Merge the current samples into the tests of the runtimes file, keeping the discovered tests; return the new means.
+def save_measurements(path, discovered, samples, legacy=None):
+    """Raise OSError or AlreadyRunningError when the file cannot be written. A legacy file is removed once its
+    values are in the runtimes file."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        previous = load_legacy_measurements(legacy) if legacy is not None else {}
+    except (OSError, UnicodeError, ValueError, OverflowError):
+        previous = {}
+    saved = {}
 
-    with lock_file(path.with_suffix(".lock"), "Another test run is saving runtime measurements."):
-        try:
-            previous = load_measurements(path)
-        except (UnicodeError, ValueError, OverflowError):
-            previous = {}
-
-        timings = {name: previous.get(name) for name in discovered}
+    def change(document):
+        stored = document["tests"] or {name: None if seconds is None else {"mean": seconds}
+                                       for name, seconds in previous.items()}
+        tests = {name: stored.get(name) for name in discovered}
         for name, seconds in samples.items():
             # Exponential moving mean with a quarter of the weight on the newest sample.
-            mean_seconds = timings.get(name) if timings.get(name) is not None else seconds
-            timings[name] = round(0.75 * mean_seconds + 0.25 * seconds, 6)
+            tests[name] = runtimes.sample(tests.get(name), seconds, runtimes.TEST_WEIGHT)
+        document["tests"] = tests
+        saved.update({name: runtimes.mean(entry) for name, entry in tests.items()})
 
-        write_json(path, timings)
-        return timings
+    runtimes.update(path, change)
+    if legacy is not None:
+        runtimes.retire(legacy)
+        runtimes.retire(legacy.with_suffix(".lock"))
+    return saved
 
 
 # Read a JSON file of the runtime folder that loaf test wrote, or the default when there is none or it is unusable.
@@ -1104,7 +1130,8 @@ class GroupedResult(BadgeResult):
 
 
 # Run the suite with an optional detailed log and preserve unexpected exceptions in it (VER-1).
-def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, jobs=None, selection=None):
+def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, jobs=None, selection=None,
+        runtimes_file=None):
     if isinstance(selection, str):
         selection = TestSelection.from_json(selection)
     path = Path(log_file)
@@ -1112,7 +1139,7 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, 
     # A dry run only reads: it needs neither the test lock nor the log.
     if selection is not None and selection.dry_run:
         return run_suite(tests_dir, verbose=verbose, write_badges=False, runtime_dir=runtime_dir, badges_dir=badges_dir,
-                         output=TestOutput(sys.stderr, None), selection=selection)
+                         output=TestOutput(sys.stderr, None), selection=selection, runtimes_file=runtimes_file)
     try:
         runtime.mkdir(parents=True, exist_ok=True)
         lock = lock_file(runtime / ".test.lock", "Another test run is running. Wait for it to finish.")
@@ -1122,7 +1149,8 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, 
                 try:
                     return run_suite(tests_dir, verbose=verbose, write_badges=write_badges,
                                      runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
-                                     log_path=None if verbose else path, jobs=jobs, selection=selection)
+                                     log_path=None if verbose else path, jobs=jobs, selection=selection,
+                                     runtimes_file=runtimes_file)
                 except KeyboardInterrupt:
                     print("Interrupted.", file=output)
                     return 130
@@ -1151,7 +1179,7 @@ def merge_result(result, worker):
 
 # Discover, select, group and execute the suite, then persist timings, failures and badges.
 def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output, log_path=None, jobs=None,
-              selection=None):
+              selection=None, runtimes_file=None):
     selection = selection or TestSelection()
     tests_dir = Path(tests_dir)
     # A standalone runtime installs its test packages into a private target.
@@ -1160,9 +1188,9 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         sys.path.insert(0, str(private))
 
     # Earlier runtimes decide the order and the estimates.
-    path = Path(runtime_dir) / RUNTIME_FILE
+    path = Path(runtimes_file) if runtimes_file else Path(runtime_dir) / RUNTIME_FILE
     try:
-        measurements = load_measurements(path)
+        measurements = load_measurements(path, legacy_file(runtime_dir))
     except (OSError, UnicodeError, ValueError, OverflowError) as exc:
         print(f"Could not read test runtimes from {path}: {exc}", file=output)
         measurements = {}
@@ -1362,7 +1390,7 @@ def run_selected(selected, discovered, suite, measurements, estimates, path, *, 
         try:
             samples = {name + (testgroups.FULL_SUFFIX if name in full_keys else ""): seconds
                        for name, seconds in {**progress.samples, **fixture_samples}.items()}
-            timings = save_measurements(path, kept, samples)
+            timings = save_measurements(path, kept, samples, legacy_file(runtime_dir))
         except (OSError, AlreadyRunningError) as exc:
             print(f"Could not save test runtimes to {path}: {exc}", file=output)
             return

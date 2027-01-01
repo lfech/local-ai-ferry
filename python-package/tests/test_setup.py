@@ -1362,7 +1362,8 @@ class StatusLineTests(StockDefaultsTestCase):
     def test_a_long_step_shows_an_estimate_and_learns_its_duration(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "setup.log"
-            statusline.save_timings(statusline.Steps(log).timings_path, {"Build it": 20.0})
+            (Path(folder) / "runtimes.json").write_text(json.dumps({"steps": {"setup": {"Build it": 20.0}}}),
+                                                        encoding="utf-8")
             steps = statusline.Steps(log)
             self.assertEqual(steps.timings["Build it"], 20.0)
 
