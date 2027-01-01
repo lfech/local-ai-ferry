@@ -4,10 +4,18 @@ import { ACTIVE, api, type Foreign, type Run } from './api';
 import { can } from './app.svelte';
 import { confirmAction } from './command.svelte';
 import { checkpointName, isTraining, onBehalf, runDetail, runTitle } from './util';
+import { DEFAULT_BACKEND, runLotse } from './lotse.svelte';
 
 type Item = Pick<Run, 'id' | 'type' | 'title' | 'recipe' | 'kind' | 'status' | 'progress'> & Partial<Run>;
 /** The job that a question is about, for its rows. */
-const job = (run: Item) => [{ label: 'Job', value: [runDetail(run as Run), run.id].filter(Boolean).join(' · ') }];
+const job = (run: Item) => {
+	const lotse = runLotse(run);
+	return [{ label: 'Job', value: [runDetail(run as Run), run.id].filter(Boolean).join(' · ') },
+		...(lotse && lotse.backend !== DEFAULT_BACKEND ? [{ label: 'Trained by', value: lotse.trainedBy }] : []),
+		...(lotse && (lotse.count || lotse.reference) ? [{ label: 'Lotse', value: `${lotse.text}${lotse.reference ? `; reference text ${lotse.reference}` : ''}` }] : [])];
+};
+/** The note of a repeat or resume when another Lotse version is installed than the one that ran the step. */
+const lotseWarning = (run: Item) => runLotse(run)?.versionNote || undefined;
 /** The short points of a question, without the empty ones; the last one names the owner of somebody else's research. */
 const points = (of: Foreign, ...texts: (string | false)[]) => [...texts, onBehalf(of).trim()].filter((text) => !!text) as string[];
 
@@ -81,7 +89,7 @@ export async function repeatRun(run: Item): Promise<Run | null> {
 	}
 	await confirmAction({
 		title: 'Train again?',
-		text: 'A new job trains from the start with the same model, datasets and settings. The checkpoints of this one stay.', facts: job(run), points: points(run),
+		text: 'A new job trains from the start with the same model, datasets and settings. The checkpoints of this one stay.', facts: job(run), points: points(run), warning: lotseWarning(run),
 		verb: 'Train again', danger: false, run: async () => (next = await api.repeat(run.id))
 	});
 	return next;
@@ -91,7 +99,7 @@ export async function resumeRun(run: Item): Promise<Run | null> {
 	let next: Run | null = null;
 	await confirmAction({
 		title: 'Resume training?',
-		text: 'A new job continues from the newest checkpoint that can be resumed, with the same settings and datasets.', facts: job(run), points: points(run),
+		text: 'A new job continues from the newest checkpoint that can be resumed, with the same settings and datasets.', facts: job(run), points: points(run), warning: lotseWarning(run),
 		verb: 'Resume', danger: false, run: async () => (next = await api.resume(run.id))
 	});
 	return next;

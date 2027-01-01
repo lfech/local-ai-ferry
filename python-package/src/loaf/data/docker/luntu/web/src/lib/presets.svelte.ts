@@ -12,8 +12,8 @@ export async function loadPresets(command: string, force = false): Promise<void>
 	presetState.loaded[command] = true;
 }
 
-export async function savePreset(command: string, name: string, overrides: Record<string, unknown>): Promise<Preset> {
-	const saved = await api.savePreset({ command, name, overrides });
+export async function savePreset(command: string, name: string, overrides: Record<string, unknown>, lotse?: Preset['lotse']): Promise<Preset> {
+	const saved = await api.savePreset({ command, name, overrides, ...(lotse !== undefined ? { lotse } : {}) });
 	await loadPresets(command, true);
 	return saved;
 }

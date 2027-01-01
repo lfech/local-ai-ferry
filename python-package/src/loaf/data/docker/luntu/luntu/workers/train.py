@@ -1,4 +1,7 @@
-"""Run `swift pt|sft` for one Luntu job: copy its output to /out/train.log and write /out/manifest.json afterwards.
+"""Run `swift pt|sft|rlhf` for one Luntu job: copy its output to /out/train.log and write /out/manifest.json afterwards.
+
+A job with Lotse modules runs `python -m lotse train COMMAND --config FILE -- ARGUMENTS` instead, with the same MS-SWIFT
+arguments (LTS-1); Lotse comes from the training volume's copy, which the worker mounts read-only at /opt/lotse.
 
 Input: the JSON in LOAF_LUNTU_JOB. The arguments are a vector for Popen, never a shell command.
 """
@@ -94,6 +97,54 @@ def prepare_evaluation(job):
         sys.exit("error: the validation file has no rows with a question and an answer for the evaluation")
 
 
+def read_json(path):
+    try:
+        with open(path, encoding="utf-8") as stream:
+            return json.load(stream)
+    except (OSError, ValueError):
+        return None
+
+
+def command_line(job):
+    """The program of the job: MS-SWIFT itself, or Lotse around it with the unchanged MS-SWIFT arguments, with
+    `--backend` for any other training backend than MS-SWIFT."""
+    lotse = job.get("lotse")
+    if lotse:
+        backend = lotse.get("backend") or "swift"
+        return [sys.executable, "-m", "lotse", "train", job["command"], "--config", lotse["config_path"],
+                *(["--backend", backend] if backend != "swift" else []), "--", *job["argv"]]
+    return ["swift", job["command"], *job["argv"]]
+
+
+def write_lotse_config(job):
+    lotse = job.get("lotse")
+    if lotse:
+        with open(lotse["config_path"], "w", encoding="utf-8") as stream:
+            json.dump(lotse["config"], stream, indent=2, sort_keys=True)
+
+
+# LTS-4
+def lotse_record(job):
+    """What the run manifest records of the job's Lotse modules: the block, the release by version and SHA-256, the
+    reference text by id, name and SHA-256, the SHA-256 of every plugin file that the run used (from Lotse's plan), and
+    the training backend always by name, with the engine build's SHA-256 for the Lotse engine."""
+    lotse = job.get("lotse")
+    if not lotse:
+        return None
+    release = read_json(lotse["release_file"]) or {}
+    plan = read_json(f"{OUT}/lotse/plan.json") or {}
+    path = lotse.get("reference_path")
+    plugins = plan.get("plugins") if isinstance(plan.get("plugins"), dict) else {}
+    return {"modules": lotse["modules"], "version": release.get("version"), "sha256": release.get("sha256"),
+            "swift": release.get("swift"),
+            "reference": {"id": lotse.get("reference"), "name": lotse.get("reference_name"), "path": path,
+                          "sha256": digest_of(SAMPLE_SUFFIX.sub("", path)) if path else None} if path else None,
+            "plugins": {name: entry.get("sha256") for name, entry in plugins.items() if isinstance(entry, dict)},
+            "added": plan.get("added") if isinstance(plan.get("added"), list) else [],
+            "backend": lotse.get("backend") or "swift", "backend_version": plan.get("backend_version"),
+            "engine_sha256": digest_of(lotse["engine_file"]) if lotse.get("backend") == "lotse" and lotse.get("engine_file") else None}
+
+
 # RUI-14
 def manifest(job, exit_code, started):
     datasets = []
@@ -119,7 +170,7 @@ def manifest(job, exit_code, started):
             "seed": job["arguments"].get("seed"), "nproc": job["batch"]["nproc"], "datasets": datasets,
             "model": {"path": folder, "record_sha256": model_record},
             "attempts": [*job["attempts"], attempt], "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-            "exit_code": exit_code}
+            "exit_code": exit_code, "lotse": lotse_record(job)}
 
 
 def guard_environment():
@@ -152,9 +203,10 @@ def main():
     print(f"--- attempt {job['attempt']}: per-device batch {job['batch']['per_device_batch']}, accumulation "
           f"{job['batch']['grad_accum']}, {job['batch']['nproc']} process(es)", file=log)
     prepare_evaluation(job)
+    write_lotse_config(job)
     # swift starts torchrun and its ranks as children and does not forward a signal: its own process group lets
     # `docker stop` reach all of them at once instead of waiting for the kill after the grace period.
-    child = subprocess.Popen(["swift", job["command"], *job["argv"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    child = subprocess.Popen(command_line(job), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              start_new_session=True, env=guard_environment())
 
     def stop_group(*_):

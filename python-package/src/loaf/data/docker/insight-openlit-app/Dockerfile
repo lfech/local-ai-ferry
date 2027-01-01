@@ -12,19 +12,19 @@ RUN git init /openlit && cd /openlit \
     && git -c remote.origin.url=https://github.com/openlit/openlit checkout --detach FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "${OPENLIT_COMMIT}"
 
-FROM golang:1.26.12-alpine3.25@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS otlp-receiver
+FROM golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS otlp-receiver
 COPY --from=openlit-source /openlit/src/otlp-receiver /otlp-receiver
 WORKDIR /otlp-receiver
 # Go checks every module against go.sum and the public checksum database.
 RUN go get github.com/andybalholm/brotli@v1.2.7 golang.org/x/net@v0.60.0 \
     && CGO_ENABLED=0 go build -trimpath -o /otlp-receiver/otlp-receiver ./cmd/otlp-receiver
 
-FROM node:24.24.0-trixie-slim@sha256:fc3d17e5f2086c620cceb5410af6a7b1e44e6e3079865fbd991101784c896fe6 AS node
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
 
 FROM ${OPENLIT_IMAGE}
 
 # Another release in [images] openlit_image keeps its own Node.js and receiver: these belong to 2.3.0. npm, corepack and
-# yarn go in both cases, because nothing uses them after the build.
+# yarn go in both cases, because nothing uses them after the build. Node 26 links libatomic, which the image lacks.
 RUN --mount=type=bind,from=node,source=/usr/local/bin/node,target=/patch/node \
     --mount=type=bind,from=otlp-receiver,source=/otlp-receiver/otlp-receiver,target=/patch/otlp-receiver \
     if [ "$(node -p 'require("/app/client/package.json").version')" = 2.3.0 ]; then \
@@ -35,6 +35,7 @@ RUN --mount=type=bind,from=node,source=/usr/local/bin/node,target=/patch/node \
         /usr/local/bin/yarn /usr/local/bin/yarnpkg \
     && apt-get update \
     && apt-get install -y --only-upgrade --no-install-recommends libgnutls30 perl-base \
+    && apt-get install -y --no-install-recommends libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
     && node --version
 

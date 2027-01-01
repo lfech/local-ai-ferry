@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 
-from . import control, datasets, files, jobs, metrics, models, runmeta
+from . import control, datasets, files, jobs, lotse, metrics, models, runmeta
 from .common import (ApiError, default_model_export_name, LOG, MAX_SOURCE_FILES, NO_FOLDER, real_dirs, Runner,
                      RunnerUnavailable, Settings, signing_time)
 from .planning import StepPlan
@@ -131,7 +131,8 @@ class Luntu:
         return max(found, key=lambda entry: entry["step"]) if found else None
 
     def export_checkpoint(self, account: str, run: dict) -> dict | None:
-        """The checkpoint that export offers first: the best one when evaluation ran, else the newest (T9)."""
+        """The checkpoint that export offers first: Lotse's changed one, else the best one when evaluation ran, else the newest
+        (T9, rule 11)."""
         best, _ = self.result_checkpoint(account, run)
         return best
 
@@ -247,6 +248,8 @@ class Luntu:
                     entry.update(metrics.checkpoint_summary(files.read_text(path / "trainer_state.json")))
                 except (OSError, ValueError):
                     pass
+                if (changed := lotse_change(path)) is not None:
+                    entry["lotse"] = changed
                 found.append(entry)
         found.sort(key=lambda entry: (entry["run_id"], entry["step"]))
         # T9: the newest checkpoint of a run knows the best one so far; mark it in every list.
@@ -273,8 +276,15 @@ class Luntu:
         return next((entry for entry in self.checkpoints(account, run) if entry.get("best")), None)
 
     def result_checkpoint(self, account: str, run: dict) -> tuple[dict | None, str | None]:
-        """The checkpoint that counts as the run's result and the rule: the best one when evaluation ran, else the last."""
+        """The checkpoint that counts as the run's result and the rule.
+
+        The newest checkpoint that Lotse changed after training comes first (rule 11), then the best one when evaluation
+        ran, else the last. The rule says "best" only when the chosen checkpoint is also the best-evaluated one."""
         found = self.checkpoints(account, run) if run.get("type") not in NO_FOLDER and run.get("project") else []
+        changed = [entry for entry in found if entry.get("lotse")]
+        if changed:
+            chosen = max(changed, key=lambda entry: entry["step"])
+            return chosen, "best" if chosen.get("best") else "last"
         best = next((entry for entry in found if entry.get("best")), None)
         if best:
             return best, "best"
@@ -603,12 +613,15 @@ class Luntu:
             item["progress"], item["last_loss"] = progress if progress is not None else run["progress"], loss if loss is not None else run["last_loss"]
             if run["type"] not in NO_FOLDER:
                 item["eta"] = self.log_eta(folder)
+            if self.phases.get(run["id"]):
+                item["phase"] = self.phases[run["id"]]
         if run["status"] not in ACTIVE and not folder.is_dir():
             item["status"] = "missing"
         item["checkpoints"] = ([{k: v for k, v in c.items()} for c in self.checkpoints(run["account"], run)]
                                if detail else [])
         meta = runmeta.get(self.store, run["id"])
-        item.update(notes=meta["notes"], origin=meta["origin"], result=meta["result"], after=None, waiting=None, best=None)
+        item.update(notes=meta["notes"], origin=meta["origin"], result=meta["result"], after=None, waiting=None, best=None,
+                    lotse=self.run_lotse(run, meta["lotse"]))
         if meta["after"]:
             earlier = self.store.run(run["account"], meta["after"])
             item["after"] = {"run": meta["after"], "status": earlier["status"] if earlier else "missing"}
@@ -625,6 +638,37 @@ class Luntu:
                 item["best"] = {"checkpoint": best["path"], "step": best["step"], "metric": "eval_loss",
                                 "metric_label": best["metric_label"], "value": best.get("best_metric")}
         return item
+
+    def run_lotse(self, run: dict, recorded) -> dict | None:
+        """A run's Lotse block as its card shows it (LTS-8): the block, the reference text's current name, the Lotse
+        version and the reference text's SHA-256 from the run manifest once the worker wrote it, and the training
+        backend by name with its version."""
+        if not lotse.needs_lotse(recorded):
+            return None
+        shown = {"modules": recorded.get("modules") or {}, "reference": recorded.get("reference"),
+                 "version": recorded.get("version"), "reference_name": recorded.get("reference_name"),
+                 "reference_sha256": None, "backend": lotse.backend_of(recorded), "backend_version": None}
+        if shown["reference"]:
+            # The current name of the dataset; the recorded one when it is gone.
+            name = self.dataset_name(run["account"], shown["reference"])
+            shown["reference_name"] = name if name != shown["reference"] else shown["reference_name"] or name
+        try:
+            written = json.loads(files.read_text(self.run_folder(run["account"], run["project"], run["id"])
+                                                 / "manifest.json")).get("lotse")
+        except (OSError, ValueError, AttributeError):
+            written = None
+        if isinstance(written, dict):
+            shown["version"] = written.get("version") or shown["version"]
+            shown["reference_sha256"] = (written.get("reference") or {}).get("sha256")
+            shown["backend_version"] = written.get("backend_version")
+        shown["statistics"] = None
+        try:
+            # The statistics are measured or read before the first step: the start of the log tells.
+            with files.open_binary(self.run_folder(run["account"], run["project"], run["id"]) / "train.log") as stream:
+                shown["statistics"] = metrics.lotse_statistics(stream.read(TAIL_BYTES).decode("utf-8", "replace"))
+        except OSError:
+            pass
+        return shown
 
     def stage(self, account: str, project: dict) -> tuple[str, str]:
         """The training's stage and a sentence for what to do next, from its visible datasets, runs and checkpoints."""
@@ -714,9 +758,36 @@ class Luntu:
             entry = next((m for m in self.model_list() if m["path"] == base_model), None)
             if not entry:
                 raise ApiError(f"the checkpoint's base model {base_model} is no longer available")
+            try:
+                adapter = json.loads(files.read_text(folder / "adapter_config.json"))
+            except (OSError, ValueError):
+                adapter = {}
             return {"model": base_model, "adapters": f"/ckpt/{name}", "folder": self.local_model(base_model), "source": source,
-                    "extra": extra}
+                    "extra": extra, "adapter_config": adapter if isinstance(adapter, dict) else {}}
         return {"model": f"/ckpt/{name}", "adapters": None, "folder": folder, "source": source, "extra": extra}
+
+    # --- Lotse (LTS-4, LTS-7) ---
+    async def lotse_manifest(self) -> dict:
+        """Lotse's manifest with the plugins, as the runner's probe read it; ApiError 503 when it is not available."""
+        try:
+            status, answer = await self.runner.call("GET", "/lotse/manifest", timeout=180)
+        except RunnerUnavailable:
+            raise ApiError("Lotse's manifest is not available: the runner is not reachable", 503) from None
+        if status != 200 or not isinstance(answer, dict) or not isinstance(answer.get("modules"), list):
+            message = answer.get("error") if isinstance(answer, dict) else None
+            raise ApiError(message or "Lotse's manifest is not available", 503)
+        return answer
+
+    def lotse_reference(self, account: str, identifier: str) -> dict | None:
+        """`{id, name, path, usable}` of a step's reference text, or None when the dataset is gone. A raw source must be
+        imported first, like a validation dataset."""
+        try:
+            found = self.resolve_dataset(account, identifier)
+        except ApiError:
+            return None
+        item = found["item"]
+        usable = bool(found["path"]) and not found["importable"] and not item.get("missing") and item.get("valid", True)
+        return {"id": identifier, "name": item["name"], "path": found["path"], "usable": usable}
 
     async def packages(self) -> dict | None:
         """What the worker image holds of the optional packages that recipes need, or None when unknown (T1)."""
@@ -783,14 +854,16 @@ class Luntu:
             if status in (200, 404, 409):
                 del self.withdrawn[run_id]
 
-    def measured_speed(self, account: str, model: str, recipe: dict) -> dict | None:
-        """The seconds per 1000 estimated tokens of the newest succeeded run of the account with the same model and recipe
-        that logged a speed (T6), or None."""
+    def measured_speed(self, account: str, model: str, recipe: dict, backend: str = lotse.DEFAULT_BACKEND) -> dict | None:
+        """The seconds per 1000 estimated tokens of the newest succeeded run of the account with the same model, recipe
+        and training backend that logged a speed (T6), or None: an engine step is never estimated from an MS-SWIFT run."""
         for run in self.store.runs(account):
             if run["type"] not in jobs.TRAIN_TYPES.values() or run["status"] != "succeeded" or run["model"] != model:
                 continue
             # The same recipe: the same command, tuner, quantization and preference method (KTO is no SimPO).
             if run.get("recipe") != recipe["id"] or not run.get("project"):
+                continue
+            if lotse.backend_of(runmeta.get(self.store, run["id"])["lotse"]) != backend:
                 continue
             per_step = (runmeta.get(self.store, run["id"])["request"] or {}).get("tokens_per_step")
             if not isinstance(per_step, (int, float)) or per_step <= 0:
@@ -809,6 +882,26 @@ class Luntu:
 
     async def plan(self, account: str, body: dict) -> dict:
         return await StepPlan(self, account, body).result()
+
+
+# Rule 11: a Lotse module that changed or wrote a checkpoint after training leaves lotse.json in it.
+LOTSE_CHANGES = {"fisher-pullback": "pull-back", "graft": "transfer"}
+
+
+def lotse_change(folder: Path) -> dict | None:
+    """`{modules, text}` of a checkpoint that a Lotse module changed after training, or None."""
+    try:
+        document = json.loads(files.read_text(folder / "lotse.json"))
+    except (OSError, ValueError):
+        return None
+    changes = document.get("changes") if isinstance(document, dict) else None
+    modules = list(dict.fromkeys(str(change.get("module")) for change in changes or [] if isinstance(change, dict)
+                                 and change.get("module")))
+    if not modules:
+        return None
+    what = ", ".join(LOTSE_CHANGES.get(module, module) for module in modules)
+    return {"modules": modules, "text": f"Lotse changed this checkpoint after training ({what}). Its evaluation values "
+                                         "are from before the change: evaluate it again to compare."}
 
 
 # T11: the comparison of two training runs.
@@ -843,7 +936,7 @@ def compare(luntu: Luntu, a: dict, b: dict) -> dict:
         if final is not None and best:
             final["best"] = {"step": best["step"], "value": best.get("best_metric"), "metric_label": best["metric_label"]}
         return {key: item.get(key) for key in ("id", "title", "recipe", "status", "datasets", "created",
-                                                "finished", "notes")} | {"model": model_label(run["model"]), "final": final}
+                                                "finished", "notes", "lotse")} | {"model": model_label(run["model"]), "final": final}
 
     def settings(run: dict) -> dict:
         found = {k: v for k, v in (run.get("arguments") or {}).items() if k not in COMPARE_SKIP}
@@ -856,6 +949,12 @@ def compare(luntu: Luntu, a: dict, b: dict) -> dict:
             if name in found:
                 values = found[name] if isinstance(found[name], list) else [found[name]]
                 found[name] = [luntu.input_dataset(run["account"], value) for value in values]
+        # LTS-8: the Lotse modules are a setting that may differ.
+        block = runmeta.get(luntu.store, run["id"])["lotse"]
+        if isinstance(block, dict) and block.get("modules"):
+            found["lotse"] = block["modules"]
+        # The training backend by name, the default MS-SWIFT without one: a row when the two differ.
+        found["lotse_backend"] = lotse.backend_of(block)
         return found
     left, right = settings(a), settings(b)
     names = sorted(set(left) | set(right))

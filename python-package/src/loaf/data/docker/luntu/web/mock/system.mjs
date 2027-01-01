@@ -3,6 +3,7 @@
 // Act as another account with ?as=NAME on any request (a cookie keeps it) or MOCK_ACCOUNT=NAME.
 // MOCK_WORKER=0 starts without the MS-SWIFT worker image, so Research is not available.
 import { randomBytes } from 'node:crypto';
+import { backends as lotseBackends } from './lotse.mjs';
 
 const GROUPS = [
 	['Research', [
@@ -229,7 +230,17 @@ export function createSystem(getFx, later) {
 			guard: true
 		};
 	};
+	// Lotse's training backends: the sentence of each state, as Luntu's lotse.backend_state gives it; off names the switch.
+	const BACKEND_KEYS = { 'luntu.lotse_trl': 'trl', 'luntu.lotse_engine': 'lotse', 'luntu.lotse_vllm': 'vllm' };
+	const backendState = (s) => {
+		const b = lotseBackends()[BACKEND_KEYS[s.key]];
+		if (!b) return [null, null];
+		const unused = b.reason.endsWith(' No current module uses it.') ? ' No current module uses it.' : '';
+		if (b.state !== 'planned' && !applied(s.key)) return [`${b.title} is off on this server; an administrator can switch it on under Research.${unused}`, 'muted'];
+		return [b.reason, b.state === 'ready' ? 'ok' : 'warn'];
+	};
 	const rowState = (s) => {
+		if (s.key in BACKEND_KEYS) return backendState(s);
 		if (s.key === 'luntu.prepare') return !applied(s.key) ? ['Off', 'muted'] : imageState('prep') === 'building' ? [BUILDING, 'warn'] : ['Ready', 'ok'];
 		const svc = service(GENERAL[s.key]);
 		if (!svc) return [null, null];
@@ -267,7 +278,7 @@ export function createSystem(getFx, later) {
 		return { errors, recreates: [...recreates], builds: [...builds] };
 	};
 	// The releases that an image builds from besides its base, which loaf locks online.
-	const RELEASES = { prep: [['docling', 'Docling', '2.159.1'], ['datajuicer', 'Data-Juicer', '1.6.4'], ['gitleaks', 'gitleaks', '8.30.1']] };
+	const RELEASES = { prep: [['docling', 'Docling', '2.159.1'], ['datajuicer', 'Data-Juicer', '1.6.5'], ['gitleaks', 'gitleaks', '8.30.1']] };
 	// The worker's variants: the one in use is built when its image is; cpu is there from an earlier switch.
 	const VARIANTS = [['cuda-slim', 'For NVIDIA GPUs, with vLLM from its packages: about 9 GB.', 9.1e9], ['cuda', 'For NVIDIA GPUs, on the complete vLLM image: about 27 GB.', 26.8e9], ['cpu', 'Without a GPU and without vLLM: about 2.6 GB. Slow, for tests.', 2.6e9]];
 	const variantState = () => (sys().variants ??= { active: 'cuda-slim', kept: ['cpu'] });
@@ -286,7 +297,7 @@ export function createSystem(getFx, later) {
 			const pin = sys().pins?.[id];
 			// MCPO is a package release that loaf locks online, not a base image.
 			if (id === 'mcpo') ref = '0.0.21';
-			if (id === 'swift') { const v = VARIANTS.find(([x]) => x === variantState().active); size = v[2]; if (v[0] !== 'cuda') ref = 'python:3.12-slim-trixie'; }
+			if (id === 'swift') { const v = VARIANTS.find(([x]) => x === variantState().active); size = v[2]; if (v[0] !== 'cuda') ref = 'python:3.15-slim-trixie'; }
 			return {
 				id, name, reference: pin ?? ref, digest: pin && id !== 'mcpo' ? `sha256:${'ab12'.repeat(16)}` : null, pinnable: ref !== 'shipped with loaf', versioned: id === 'mcpo', changed: !!pin || Object.keys(sys().releases?.[id] ?? {}).length > 0, shipped: ref,
 				...(RELEASES[id] ? { versions: RELEASES[id].map(([key, label, shipped]) => { const value = sys().releases?.[id]?.[key] ?? shipped; return { key, label, value, shipped, changed: value !== shipped }; }) } : {}),

@@ -419,18 +419,18 @@ class CommandTests(StockDefaultsTestCase):
     def test_the_dataprep_row_lists_its_releases_and_pins_them_by_name(self):
         row = next(entry for entry in self.view.images()["images"] if entry["id"] == "dataprep")
         self.assertEqual((row["pinnable"], row["versioned"], row["reference"]),
-                         (True, False, "python:3.12-slim-trixie"))
+                         (True, False, "python:3.13-slim-trixie"))
         self.assertEqual([(entry["key"], entry["label"], entry["value"], entry["shipped"], entry["changed"])
                           for entry in row["versions"]],
                          [("docling", "Docling", "2.159.1", "2.159.1", False),
-                          ("datajuicer", "Data-Juicer", "1.6.4", "1.6.4", False),
+                          ("datajuicer", "Data-Juicer", "1.6.5", "1.6.5", False),
                           ("gitleaks", "gitleaks", "8.30.1", "8.30.1", False)])
         mcpo = next(entry for entry in self.view.images()["images"] if entry["id"] == "mcpo")
         self.assertEqual((mcpo["versioned"], mcpo["reference"], [entry["key"] for entry in mcpo["versions"]]),
                          (True, "0.0.21", ["mcpo"]))
         pin = {"type": "image.pin", "image": "dataprep", "version": "docling", "reference": "2.160.0"}
         self.assertEqual(commands.build_preview("image.pin", pin, self.view)["verb"], "Pin and rebuild")
-        base = "python:3.12-slim-trixie@sha256:" + "ab" * 32
+        base = "python:3.13-slim-trixie@sha256:" + "ab" * 32
         self.assertEqual(commands.build_preview("image.pin", {**pin, "version": None, "reference": base}, self.view)["verb"],
                          "Pin and rebuild")
         for bad in ({**pin, "reference": "latest"}, {**pin, "version": "mcpo"}, {**pin, "version": 3},

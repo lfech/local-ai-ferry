@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from unittest.mock import call, MagicMock, patch
 
 from loaf import assets, cli, config, setup
+from loaf.testgroups import optional
 from tests import TESTS_DIR, StockDefaultsTestCase
 
 PIN = "a" * 40
@@ -421,6 +422,7 @@ class ConfigTests(StockDefaultsTestCase):
             compose.repository_source(repository)
 
     # Only an enabled deb line pointing at the repository suppresses the generated source.
+    @optional("slow")
     def test_only_an_active_repository_uri_overrides_the_generated_source(self):
         repository = self.project / "mirror"
         repository.mkdir()
@@ -664,43 +666,31 @@ class ConfigTests(StockDefaultsTestCase):
                 with self.assertRaisesRegex(config.ConfigError, line.split()[0]):
                     config.load(self.path.parent)
 
-    # Environment flags win over INI test opt-ins; falsey GPU wins over docker.
-    def test_verification_environment_overrides_ini_opt_ins(self):
+    # The [tests] settings reach the tests as environment variables, and exported ones take precedence. The switches of
+    # earlier releases are gone: parts of loaf test select the optional tests.
+    def test_verification_environment_carries_the_test_settings(self):
         self.cli_path.write_text(
-            "[launcher]\nnamespace = v2\n[tests]\nrun_docker_tests = true\nrun_gpu_tests = true\n"
-            "allow_legacy_terminal_bridge = true\nuse_memory_tmp = true\n",
+            "[launcher]\nnamespace = v2\n[tests]\nallow_legacy_terminal_bridge = true\nuse_memory_tmp = true\n",
             encoding="utf-8",
         )
         (self.project / "python-package/tests").mkdir(parents=True)
         env = {key: value for key, value in os.environ.items() if key not in (
-            "RUN_DOCKER_TESTS", "RUN_GPU_TESTS", "RUN_CATALOG_TESTS", "ALLOW_LEGACY_TERMINAL_BRIDGE",
-            "USE_MEMORY_TMP",
-        )}
-        env["RUN_GPU_TESTS"] = "0"
+            "ALLOW_LEGACY_TERMINAL_BRIDGE", "USE_MEMORY_TMP")}
+        env["USE_MEMORY_TMP"] = "0"
         with (
             patch.dict(os.environ, env, clear=True),
             patch("loaf.cli.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run,
         ):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "test"]), 0)
         child_env = run.call_args.kwargs["env"]
-        self.assertEqual(
-            [child_env[flag] for flag in ("RUN_DOCKER_TESTS", "RUN_GPU_TESTS", "RUN_CATALOG_TESTS")],
-            ["1", "0", "0"],
-        )
         self.assertEqual(child_env["ALLOW_LEGACY_TERMINAL_BRIDGE"], "1")
-        self.assertEqual(child_env["USE_MEMORY_TMP"], "1")
-
-    # --cpu forces the CPU workflow and disables GPU tests.
-    def test_verification_cpu_overrides_gpu_settings(self):
-        (self.project / "python-package/tests").mkdir(parents=True)
-        with (
-            patch.dict(os.environ, RUN_DOCKER_TESTS="0", RUN_GPU_TESTS="1", RUN_CPU_TESTS="0"),
-            patch("loaf.cli.subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as run,
-        ):
-            self.assertEqual(cli.main(["--project-dir", str(self.project), "test", "--cpu"]), 0)
-        child_env = run.call_args.kwargs["env"]
-        self.assertEqual([child_env[flag] for flag in ("RUN_DOCKER_TESTS", "RUN_CPU_TESTS", "RUN_GPU_TESTS")],
-                         ["1", "1", "0"])
+        self.assertEqual(child_env["USE_MEMORY_TMP"], "0")
+        self.assertFalse({name for name in child_env if name.startswith("RUN_") and name.endswith("_TESTS")} - set(env))
+        for setting in ("run_docker_tests", "run_research_tests"):
+            with self.subTest(setting=setting):
+                self.cli_path.write_text(f"[tests]\n{setting} = true\n", encoding="utf-8")
+                with self.assertRaisesRegex(config.ConfigError, f"unknown setting.*{setting}"):
+                    config.load(self.cli_path.parent)
 
 
 # CFG-1, CFG-8, CTL-8: settings come from the Luntu backend or the internal seed, never a host-side mirror.

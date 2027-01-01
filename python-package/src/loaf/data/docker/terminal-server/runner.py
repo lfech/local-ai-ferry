@@ -26,17 +26,24 @@ SUDOERS = Path("/etc/sudoers.d/loaf-terminal-user")
 HOMES = (Path("/home/user"), Path("/home/chat"))
 
 
+# Open Terminal's runners stop a command with kill(), a coroutine in the pinned release; 0.17 returned nothing.
+async def kill(process, force=False):
+    stopped = process.kill(force=True) if force else process.kill()
+    if asyncio.iscoroutine(stopped):
+        await stopped
+
+
 # Kill a tool command after the wall-time limit, escalating if it ignores SIGTERM.
 async def limit_runtime(process, seconds):
     try:
         await asyncio.wait_for(process.wait(), timeout=seconds)
-    except TimeoutError:
-        process.kill()
+    except asyncio.TimeoutError:
+        await kill(process)
 
         try:
             await asyncio.wait_for(process.wait(), timeout=3)
-        except TimeoutError:
-            process.kill(force=True)
+        except asyncio.TimeoutError:
+            await kill(process, force=True)
 
 
 # Wrap Open Terminal's runner factory so every command gets a timeout.

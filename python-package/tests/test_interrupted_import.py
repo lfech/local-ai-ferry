@@ -16,6 +16,7 @@ import unittest
 from unittest import mock
 
 from loaf import interrupts, transfer
+from loaf.testgroups import optional
 
 # Volumes are folders of FAKE_DOCKER. A helper that reads an archive leaves the mark "wrote" and waits for "go".
 DOCKER = """\
@@ -218,6 +219,7 @@ class InterruptedImportTests(VolumeCase):
     def hidden(self) -> list[str]:
         return [path.name for path in self.volume.iterdir() if path.name.startswith(transfer.STASH_PREFIX)]
 
+    @optional("slow")
     def test_a_signal_after_the_new_data_was_written_puts_the_old_data_back(self):
         for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=number.name):
@@ -235,6 +237,7 @@ class InterruptedImportTests(VolumeCase):
         code, output = self.finish(self.start())
         self.assertEqual((code, self.content(), self.hidden()), (0, {"webui.db": "new"}, []), output)
 
+    @optional("slow")
     def test_a_closed_terminal_puts_the_old_data_back(self):
         terminal, inner = os.openpty()
         process = subprocess.Popen([sys.executable, "-c", IMPORT, str(self.project), str(self.root / "chats.tar")],
@@ -251,6 +254,7 @@ class InterruptedImportTests(VolumeCase):
         self.assertEqual((self.content(), self.hidden(), self.note.exists()), (self.old, [], False))
 
     @unittest.skipUnless(importlib.util.find_spec("aiohttp"), "needs aiohttp")
+    @optional("slow")
     def test_the_stop_of_the_guard_puts_the_old_data_back(self):
         process = self.start("guard")
         self.wait_for("wrote", process)
@@ -261,6 +265,7 @@ class InterruptedImportTests(VolumeCase):
         self.assertIn("Luntu was stopped. What the command had replaced is back.", output)
         self.assertEqual((self.content(), self.hidden(), self.note.exists()), (self.old, [], False))
 
+    @optional("slow")
     def test_a_kill_leaves_the_old_data_for_the_next_attempt(self):
         process = self.start()
         self.wait_for("wrote", process)
@@ -346,6 +351,7 @@ class InterruptTests(unittest.TestCase):
         interrupts.resume()
 
     def test_a_signal_waits_while_data_moves(self):
+        before = signal.getsignal(signal.SIGTERM)  # loaf test installs its own handler
         with interrupts.handled():
             with interrupts.held():
                 os.kill(os.getpid(), signal.SIGTERM)
@@ -358,7 +364,7 @@ class InterruptTests(unittest.TestCase):
                 time.sleep(1)
             self.assertEqual(raised.exception.number, signal.SIGTERM)
         self.assertFalse(interrupts.requested())
-        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
 
 if __name__ == "__main__":

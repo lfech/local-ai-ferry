@@ -41,39 +41,40 @@ TRANSFER_TYPES = ("source", "config", "installers", "datasets-sources", "images"
 TRANSFER_PURPOSES = ("transfer", "local", "backup")
 TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
 # The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
-OLLAMA_IMAGE = "ollama/ollama:0.40.18"
-OLLAMA_IMAGE_HASH = "1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec"
+OLLAMA_IMAGE = "ollama/ollama:0.40.26"
+OLLAMA_IMAGE_HASH = "668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5"
 OLLAMA_MODES = ("cpu", "cuda12", "cuda13", "full", "rocm")
 WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.14.3-slim"
 WEBUI_IMAGE_HASH = "89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47"
-VLLM_IMAGE = "vllm/vllm-openai:v0.34.0"
-VLLM_IMAGE_HASH = "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
-SWIFT_IMAGE = "python:3.12-slim-trixie"
-SWIFT_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+VLLM_IMAGE = "vllm/vllm-openai:v0.36.0"
+VLLM_IMAGE_HASH = "690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2"
+SWIFT_IMAGE = "python:3.14-slim-trixie"
+SWIFT_IMAGE_HASH = "6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0"
 SWIFT_MODES = ("cuda-slim", "cuda", "cpu")
-OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
-OPEN_TERMINAL_IMAGE_HASH = "e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d"
+OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.19.5-slim"
+OPEN_TERMINAL_IMAGE_HASH = "43cfa27f5cfa271f1806838040de3b33e9494274893f3a175a9dd164b4f6605b"
 # SearXNG is the optional keyless web search backend for Open WebUI.
-WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.26-34c191342"
+WEB_SEARCH_IMAGE = "searxng/searxng:2027.1.1-d2cb973ba"
 OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.3.0"
 OPENLIT_IMAGE_HASH = "c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9"
-OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
-OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
+OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.12.14.7"
+OPENLIT_CLICKHOUSE_IMAGE_HASH = "a26299cbd773b278125b46f692609c7472f1f49cb4713d4b6a2e649b9f0a66fa"
 # The Python base of the data-preparation worker, built only with [luntu] prepare.
-DATAPREP_IMAGE = "python:3.12-slim-trixie"
-DATAPREP_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+DATAPREP_IMAGE = "python:3.13-slim-trixie"
+DATAPREP_IMAGE_HASH = "8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f"
 # Packages and binaries that images build from by release, no image bases: the shipped locks are in packagelocks.py's
 # folders (docker/mcpo, docker/dataprep).
 MCPO_VERSION = "0.0.21"
 DOCLING_VERSION = "2.159.1"
-DATAJUICER_VERSION = "1.6.4"
+DATAJUICER_VERSION = "1.6.5"
 GITLEAKS_VERSION = "8.30.1"
-TELEMETRY_IMAGE = "otel/opentelemetry-collector:0.166.0"
-TELEMETRY_IMAGE_HASH = "5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
-WEB_SEARCH_IMAGE_HASH = "65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b"
+TELEMETRY_IMAGE = "otel/opentelemetry-collector:0.167.0"
+TELEMETRY_IMAGE_HASH = "5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83"
+WEB_SEARCH_IMAGE_HASH = "2ed146987413cda5e82eda3406d5d4e037a5adb2b7b8ab6d43a116761412c3b1"
 # Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
 # system deployment (RUI-5).
 SOURCES_DIR = Path("data/datasets")
+LOTSE_ENGINE_DIR = Path("data/lotse-engine")
 SYSTEM_SOURCES_DIR = Path("datasets")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
@@ -90,10 +91,10 @@ def signing_key_url(version: str) -> str:
 
 SIGNING_KEY_URL = signing_key_url(assets.release_version())
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
-TEST_FLAGS = (
-    "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "run_browser_tests", "run_research_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
-)
+# [tests] settings that loaf test passes to the tests as environment variables of the same name in capitals.
+TEST_FLAGS = ("allow_legacy_terminal_bridge", "use_memory_tmp")
+# The units of a duration such as loaf test --max-runtime 500ms takes, in seconds.
+DURATION_UNITS = {"ms": 0.001, "s": 1, "min": 60, "h": 3600}
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
 
@@ -162,6 +163,17 @@ def positive_int(value: str) -> int:
         raise ValueError("expected a positive integer")
 
     return number
+
+
+# A duration with ms, s, min or h, in seconds; a bare number counts as seconds: 500ms, 0.5s, 5min, 1h.
+def duration(value: str) -> float:
+    match = re.fullmatch(r"\s*(\d+(?:\.\d*)?|\.\d+)\s*([a-z]*)\s*", value)
+    if not match or (match[2] and match[2] not in DURATION_UNITS):
+        raise ValueError("expected a number with ms, s, min or h, such as 500ms, 0.5s, 5min or 1h")
+    seconds = float(match[1]) * DURATION_UNITS[match[2] or "s"]
+    if not isfinite(seconds):
+        raise ValueError("expected a finite duration")
+    return seconds
 
 
 # Reject NaN and infinity so downstream arithmetic stays meaningful.
@@ -642,7 +654,7 @@ class Settings:
     dataprep_image: str = setting("images", image_value, DATAPREP_IMAGE)
     dataprep_image_hash: str = setting("images", image_hash_value, DATAPREP_IMAGE_HASH)
     docling_version: str = setting("images", release_value("Docling", "2.159.1"), DOCLING_VERSION)
-    datajuicer_version: str = setting("images", release_value("Data-Juicer", "1.6.4"), DATAJUICER_VERSION)
+    datajuicer_version: str = setting("images", release_value("Data-Juicer", "1.6.5"), DATAJUICER_VERSION)
     gitleaks_version: str = setting("images", release_value("gitleaks", "8.30.1"), GITLEAKS_VERSION)
     telemetry_image: str = setting("images", image_value, TELEMETRY_IMAGE)
     telemetry_image_hash: str = setting("images", image_hash_value, TELEMETRY_IMAGE_HASH)
@@ -660,6 +672,18 @@ class Settings:
     research_ui_sources_dir: Path | None = setting("luntu", optional_path_value, SOURCES_DIR)
     research_ui_prepare: bool = setting("luntu", boolean_value, False)
     research_ui_gpus: str = setting("luntu", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
+    # Lotse, the collateral-aware training modules for MS-SWIFT that loaf carries (LTS-1), and the host folder of the
+    # administrator's Lotse plugins, resolved like sources_dir; blank adds none (LTS-3).
+    research_ui_lotse: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_plugins: Path | None = setting("luntu", optional_path_value, None)
+    # Lotse's training backends besides MS-SWIFT, which is always on: TRL, the Lotse engine and vLLM as the text
+    # generator of modules, each off by default; and the host folder of the engine build, resolved like sources_dir
+    # (lotse-in-luntu.md, "Settings and what each backend needs"). A missing folder makes the engine unavailable in
+    # Luntu and never stops a start of loaf.
+    research_ui_lotse_trl: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_engine: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_vllm: bool = setting("luntu", boolean_value, False)
+    research_ui_lotse_engine_dir: Path | None = setting("luntu", optional_path_value, LOTSE_ENGINE_DIR)
 
     # The [openlit] section switches OpenLIT and its OpenTelemetry Collector, with a bounded queue and bounded retries.
     insight_telemetry_enabled: bool = setting("openlit", boolean_value, False, key="telemetry_enabled")
@@ -672,14 +696,6 @@ class Settings:
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
     insight_openlit_url: str | None = setting("openlit", public_url_value, None)
 
-    run_docker_tests: bool = setting("tests", boolean_value, False)
-    run_gpu_tests: bool = setting("tests", boolean_value, False)
-    run_cpu_tests: bool = setting("tests", boolean_value, False)
-    run_catalog_tests: bool = setting("tests", boolean_value, False)
-    run_terminal_server_tests: bool = setting("tests", boolean_value, False)
-    run_mcpo_tests: bool = setting("tests", boolean_value, False)
-    run_browser_tests: bool = setting("tests", boolean_value, False)
-    run_research_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)

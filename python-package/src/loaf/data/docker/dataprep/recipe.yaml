@@ -1,6 +1,6 @@
 # The Data-Juicer recipe of a prepare job (RUI-15): the operators run in this order on the merged corpus; the order
 # of a filter before the deduplicators keeps the duplicates of rejected texts out of the statistics.
-# Operators and parameters are those of py-data-juicer 1.6.4; every operator works offline.
+# Operators and parameters are those of py-data-juicer 1.6.5; every operator works offline.
 process:
   - fix_unicode_mapper: {}
   - whitespace_normalization_mapper: {}

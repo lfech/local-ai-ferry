@@ -9,6 +9,7 @@
 	import FilterField from '../../lib/FilterField.svelte';
 	import Info from '../../lib/Info.svelte';
 	import Loading from '../../lib/Loading.svelte';
+	import { backendTitle, DEFAULT_BACKEND, loadLotse, lotseState, runLotse, slotRows } from '../../lib/lotse.svelte';
 
 	// Two training steps side by side: their curves in one chart each, the final values and the settings that differ.
 	const query = $derived((page.url, hashQuery()));
@@ -101,6 +102,23 @@
 		return row.low && data?.same.datasets && x !== null && y !== null && x < y;
 	};
 	const shown = (v: unknown) => (v === null || v === undefined ? 'not set' : typeof v === 'object' ? JSON.stringify(v) : String(v));
+	// Lotse: one row per slot and one for the reference text, where the two steps differ (LTS-8).
+	$effect(() => { if (data?.a.lotse || data?.b.lotse) void loadLotse(); });
+	const lotseRows = $derived.by(() => {
+		const m = lotseState.manifest;
+		if (!data || !m || (!data.a.lotse && !data.b.lotse)) return [];
+		const [x, y] = [slotRows(data.a.lotse, m), slotRows(data.b.lotse, m)];
+		const rows = Object.keys(x).filter((k) => x[k] !== y[k]).map((k) => ({ name: `Lotse · ${k}`, a: x[k], b: y[k] }));
+		const ref = (r: ComparedRun) => r.lotse?.reference_name ?? r.lotse?.reference ?? 'not set';
+		if (ref(data.a) !== ref(data.b)) rows.push({ name: 'Lotse · reference text', a: ref(data.a), b: ref(data.b) });
+		return rows;
+	});
+	// The training backend (LTS-11): a row and a note when the two steps were trained by different backends.
+	const trainedBy = $derived.by(() => {
+		const row = data?.arguments.find((x) => x.name === 'lotse_backend');
+		const by = (r: ComparedRun) => runLotse(r, lotseState.manifest)?.trainedBy ?? backendTitle(String(r.lotse?.backend || DEFAULT_BACKEND), lotseState.manifest);
+		return data && row ? { a: by(data.a), b: by(data.b) } : null;
+	});
 	const optionText = (r: Run) => `${r.id} · ${r.title ?? runTitle(r)} · ${[r.owner?.name ?? '', r.project != null ? projectName(r.project) : '', runDetail(r)].filter(Boolean).join(' · ')}`;
 	$effect(() => { app.title = ready ? `Compare ${a} and ${b}` : 'Compare'; });
 </script>
@@ -127,15 +145,18 @@
 	{:else}
 		<div class="sides">
 			{#each [data.a, data.b] as r, i (i)}
+				{@const ran = runLotse(r, lotseState.manifest)}
 				<div class="card side" data-testid="compare-side">
 					<div class="row"><strong class="grow"><span class={i ? 'b' : 'a'}>{i ? 'B' : 'A'}</span> <a href="#/jobs/{r.id}">{r.title ?? r.recipe ?? r.id}</a></strong><span class="pill {r.status}">{r.status}</span></div>
 					<div class="small muted">Job <span class="mono">{r.id}</span> · {when(r.created)}</div>
 					<div class="small">Model <span class="mono" title={r.model}>{r.model?.split('/').slice(-2).join('/') ?? 'unknown'}</span></div>
 					<div class="small" title={(r.datasets ?? []).map((d) => d.name).join('\n')}>Data {datasetNames(r.datasets) || 'unknown'}</div>
+					{#if data.a.lotse || data.b.lotse}<div class="small" data-testid="compare-lotse">Lotse {ran?.text ?? 'none'}{#if ran && ran.backend !== DEFAULT_BACKEND}{' '}<span class="muted">· trained by {ran.trainedBy}</span>{/if}</div>{/if}
 					{#if r.notes}<div class="small notes">{r.notes}</div>{/if}
 				</div>
 			{/each}
 		</div>
+		{#if trainedBy}<p class="small warn" role="status" data-testid="compare-backend-differs">Different backends: loss and speed are not directly comparable.</p>{/if}
 		{#if !data.same.datasets}<p class="small warn" role="status" data-testid="compare-data-differs">The two steps trained on different data. Their losses are measured on different rows, so a lower one does not mean a better model. Evaluate both on the same dataset for that.</p>{/if}
 		<div class="card">
 			<h2>Curves</h2>
@@ -163,10 +184,14 @@
 				<tbody>
 					{#if !data.same.recipe}<tr><td>Recipe</td><td>{shown(data.a.recipe)}</td><td>{shown(data.b.recipe)}</td></tr>{/if}
 					{#if !data.same.model}<tr><td>Model</td><td class="mono cell">{shown(data.a.model)}</td><td class="mono cell">{shown(data.b.model)}</td></tr>{/if}
-					{#each data.arguments as row (row.name)}
+					{#if trainedBy}<tr data-testid="compare-backend"><td>Trained by</td><td class="cell">{trainedBy.a}</td><td class="cell">{trainedBy.b}</td></tr>{/if}
+					{#each data.arguments.filter((x) => x.name !== 'lotse_backend') as row (row.name)}
 						<tr><td title={row.name}>{label(row.name)}</td><td class="mono cell">{shown(row.a)}</td><td class="mono cell">{shown(row.b)}</td></tr>
 					{/each}
-					{#if data.same.recipe && data.same.model && !data.arguments.length}<tr><td colspan="3" class="muted">Both steps used the same settings.</td></tr>{/if}
+					{#each lotseRows as row (row.name)}
+						<tr data-testid="compare-lotse-row"><td>{row.name}</td><td class="cell">{row.a}</td><td class="cell">{row.b}</td></tr>
+					{/each}
+					{#if data.same.recipe && data.same.model && !data.arguments.some((x) => x.name !== 'lotse_backend') && !lotseRows.length && !trainedBy}<tr><td colspan="3" class="muted">Both steps used the same settings.</td></tr>{/if}
 				</tbody>
 			</table>
 		</div>

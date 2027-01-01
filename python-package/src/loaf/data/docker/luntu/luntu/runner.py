@@ -20,13 +20,13 @@ from aiohttp import web
 from loaf.typed import present
 
 
-from . import autobatch, jobs, metrics
+from . import autobatch, jobs, lotse, metrics
 from .dockerapi import Docker
 from .runner_api import make_app
 from .template import (LABEL_ACCOUNT, LABEL_JOB, LABEL_NAMESPACE, LABEL_PARKED, LABEL_QUEUED, LABEL_RESULT, LABEL_TYPE, Config,
                        container_body, download_body, parked_body,
                        evaluate_body, export_convert_body, export_discard_body, export_finish_body,
-                       export_prepare_body, export_register_body, generate_body, prepare_body,
+                       export_prepare_body, export_register_body, generate_body, lotse_mounts, prepare_body,
                        promote_convert_body, promote_helper_body, train_body, volume_mount)
 from .workers import source
 
@@ -48,6 +48,8 @@ GPU_PAUSE_SECONDS = 120
 KEEP_FINISHED_SECONDS = 3600
 # How long a waiting step rests after a temporary problem (no worker image yet, Docker busy) before the next look.
 RELEASE_RETRY_SECONDS = 30
+# How long a failed probe of Lotse's manifest is answered from the cache before the next probe.
+LOTSE_RETRY_SECONDS = 60
 
 
 class Cancelled(Exception):
@@ -99,6 +101,9 @@ class Job:
                 shown["progress"] = self.progress
             if self.phase is not None:
                 shown["phase"] = self.phase
+        if self.spec.get("type") in jobs.TRAIN_TYPES and lotse.has_modules(self.spec.get("lotse")) \
+                and self.status in ("running", "retrying") and (phase := metrics.lotse_phase(self.lines)):
+            shown["phase"] = phase
         if self.result:
             shown["result"] = self.result
         if self.spec.get("after"):
@@ -138,6 +143,9 @@ class Runner:
         self.adopted: set[asyncio.Task] = set()
         # Set while the runner stops: running workers stay for the next runner's adopt(), parked trainings stay too.
         self.stopping = False
+        # LTS-7: Lotse's manifest from a probe of the volume's copy, by image and copy, and a failure for a while.
+        self.lotse_answer: tuple[tuple, dict | None, str | None, float] | None = None
+        self.lotse_lock = asyncio.Lock()
 
     # --- Short-lived probe workers: schema, GPUs, model types ---
     async def probe(self, command: list[str], *, mounts=(), device_ids=(), network: str = "none", env=None,
@@ -240,6 +248,73 @@ class Runner:
                                           "managed": list(jobs.MANAGED), "image_id": image_id,
                                           "packages": dump.get("packages") if isinstance(dump.get("packages"), dict) else None}
             return self.schemas[command]
+
+    async def lotse_manifest(self) -> dict:
+        """`{manifest, release}` of the Lotse copy in the training volume with the administrator's plugins, from a probe
+        worker without a network (LTS-7), also while [luntu] lotse is off. Cached by worker image and copy digest; a
+        failed probe is answered from the cache for LOTSE_RETRY_SECONDS. Raises RuntimeError with the reason."""
+        async with self.lotse_lock:
+            key = (await self.get_image_id(), self.config.lotse_digest)
+            cached = self.lotse_answer
+            if cached and cached[0] == key and (cached[1] is not None or time.monotonic() - cached[3] < LOTSE_RETRY_SECONDS):
+                if cached[1] is None:
+                    raise RuntimeError(cached[2])
+                return cached[1]
+            try:
+                answer = last_json_line(await self.probe(["-c", lotse.PROBE], mounts=lotse_mounts(self.config),
+                                                         env=lotse.worker_environment(), timeout=120))
+                if not (isinstance(answer, dict) and isinstance(answer.get("manifest"), dict)
+                        and isinstance(answer.get("release"), dict)):
+                    raise ValueError("the probe printed no manifest")
+                if problem := lotse.manifest_problem(answer["manifest"]):
+                    raise ValueError(problem)
+            except Exception as exc:
+                reason = f"Lotse's manifest cannot be read: {str(exc)[-300:] or type(exc).__name__}"
+                LOG.warning("%s", reason)
+                self.lotse_answer = (key, None, reason, time.monotonic())
+                raise RuntimeError(reason) from None
+            self.lotse_answer = (key, answer, None, time.monotonic())
+            return answer
+
+    async def lotse_facts(self, answer: dict) -> dict:
+        """What the states of the training backends depend on here: the switches, an NVIDIA GPU, the pinned images of
+        the backends' image kinds, and the engine build that the probe found. A probe in one image says nothing about
+        another one, so the TRL image counts only when its own pinned image exists."""
+        images = {}
+        for kind in ("trl",):
+            image = self.config.image_of(kind)
+            try:
+                images[kind] = bool(image) and bool(await self.docker.image_id(image))
+            except Exception:
+                images[kind] = False
+        gpu = False
+        if not self.config.cpu_mode:
+            try:
+                gpu = bool((await self.gpu_info())["gpus"])
+            except Exception:
+                gpu = False
+        return {"on": set(self.config.lotse_backends), "gpu": gpu, "images": images, "engine": answer.get("engine"),
+                "engine_dir": self.config.lotse_engine_dir}
+
+    async def lotse_view(self) -> dict:
+        """The probe's answer with every backend's state and sentence in the manifest, as Luntu shows and checks it."""
+        answer = await self.lotse_manifest()
+        return {**answer, "manifest": lotse.with_states(answer["manifest"], await self.lotse_facts(answer))}
+
+    async def lotse_errors(self, spec: dict) -> list[str]:
+        """The runner's check of a training job's Lotse block (LTS-1, LTS-2, LTS-4), with the backend's six checks."""
+        block = spec.get("lotse")
+        if block is None:
+            return []
+        manifest, reason = None, None
+        if self.config.lotse and lotse.needs_lotse(block):
+            try:
+                manifest = (await self.lotse_view())["manifest"]
+            except RuntimeError as exc:
+                reason = str(exc)
+        command = jobs.TRAIN_TYPES.get(str(spec.get("type")), "sft")
+        swift = (await self.schema(command)).get("swift_version") if manifest is not None else None
+        return lotse.job_errors(spec, manifest, enabled=self.config.lotse, swift_version=swift, manifest_error=reason)
 
     async def field_index(self) -> dict[str, dict]:
         return {command: jobs.schema_index(await self.schema(command)) for command in ("pt", "sft", "rlhf")}
@@ -380,6 +455,8 @@ class Runner:
         errors = jobs.validate_job(spec, await self.field_index() if spec.get("type") in jobs.TRAIN_TYPES else {},
                                    online=self.config.online and bool(self.config.online_network),
                                    prepare=bool(self.config.prepare_image and self.config.sources_host))
+        if not errors and spec.get("type") in jobs.TRAIN_TYPES:
+            errors += await self.lotse_errors(spec)
         if not errors and spec["id"] in self.jobs:
             errors.append("a job with this id exists")
         if errors:
@@ -468,10 +545,11 @@ class Runner:
             return await self.end_waiting(job, f"the step cannot start: {', '.join(words)} no longer exists"[:300])
         spec = job.spec
         if jobs.uses_checkpoint(spec) and any(value == jobs.RESULT for value in jobs.result_values(spec)):
-            chosen = found.get("best") or found.get("last")
+            # Rule 11: a checkpoint that Lotse changed after training is the result, before the best-evaluated one.
+            chosen = found.get("lotse") or found.get("best") or found.get("last")
             if not chosen:
                 return await self.end_waiting(job, f"the previous step {after} left no checkpoint to continue from")
-            rule = "best" if found.get("best") else "last"
+            rule = "best" if chosen == found.get("best") else "last"
             spec = jobs.with_result(spec, chosen)
             job.result = {"run": after, "checkpoint": chosen, "rule": rule,
                           "step": int(chosen.rsplit("-", 1)[1]),
@@ -640,7 +718,26 @@ class Runner:
 
     async def run_train(self, job: Job):
         spec = job.spec
-        image_id = await self.get_image_id()
+        block = spec.get("lotse")
+        if lotse.needs_lotse(block) and not self.config.lotse:
+            # A step that waited or queued while an administrator switched Lotse off never runs as plain MS-SWIFT.
+            return self.finish(job, "failed", lotse.OFF_ERROR)
+        image, image_id = None, None
+        if lotse.backend_of(block) != lotse.DEFAULT_BACKEND:
+            # The same checks again when a waiting or queued step begins: the backend may have gone; never MS-SWIFT
+            # instead. The job names no image: the backend's image kind maps to this runner's pinned image.
+            errors = await self.lotse_errors(spec)
+            if errors:
+                return self.finish(job, "failed", "; ".join(errors)[:300])
+            manifest = (await self.lotse_view())["manifest"]
+            image = self.config.image_of(lotse.image_kind(block, manifest))
+            if not image:
+                return self.finish(job, "failed", f"no image for the backend {lotse.backend_of(block)}")
+            if image != self.config.image:
+                image_id = await self.docker.image_id(image)
+            else:
+                image = None
+        image_id = image_id or await self.get_image_id()
         gpus = await self.gpu_info(fresh=True)
         if not self.config.cpu_mode and not gpus["gpus"]:
             gpus = await self.gpu_info(fresh=True)  # one more probe: a busy driver often answers the second time
@@ -662,7 +759,7 @@ class Runner:
             if job.cancelled:
                 return self.finish(job, "cancelled")
             job.status = "running"
-            body = train_body(self.config, spec, batch, attempt, job.attempts, image_id)
+            body = train_body(self.config, spec, batch, attempt, job.attempts, image_id, image)
             guard: dict = {}
             code, text, killed = await self.run_container(
                 job, f"{self.config.namespace}-luntu-{job.id}-{attempt}", body,

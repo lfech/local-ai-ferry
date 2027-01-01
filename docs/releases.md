@@ -72,12 +72,15 @@ operating system inside the images are not in it; the image scan covers them.
 | Check | When | Result |
 | --- | --- | --- |
 | Dependabot | GitHub publishes an advisory | A pull request with the fixed version. Enable **Dependabot security updates** in the repository's security settings once |
-| Workflow **Vulnerability scan**, lock files | Weekly, by hand, and in a pull request that changes a pin | Fails on a critical vulnerability that has a fix |
-| Workflow **Vulnerability scan**, images | The same | A report in the run's summary; never fails |
+| Workflow **Upstream versions** | Every push to `main`, every pull request, weekly, by hand | Fails when an upstream image is not its latest official release, or its tag names a newer digest (PKG-6) |
+| `python3 scripts/vulnerability-scan.py`, on the development host | Whenever pins, lock files or images change, and before every release | Fails on any vulnerability that a newer lock-file pin fixes, whatever its severity, and on an image that is behind; warns about what only a custom patch or upstream's next release could fix (PKG-7) |
 
-Before a release, start **Vulnerability scan** by hand and read both reports. Do not
-release while the lock file check fails. A critical finding without a fix belongs in the
-[dependency inventory](issues/dependencies.md) with the reason why the release goes ahead.
+The vulnerability check runs locally in the development flow
+([Vulnerability check](specification/development.md#vulnerability-check)); GitHub only checks that
+the pins are current. Do not release while either fails: update the pin, the lock file or the image,
+or change the setting that fixes the finding. A warning needs a custom patch, and the author decides
+whether to apply one. The critical warnings that remain go into the [security record](records/security.md);
+the scan writes them to `critical-unfixed.json` beside its reports in `data/vulnerability-scan/`.
 
 An offline host gets its security updates like any other version: build or download the
 new release on a connected host, rebuild the images there, export, and import on the
@@ -155,7 +158,7 @@ download.
 The executable holds a compressed runtime: CPython, pip, the setuptools
 wheel, the launcher and its deployment data. The build leaves out what loaf
 never runs or can create itself, which shrinks it from about 40 MB to about
-17.7 MB:
+18 MB:
 
 | Left out | Uncompressed | Why loaf does not need it |
 | --- | --- | --- |
@@ -165,9 +168,10 @@ never runs or can create itself, which shrinks it from about 40 MB to about
 | Python bytecode | 9 MB | The unpacked runtime writes the bytecode of the modules it imports into its cache on first use, so later starts take as long as with bytecode in the payload. |
 | The symbol table of `bin/python3.13` | 2.7 MB | Only debuggers read it; extension modules and `ctypes` use the dynamic symbols, which stay. The build strips it when binutils' `strip` is available. |
 | `ensurepip` | 2 MB | The runtime creates no virtualenvs with pip. |
+| `_dbm` (`dbm.ndbm`) | 2.3 MB | It is the only part that contains Berkeley DB, whose Sleepycat license would oblige every redistribution to offer the source of Berkeley DB and of the software using it. loaf never uses it; `dbm` falls back to `dbm.sqlite3`. |
 
 The build checks that the launcher, `unittest`, `sqlite3`, `ssl`, `venv`,
-`urllib`, `dbm.ndbm`, `ctypes` and pip still import, and runs its usual setup,
+`urllib`, `dbm`, `ctypes` and pip still import, that `_dbm` is gone, and runs its usual setup,
 guide and dry-run checks with the result. The payload uses gzip at level 9.
 The first start after unpacking takes about half a second longer while
 Python writes the bytecode.
@@ -200,18 +204,17 @@ Paths in the index are relative to the extracted runtime under
 
 GitHub and Gitea release builds use `--full-licenses`, which reproduces
 the bundled notice texts under the index entries. Keep `LICENSE.txt`
-with the executable when redistributing it. Follow the applicable source
-terms, including making the matching source available as required by the
-Berkeley DB license.
+with the executable when redistributing it. The runtime carries no
+Berkeley DB, so the executable has no source duty under Sleepycat; the MPL
+and LGPL parts of pip and setuptools travel as source with their texts.
 
 [Package license option](cli-help.md#package) ·
-[Berkeley DB license](https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt) ·
 [Commercial redistribution](commercial-use.md#commercial-redistribution)
 
 ## Push a version tag
 
 1. Set the release version in [`python-package/pyproject.toml`](../python-package/pyproject.toml).
-   Commit it, run `RUN_RESEARCH_TESTS=1 loaf test`, and push the release commit through your usual
+   Commit it, run `loaf test baseline slow`, and push the release commit through your usual
    branch workflow.
 2. From the checkout, run the release helper with Python 3.11 or newer and
    the Git remote you want to release to. It reads the package version from

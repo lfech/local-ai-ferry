@@ -1,5 +1,5 @@
 // Training steps that are planned but not started: they stay in this browser until they are started or removed.
-import type { Checkpoint, Dataset, Recipe } from './api';
+import type { Checkpoint, Dataset, PlanBody, Recipe } from './api';
 
 /** `base` is a model path, `@run:ID` (the result of a step that still runs) or `@draft:KEY` (of a planned step before it);
  *  null and `datasets: null` follow the step before it until the user chooses. */
@@ -11,9 +11,10 @@ export interface Draft {
 	overrides: Record<string, unknown>;
 	val: string; // the validation dataset
 	preset: string;
+	lotse: NonNullable<PlanBody['lotse']>; // the Lotse modules and backend of the step; none on MS-SWIFT is a plain MS-SWIFT run
 }
 export const newDraft = (key: number, recipe: string): Draft =>
-	({ key, recipe, base: null, datasets: null, overrides: {}, val: '', preset: '' });
+	({ key, recipe, base: null, datasets: null, overrides: {}, val: '', preset: '', lotse: { modules: {}, reference: null } });
 
 const place = (project: string) => `luntu-drafts-${project}`;
 export function readDrafts(project: string, recipes: Recipe[]): Draft[] {
@@ -45,7 +46,8 @@ export const fits = (recipe: Recipe, d: Dataset) => !d.format || formatsOf(recip
 export const usable = (recipe: Recipe, d: Dataset) =>
 	!d.importable && !d.missing && d.status !== 'invalid' && d.status !== 'missing' && fits(recipe, d);
 
-/** The checkpoint to go on with: the best evaluation when there is one, else the newest. */
-export function bestCheckpoint<T extends Pick<Checkpoint, 'best' | 'step'>>(checkpoints: T[]): T | undefined {
-	return checkpoints.find((c) => c.best) ?? [...checkpoints].sort((a, b) => (a.step ?? 0) - (b.step ?? 0)).at(-1);
+/** The checkpoint to go on with: the one that Lotse changed after training (it is the step's result), else the best
+ *  evaluation when there is one, else the newest. */
+export function bestCheckpoint<T extends Pick<Checkpoint, 'best' | 'step'> & Partial<Pick<Checkpoint, 'lotse'>>>(checkpoints: T[]): T | undefined {
+	return checkpoints.find((c) => c.lotse?.modules?.length) ?? checkpoints.find((c) => c.best) ?? [...checkpoints].sort((a, b) => (a.step ?? 0) - (b.step ?? 0)).at(-1);
 }

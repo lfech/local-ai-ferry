@@ -142,7 +142,7 @@ page, then build the images.
 
 ```ini
 [images]
-ollama_image = ollama/ollama:0.40.18-rocm
+ollama_image = ollama/ollama:0.40.26-rocm
 ollama_image_hash = ab28cc8337abd53e03d21a3d160f3fff2e798ff13d0eb6125284622f9074e5ac
 ollama_mode = rocm
 ```
@@ -166,7 +166,7 @@ the start, it reads Ollama's GPU discovery and fails when Ollama found no
 ROCm GPU, so a GPU request never ends up on the CPU unnoticed. `loaf status`
 runs the same discovery in a disposable, network-disabled probe container and
 names the GPU it found; `loaf -v status` adds each host file, the image's ROCm
-runtime and Ollama's discovery log. `RUN_GPU_TESTS=1` runs the GPU model
+runtime and Ollama's discovery log. `loaf test gpu` runs the GPU model
 workflow on the configured backend ([test suites](specification/testing.md#full-isolated-gpu-workflow)).
 `[ollama] rocr_visible_devices` selects GPUs by
 ROCm index or UUID; blank uses all of them. `--cpu` serves on CPU with the

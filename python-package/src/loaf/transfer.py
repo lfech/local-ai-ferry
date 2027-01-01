@@ -28,7 +28,7 @@ from typing import Any, Callable, Container, Iterable, Mapping, Sequence, cast
 import zlib
 
 from . import activity, assets, config, docs, exportcrypt, insight, installcache, interrupts, locks, luntu, mcpo, packagelocks, store, training, websearch
-from .progress import Progress, StageProgress, TrackedStream, format_bytes
+from .progress import Progress, StageProgress, TrackedStream, format_bytes, stage_rates
 from .selection import Selection
 from .typed import member_data, present
 from .setup import (
@@ -1383,7 +1383,7 @@ def unpack(archive: Archive, staging: Path | None, select: set[str], *, sha256_h
                 with (
                     target as output,
                     Progress(f"  {'Unpack' if staged is not None else 'Check'} {member.name}", member.size,
-                             on_advance=on_advance) as progress,
+                             on_advance=on_advance, kind="unpack" if staged is not None else "check") as progress,
                     member_data(members, member) as payload,
                 ):
                     reader = HashingReader(payload, progress, output)
@@ -1437,7 +1437,7 @@ def member_record(staging: Path, path: str) -> dict:
     file = staging / path
     size = file.stat().st_size
 
-    with Progress(f"  Hash {path}", size) as progress, file.open("rb") as payload:
+    with Progress(f"  Hash {path}", size, kind="hash") as progress, file.open("rb") as payload:
         reader = HashingReader(payload, progress)
         while reader.read(COPY_BUFFER):
             pass
@@ -1499,7 +1499,8 @@ def write_archive(staging: Path, pending: Path, manifest: dict, compression_leve
             for item in manifest["items"]:
                 for member in item["members"]:
                     entry = archive.gettarinfo(staging / member["path"], arcname=member["path"])
-                    with (Progress(f"  Compress {member['path']}", entry.size, on_advance=on_advance) as progress,
+                    with (Progress(f"  Compress {member['path']}", entry.size, on_advance=on_advance,
+                                   kind="compress") as progress,
                           (staging / member["path"]).open("rb") as payload):
                         archive.addfile(entry, TrackedStream(payload, progress))
             if password is not None:
@@ -1654,7 +1655,7 @@ def checkout_paths(project: Path, *, untracked: bool = True) -> set[Path] | None
 # Write entries as a tar stream with a live progress bar.
 def write_tar(destination: Path, label: str, entries, *, filter=None,
               on_advance: Callable[[int], None] | None = None) -> None:
-    with Progress(f"  {label}", on_advance=on_advance) as progress, destination.open("wb") as output:
+    with Progress(f"  {label}", on_advance=on_advance, kind="archive") as progress, destination.open("wb") as output:
         stream = TrackedStream(output, progress)
         with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER,  # type: ignore[call-overload]
                           copybufsize=COPY_BUFFER) as archive:
@@ -2507,7 +2508,8 @@ def docker_archive(project: Path, command: list[str], path: Path, label: str, *,
     with TemporaryFile() as log:
         try:
             with (
-                Progress(f"  {label}", total, docker=True, on_advance=on_advance) as progress,
+                Progress(f"  {label}", total, docker=True, on_advance=on_advance,
+                         kind="docker-load" if send else "docker-save") as progress,
                 path.open("rb" if send else "wb", buffering=COPY_BUFFER) as payload,
                 nullcontext(command) if send else _named_helper(project, command) as started,
                 subprocess.Popen(
@@ -2548,7 +2550,7 @@ def docker_stream(project: Path, command: list[str], label: str):
     with TemporaryFile() as log:
         try:
             with (
-                Progress(f"  {label}", None, docker=True) as progress,
+                Progress(f"  {label}", None, docker=True, kind="docker-save") as progress,
                 _named_helper(project, command) as started,
                 subprocess.Popen(started, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=log) as process,
@@ -3256,16 +3258,18 @@ def _export_progress(project: Path, destination: Path, types: tuple[str, ...], i
     stage_index = {}
     if want_files:
         stage_index["files"] = len(stages)
-        stages.append(("Collect project files", files_total))
+        stages.append(("Collect project files", files_total, "archive"))
     if want_images:
         stage_index["images"] = len(stages)
-        stages.append(("Save Docker images", images_total))
+        stages.append(("Save Docker images", images_total, "docker-save"))
     if want_volumes:
         stage_index["volumes"] = len(stages)
-        stages.append(("Save Docker volumes", volume_total))
+        stages.append(("Save Docker volumes", volume_total, "docker-save"))
     stage_index["archive"] = len(stages)
-    stages.append(("Write export archive", files_total + images_total + volume_total))
-    return StageProgress(stages, probe_backup_rate(compression_level), on_progress), stage_index, details_planned
+    stages.append(("Write export archive", files_total + images_total + volume_total, "compress"))
+    # The probe measures this host only while an earlier transfer of some stage's kind did not.
+    rate = probe_backup_rate(compression_level) if stage_rates(stages) is None else 0.0
+    return StageProgress(stages, rate, on_progress), stage_index, details_planned
 
 
 # Stage the checkout, config and installer files of an export.
@@ -4098,17 +4102,19 @@ def _import_progress(items: dict[str, dict], requested: tuple[str, ...], setting
     stage_index: dict[str, int] = {}
     stage_index["check"] = len(stages)
     stages.append(("Check export archive", sum(member["size"] for item in items.values()
-                                               for member in item["members"])))
+                                               for member in item["members"]), "unpack"))
     if project_kinds:
         stage_index["files"] = len(stages)
-        stages.append(("Import project files", member_bytes(project_kinds)))
+        stages.append(("Import project files", member_bytes(project_kinds), "unpack"))
     if "images" in requested:
         stage_index["images"] = len(stages)
-        stages.append(("Load Docker images", member_bytes(["images"])))
+        stages.append(("Load Docker images", member_bytes(["images"]), "docker-load"))
     if volume_kinds:
         stage_index["volumes"] = len(stages)
-        stages.append(("Import volumes and data", member_bytes(volume_kinds)))
-    return StageProgress(stages, probe_backup_rate(settings.compression_level), on_progress), stage_index
+        stages.append(("Import volumes and data", member_bytes(volume_kinds), "docker-load"))
+    # The probe measures this host only while an earlier transfer of some stage's kind did not.
+    rate = probe_backup_rate(settings.compression_level) if stage_rates(stages) is None else 0.0
+    return StageProgress(stages, rate, on_progress), stage_index
 
 
 # The project files of an import, staged and checked, and the settings that they make.

@@ -65,6 +65,9 @@ class Store:
             self.db.execute("ALTER TABLE runs ADD COLUMN recipe_version INTEGER")
         if "collection" not in {row["name"] for row in self.db.execute("PRAGMA table_info(datasets)")}:
             self.db.execute("ALTER TABLE datasets ADD COLUMN collection TEXT")
+        # LTS-5: a preset's Lotse block per command.
+        if "lotse" not in {row["name"] for row in self.db.execute("PRAGMA table_info(presets)")}:
+            self.db.execute("ALTER TABLE presets ADD COLUMN lotse TEXT")
 
     def close(self):
         self.db.close()
@@ -154,35 +157,53 @@ class Store:
                         "ON CONFLICT(project) DO UPDATE SET hidden = excluded.hidden", (project, json.dumps(hidden)))
 
     # --- Advanced setting presets ---
-    def presets(self, account: str, command: str | None = None) -> list[dict]:
-        if command:
-            rows = self.many("SELECT command, name, overrides, created FROM presets WHERE account = ? AND command = ? ORDER BY name", account, command)
-        else:
-            rows = self.many("SELECT command, name, overrides, created FROM presets WHERE account = ? ORDER BY command, name", account)
-        for row in rows:
-            row["overrides"] = json.loads(row["overrides"] or "{}")
-        return rows
+    # A preset's Lotse block (LTS-5) is kept only where it was given: None means none, which leaves a step's modules
+    # alone; an empty block takes them out.
+    KEEP = object()
 
-    def save_preset(self, account: str, command: str, name: str, overrides: dict) -> dict:
-        self.db.execute(
-            "INSERT INTO presets (account, command, name, overrides, created) VALUES (?, ?, ?, ?, ?) "
-            "ON CONFLICT(account, command, name) DO UPDATE SET overrides = excluded.overrides, created = excluded.created",
-            (account, command, name, json.dumps(overrides), now()))
-        row = present(self.one(
-            "SELECT command, name, overrides, created FROM presets WHERE account = ? AND command = ? AND name = ?",
-            account, command, name))
+    @staticmethod
+    def preset_row(row: dict) -> dict:
         row["overrides"] = json.loads(row["overrides"] or "{}")
+        block = row.pop("lotse", None)
+        if block is not None:
+            row["lotse"] = json.loads(block)
         return row
 
-    def save_presets(self, account: str, name: str, sections: dict[str, dict]) -> list[dict]:
+    def presets(self, account: str, command: str | None = None) -> list[dict]:
+        if command:
+            rows = self.many("SELECT command, name, overrides, created, lotse FROM presets WHERE account = ? AND command = ? ORDER BY name", account, command)
+        else:
+            rows = self.many("SELECT command, name, overrides, created, lotse FROM presets WHERE account = ? ORDER BY command, name", account)
+        return [self.preset_row(row) for row in rows]
+
+    def save_preset(self, account: str, command: str, name: str, overrides: dict, lotse=KEEP) -> dict:
+        """Save one command's preset; without `lotse` a stored block stays."""
+        if lotse is Store.KEEP:
+            stored = self.one("SELECT lotse FROM presets WHERE account = ? AND command = ? AND name = ?", account, command, name)
+            text = stored["lotse"] if stored else None
+        else:
+            text = json.dumps(lotse) if lotse is not None else None
+        self.db.execute(
+            "INSERT INTO presets (account, command, name, overrides, created, lotse) VALUES (?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(account, command, name) DO UPDATE SET overrides = excluded.overrides, created = excluded.created, "
+            "lotse = excluded.lotse",
+            (account, command, name, json.dumps(overrides), now(), text))
+        return self.preset_row(present(self.one(
+            "SELECT command, name, overrides, created, lotse FROM presets WHERE account = ? AND command = ? AND name = ?",
+            account, command, name)))
+
+    def save_presets(self, account: str, name: str, sections: dict[str, dict], blocks: dict[str, dict] | None = None) -> list[dict]:
         """One preset with a row per command, in one transaction: it replaces every row of that name."""
         stamp = now()
+        blocks = blocks or {}
         self.db.execute("BEGIN IMMEDIATE")
         try:
             self.db.execute("DELETE FROM presets WHERE account = ? AND name = ?", (account, name))
             for command, overrides in sections.items():
-                self.db.execute("INSERT INTO presets (account, command, name, overrides, created) VALUES (?, ?, ?, ?, ?)",
-                                (account, command, name, json.dumps(overrides), stamp))
+                block = blocks.get(command)
+                self.db.execute("INSERT INTO presets (account, command, name, overrides, created, lotse) VALUES (?, ?, ?, ?, ?, ?)",
+                                (account, command, name, json.dumps(overrides), stamp,
+                                 json.dumps(block) if block is not None else None))
         except BaseException:
             self.db.execute("ROLLBACK")
             raise

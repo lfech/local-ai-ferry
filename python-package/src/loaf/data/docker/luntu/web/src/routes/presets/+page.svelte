@@ -13,6 +13,9 @@
 	import Icon from '../../lib/Icon.svelte';
 	import Info from '../../lib/Info.svelte';
 	import Loading from '../../lib/Loading.svelte';
+	import LotsePanel from '../../lib/LotsePanel.svelte';
+	import LotseLine from '../../lib/LotseLine.svelte';
+	import { OFF_TEXT, backendView, choiceMarks, commandName, loadLotse, lotseOn, lotseState, methodOfArgs, noLotse, presetListed, summaryText, type LotseChoice } from '../../lib/lotse.svelte';
 	import SchemaForm from '../../lib/SchemaForm.svelte';
 	import Section from '../../lib/Section.svelte';
 	import baked from '../../lib/baked-schema.json';
@@ -57,6 +60,16 @@
 		gpuChoice = g?.mode === 'cpu' ? 'cpu' : best ? `gpu:${best.index}` : 'typed';
 	}, () => models !== null);
 	const reloadOwn = async () => (own = (await api.presets()).filter((x) => !x.builtin));
+
+	// The Lotse block of a preset (modules, settings, reference text), per training type (LTS-5). It is edited only in the
+	// Expert tabs, with the same line and panel as a step, also while Lotse is off on this server (marked).
+	$effect(() => void loadLotse());
+	const lotseManifest = $derived(lotseState.status === 'ready' ? lotseState.manifest : null);
+	const lotseText = (block: LotseChoice | null | undefined) => (lotseManifest && block ? summaryText(block, lotseManifest) : '') || (block?.backend ? 'No modules' : 'Plain MS-SWIFT');
+	let lotseBlocks = $state<Record<PresetCommand, LotseChoice | null>>({ pt: null, sft: null, rlhf: null });
+	let lotseOpen = $state(false);
+	const lotseReferences = $derived(datasetList.filter((d) => !d.importable && !d.missing && (!d.status || d.status === 'ok')).map((d) => ({ id: String(d.id), name: d.name })));
+	const referenceName = (block: LotseChoice | null) => lotseReferences.find((d) => d.id === block?.reference)?.name ?? null;
 
 	// ---- the answers ----
 	let mode = $state<'guided' | 'expert'>('guided');
@@ -108,6 +121,8 @@
 	// ---- the expert mode ----
 	let values = $state(empty());
 	let tab = $state<PresetCommand>('sft');
+	const tabBlock = $derived(lotseBlocks[tab] ?? noLotse());
+	const showTabLine = $derived(!!lotseManifest && (lotseOn(lotseManifest) || Object.keys(tabBlock.modules).length > 0));
 	let checks = $state<Partial<Record<PresetCommand, PresetCheck>>>({});
 	let checkErrors = $state<string[]>([]);
 	let checkedFile = $state<PresetFile | null>(null);
@@ -123,6 +138,7 @@
 		// A loaded preset opens at the training type of the answers, or else at the first one that it holds.
 		tab = from && !Object.keys(values[command]).length ? (COMMANDS.find((c) => Object.keys(values[c]).length) ?? command) : command;
 		if (!from) editing = null;
+		lotseBlocks = { pt: null, sft: null, rlhf: null };
 		mode = 'expert';
 	}
 	$effect(() => {
@@ -160,7 +176,10 @@
 	const file = $derived.by((): PresetFile | null => {
 		// In the expert mode only a file checked for the values in the form now, never the one of the preset before.
 		const chosen = mode === 'guided' ? generated?.file : checkErrors.length || checkedFor !== valuesKey ? null : checkedFile;
-		return chosen ? { ...chosen, name: name.trim(), description } : null;
+		if (!chosen) return null;
+		// The file carries each command's Lotse block without the reference text (LTS-5); saving adds it back below.
+		const blocks = mode === 'expert' ? Object.entries(lotseBlocks).filter(([c, b]) => b && Object.keys(values[c as PresetCommand]).length) : [];
+		return { ...chosen, name: name.trim(), description, ...(blocks.length ? { lotse: Object.fromEntries(blocks.map(([c, b]) => [c, { modules: $state.snapshot(b!.modules) }])) } : {}) };
 	});
 	const exists = $derived(own.some((p) => p.name === name.trim()));
 	async function save() {
@@ -170,6 +189,10 @@
 			busy = true;
 			try {
 				const answer = await importPresetFile($state.snapshot(file), { save: true });
+				// The reference texts stay out of the file; they go to the saved preset per command.
+				if (mode === 'expert') for (const [c, b] of Object.entries(lotseBlocks)) {
+					if (b?.reference && answer.commands[c]) await api.savePreset({ command: c, name: answer.name, overrides: answer.commands[c], lotse: $state.snapshot(b) as LotseChoice });
+				}
 				message = `Saved "${answer.name}" for ${Object.keys(answer.commands).join(', ')}. Choose it with Preset beside Advanced in a training step.`;
 				if (mode === 'expert') editing = { kind: 'own', name: answer.name };
 				await reloadOwn();
@@ -208,7 +231,8 @@
 			fail(e);
 		}
 	}
-	const builtinNames = $derived([...new Set(builtins.map((p) => p.name))]);
+	// A built-in preset with Lotse modules is listed only while all of them are marked ready (LTS-5).
+	const builtinNames = $derived([...new Set(builtins.filter((p) => presetListed(p, lotseManifest)).map((p) => p.name))]);
 	const commandsOf = (rows: Preset[], saved: string) => rows.filter((p) => p.name === saved).map((p) => p.command);
 	// Loads a preset into the expert form, every training type that it holds, and brings the form into view.
 	async function edit(rows: Preset[], as: string, text: string, kind: 'own' | 'copy', from: string) {
@@ -217,6 +241,7 @@
 		description = text;
 		actionError = '';
 		startExpert({ ...empty(), ...Object.fromEntries(rows.map((p) => [p.command, p.overrides])) });
+		lotseBlocks = { pt: null, sft: null, rlhf: null, ...Object.fromEntries(rows.filter((p) => p.lotse).map((p) => [p.command, $state.snapshot(p.lotse) as LotseChoice])) };
 		editing = { kind, name: from };
 		message = kind === 'own' ? `Editing your preset "${from}". Save it to replace it.` : `Editing a copy of the built-in preset "${from}". Save it as your own preset.`;
 		await tick();
@@ -358,6 +383,9 @@
 						<button role="tab" aria-selected={tab === c} class:on={tab === c} data-testid="presets-tab-{c}" onclick={() => (tab = c)}>{COMMAND_TEXT[c]} <span class="muted small">{Object.keys(values[c]).length}</span></button>
 					{/each}
 				</div>
+				{#if showTabLine && lotseManifest}
+					<LotseLine manifest={lotseManifest} choice={tabBlock} reference={referenceName(tabBlock)} testid="presets-lotse" onchange={() => (lotseOpen = true)} />
+				{/if}
 				<p class="small {fit.tone}" data-testid="presets-expert-memory">{fit.text}{checks[tab]?.steps ? ' ' + steps(checks[tab]) : ''}</p>
 				{#if checkErrors.length}<ul class="error small" role="alert" data-testid="presets-expert-errors">{#each checkErrors as e}<li>{e}</li>{/each}</ul>{/if}
 				<div class="form">
@@ -392,6 +420,7 @@
 					<button class="btn ghost icon-btn" title="Download as a preset file" aria-label="Download {saved}" onclick={() => downloadSaved(saved)}><Icon name="download" /></button>
 					<button class="btn ghost icon-btn danger" title="Delete preset" aria-label="Delete {saved}" onclick={() => deleteSaved(saved)}><Icon name="trash" /></button>
 				</div>
+				{#if lotseManifest}{@render lotseRows(own.filter((p) => p.name === saved))}{/if}
 			{/each}
 		</Section>
 
@@ -401,16 +430,43 @@
 				{@const first = builtins.find((p) => p.name === builtin)}
 				<div class="row saved" data-testid="presets-builtin-row">
 					<span class="grow">{builtin} <span class="muted small">{commandsOf(builtins, builtin).join(', ')}</span>
-						{#if first?.description}<span class="muted small desc">{first.description}</span>{/if}</span>
+						{#if first?.description}<span class="muted small desc">{first.description}</span>{/if}
+						</span>
 					<button class="btn" data-testid="presets-builtin-copy" aria-label="Edit a copy of {builtin}" onclick={() => copyBuiltin(builtin)}><Icon name="copy" /> Edit a copy</button>
 				</div>
+				{#if lotseManifest}{@render lotseRows(builtins.filter((p) => p.name === builtin))}{/if}
 			{/each}
 		</Section>
 	{/if}
 </div>
 
+{#snippet lotseRows(rows: Preset[])}
+	{#each rows.filter((p) => p.lotse) as p (p.command)}
+		{@const marks = choiceMarks(p.lotse!, lotseManifest!)}
+		<div class="row lotse small" data-testid="presets-lotse-row">
+			<span class="muted">Lotse · {commandName(p.command)}:</span><span class="grow">{lotseText(p.lotse)}</span>
+			{#if p.lotse!.backend}
+				{@const b = backendView(p.lotse!.backend, lotseManifest)}
+				<span class="pill" class:off={b.state !== 'ready'} data-testid="presets-lotse-backend" data-backend={b.id} title={b.reason}>{b.title}{b.state === 'ready' ? '' : ': not available'}</span>
+			{/if}
+			{#if marks.experimental}<span class="pill exp">experimental</span>{/if}
+			{#if marks.plugin}<span class="pill plugin">Admin plugin</span>{/if}
+			{#if !lotseOn(lotseManifest)}<span class="pill off" title={OFF_TEXT}>off on this server</span>{/if}
+		</div>
+	{/each}
+{/snippet}
+
+{#if lotseOpen && lotseManifest}
+	<LotsePanel manifest={lotseManifest} choice={tabBlock} command={tab} method={methodOfArgs(values[tab])}
+		title="preset {name.trim() || 'without a name'} · {commandName(tab)}" references={lotseReferences} models={(models ?? []).map((m) => m.path)}
+		onapply={(next) => (lotseBlocks[tab] = next)} onclose={() => (lotseOpen = false)} />
+{/if}
+
 <style>
 	p { margin: 0; }
+	.lotse { padding: 0 0 6px 12px; gap: 8px; }
+	.pill.off, .pill.exp { color: var(--warn); }
+	.pill.plugin { color: var(--accent); }
 	.questions { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 14px; }
 	.aims { margin-top: 10px; }
 	.warn { margin: 0; padding-left: 18px; color: var(--warn); }

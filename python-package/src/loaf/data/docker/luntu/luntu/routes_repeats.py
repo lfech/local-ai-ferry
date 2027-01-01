@@ -7,7 +7,7 @@ from aiohttp import web
 
 from loaf.typed import present
 
-from . import autobatch, jobs, recipes, runmeta
+from . import autobatch, jobs, lotse, recipes, runmeta
 from .common import ApiError, export_options, fail, link_folder
 from .handlers import body, Handlers, refuse_export, requester_admin, route
 from .store import ACTIVE, new_id, UNFINISHED
@@ -90,6 +90,21 @@ class RepeatRoutes(Handlers):
         reference = shown.get("ref_adapters")
         if isinstance(reference, list) and len(reference) == 1:
             job["reference"] = reference[0]
+        # LTS-4: the Lotse block goes along unchanged, with its backend by name;
+        # the reference text is found again by its dataset id (rule 10: off, the repeat is refused like the first start).
+        # A backend that is not ready is refused by the runner's check with its sentence, never replaced.
+        block = runmeta.get(self.store, run["id"])["lotse"]
+        if lotse.needs_lotse(block):
+            if not self.settings.lotse:
+                fail(lotse.OFF_ERROR, 409)
+            job["lotse"] = {"modules": block.get("modules") or {}, "reference": block.get("reference"),
+                            "backend": lotse.backend_of(block), **({"phases": block["phases"]} if block.get("phases") else {})}
+            if block.get("reference"):
+                dataset = self.luntu.lotse_reference(account, block["reference"])
+                if dataset is None or not dataset["usable"]:
+                    fail("Lotse: the reference text of this step is no longer here: start a new step and choose another "
+                         "one under Lotse.", 409)
+                job["lotse"].update(reference_path=dataset["path"], reference_name=dataset["name"])
         record = {"project": run["project"], "type": run["type"], "recipe": run["recipe"],
                   "recipe_version": recorded_version, "title": run["title"], "model": run["model"],
                   "datasets": run["datasets"], "arguments": shown, "autobatch": run.get("autobatch")}
@@ -105,8 +120,9 @@ class RepeatRoutes(Handlers):
         job = {**job, "id": run_id}
         self.luntu.submitting.add(run_id)
         self.store.add_run(account, {**record, "id": run_id, **({"status": "waiting"} if job.get("after") else {})})
-        runmeta.put(self.store, run_id, account, origin=origin, after=job.get("after"),
-                    request=runmeta.get(self.store, run["id"])["request"])
+        earlier = runmeta.get(self.store, run["id"])
+        runmeta.put(self.store, run_id, account, origin=origin, after=job.get("after"), request=earlier["request"],
+                    lotse=earlier["lotse"] if job.get("lotse") else None)
         try:
             try:
                 folder.mkdir(parents=True)

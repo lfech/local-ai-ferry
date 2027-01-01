@@ -21,6 +21,23 @@ mkdir -p /ollama/models /ollama/config
 # Refuse a model volume that a newer Ollama has used.
 ollama-version-guard /ollama/config
 
+# --- Keep the GPU kernel cache only from runs that stopped when asked ---
+# The NVIDIA driver trusts its JIT cache (CUDA_CACHE_PATH, compose.yml): an entry that a crash or power loss left
+# short or empty fails every later model load with "device kernel image is invalid". A run marks the cache in use and
+# removes the mark only after a requested stop; a mark found here means the last run ended otherwise.
+cache_mark=
+stopping=false
+if [[ -n "${CUDA_CACHE_PATH:-}" ]]; then
+    cache_mark=$CUDA_CACHE_PATH.in-use
+    if [[ -e "$cache_mark" ]]; then
+        printf 'The last run did not stop cleanly. Ollama compiles its GPU kernels again.\n'
+        rm -rf -- "$CUDA_CACHE_PATH"
+    fi
+    mkdir -p -- "$CUDA_CACHE_PATH"
+    : > "$cache_mark"
+    sync -f "$cache_mark"
+fi
+
 # --- Supervise Ollama and forward container shutdown through EXIT cleanup ---
 ollama serve &
 server_pid=$!
@@ -33,11 +50,16 @@ cleanup() {
     # wrapper's original error or signal status with a cleanup failure.
     kill -TERM "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
+
+    # The cache reaches the disk before its mark goes, so that a power loss now cannot leave short entries unmarked.
+    if [[ -n "$cache_mark" && "$stopping" == true ]]; then
+        { sync -f "$CUDA_CACHE_PATH" && rm -f -- "$cache_mark" && sync -f "${cache_mark%/*}"; } || true
+    fi
 }
 trap cleanup EXIT
 # 143 = 128 + SIGTERM; 130 = 128 + SIGINT. Both paths also run EXIT cleanup.
-trap 'exit 143' TERM
-trap 'exit 130' INT
+trap 'stopping=true; exit 143' TERM
+trap 'stopping=true; exit 130' INT
 
 # Use loopback for CLI calls while the server listens on all interfaces.
 ollama_local() {

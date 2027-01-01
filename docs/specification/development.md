@@ -10,14 +10,17 @@ Skip empty steps:
 
 1. If working on a non-main branch, ask the author whether to merge the main branch with the latest changes into the current branch. Always test this merges before continuing.
 2. Resolve and carry out [Problem Fixes](#issue-fixing).
-3. Implement new [Core Functionality](#core-functionality).
+3. Implement new [Core Functionality](#core-functionality), split into work packages and dispatched by the
+   [team rules](../../AGENTS.md#agent-delegation): each package with its owned files, its namespace and an acceptance
+   test written before it starts.
 4. Always skip the [Optional Functionality](#future-functionality).
 5. Execute and record a few items in traceability according to [Assessment](../records/quality-assurance.md).
-6. Test according to [Testing](#testing).
-7. Run the additional [Audit](#audit).
-8. Update record entries as necessary in the folder [Records](../records/).
-9. If necessary, do [Archiving](#archiving).
-10. If necessary, update the [documentation](#documentation-updating).
+6. Test according to [Testing](#testing), by the verification line, independent of the package's developers.
+7. Run the [vulnerability check](#vulnerability-check) whenever pins, lock files or images changed, and before every release.
+8. Run the additional [Audit](#audit), by an auditor started fresh by the team lead.
+9. Update record entries as necessary in the folder [Records](../records/).
+10. If necessary, do [Archiving](#archiving).
+11. If necessary, update the [documentation](#documentation-updating).
 
 Passive rules are found in [passive rules](#passive-rules).
 Backward compatibility is prohibited before version v1.0.0. Reasoning: keeping the API / CLI slim.
@@ -58,15 +61,40 @@ Run the tests according to [Testing](testing.md).
 
 Record verification and testing with timestamp, timezone, scope, outcome and skips, and keep implementation, expected behavior and observed results apart. Check changing upstream claims against the official project or publisher. The newest entry always comes first, older ones later.
 
+### Vulnerability Check
+
+1. Pin every upstream image to its latest official release: `python3 scripts/upstream-versions.py` names each pin that
+   is behind and the pin that replaces it (PKG-6). Official means a stable release tag, never a development, alpha,
+   beta, release-candidate, preview or nightly tag; a moving tag such as `13-slim` is pinned at the digest it names
+   now. Replace every occurrence of the old tag and digest (Dockerfiles, `config.py`, `luntu.ini`, `compose.yml`,
+   tests, fixtures and guides; never the records), then follow what the new release changes: re-lock the packages
+   whose Python or platform it changes, update the versions named in [dependencies](../issues/dependencies.md),
+   `THIRD_PARTY_NOTICES.txt` and the guides, rebuild the images and run the test parts that use them.
+   - When a newer release cannot be used yet, because a pinned dependency does not support it (vLLM 0.36.0 requires
+     Python below 3.15, so the MS-SWIFT worker stays on `python:3.14-slim-trixie`), ask the author for a **hold**.
+     An approved hold goes into `scripts/upstream-holds.json` with the pinned `image` (`repository:tag`), the
+     `reason` and the approval. The pin must still be the latest release and digest of its line; the check prints
+     it as `held` with the newest release beyond it. Remove the hold as soon as the dependency supports the newer
+     line.
+2. Run `python3 scripts/vulnerability-scan.py` with network access (PKG-7). It fails on every finding that a version
+   update or a setting fixes, whatever its severity: update the lock file, the pin or the setting and run it again.
+   An image that is behind its latest official release fails as well.
+3. A finding that only a custom patch could fix is a warning, and so is a fixed package inside an image that already
+   is its latest release: it needs upstream's next release or a patch. Ask the author whether to patch it.
+4. When nothing is left but warnings, write the critical ones into the [security record](../records/security.md):
+   timestamp and timezone, the image or lock file, the vulnerability, the package and why no update fixes it. High,
+   medium and low findings stay out of it.
+5. Push. On GitHub only *Upstream versions* checks the images, and it is green when every pin is current or held.
+
 ### Audit
 
 Then run further verification with the following prompt:
 
 ```txt
 You are an independent auditor. Forget all you know about this repository and clean your cache.
-1. Make yourself familiar with this repository.
-2. Try to fill any gaps in the testing and verification that has been done.
-3. Review this repository and propose resolutions for any problems arising.
+2. Make yourself familiar with this repository.
+3. Try to fill any gaps in the testing and verification that has been done.
+4. Review this repository and propose resolutions for any problems arising.
 ```
 
 ### Archiving

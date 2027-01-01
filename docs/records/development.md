@@ -9,6 +9,251 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-01 22:30 CET — Open Terminal 0.19.5
+
+- Open Terminal moves to 0.19.5, its latest release, which the upstream-versions check asked for. Its runners stop a
+  command with a coroutine `kill`: the terminal runner awaits it, so the command time limit works again. Its two
+  user-terminal tools became `manage_terminal`; the reduced palette, the docs and the checks follow. The terminal
+  suite passes on rebuilt terminal and Open WebUI images.
+
+## 2027-01-01 21:20 CET — One runtimes file for steps, transfers and tests
+
+- `runtimes.json` in the data folder (`runtimes.py`) replaces `logs/*.timings.json` and `tests/runtime_measurements.json`
+  (author request). Each entry keeps the moving mean, the last sample, the range, the run count and the update time.
+- Transfer bars (`Progress`, with a `kind`) record their rate per kind and command; until their own rate settles, their
+  ETA uses the stored rate, marked `~`. Luntu's backup and restore stages use the rates of their kinds, and the probe
+  backup runs only while a kind has none. Each status line step writes its runtime and estimate to the command log.
+- The older files move into `runtimes.json` with their next update and are removed. Writes are best effort: a read-only
+  project, such as the guard's, or a busy lock only loses the sample. Guide: configuration.md#runtimes-file.
+
+## 2027-01-01 18:30 CET — Verify on the v0.18.0 pull request
+
+- The first Verify run of lotse-integration against main (pull request 1) failed in four jobs; the local runs had
+  aiohttp, the wheel was not built, and `loaf test` installs its own SIGTERM handler.
+- Wheel and Debian package: `pyproject.toml` did not name `data/lotse/lotse/shims/*.py`, so the installed release
+  differed from its pin and every Lotse copy refused. Added.
+- Ruff: an unused `method` in Lotse's `experiment.check`, and the gradient hook of `statistics` read `gram` after the
+  loop's `del`; the hook now takes its target tensor. Re-pinned with `scripts/vendor-lotse.py` (SHA-256 f4a52f18…).
+- mypy for the images: `luntu/lotse.py` narrows a missing block, manifest backends and engine build; a backend that
+  is not ready and has no reason now reports "TITLE is not ready." instead of `None`.
+- Tests: `test_luntu_lotse` imports the runner and runs `RunnerTests` and `BackendRunnerTests` only with aiohttp, as
+  the other runner tests do; `test_interrupted_import` checks that the handler from before is restored, not
+  `SIG_DFL`.
+- Checked: `loaf test baseline slow` in a fresh venv without aiohttp, 1731 tests OK (387 skipped); with aiohttp,
+  `test_luntu_lotse`, `test_luntu_runner`, `test_interrupted_import` and `test_lotse` OK; ruff and both mypy runs
+  clean; the built wheel's Lotse files match the pin.
+- Vulnerability scan (author's rule, 2027-01-01): a finding that a newer version fixes fails the job at any severity,
+  in the lock files and now in the images too; one without a released fix is a warning, because only a custom patch
+  could fix it and the author decides on that. New `scripts/vulnerability-policy.py` reads Grype's JSON, writes the
+  summary and the annotations; `releases.md` says so.
+
+## 2027-01-01 17:10 CET — Ollama keeps its GPU kernel cache between containers
+
+- Author approval (2027-01-01, "Put it in", for v0.18.0). Cause: `libggml-cuda.so` of the pinned `cuda_v13` build
+  holds PTX only (compute 75 to 121, no SASS), so the driver JIT-compiles every kernel in each new container.
+- `compose.yml`: both serving services set `CUDA_CACHE_PATH=/ollama/cache/cuda` and `CUDA_CACHE_MAXSIZE=4294967296`
+  (the driver's limit), a subfolder of the `models` volume, so no new volume. The `models` archive already takes only
+  `models/` and `config/`; an import keeps the destination's cache.
+- Measured on the RTX 4070 Ti SUPER, driver 621.47 (WSL2), granite-4.0-h-350m, fresh container each: first answer
+  95 to 103 s without a kept cache (prompt at 0.7 tok/s), 2.3 to 2.9 s with it. The cache is 25 MB; the default
+  size also worked. A full disk (tmpfs of 8 and 20 MB) only made it smaller.
+- Found: the driver does not check its cache. An entry cut to half, emptied or zero-filled fails every load with
+  `device kernel image is invalid`, also in later containers. `start-ollama-offline.sh` now marks the cache in use
+  (`cache/cuda.in-use`, synced) and removes the mark only after a requested stop (TERM or INT), after syncing the
+  cache; a start that finds the mark clears the cache. Checked with the real image and GPU: stop keeps it, `docker
+  kill` plus emptied entries cleared at the next start, which answered after a cold compile (94 s), then warm again.
+  Needs `loaf build` for the new wrapper.
+- `loaf docker prune --cache` also clears `/ollama/cache` with the transfer image while no container uses the model
+  volume. `loaf clean` keeps it (CLN-1 keeps Docker data). ROCm: HIP code objects, no cache set (not measured).
+- Docs: `configuration.md` *GPU kernel cache*, `architecture.md`, `transfer.md` (`models` row), `cli-help.md`
+  (prune), `troubleshooting.md` (GPU access).
+- Tests: `test_transfer` (snapshot leaves out `cache/`, import keeps it, compose path outside the archived
+  folders), `test_host_commands` (prune clears only while Ollama is stopped), `test_docker` (compose contract, new
+  script case `startup-kernel-cache`). `loaf test`: 1668 OK; `ShellHelperTests` and `ComposeContractTests`: 30 OK.
+
+## 2027-01-01 15:00 CET — Shared Granite download outlives the CPU group
+
+- `loaf test --max-total-runtime 600s` failed `setUpClass` of `test_docker_gpu.GpuModelWorkflowTests`
+  (FileNotFoundError on `plan.json` in the `loaf-models-*` folder). Cause: the download that the CPU and the GPU class
+  share was removed by `unittest.addModuleCleanup`. `loaf test` runs every group as a top-level suite, and the end of
+  each top-level suite runs all module cleanups, so the download went with the end of *Models and inference (cpu)*
+  while `DOWNLOADS` still named it for *Models and inference (gpu)*. Every run with both parts, `loaf test gpu cpu`
+  included, was affected; the parallel groups and the test run's temporary root were not involved.
+- `download_granite` now ties the folder to the test process (`atexit`, removed before the run's `loaf-tests-*`
+  root). Regression test in the baseline: `test_docker.ModelScratchTests.test_shared_download_outlives_each_group_of_the_run`
+  runs two groups as top-level suites and checks one download that lasts until the process's exit.
+
+## 2027-01-01 14:10 CET — Knowledge base wording approved into the specification
+
+- The author approved the drafted requirement wording of [knowledge base](../proposals/knowledge-base.md) section 5
+  and the defaults of its questions Q1 to Q7: option (c) in stages, with loaf's knowledge server first and Open
+  WebUI's pgvector knowledge base as the optional stage 4 (Q1); dense and hybrid references and the checkpoint with
+  each in K1.4, the server in K2 (Q2); bases visible to administrators only until granted (Q3); archive type
+  `knowledge` in `local` and `backup`, not in `transfer` (Q4); router label *both* when no rule fires (Q5); prepare
+  keeps replacing e-mail and IP addresses in knowledge rows (Q6); the model label off by default and opt-in per
+  prepare (Q7). The proposal's header and its section 5 and questions say so.
+- `requirements.md`: new section 7.3 *Knowledge base* with KNW-1 to KNW-5, and RUI-30 to RUI-32 in Luntu's section;
+  RUI-30 and RUI-31 carry the defaults of Q5, Q6 and Q7. New BAK-8 adds the type `knowledge` to the aliases
+  `volumes`, `local` and `backup` as a change of BAK-4, which now points to it; BAK-4 stays met for its current
+  types. NET-2 stays met and now says that the knowledge server is no model server and that an optional reranker is
+  reached only through it (KNW-1). The section 7 introduction names the knowledge base. The new requirements are
+  `[ ]`.
+- `advanced-training.md`: decision 3 keeps its text of 2026-12-28 and is marked as revised on 2027-01-01 by the
+  knowledge base (stage 4); step 2 of the rough order points to the knowledge server.
+- `next-milestone.md`: K1.4 adds dense and hybrid retrieval references, the checkpoint with each, recall@k and MRR;
+  the K1 non-goal is now the knowledge server and its Open WebUI connection (K2).
+- Verification: `python -m unittest -b tests.test_documentation tests.test_requirements`: 26 run, 25 OK; the one failure is a link to `#measured-runtimes` in `fast-e2e-tests.md`, which is still being written by another developer.
+
+## 2027-01-01 13:45 CET — Test selection wording approved into the specification
+
+- The author approved the drafted specification wording of [test selection](../proposals/test-selection.md) step 9
+  ("yes, approval also covers the test-selection wording"); the proposal's header says so. `requirements.md`: CFG-8
+  keeps "the test settings" in `cli.ini` instead of "the switches for tests"; new **VER-3**, marked met: a baseline
+  test needs only the Docker-free host and takes at most 0.5 s on the reference host, every other test belongs to one
+  optional part, `loaf test` runs the baseline, and the classification is fixed in the code.
+- `testing.md`: *Run the fast suite* became *Run the baseline* with the 0.5 s, no-Docker rule; *Suites and their
+  order* has the group table (eleven groups, their modules and classes) and the part table (eight parts, their needs
+  and badges), the run order, the parallel parts, the drift note and `test_testgroups`; *Runtime estimates* gives the
+  part scores and the runtime options as implemented (class and module fixtures counted, `baseline` and `slow` kept
+  without a part word); every `RUN_…=1 loaf test` and `loaf test --cpu` example is a part word or a test name;
+  *README test badges* describes the eight part badges, `--badges` with whole parts and CI's `loaf test baseline
+  slow`. The power-loss, browser and release-candidate sections of the concurrent fast end-to-end work were left as
+  they were.
+- `AGENTS.md`: the fast test command without `RUN_DOCKER_TESTS=0`; the verification rule names the baseline (at most
+  0.5 s a test, no Docker), the part and group words and the runtime options instead of the variables and `--cpu`,
+  and the group × part table that `--badges` writes. The role prompts in `.claude`, `.codex` and `.kilo` name no
+  variable and stay project-neutral.
+- Verification: `python -m unittest -b tests.test_documentation tests.test_requirements` OK; no `RUN_*_TESTS`
+  variable left in Markdown outside the records, proposals and `upgrade.md`.
+
+## 2027-01-01 13:30 CET — Slow tests: waste removed, longest first
+
+Profiled each slow class with a per-test trace of every subprocess, then removed waste without dropping an assertion.
+Seconds per class, the sum of its tests; before from the full run of 30 Dec (main), after measured today on the same
+host.
+
+| Class | Before | After | Change |
+| --- | ---: | ---: | --- |
+| test_power_loss.PowerLossTests | 5190 | 320 (class wall time, build included) | The guest's initial ramdisk, made in a container, waited 30 s at every start for the build host's swap (`noresume`); the machine runs on the host's processor through `--device /dev/kvm` (no capability), emulated otherwise or with `POWER_LOSS_KVM=0`; import and export run in parallel containers. A trial took 330 s, now 25 s. Since reworked into profiles by the test-selection work. |
+| test_docker_swift.SwiftCpuEndToEndTests | 223 | 134 | The model is downloaded once per class; the plain LoRA training is done once and copied into the second case that needs it; the full and the LoRA training, and their exports, run side by side; both GGUFs chat in one Ollama container; readiness polls every 0.2 s. |
+| test_mcpo.McpoWorkflowTests | 126 (147 today before) | 103 | The namespace's WebUI image is a tag of the built one instead of a 48 s Compose build. |
+| test_luntu_runner.LuntuGpuEndToEndTests | 126 | 113 | Run, detection and start-up polls every 0.5 s / 0.2 s instead of 3 s / 2 s / 1 s. |
+| test_luntu_runner.LuntuCpuEndToEndTests | 42 | 36 | As above. |
+| test_debian.DebianPackageTests (install case) | 69 today | 50 | The Debian 12 and 13 containers start from images with the checks' own `apt-get install` line, kept by Docker's build cache; `debian_package_checks.sh` installs only what is missing. Both runs stop at the same failure, see below. |
+| test_luntu_gate.ForwardingTests (two cases) | 3.1 | 0.06 | The 1 s pause after a refused sign-in is patched to 0 where the case does not check it; two other cases check its length and its slot. |
+| test_docker_gpu.Gpu/CpuModelWorkflowTests | 265 / 139 | 268 / 155 | No per-case waste found: each `run offline` is 14 s of Open WebUI start. The GPU inference case spends 37 s loading and 70 s on 7,623 prompt tokens in Ollama (granite-4.0-h on the GPU), not in the test. Both classes now share one GGUF download per process. |
+| TerminalServerDockerTests, OpenLIT/WebUI native accounts, DockerImportFailureTests, DockerTests | 248, 82, 28, 43, 20 | unchanged | Already parallel; the time is container start-up, image save and load. |
+
+Not measured: test_browser_workflow (left to the system engineer's design, like the power-loss profiles).
+Found, not caused here: `test_offline_and_connected_workspaces_survive_a_cold_restart` fails at
+`POST /api/v1/configs/machines/verify` (405 from the current Open WebUI image); the installed suite in
+`test_debian` fails because the vendored Lotse differs from its pin in the working tree.
+Verification: the traced runs above; `python -m unittest tests.test_luntu_gate tests.test_docker_swift
+tests.test_docker_gpu tests.test_luntu_runner tests.test_power_loss tests.test_mcpo tests.test_debian
+tests.test_documentation` 243 OK, 9 skipped. 2027-01-01 13:30 CET.
+
+## 2027-01-01 15:30 CET — Fast end-to-end tests: power-loss and browser profiles
+
+- Implemented the system engineer's [fast end-to-end tests](../proposals/fast-e2e-tests.md). The author approved the
+  proposal on 2027-01-01 ("Blanko approval for fast test proposal hereby given"), which covers its `testing.md`
+  wording; its questions take the system engineer's defaults: `--full`, small by default; the release check uses
+  `--full`; the cached models and the power-loss image stay until `loaf clean`; the reset from inside the machine counts
+  as a power loss for the small profile.
+- `loaf test … --full`: the runner sets `testgroups.FULL` in-process; `--dry-run`, the suite titles and the `--badges`
+  record name the profile of `power-loss` and `browser` (`power-loss (small)`); runtimes of a full run are kept under
+  `TEST_ID[full]`; `failed --full` is allowed, `last` repeats the stored profile. Tests in `test_testing_runner`,
+  `test_cli_dispatch`, `test_launcher`.
+- Power loss: one preparation, an uncut timing run per transfer that must see every event, then event cuts (import
+  I1–I9, export E1–E5) detected with inotify in the guest and cut with `sysrq b`, from one pool of `POWER_LOSS_JOBS`
+  (default 4, shrunk to the free memory) machines on qcow2 overlays. Small: 3 × 1 MiB + 4 MiB per folder, eager
+  writeback; full: 12 × 4 MiB, default writeback and 8 time cuts per transfer. The system disk is the image
+  `loaf-power-loss:HASH` (Dockerfile, init.sh), kept; loaf's source and `guest.py` come on a second read-only disk.
+  Baseline harness tests in `test_power_loss.PowerLossHarnessTests` (profiles, event names against `transfer.py`,
+  inotify classification, pool).
+- Browser: one Playwright container per class (`docker exec` per step), its image kept as `loaf-workflow-browser:HASH`;
+  the Open WebUI session saved per step with the sign-in form as fall-back; no `wait_for_timeout`; the small profile
+  imports the pinned models with `loaf model import` from `data/tests/cache/browser-HASH/`, which its first run fills
+  with loaf's own download functions. Timings of every command and step in `loaf-browser-workflow-timings.log`.
+- `loaf clean` removes `data/tests/cache/` and the two images it records (`test_cleanup`). Docs: `testing.md` (power
+  loss check, browser profiles, release check), `cli-help.md#test` and `#clean`, `quality-assurance.md` P0-03.
+- Deviations (developer decisions): inotify through `ctypes` instead of `inotify-tools`; E3 is the launcher copy at full
+  size; `loaf build` kept in the small profile; probe warm-up, early second training and deterministic Granite left out
+  (measured gains at most 15 s or about 1 min with a checkpoint race). Verification: `loaf test power-loss` 177 s
+  (import 9/9, export 5/5, before 356 s plus a 175 s image build), `loaf test power-loss --full` 382 s (17/17, 13/13),
+  `loaf test browser` 999 s (cache fill) and 772 s, before 1114 s; one run failed in test 6 at a stale session, fixed
+  by the fall-back; `loaf test` 1665 tests OK in 65 s. Measurements in the proposal's
+  [measured runtimes](../proposals/fast-e2e-tests.md#measured-runtimes).
+- Finding for the system engineer: a new Ollama container compiles its GPU kernels at the first load (89 s warm-up plus
+  a slow first prompt, 60–180 s per first answer), in tests 2, 3 and 6 and at every user start; a kept CUDA JIT cache
+  (`CUDA_CACHE_PATH` on a volume) would need a compose change.
+
+## 2027-01-01 12:52 CET — loaf test: semantic groups, parts and runtime limits
+
+- Implemented the system engineer's [test selection](../proposals/test-selection.md) with its defaults (system
+  engineer decisions, open for the author's review): eleven groups in `testgroups.py` (config, setup, cli, models,
+  services, luntu, research, lotse, transfer, packaging, workflow), eight parts (baseline, slow, docker, network, cpu,
+  gpu, browser, power-loss), the `@optional(PART)` decorator on 63 slow tests and on every class or method that the
+  `RUN_*_TESTS` switches guarded. The eight `RUN_*_TESTS` variables, `RUN_OFFLINE_WHEEL_CHECK`, the eight
+  `[tests] run_*_tests` settings and `loaf test --cpu` are gone (GEN-4, pre-v1.0.0).
+- `loaf test [OPTIONS] [last|failed|PART|GROUP|TEST ...]` with `--max-runtime`, `--min-runtime`,
+  `--max-total-runtime` (durations in ms, s, min, h) and `--dry-run` (group × part counts, predicted time, `-v` each
+  test). Runtime limits without a part word start from the parts whose prerequisites the host has (`testdeps.py` now
+  checks one suite per part). The runner deselects what the selection leaves out, times class and module fixtures
+  under `MODULE.CLASS.setUpClass`, writes `failed.json`, and prints a drift note for baseline tests above 1 s and slow
+  tests below 0.25 s. Badges and the test record are per part, with a group × part table; the README shows eight
+  badges, seven of them "not run yet" until the author's next `loaf test all --badges`.
+- Deviations from the proposal (developer decisions): `--min-runtime` and `--max-runtime` count the class and module
+  fixtures a test needs when it runs alone, and an unmeasured fixture counts like one test of its part (otherwise the
+  CPU and GPU workflows, whose work is in `setUpClass`, fell under 500 ms); runtime limits without a part word keep
+  `baseline` and `slow` even if `--check-deps` misses a host tool; tests in no group still run, as "Unregistered
+  tests", and `test_testgroups` fails on them; `last.json` is written by the launcher; `--dry-run --badges` is refused.
+- CI runs `loaf test baseline slow -v` and `loaf test test_debian -v`. User docs: cli-help.md#test, configuration.md,
+  upgrade.md, launcher.md, releases.md, research.md, terminal-server.md, README. Not changed, awaiting the author's
+  approval: requirements.md (CFG-8, new VER-3), testing.md, AGENTS.md.
+- Verification: `loaf test` (baseline) ran 1658 tests in 66 s, OK; `loaf test --dry-run --max-total-runtime 300s`
+  selects 1778 tests (4m56s predicted), `--max-runtime 500ms` 1662 tests; test_testing_runner 25, test_testgroups 7,
+  test_cli_dispatch 36, test_testdeps 5, test_config 43, test_package 39, test_deployment and test_launcher 63 OK;
+  mypy clean. The local `data/tests/runtime_measurements.json` was seeded with main's measurements for tests that had
+  none on this branch.
+
+## 2027-01-01 05:10 CET — loaf/swift carries liger-kernel 0.8.7
+
+- The training image installs the pinned liger-kernel 0.8.7 wheel from `requirements-liger.txt` (`--no-deps --require-hashes`, SHA-256 2948150687e9525420bb2bff81a26732e7b41f86979d501141a5092491cedbdc) in a layer of its own, for the GPU targets only, as LTS-2 now allows. The licence (BSD-2-Clause) is in `THIRD_PARTY_NOTICES.txt` and Luntu's licence page. A Lotse release with Liger on by default refuses GPU trainings on an older image until it is rebuilt.
+- Verification: `import liger_kernel` works in `loaf/swift:latest`; RUN_DOCKER_TESTS=0 over test_package, test_requirements, test_docker_swift, test_training, test_basepull, test_swift_export, test_luntu_runner, test_config and test_documentation 387 OK, 9 skipped; a 20-step GPU smoke run with Lotse's defaults applied Liger. 2027-01-01 05:10 CET.
+
+## 2027-01-01 03:40 CET — Luntu: M17 and M7 removed from every view; "Protect knowledge" preset rebuilt
+
+- After Lotse removed M17 terminal averaging and M7 monitor (author decision, pre-v1.0.0 rule), Luntu drops the forgetting-KL chart, column and comparison row built on `lotse_kl` and `lotse_predicted_kl`, the checkpoint KL summary and terminal averaging's checkpoint mark; every other `lotse_*` metric is still shown. The built-in preset "Protect knowledge" now uses M3 input projection and M5 Fisher pull-back (M0 statistics added automatically) for pt, sft and rlhf. The Architecture page lists 9 modules, M21 settle-stop as freeze-only under "Option for 8B and larger, unproven". Mock manifest and fixtures follow.
+- The browser harness wraps three `page.route` handlers in lambdas: Playwright 1.57 cannot wrap a built-in method, which stopped the yaml_editor and sealing steps.
+- Verification: svelte-check 0 errors, 0 warnings; full browser walk in light and dark 1324 ok, then yaml_editor and sealing rerun after the harness fix 83 ok; the six test_luntu_* modules 524 OK, 5 skipped; test_package fails only on THIRD_PARTY_NOTICES.txt, which the Liger change is still editing. The vendored Lotse is still 0.1.0 until the next Lotse commit. 2027-01-01 03:40 CET.
+
+## 2027-01-01 03:10 CET — Lotse wording approved into the requirements (section 9.5)
+
+- The author approved the drafted specification wording of `docs/proposals/lotse-in-luntu.md`. `requirements.md` now has the amendments of RES-2, SYS-7, RUI-10 and RUI-27 and a new section 9.5 with LTS-1 to LTS-11. The defaults of the open questions apply: the reference text per step and preset (Q1), no TRL image in this release (B-Q1), MS-SWIFT, TRL and the engine as the three backends with vLLM as a generation switch (B-Q2), a per-phase choice only once a phase has a second implementation (B-Q3).
+- Reconciled with later author decisions: LTS-2 says `loaf/swift` carries liger-kernel among its own pins (the author decided on 2027-01-01 to add Liger to the training image, which decision D2 had ruled out for Lotse); LTS-8 no longer names `lotse_kl` and `lotse_predicted_kl`, because the monitor was removed the same night.
+- The new requirements stay `[ ]` until the merge verification checks them (next-milestone.md, F5).
+
+## 2027-01-01 01:00 CET — Lotse: model-size evidence per module in the selector
+
+Lotse's manifest gives each module a `scale` entry (where outside evidence shows it helps, what Lotse tested, rating, source), taken only from Lotse's evidence, C1, R1 and triage-1 reports. Luntu shows it on each module tile ("Helps: 1B LoRA · tested 0.6B ✓"), in the sidebar's Model size part, and on About → Architecture. The bundle was built from Lotse commit 7860d82 plus only the new `manifest.py`, so other developers' unfinished Lotse work stays out of Luntu (SHA-256 adca79b6…). Verification: package, Lotse and Luntu unit tests 581 run, all pass after moving the gitignored `web/node_modules` and `web/.svelte-kit` out of the package tree (they made `test_package_data_names_every_deployment_file` fail); svelte-check clean; browser steps lotse_backends and architecture 125 checks ok; Luntu rebuilt and restarted, all six services healthy, 2027-01-01 01:00 CET.
+
+## 2026-12-31 21:30 CET — Lotse: seven modules removed, format 3 only
+
+Lotse removed M1, M6a, M9, M10, M12, M13 and M14 completely (no withdrawn list, by the pre-v1.0.0 rule of `docs/specification/development.md`). A first version with a withdrawn display was undone the same evening at the author's request. Luntu treats a module the manifest does not list like any unknown module ("no module is called X"; planned ones "… is planned but not implemented yet") and reads manifest format 3 only (`lotse.manifest_problem`, also in the web); the compatibility fallbacks from U1–U4 are gone (`KNOWN_BACKENDS`, old runs repeating on MS-SWIFT); a missing backend means MS-SWIFT as the design's default. Vendored the Lotse working tree (38 files, SHA-256 a42bd9d0…; the Lotse commit is pending). Tests: 557 OK, 5 skipped (luntu_lotse, lotse, runner, backend, presets, gate, documentation, config); the UX developer's browser walk 521 ok; svelte-check clean. Luntu rebuilt and restarted, all services healthy, no tracebacks.
+
+## 2026-12-31 18:30 CET — Lotse: backend switches, run views and check 5 (U3, U4)
+
+Configuration, under Research: switches "Training backend TRL", "Training backend Lotse engine", "vLLM for text generation" (off by default, greyed while Lotse is off) and the "Lotse engine folder" (default data/lotse-engine); a change recreates only Luntu and its runner, which gets `LOAF_LUNTU_LOTSE_BACKENDS` and `LOAF_LUNTU_LOTSE_ENGINE_DIR`. Runs show which backend trained them (pill, "Trained by" in the run detail, Train again, Resume and Compare, with a note when backends differ); presets keep backend and phases and refuse unknown backends at import. Check 5: planning reads the start checkpoint's adapter_config.json, so a DoRA or rsLoRA checkpoint is refused on a plain-LoRA backend. Tests: 651 OK, 5 skipped (luntu_lotse, lotse, luntu_runner, luntu_backend, luntu_presets, luntu_gate, documentation, config, commands, cli_dispatch, deployment); the UX developer's wider run 768 OK and browser walk 453 ok, light and dark. test_package's deployment-file test fails only on build output in the checkout (web/.svelte-kit, build, node_modules). Luntu rebuilt and restarted, all services healthy, no tracebacks. Open: the backend pill in the Jobs table and on the Checkpoints page; a TRL image and the engine build, without which both stay unavailable.
+
+## 2026-12-31 18:05 CET — Lotse: choosing the training backend per step (U1, U2)
+
+Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per step". The Lotse panel has a *Trained by* row (MS-SWIFT, TRL, Lotse engine), says per stage where it runs, greys modules the chosen backend lacks with the reason, opens a backend's details in the right sidebar, and offers the text generation source (the model or vLLM) for self-probe. The step card shows the backend and, when it is unavailable, the reason. The Lotse block carries `backend` and `phases`; six checks refuse a step its backend cannot run, at planning and again when the step begins; no silent fallback to MS-SWIFT. The worker passes `--backend`, and the run manifest records the backend. Lotse release vendored with manifest format 2 (45 files, SHA-256 1a885453…). Tests: 507 OK, 5 skipped (luntu_lotse, lotse, luntu_runner, luntu_backend, luntu_presets, luntu_gate, documentation); browser step `lotse_backends` 361 ok, light and dark; `svelte-check` clean. Luntu rebuilt and restarted, all services healthy. Only MS-SWIFT is ready; TRL and the engine show as unavailable until their adapters exist. Open: U3, U4 (switches in the Configuration page), the start adapter config for check 5.
+
+## 2026-12-29 03:23 CET — Count of the running commands beside Activity
+
+- The sidebar shows beside Activity how many commands run or wait, as it does for Jobs (author request). `Sidebar.svelte` takes the
+  number from the summary that every page reads already; the guard is unchanged. Rebuild `loaf/luntu` for it.
+
 ## 2026-12-29 03:10 CET — Export and promotion of checkpoints of downloaded models
 
 - Exporting a checkpoint of a model that Luntu downloaded (`/models/hub/NAME`), making a research model of it, and exporting the

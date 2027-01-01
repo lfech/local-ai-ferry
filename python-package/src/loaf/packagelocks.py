@@ -49,12 +49,12 @@ def _pip_pin(package: str) -> re.Pattern:
     return re.compile(rf"^{re.escape(package)}==([0-9][0-9.]*) \\$", re.MULTILINE)
 
 
-_COMPILE = "uv pip compile - --python-version 3.12 --python-platform x86_64-manylinux_2_35 --generate-hashes"
+_COMPILE = "uv pip compile - --python-version 3.13 --python-platform x86_64-manylinux_2_35 --generate-hashes"
 LOCKS = {lock.id: lock for lock in (
     Lock("mcpo", "MCPO", "mcpo_version", "mcpo", "relock", "MCPO_VERSION", "requirements.txt", "mcpo.lock",
          _pip_pin("mcpo"), "loaf upgrade mcpo", "requirements.txt",
          "# MCPO {version} with every dependency by version and hash, locked by loaf with:\n"
-         "# echo mcpo==VERSION | uv pip compile - --universal --python-version 3.12 --generate-hashes --no-header "
+         "# echo mcpo==VERSION | uv pip compile - --universal --python-version 3.15 --generate-hashes --no-header "
          "--no-annotate\n"),
     Lock("docling", "Docling", "docling_version", "dataprep", "relock-docling", "DOCLING_VERSION",
          "requirements-docling.txt", "docling.lock", _pip_pin("docling"), "loaf upgrade dataprep", "lock.txt",

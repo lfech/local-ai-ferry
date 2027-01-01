@@ -12,6 +12,7 @@
 	import { Reorder } from '../../../lib/reorder.svelte';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
+	import { backendTitle, defaultBackend, fitChoice, lotseState, methodOf, needsLotse, type LotseChoice } from '../../../lib/lotse.svelte';
 	import RecipePicker from '../../../lib/RecipePicker.svelte';
 	import RunCard from '../../../lib/RunCard.svelte';
 	import Owner from '../../../lib/Owner.svelte';
@@ -242,8 +243,25 @@
 		}
 		if (!base) return null;
 		const from = base.startsWith('@run:') ? { model: '@result', after: base.slice('@run:'.length) } : { model: base };
-		return { project: project!.id, recipe: d.recipe, ...from, datasets: chosen, overrides: { ...(template ? { template } : {}), ...$state.snapshot(d.overrides) } as Record<string, unknown>, ...(d.val ? { val_dataset: d.val } : {}) };
+		return { project: project!.id, recipe: d.recipe, ...from, datasets: chosen, overrides: { ...(template ? { template } : {}), ...$state.snapshot(d.overrides) } as Record<string, unknown>, ...(d.val ? { val_dataset: d.val } : {}),
+			...(needsLotse(d.lotse, lotseState.manifest) ? { lotse: $state.snapshot(d.lotse) } : {}) }; // modules or another backend than MS-SWIFT
 	}
+	/** The Lotse reference text of the nearest earlier step of this training, planned or run: the only suggestion. */
+	function referenceBefore(i: number): string | null {
+		for (let n = i - 1; n >= 0; n--) if (drafts[n].lotse?.reference) return drafts[n].lotse.reference;
+		for (let n = trainRuns.length - 1; n >= 0; n--) if (trainRuns[n].lotse?.reference) return trainRuns[n].lotse!.reference;
+		return null;
+	}
+	// The recipe picker names the modules that another type of an edited step would drop (W5), and the move back to
+	// MS-SWIFT when the step's backend cannot run that type (B2).
+	const editedDraft = $derived(editingKey === null ? null : drafts.find((d) => d.key === editingKey) ?? null);
+	function fitOf(r: Recipe) {
+		const m = lotseState.manifest;
+		if (!m || !editedDraft || !needsLotse(editedDraft.lotse, m) || r.id === editedDraft.recipe) return null;
+		return fitChoice($state.snapshot(editedDraft.lotse) as LotseChoice, m, r.command, methodOf(r, {}));
+	}
+	const dropsOf = (r: Recipe): string[] => fitOf(r)?.removed.map((x) => x.title) ?? [];
+	const movesOf = (r: Recipe): string => (fitOf(r)?.moved ? `back to ${backendTitle(defaultBackend(lotseState.manifest), lotseState.manifest)}` : '');
 	const numberOfRun = (id?: Run['id']) => trainRuns.findIndex((r) => String(r.id) === String(id)) + 1 || undefined;
 	const numberOf = (i: number) => trainRuns.length + order.place(i) + 1;
 	const stepsBefore = (i: number) => [
@@ -759,7 +777,7 @@
 								{#if recipeOf(d.recipe)}
 									<TrainStep index={numberOf(i)} draft={d} recipe={recipeOf(d.recipe)} {models} {datasets}
 										base={baseOf(i)} chosen={datasetsOf(d)} steps={stepsBefore(i)} body={bodyOf(i)} pending={pendingOn(i)}
-										startError={startErrors[d.key] ?? ''} busy={starting !== null}
+										startError={startErrors[d.key] ?? ''} busy={starting !== null} suggestedReference={referenceBefore(i)}
 										onupdate={(change) => Object.assign(d, change)} onready={(ok) => (readyKeys[d.key] = ok)}
 										onstart={() => start(d.key)} onwantdata={() => selectStage('data')}
 										ongrab={(e) => order.grab(e, d.key)} onnudge={(e) => order.nudge(e, i, drafts.length)}
@@ -771,7 +789,7 @@
 					</div>
 				{/if}
 				{#if picking}
-					<RecipePicker {recipes} change={editingKey !== null} onchoose={chooseRecipe} onclose={closePicker} />
+					<RecipePicker {recipes} change={editingKey !== null} drops={dropsOf} moves={movesOf} onchoose={chooseRecipe} onclose={closePicker} />
 				{:else if canRun}
 					<div class="row wrap">
 						<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>
@@ -809,8 +827,10 @@
 						{/if}
 						{#if releaseCheckpoints.length}
 							<label class="field"><span>Checkpoint</span>
-								<select bind:value={releaseCheckpoint} data-testid="export-checkpoint">{#each releaseCheckpoints as c (c.path)}<option value={c.path} title={c.path}>{checkpointName(c.path)}{c.best ? ' (best)' : ''}</option>{/each}</select>
+								<select bind:value={releaseCheckpoint} data-testid="export-checkpoint">{#each releaseCheckpoints as c (c.path)}<option value={c.path} title={c.path}>{checkpointName(c.path)}{c.lotse?.modules?.length ? ' (changed by Lotse)' : c.best ? ' (best)' : ''}</option>{/each}</select>
 							</label>
+							{@const changed = releaseCheckpoints.find((c) => c.path === releaseCheckpoint)?.lotse}
+							{#if changed?.modules?.length}<p class="small muted" data-testid="export-lotse-note">{changed.text ?? 'Lotse changed this checkpoint after training; it is the result of the step. Its evaluation values are from before the change: evaluate it again to compare.'}</p>{/if}
 						{/if}
 					</div>
 					<form class="card export" onsubmit={(e) => { e.preventDefault(); void startExport(); }}>

@@ -1,9 +1,10 @@
 """Print the outcome and the result checkpoint of one finished training run, read-only from its folder at /run (T8).
 
-`{"missing", "exit_code", "checkpoints": [{name, step, resumable}], "best", "last", "metric", "value"}`. The exit code
+`{"missing", "exit_code", "checkpoints": [{name, step, resumable}], "best", "last", "lotse", "metric", "value"}`. The exit code
 comes from the worker's manifest.json (None without one). `best` is the checkpoint that the trainer's state names as the best
 (`best_model_checkpoint`, tracked by MS-SWIFT whenever the run evaluates), when that checkpoint still exists; `last` is
-the newest one. A checkpoint is resumable when it holds the optimizer, scheduler and trainer state. `missing` names the
+the newest one; `lotse` is the newest checkpoint that a Lotse module changed after training (a lotse.json naming at
+least one module), which counts as the run's result before the best and the last one (rule 11). A checkpoint is resumable when it holds the optimizer, scheduler and trainer state. `missing` names the
 models and datasets of LOAF_LUNTU_INPUTS (name: path) that no longer exist.
 """
 
@@ -25,6 +26,12 @@ def read_json(path):
         return None
 
 
+def changed_by_lotse(path):
+    """Whether a Lotse module changed the checkpoint at `path` after training: its lotse.json names a module."""
+    changes = (read_json(f"{path}/lotse.json") or {}).get("changes")
+    return isinstance(changes, list) and any(isinstance(change, dict) and change.get("module") for change in changes)
+
+
 def main():
     manifest = read_json(f"{RUN}/manifest.json") or {}
     code = manifest.get("exit_code")
@@ -38,6 +45,7 @@ def main():
     found.sort(key=lambda item: item["step"])
     last = found[-1]["name"] if found else None
     best = metric = value = None
+    changed = [item["name"] for item in found if changed_by_lotse(f"{RUN}/{item['name']}")]
     if last:
         state = read_json(f"{RUN}/{last}/trainer_state.json") or {}
         named = state.get("best_model_checkpoint")
@@ -49,6 +57,7 @@ def main():
     print(json.dumps({"missing": [name for name, path in inputs.items() if not os.path.exists(path)],
                       "exit_code": code if isinstance(code, int) and not isinstance(code, bool) else None,
                       "checkpoints": found, "best": best, "last": last,
+                      "lotse": changed[-1] if changed else None,
                       "metric": metric if best else None,
                       "value": value if isinstance(value, (int, float)) and not isinstance(value, bool) else None}))
 

@@ -59,7 +59,34 @@ def parse_metric(line: str) -> dict | None:
     evaluation = evaluation_of(raw)
     if evaluation:
         metric["eval"] = evaluation
+    # Lotse's own metrics (every lotse_* key, such as lean-loss's lotse_token_acc), unchanged (LTS-8).
+    for key, value in raw.items():
+        if isinstance(key, str) and key.startswith("lotse_") and (value := number(value)) is not None:
+            metric[key] = value
     return metric
+
+
+# The phases of a training with Lotse modules: the reference statistics first, then the training (LTS-8).
+LOTSE_STATISTICS_PHASE = "Lotse: measuring the reference statistics"
+LOTSE_TRAINING_PHASE = "training"
+
+
+def lotse_phase(lines) -> str | None:
+    """What a training with Lotse modules does now, from its log lines; None before Lotse said anything."""
+    phase = None
+    for line in lines:
+        if parse_metric(line):
+            return LOTSE_TRAINING_PHASE
+        if "lotse statistics:" in line:
+            phase = LOTSE_STATISTICS_PHASE
+    return phase
+
+
+def lotse_statistics(text: str) -> str | None:
+    """'cache' when a run read the reference statistics from the cache, 'measured' when it measured them, else None."""
+    if "lotse statistics: cached" in text:
+        return "cache"
+    return "measured" if "lotse statistics:" in text else None
 
 
 # Seconds left from the newest training metric that reports the iteration duration and the step total.

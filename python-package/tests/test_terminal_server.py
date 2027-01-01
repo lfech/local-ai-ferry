@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from loaf import assets, cli, config, luntu, training, transfer
 from loaf.testing import Precondition
+from loaf.testgroups import optional
 from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
     DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, FixtureCompose, PROJECT_IMAGES, TEST_TAG,
@@ -421,13 +422,13 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 "/files/replace": {"post": {"operationId": "replace_file_content"}},
                 "/files/glob": {"get": {"operationId": "glob_search"}},
                 "/files/grep": {"get": {"operationId": "grep_search"}},
-                "/api/terminals/user/output": {"get": {"operationId": "read_user_terminal"}},
+                "/api/terminals/manage": {"post": {"operationId": "manage_terminal"}},
                 "/api/v1/terminals/templates": {},
             }}}
 
             # The reduced palette keeps only command and output operations.
             reduced = module.tool_schema(metadata["schema"]["paths"], 30, palette="reduced")
-            self.assertEqual(set(reduced), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output"})
+            self.assertEqual(set(reduced), {"/execute", "/execute/{process_id}/status", "/api/terminals/manage"})
             self.assertEqual(set(reduced["/execute"]), {"post"})
 
             # Headers combine the provisioner credential with a WebUI identity.
@@ -441,7 +442,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 async with client.get("/openapi.json", headers=headers) as result:
                     paths = (await result.json())["paths"]
                 # Model tools keep Open Terminal's own paths; the chat's single container serves them.
-                self.assertEqual(set(paths), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output",
+                self.assertEqual(set(paths), {"/execute", "/execute/{process_id}/status", "/api/terminals/manage",
                                               "/files/list", "/files/read", "/files/write", "/files/replace",
                                               "/files/glob", "/files/grep"})
                 self.assertEqual(set(paths["/execute"]), {"get", "post"})
@@ -1220,7 +1221,7 @@ def check_terminal_scripts():
 
 
 # Docker-backed tests for the real terminal image and its chat workspaces.
-@unittest.skipUnless(os.environ.get("RUN_TERMINAL_SERVER_TESTS") == "1", "Set RUN_TERMINAL_SERVER_TESTS=1 for terminal-server Docker tests.")
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     image = TEST_TERMINAL_IMAGE
     preconditions = (
@@ -1972,6 +1973,7 @@ def check_runner_api_dependencies():
 
 # Real runner API tests that exercise the pinned Open Terminal package (TRM-5).
 @unittest.skipUnless(importlib.util.find_spec("open_terminal"), "Install the pinned Open Terminal for API tests.")
+@optional("slow")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     preconditions = (Precondition("Open Terminal runner API dependencies", check_runner_api_dependencies),)
 

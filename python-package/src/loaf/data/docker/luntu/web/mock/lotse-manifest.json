@@ -1,0 +1,1527 @@
+{
+  "format": 3,
+  "lotse": "0.1.0",
+  "swift": "4.6.2",
+  "commands": [
+    "pt",
+    "sft",
+    "rlhf"
+  ],
+  "methods": [
+    "lora",
+    "qlora",
+    "full"
+  ],
+  "slots": [
+    {
+      "id": "data",
+      "phase": "before",
+      "title": "Data",
+      "classical": "Every row of the chosen datasets"
+    },
+    {
+      "id": "placement",
+      "phase": "before",
+      "title": "Where to train",
+      "classical": "LoRA on every linear layer (all-linear)"
+    },
+    {
+      "id": "init",
+      "phase": "before",
+      "title": "Adapter start",
+      "classical": "Random A, zero B"
+    },
+    {
+      "id": "batch",
+      "phase": "step",
+      "title": "Batch",
+      "classical": "Shuffled rows, fixed replay share"
+    },
+    {
+      "id": "loss",
+      "phase": "step",
+      "title": "Loss",
+      "classical": "Cross-entropy, every token alike"
+    },
+    {
+      "id": "gradient",
+      "phase": "step",
+      "title": "Update direction",
+      "classical": "The update as the optimizer makes it"
+    },
+    {
+      "id": "optimizer",
+      "phase": "step",
+      "title": "Optimizer",
+      "classical": "AdamW, one learning rate and epsilon"
+    },
+    {
+      "id": "estimator",
+      "phase": "after",
+      "title": "Result",
+      "classical": "The weights of the last step"
+    },
+    {
+      "id": "pullback",
+      "phase": "after",
+      "title": "Pull-back",
+      "classical": "The change stays as trained"
+    },
+    {
+      "id": "transfer",
+      "phase": "after",
+      "title": "Target model",
+      "classical": "The change stays on the trained model"
+    },
+    {
+      "id": "target",
+      "phase": "step",
+      "title": "Training target",
+      "classical": "The tokens of the data"
+    },
+    {
+      "id": "stopping",
+      "phase": "step",
+      "title": "Stopping",
+      "classical": "Every trained matrix trains for every planned step"
+    },
+    {
+      "id": "merge",
+      "phase": "outer",
+      "title": "Runs",
+      "classical": "Keep the best run"
+    }
+  ],
+  "phases": [
+    {
+      "id": "before",
+      "title": "Before training",
+      "slots": [
+        "data",
+        "placement",
+        "init"
+      ],
+      "runs": "launcher",
+      "modules": [],
+      "choices": [
+        {
+          "id": "python",
+          "title": "Python",
+          "backend": null
+        }
+      ]
+    },
+    {
+      "id": "step",
+      "title": "Every step",
+      "slots": [
+        "batch",
+        "loss",
+        "gradient",
+        "optimizer",
+        "target",
+        "stopping"
+      ],
+      "runs": "backend",
+      "modules": [],
+      "choices": [
+        {
+          "id": "swift",
+          "title": "MS-SWIFT",
+          "backend": "swift"
+        },
+        {
+          "id": "trl",
+          "title": "TRL",
+          "backend": "trl"
+        },
+        {
+          "id": "lotse",
+          "title": "Lotse engine",
+          "backend": "lotse"
+        }
+      ]
+    },
+    {
+      "id": "after",
+      "title": "After training",
+      "slots": [
+        "estimator",
+        "pullback",
+        "transfer"
+      ],
+      "runs": "launcher",
+      "modules": [],
+      "choices": [
+        {
+          "id": "python",
+          "title": "Python",
+          "backend": null
+        }
+      ]
+    },
+    {
+      "id": "outer",
+      "title": "Across runs",
+      "slots": [
+        "merge"
+      ],
+      "runs": "launcher",
+      "modules": [],
+      "choices": [
+        {
+          "id": "python",
+          "title": "Python",
+          "backend": null
+        }
+      ]
+    },
+    {
+      "id": "generate",
+      "title": "Text generation",
+      "slots": [],
+      "runs": "module",
+      "modules": [],
+      "choices": [
+        {
+          "id": "model",
+          "title": "The model's own generation",
+          "backend": null
+        },
+        {
+          "id": "vllm",
+          "title": "vLLM",
+          "backend": "vllm"
+        }
+      ]
+    }
+  ],
+  "modules": [
+    {
+      "id": "statistics",
+      "number": "M0",
+      "slot": null,
+      "title": "Reference statistics",
+      "stage": "ready",
+      "summary": "Measures, on general reference text, which input directions and output gradients each linear layer uses: the price list of side effects that other modules read.",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "pre"
+      ],
+      "papers": [
+        "2612.02912"
+      ],
+      "params": [
+        {
+          "name": "rank",
+          "type": "int",
+          "default": 256,
+          "label": "Directions kept",
+          "help": "Eigen-directions stored per factor; the rest is kept as a diagonal.",
+          "min": 4,
+          "max": 512
+        },
+        {
+          "name": "tokens",
+          "type": "int",
+          "default": 200000,
+          "label": "Reference tokens",
+          "help": "Tokens of reference text that are measured.",
+          "min": 1000,
+          "max": 20000000
+        },
+        {
+          "name": "fisher",
+          "type": "choice",
+          "default": "sampled",
+          "label": "Fisher",
+          "help": "sampled: gradients of labels drawn from the model (true Fisher); empirical: of the reference text's own next tokens.",
+          "choices": [
+            "sampled",
+            "empirical"
+          ]
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "Measured once per model and reference text, then cached and shared by other modules",
+        "May show where an update is likely to disturb ordinary text"
+      ],
+      "cons": [
+        "Extra compute and disk before the first run",
+        "Only as good as the reference text: skills it does not cover may stay unprotected"
+      ],
+      "cost": "Once per model and reference text, then cached",
+      "scale": {
+        "helps": "no outside evidence (an instrument)",
+        "tested": "0.6B LoRA: serves M3, M5, M11 (C1)",
+        "rating": "none",
+        "source": "https://arxiv.org/abs/2612.02912"
+      },
+      "reads_reference": true,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "lean-loss",
+      "number": "M22",
+      "slot": null,
+      "title": "Lean cross-entropy",
+      "stage": "experimental",
+      "summary": "Computes the training cross-entropy from the final hidden states a chunk of positions at a time, recomputing each chunk in the backward pass, so the positions × vocabulary logits are never held (the idea of Cut Cross-Entropy, 2411.09009, in plain PyTorch). The same loss and gradients as MS-SWIFT's; frees the memory that gradient checkpointing would otherwise buy. Combines with the loss modules, which use it for their own losses. Reports the token accuracy as lotse_token_acc instead of MS-SWIFT's token_acc. Not for weighted loss scales, DFT or channel loss, a head trained by an adapter, or ZeRO-3.",
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "pre",
+        "loss",
+        "callback"
+      ],
+      "papers": [
+        "2411.09009"
+      ],
+      "params": [
+        {
+          "name": "chunk",
+          "type": "int",
+          "default": 0,
+          "label": "Positions per chunk",
+          "help": "Positions whose logits are formed at once; 0 chooses from the free memory (on a GPU an eighth of it, at most 1 GiB).",
+          "min": 0,
+          "max": 1048576
+        },
+        {
+          "name": "checkpointing",
+          "type": "choice",
+          "default": "off",
+          "label": "Gradient checkpointing",
+          "help": "off: lean-loss switches MS-SWIFT's gradient checkpointing off, which the saved memory pays for; keep: leave it as the run sets it.",
+          "choices": [
+            "off",
+            "keep"
+          ]
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "The same loss and gradients, without holding the logits of the whole vocabulary",
+        "Lets a run train without gradient checkpointing, so the model is not recomputed"
+      ],
+      "cons": [
+        "The output head runs once more per step, in the backward pass",
+        "Not for weighted loss scales or ZeRO-3; token_acc becomes lotse_token_acc"
+      ],
+      "cost": "The head's matrix product once more per step; no gradient checkpointing",
+      "scale": {
+        "helps": "2B, memory (Gemma 2); speed only on large multi-GPU setups",
+        "tested": "0.6B LoRA: passes, same loss, 0.71× step time (C1)",
+        "rating": "strong",
+        "source": "https://arxiv.org/abs/2411.09009"
+      },
+      "reads_reference": false,
+      "needs": [
+        "autograd_loss"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "computes its loss through autograd"
+      },
+      "sets": [
+        "gradient_checkpointing"
+      ]
+    },
+    {
+      "id": "curvature-init",
+      "number": "M11",
+      "slot": "init",
+      "title": "Curvature-whitened adapter start",
+      "stage": "experimental",
+      "summary": "Starts LoRA's A along the input directions of the training rows' gradient whitened by the reference curvature T^(-α/2) ∇W S^(-α/2) (ULoRA, 2607.26247), with B at 0, so training starts at the base model. Deviations: the paper also sets B and starts one step away from the base, a step that the reference statistics made hundreds of times too large; S and T are the reference Σ and G, not the initialization batch's; the rest of the spectrum is kept at its mean instead of dropped; no cross-entropy correction; no ULoRA-Auto.",
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora"
+      ],
+      "requires": [
+        "statistics"
+      ],
+      "hooks": [
+        "pre",
+        "callback"
+      ],
+      "papers": [
+        "2607.26247"
+      ],
+      "params": [
+        {
+          "name": "alpha",
+          "type": "float",
+          "default": 1.0,
+          "label": "Whitening α",
+          "help": "0: raw gradient (LoRA-One), 1: inverse square root whitening (CG-LoRA), 2: natural gradient; the paper's best per task lay between 0 and 2.",
+          "min": -1.0,
+          "max": 3.0
+        },
+        {
+          "name": "beta",
+          "type": "float",
+          "default": 0.0,
+          "label": "Diagonal β",
+          "help": "Adam-like scaling by the diagonals; the paper tested 0 to 1.",
+          "min": 0.0,
+          "max": 2.0
+        },
+        {
+          "name": "damping",
+          "type": "float",
+          "default": 0.01,
+          "label": "Damping",
+          "help": "Added to S and T as a share of their mean eigenvalue.",
+          "min": 1e-06,
+          "max": 10.0
+        },
+        {
+          "name": "rows",
+          "type": "int",
+          "default": 64,
+          "label": "Data rows",
+          "help": "Training rows whose mean gradient starts the adapters.",
+          "min": 1,
+          "max": 4096
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "May learn faster or better than a random start",
+        "May steer the start away from directions general text relies on"
+      ],
+      "cons": [
+        "Needs a gradient pass over training rows before training",
+        "Paper targets task accuracy, not forgetting; not yet measured by us"
+      ],
+      "cost": "A gradient pass before training",
+      "scale": {
+        "helps": "size not stated (ULoRA, preprint)",
+        "tested": "0.6B LoRA: passes (C1)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2607.26247"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "replay",
+      "number": "M20",
+      "slot": "batch",
+      "title": "Replay of general text",
+      "stage": "experimental",
+      "summary": "Mixes rows of the reference text into the training data, a share of the training rows: the plain, published way to forget less in continued pre-training (2403.08763), and the baseline the other modules must beat.",
+      "commands": [
+        "pt"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "pre"
+      ],
+      "papers": [
+        "2403.08763"
+      ],
+      "params": [
+        {
+          "name": "share",
+          "type": "float",
+          "default": 0.1,
+          "label": "Replay share",
+          "help": "Reference rows as a share of the training rows; the paper used 5 % for a weak shift and 25 % or more for a strong one.",
+          "min": 0.01,
+          "max": 1.0
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "The established way to forget less in continued pre-training, confirmed by several groups",
+        "Simple: no statistics, no extra passes"
+      ],
+      "cons": [
+        "More rows, so a longer run",
+        "Only for continued pre-training so far"
+      ],
+      "cost": "More training rows: the share longer",
+      "scale": {
+        "helps": "405M–9.6B, full training",
+        "tested": "0.6B LoRA: passes (R1)",
+        "rating": "strong",
+        "source": "https://arxiv.org/abs/2403.08763"
+      },
+      "reads_reference": true,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": [
+        "dataset"
+      ]
+    },
+    {
+      "id": "spaced-replay",
+      "number": "M6b",
+      "slot": "batch",
+      "title": "Spaced repetition of replay rows",
+      "stage": "planned",
+      "summary": "Schedules replay rows by an SM-2 rule from their own loss instead of a fixed share.",
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "callback"
+      ],
+      "papers": [
+        "2608.17530"
+      ],
+      "params": [],
+      "source": "lotse",
+      "pros": [
+        "May lose less old knowledge than uniform replay by reviewing what is forgotten"
+      ],
+      "cons": [
+        "Planned, not available yet",
+        "Needs replay data and per-row bookkeeping"
+      ],
+      "cost": "Bookkeeping per replayed row",
+      "scale": {
+        "helps": "size not stated",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2608.17530"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "replay-on-demand",
+      "number": "M16",
+      "slot": "batch",
+      "title": "Replay on demand",
+      "stage": "planned",
+      "summary": "New rows by what they can still teach and replay rows by how much they were forgotten compete for each batch.",
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "callback"
+      ],
+      "papers": [
+        "2609.40089"
+      ],
+      "params": [],
+      "source": "lotse",
+      "pros": [
+        "May remove the need to tune a fixed replay share"
+      ],
+      "cons": [
+        "Planned, not available yet",
+        "Scores extra candidates each step and needs a specialist model trained first"
+      ],
+      "cost": "Scores extra candidates every step",
+      "scale": {
+        "helps": "size not stated",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2609.40089"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "input-projection",
+      "number": "M3",
+      "slot": "gradient",
+      "title": "Protected input directions",
+      "stage": "experimental",
+      "summary": "Keeps the LoRA down factor A orthogonal to the main input directions of general text, before training and after every step, so ordinary inputs pass the adapter unchanged (2612.02912). For full training the update of each step is projected the same way, which is Lotse's extrapolation.",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [
+        "statistics"
+      ],
+      "hooks": [
+        "optimizer"
+      ],
+      "papers": [
+        "2606.31092",
+        "2612.02912"
+      ],
+      "params": [
+        {
+          "name": "energy",
+          "type": "float",
+          "default": 0.9,
+          "label": "Protected energy",
+          "help": "Share of the reference input energy whose directions are protected, limited by the directions kept by the statistics.",
+          "min": 0.0,
+          "max": 0.999
+        },
+        {
+          "name": "max_directions",
+          "type": "int",
+          "default": 512,
+          "label": "At most",
+          "help": "Upper limit of protected directions per layer; the statistics keep `rank` directions.",
+          "min": 0,
+          "max": 4096
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "May cut forgetting strongly: KL 1.17 to 0.20 in our single pilot",
+        "The paper saw about ninefold less loss increase on general text with LoRA"
+      ],
+      "cons": [
+        "May learn less: gain fell from 0.38 to 0.24 nats in our pilot",
+        "For full training it is an untested extrapolation"
+      ],
+      "cost": "A small projection after every step",
+      "scale": {
+        "helps": "1B LoRA (Llama-3.2, authors only)",
+        "tested": "0.6B LoRA: passes (C1)",
+        "rating": "medium",
+        "source": "https://arxiv.org/abs/2612.02912"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "dual-null",
+      "number": "M15",
+      "slot": "gradient",
+      "title": "Dual-null LoRA",
+      "stage": "planned",
+      "summary": "Keeps LoRA updates in the null space that leaves the chat behaviour of an instruct model unchanged.",
+      "commands": [
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora"
+      ],
+      "requires": [],
+      "hooks": [
+        "optimizer"
+      ],
+      "papers": [
+        "2612.25563"
+      ],
+      "params": [],
+      "source": "lotse",
+      "pros": [
+        "May keep an instruct model's safety behaviour during LoRA fine-tuning"
+      ],
+      "cons": [
+        "Planned, not available yet",
+        "Restricting updates may limit learning; tested on few datasets"
+      ],
+      "cost": "Projections every step",
+      "scale": {
+        "helps": "1.7B–3B, instruct-model safety only",
+        "tested": "not built (planned)",
+        "rating": "medium",
+        "source": "https://arxiv.org/abs/2612.25563"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "head-epsilon",
+      "number": "M2",
+      "slot": "optimizer",
+      "title": "Damped output head",
+      "stage": "experimental",
+      "summary": "A higher Adam epsilon for the output projection only (with tied embeddings the shared table): rows of tokens that the new data never uses get no amplified noise updates (2610.09835).",
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "optimizer"
+      ],
+      "papers": [
+        "2610.09835"
+      ],
+      "params": [
+        {
+          "name": "epsilon",
+          "type": "float",
+          "default": 0.0001,
+          "label": "Head epsilon",
+          "help": "Adam epsilon of the output projection; the paper used 1e-4 and tested 1e-5 to 1e-3.",
+          "min": 1e-10,
+          "max": 0.01
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "May reduce forgetting from rarely used tokens at almost no cost",
+        "Paper: 39 to 68% less forgetting in seven stable settings"
+      ],
+      "cons": [
+        "Full training only; a frozen LoRA head has nothing to protect",
+        "May do little if the new data adds no new vocabulary"
+      ],
+      "cost": "Negligible",
+      "scale": {
+        "helps": "160M–12B, full training (authors only)",
+        "tested": "not tested yet (T3)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2610.09835"
+      },
+      "reads_reference": false,
+      "needs": [
+        "full",
+        "optimizer_regroup"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "needs full training and changes the optimizer's parameter groups"
+      },
+      "sets": []
+    },
+    {
+      "id": "proximal-distillation",
+      "number": "M8",
+      "slot": "target",
+      "title": "Information-proximal self-distillation",
+      "stage": "planned",
+      "summary": "Trains toward the closest distribution within a budget of teacher information. Research only.",
+      "commands": [
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "loss"
+      ],
+      "papers": [
+        "2609.24646",
+        "2612.08430"
+      ],
+      "params": [],
+      "source": "lotse",
+      "pros": [
+        "May learn from demonstrations with less forgetting than copying the teacher fully"
+      ],
+      "cons": [
+        "Planned, research only",
+        "Needs a teacher pass and an information budget to tune"
+      ],
+      "cost": "A teacher pass every step",
+      "scale": {
+        "helps": "size not stated; doubtful at 0.6B",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2609.24646"
+      },
+      "reads_reference": false,
+      "needs": [
+        "autograd_loss"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "computes its loss through autograd"
+      },
+      "sets": []
+    },
+    {
+      "id": "speculative-distillation",
+      "number": "M19",
+      "slot": "target",
+      "title": "Speculative self-distillation",
+      "stage": "planned",
+      "summary": "A teacher that sees the source document corrects the closed-book student only where they diverge.",
+      "commands": [
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "loss"
+      ],
+      "papers": [
+        "2611.12016"
+      ],
+      "params": [],
+      "source": "lotse",
+      "pros": [
+        "May teach facts from documents with fewer supervised tokens and less forgetting"
+      ],
+      "cons": [
+        "Planned, not available yet",
+        "Needs source documents and text generation during training"
+      ],
+      "cost": "Text generation during training",
+      "scale": {
+        "helps": "size not stated; doubtful at 0.6B",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2611.12016"
+      },
+      "reads_reference": false,
+      "needs": [
+        "autograd_loss"
+      ],
+      "backends": [
+        "swift",
+        "trl"
+      ],
+      "lacks": {
+        "lotse": "computes its loss through autograd"
+      },
+      "sets": []
+    },
+    {
+      "id": "settle-stop",
+      "number": "M21",
+      "slot": "stopping",
+      "title": "Stop settled matrices",
+      "stage": "experimental",
+      "summary": "Freezes each trained matrix once its gradient has settled and ends the run when all have (GradES, 2509.01842, with a scale-free threshold).",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "callback"
+      ],
+      "papers": [
+        "2509.01842"
+      ],
+      "params": [
+        {
+          "name": "ratio",
+          "type": "float",
+          "default": 0.1,
+          "label": "Settled at",
+          "help": "A matrix settles when its smoothed mean absolute gradient falls below this share of its largest value.",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "start",
+          "type": "float",
+          "default": 0.55,
+          "label": "Earliest",
+          "help": "No matrix freezes before this share of the run (the paper's α).",
+          "min": 0.0,
+          "max": 1.0
+        },
+        {
+          "name": "smoothing",
+          "type": "float",
+          "default": 0.9,
+          "label": "Smoothing",
+          "help": "Weight of the past in the smoothed gradient.",
+          "min": 0.0,
+          "max": 0.999
+        },
+        {
+          "name": "every",
+          "type": "int",
+          "default": 0,
+          "label": "Every N steps",
+          "help": "How often to decide; 0 follows logging_steps.",
+          "min": 0,
+          "max": 100000
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "May end a run early once nothing changes any more, saving its time",
+        "Attention matrices settle first, so they stop costing first"
+      ],
+      "cons": [
+        "One paper so far, with a scale-dependent threshold; Lotse's threshold is its own",
+        "Not for runs across several GPUs"
+      ],
+      "cost": "Negligible: one norm per matrix every step",
+      "scale": {
+        "helps": "8B–14B LoRA, about 10 % less time (authors only)",
+        "tested": "0.6B LoRA: did not act (R1)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2509.01842"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "fisher-pullback",
+      "number": "M5",
+      "slot": "pullback",
+      "title": "Fisher pull-back",
+      "stage": "experimental",
+      "summary": "Pulls the whole change back where the reference text is sensitive, in closed form, until the chosen share of its size is kept (2612.44069). Full training: the paper's diagonal Fisher form. LoRA: a Kronecker product form that keeps the adapter's rank (Lotse's heuristic).",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [
+        "statistics"
+      ],
+      "hooks": [
+        "post"
+      ],
+      "papers": [
+        "2612.44069"
+      ],
+      "params": [
+        {
+          "name": "keep",
+          "type": "float",
+          "default": 0.5,
+          "label": "Kept share",
+          "help": "Share of the size of the change that stays; the paper used 0.5 and 0.25.",
+          "min": 0.01,
+          "max": 1.0
+        },
+        {
+          "name": "form",
+          "type": "choice",
+          "default": "auto",
+          "label": "Form",
+          "help": "auto: diagonal for full training, kronecker for adapters.",
+          "choices": [
+            "auto",
+            "diagonal",
+            "kronecker"
+          ]
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "Best pilot result: KL 1.17 to 0.004, gain 0.38 to 1.05 nats (one seed)",
+        "Runs after training; the kept share sets how far the change is pulled back"
+      ],
+      "cons": [
+        "Adds a short step after training; slow without a GPU",
+        "The LoRA form is our own heuristic; the weak pilot result may not repeat"
+      ],
+      "cost": "A closed-form step after training, seconds on a GPU",
+      "scale": {
+        "helps": "1B, full training (authors only)",
+        "tested": "0.6B LoRA: passes (C1)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2612.44069"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "graft",
+      "number": "M4",
+      "slot": "transfer",
+      "title": "Grafting onto the instruct model",
+      "stage": "experimental",
+      "summary": "Adds the change learned on a base model, scaled, to its post-trained sibling, so that continued pre-training does not wear off the chat training.",
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "post"
+      ],
+      "papers": [
+        "2610.05872"
+      ],
+      "params": [
+        {
+          "name": "target",
+          "type": "path",
+          "default": "",
+          "label": "Instruct model",
+          "help": "Folder of the post-trained model of the same family."
+        },
+        {
+          "name": "scale",
+          "type": "float",
+          "default": 1.0,
+          "label": "Scale",
+          "help": "Factor of the grafted change.",
+          "min": 0.0,
+          "max": 4.0
+        }
+      ],
+      "source": "lotse",
+      "pros": [
+        "May add new knowledge to an instruct model while keeping its chat behaviour"
+      ],
+      "cons": [
+        "Needs matching base and instruct models; training happens on the base model",
+        "Paper used full training and an optional mask we lack; LoRA is untested"
+      ],
+      "cost": "Writes a complete model after training",
+      "scale": {
+        "helps": "4B and up; small or none at 1B (Shadow-FT)",
+        "tested": "not tested yet (T4)",
+        "rating": "strong",
+        "source": "https://arxiv.org/abs/2505.12716"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "id": "mix-merge",
+      "number": "M18",
+      "slot": "merge",
+      "title": "Merge across data mixtures",
+      "stage": "planned",
+      "summary": "Averages the checkpoints of runs that differ only in their data mixture instead of keeping one.",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "requires": [],
+      "hooks": [
+        "post"
+      ],
+      "papers": [
+        "2612.34421"
+      ],
+      "params": [],
+      "source": "lotse",
+      "pros": [
+        "May get a better model from runs that would otherwise be thrown away"
+      ],
+      "cons": [
+        "Planned, not available yet",
+        "Needs several comparable runs; shown for large-scale pre-training only"
+      ],
+      "cost": "Several complete runs",
+      "scale": {
+        "helps": "large scale only, size not stated",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2612.34421"
+      },
+      "reads_reference": false,
+      "needs": [],
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {},
+      "sets": []
+    },
+    {
+      "requires": [],
+      "params": [
+        {
+          "name": "layers",
+          "type": "int",
+          "default": 4,
+          "label": "Frozen layers",
+          "help": "How many of the first layers stay unchanged.",
+          "min": 0,
+          "max": 128
+        }
+      ],
+      "stage": "ready",
+      "pros": [
+        "Fewer trained weights, so less to forget and a little less memory",
+        "No measurement before training: costs nothing"
+      ],
+      "cons": [
+        "The early layers cannot adapt to the new data",
+        "How many layers to freeze depends on the model and has to be tried"
+      ],
+      "papers": [],
+      "number": "P",
+      "cost": "Negligible",
+      "reads_reference": false,
+      "needs": [],
+      "slot": "placement",
+      "title": "Freeze the early layers",
+      "summary": "Trains only the later layers and leaves the first ones as they are.",
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "hooks": [
+        "pre"
+      ],
+      "id": "freeze-early-layers",
+      "source": "plugin",
+      "plugin": "freeze_early_layers.py",
+      "sets": [
+        "freeze_parameters_regex",
+        "target_regex"
+      ],
+      "scale": {
+        "helps": "not stated by the plugin",
+        "tested": "not tested by Lotse",
+        "rating": "none",
+        "source": ""
+      },
+      "backends": [
+        "swift",
+        "trl",
+        "lotse"
+      ],
+      "lacks": {}
+    }
+  ],
+  "metrics": {
+    "lotse_token_acc": {
+      "label": "Token accuracy",
+      "unit": "share",
+      "module": "lean-loss",
+      "help": "Next tokens the model ranks first, as MS-SWIFT's token_acc"
+    },
+    "lotse_frozen_share": {
+      "label": "Settled matrices",
+      "unit": "share",
+      "module": "settle-stop",
+      "help": "Share of the trained matrices frozen because their gradient settled"
+    },
+    "lotse_protected_directions": {
+      "label": "Protected directions",
+      "unit": "per layer",
+      "module": "input-projection",
+      "help": "Input directions kept free of updates, mean over the layers"
+    }
+  },
+  "backends": {
+    "swift": {
+      "id": "swift",
+      "title": "MS-SWIFT",
+      "kind": "training",
+      "stage": "ready",
+      "image": "swift",
+      "package": "swift",
+      "versions": {
+        "ms-swift": "4.6.2"
+      },
+      "summary": "ModelScope's training framework, which Luntu trains with today; runs every Lotse module.",
+      "pros": [
+        "Every module, method and command",
+        "MS-SWIFT's own templates, evaluation and export"
+      ],
+      "cons": [
+        "Its training loop is generic Python: the slowest of the backends per step"
+      ],
+      "commands": [
+        "pt",
+        "sft",
+        "rlhf"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "model_types": "all",
+      "arguments": "all",
+      "ignored": [],
+      "hooks": [
+        "pre",
+        "optimizer",
+        "callback",
+        "loss",
+        "post"
+      ],
+      "features": [
+        "autograd_loss",
+        "token_weights",
+        "optimizer_regroup",
+        "model_forward",
+        "full",
+        "qlora",
+        "rlhf",
+        "multi_gpu"
+      ],
+      "available": true
+    },
+    "trl": {
+      "id": "trl",
+      "title": "TRL",
+      "kind": "training",
+      "stage": "planned",
+      "image": "trl",
+      "package": "trl",
+      "versions": {
+        "trl": "1.21.0",
+        "transformers": "5.27.1",
+        "peft": "0.22.0",
+        "torch": "2.16.0"
+      },
+      "summary": "Hugging Face's trainer library with its own image; every module that keeps to Lotse's plugin API.",
+      "pros": [
+        "A stable public API and a large community",
+        "Newer transformers and PEFT than MS-SWIFT allows"
+      ],
+      "cons": [
+        "Conversations use the tokenizer's chat template, not MS-SWIFT's",
+        "No preference training yet"
+      ],
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora",
+        "qlora",
+        "full"
+      ],
+      "model_types": "all",
+      "arguments": [
+        "model",
+        "model_type",
+        "template",
+        "dataset",
+        "val_dataset",
+        "split_dataset_ratio",
+        "output_dir",
+        "tuner_type",
+        "adapters",
+        "lora_rank",
+        "lora_alpha",
+        "lora_dropout",
+        "target_modules",
+        "target_regex",
+        "max_length",
+        "truncation_strategy",
+        "per_device_train_batch_size",
+        "per_device_eval_batch_size",
+        "gradient_accumulation_steps",
+        "num_train_epochs",
+        "max_steps",
+        "learning_rate",
+        "lr_scheduler_type",
+        "warmup_ratio",
+        "warmup_steps",
+        "weight_decay",
+        "adam_beta1",
+        "adam_beta2",
+        "adam_epsilon",
+        "max_grad_norm",
+        "seed",
+        "data_seed",
+        "save_steps",
+        "save_total_limit",
+        "logging_steps",
+        "eval_steps",
+        "torch_dtype",
+        "gradient_checkpointing",
+        "add_version",
+        "check_model",
+        "report_to",
+        "quant_bits",
+        "quant_method",
+        "freeze_parameters_regex",
+        "packing"
+      ],
+      "ignored": [
+        "add_version",
+        "check_model"
+      ],
+      "hooks": [
+        "pre",
+        "optimizer",
+        "callback",
+        "loss",
+        "post"
+      ],
+      "features": [
+        "autograd_loss",
+        "token_weights",
+        "optimizer_regroup",
+        "model_forward",
+        "full",
+        "qlora",
+        "multi_gpu"
+      ],
+      "available": false
+    },
+    "lotse": {
+      "id": "lotse",
+      "title": "Lotse engine",
+      "kind": "training",
+      "stage": "planned",
+      "image": "swift",
+      "package": "lotse_engine",
+      "versions": {},
+      "summary": "Lotse's own training loop in Rust and CUDA: LoRA on one GPU, the modules' Python before and after.",
+      "pros": [
+        "Faster steps: fused LoRA, loss and optimizer kernels"
+      ],
+      "cons": [
+        "LoRA on one GPU and Qwen3 models only",
+        "No resume: it writes no optimizer state",
+        "Modules that change the loss by autograd or run the model inside a step do not run"
+      ],
+      "commands": [
+        "pt",
+        "sft"
+      ],
+      "methods": [
+        "lora"
+      ],
+      "model_types": [
+        "qwen3"
+      ],
+      "arguments": [
+        "model",
+        "model_type",
+        "template",
+        "dataset",
+        "val_dataset",
+        "split_dataset_ratio",
+        "output_dir",
+        "tuner_type",
+        "adapters",
+        "lora_rank",
+        "lora_alpha",
+        "lora_dropout",
+        "target_modules",
+        "target_regex",
+        "max_length",
+        "truncation_strategy",
+        "per_device_train_batch_size",
+        "per_device_eval_batch_size",
+        "gradient_accumulation_steps",
+        "num_train_epochs",
+        "max_steps",
+        "learning_rate",
+        "lr_scheduler_type",
+        "warmup_ratio",
+        "warmup_steps",
+        "weight_decay",
+        "adam_beta1",
+        "adam_beta2",
+        "adam_epsilon",
+        "max_grad_norm",
+        "seed",
+        "data_seed",
+        "save_steps",
+        "save_total_limit",
+        "logging_steps",
+        "eval_steps",
+        "torch_dtype",
+        "gradient_checkpointing",
+        "add_version",
+        "check_model",
+        "report_to"
+      ],
+      "ignored": [
+        "add_version",
+        "check_model",
+        "report_to",
+        "gradient_checkpointing"
+      ],
+      "hooks": [
+        "pre",
+        "optimizer",
+        "callback",
+        "loss",
+        "post"
+      ],
+      "features": [
+        "token_weights"
+      ],
+      "available": false
+    },
+    "vllm": {
+      "id": "vllm",
+      "title": "vLLM",
+      "kind": "generation",
+      "stage": "planned",
+      "image": "swift",
+      "package": "vllm",
+      "versions": {
+        "vllm": "0.36.0"
+      },
+      "summary": "Generates and scores text for modules, with LoRA adapters from checkpoint folders; does not train. No current module uses it.",
+      "pros": [
+        "Much faster text generation than the model's own"
+      ],
+      "cons": [
+        "Shares the one GPU with the training: runs only before, after or between steps"
+      ],
+      "commands": [],
+      "methods": [],
+      "model_types": "all",
+      "arguments": [],
+      "ignored": [],
+      "hooks": [],
+      "features": [
+        "generate"
+      ],
+      "available": false
+    }
+  },
+  "default_backend": "swift",
+  "plugin_problems": [],
+  "_mock": "Generated by `LOTSE_PLUGINS=examples/plugins python -m lotse manifest` (Lotse 0.1.0, manifest format 3) from the working tree of /prj/lotse; freeze-early-layers is Lotse's example admin plugin. The server adds enabled and, per backend, state and reason (lotse-backends.json simulates the states)."
+}

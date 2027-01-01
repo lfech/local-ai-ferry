@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -9,7 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import testing
+from loaf import config, testgroups, testing
 
 PASSING = "import unittest\nclass SampleTests(unittest.TestCase):\n    def test_one(self): pass\n"
 FAILING = ("import unittest\nclass FailingTests(unittest.TestCase):\n"
@@ -44,12 +45,17 @@ class RunnerTests(unittest.TestCase):
     def add(self, name, source):
         (self.tests / f"test_{name}.py").write_text(source, encoding="utf-8")
 
-    def run_suite(self, *, verbose=0, write_badges=False, output=None, jobs=None):
+    def run_suite(self, *, verbose=0, write_badges=False, output=None, jobs=None, **selection):
         output = output or testing.TestOutput(io.StringIO(), None)
         with redirect_stdout(io.StringIO()) as shown, redirect_stderr(io.StringIO()):
             code = testing.run_suite(self.tests, verbose=verbose, write_badges=write_badges, runtime_dir=self.runtime,
-                                     badges_dir=self.badges, output=output, jobs=jobs)
+                                     badges_dir=self.badges, output=output, jobs=jobs,
+                                     selection=testing.TestSelection(**selection))
         return code, output.terminal.getvalue() if hasattr(output.terminal, "getvalue") else "", shown.getvalue()
+
+    # The id of a sample test from its module on.
+    def name(self, test):
+        return f"{self.package}.{test}"
 
     def test_an_empty_directory_has_no_tests(self):
         code, text, _ = self.run_suite()
@@ -62,6 +68,20 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(code, 0, text)
         stored = testing.load_measurements(self.runtime / testing.RUNTIME_FILE)
         self.assertEqual(list(stored), [f"{self.package}.test_sample.SampleTests.test_one"])
+
+    # A stored moving mean takes a quarter of a new runtime; --fresh-runtimes replaces it with the new one.
+    def test_fresh_runtimes_replace_the_moving_mean_of_the_tests_that_ran(self):
+        self.add("sample", PASSING)
+        path = self.runtime / testing.RUNTIME_FILE
+        test = f"{self.package}.test_sample.SampleTests.test_one"
+        for fresh, expected in ((False, 0.75 * 1000), (True, 0)):
+            with self.subTest(fresh=fresh):
+                path.write_text(json.dumps({"tests": {test: {"mean": 1000, "runs": 3}}}), encoding="utf-8")
+                code, text, _ = self.run_suite(fresh_runtimes=fresh)
+                self.assertEqual(code, 0, text)
+                self.assertAlmostEqual(testing.load_measurements(path)[test], expected, delta=1)
+                # Either way the run counts in the entry's history.
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["tests"][test]["runs"], 4)
 
     def test_a_failing_suite_exits_one_and_names_the_failure_even_without_verbosity(self):
         self.add("failing", FAILING)
@@ -79,7 +99,7 @@ class RunnerTests(unittest.TestCase):
         code, _, shown = self.run_suite(write_badges=True)
         self.assertEqual(code, 0)
         self.assertIn("Updated test badges", shown)
-        self.assertTrue((self.badges / "docs/badges/cli.svg").is_file())
+        self.assertTrue((self.badges / "docs/badges/baseline.svg").is_file())
         self.assertIn("1/1", (self.badges / "docs/records/testing.md").read_text(encoding="utf-8"))
 
     def test_a_badge_failure_is_reported_and_fails_the_run(self):
@@ -121,7 +141,9 @@ class RunnerTests(unittest.TestCase):
 import time
 from pathlib import Path
 import unittest
+from loaf.testgroups import optional
 MARKERS = Path({str(markers)!r})
+@optional("network")
 class McpoWorkflowTests(unittest.TestCase):
     def test_waits_for_terminal(self):
         (MARKERS / "mcpo").touch()
@@ -134,7 +156,9 @@ class McpoWorkflowTests(unittest.TestCase):
 import time
 from pathlib import Path
 import unittest
+from loaf.testgroups import optional
 MARKERS = Path({str(markers)!r})
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     def test_waits_for_mcpo(self):
         (MARKERS / "terminal").touch()
@@ -143,29 +167,241 @@ class TerminalServerDockerTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue((MARKERS / "mcpo").exists(), "terminal ran before the other group")
 """)
-        code, text, _ = self.run_suite(verbose=2, jobs=2)
+        code, text, _ = self.run_suite(verbose=2, jobs=2, parts=("docker", "network"))
         self.assertEqual(code, 0, text)
-        self.assertIn("MCPO workflow", text)
-        self.assertIn("Open Terminal workflows", text)
         self.assertIn("test_waits_for_terminal ... PASS", text)
         self.assertIn("test_waits_for_mcpo ... PASS", text)
-        self.assertIn("  MCPO workflow: OK (1 passed)", text)
-        self.assertIn("  Open Terminal workflows: OK (1 passed)", text)
+        self.assertIn("  Chat services and tools (docker): OK (1 passed)", text)
+        self.assertIn("  Chat services and tools (network): OK (1 passed)", text)
         self.assertIn("\nTotal\n  OK (2 passed)", text)
 
-    # A group with a switch runs only with it, although its tests carry no skip of their own.
-    def test_a_switched_off_group_is_skipped(self):
+    # A test of a part that the selection leaves out is deselected, not skipped; a plain unittest run skips it at call
+    # time and names the command that runs it, while a slow test runs there.
+    def test_an_unselected_part_is_deselected(self):
         self.add("training", PASSING)
-        for value, expected in (("0", "Set RUN_RESEARCH_TESTS=1 for the tests of research and training."), ("1", "PASS")):
-            self.forget()
-            with patch.dict(os.environ, RUN_RESEARCH_TESTS=value):
-                code, text, _ = self.run_suite(verbose=2)
-            self.assertEqual(code, 0, text)
-            self.assertIn(expected, text)
+        self.add("docker", """\
+import unittest
+from loaf.testgroups import optional
+class DockerTests(unittest.TestCase):
+    @optional("docker")
+    def test_container(self): pass
+    @optional("slow")
+    def test_slow(self): pass
+""")
+        code, text, _ = self.run_suite(verbose=2)
+        self.assertEqual(code, 0, text)
+        self.assertIn("SampleTests.test_one ... PASS", text)
+        self.assertNotIn("test_container", text)
+        self.assertNotIn("test_slow", text)
+        self.assertIn("Ran 1 test", text)
+        self.assertIn("Research and training\n", text)
+
+        code, text, _ = self.run_suite(verbose=2, parts=("docker", "slow"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("Setup and deployment (docker)\n", text)
+        self.assertLess(text.index("Setup and deployment (slow)"), text.index("Setup and deployment (docker)"))
+        self.assertIn("DockerTests.test_container ... PASS", text)
+        self.assertIn("Ran 2 tests", text)
+
+        with patch.object(testgroups, "ENABLED", set()):
+            result = unittest.TextTestRunner(stream=io.StringIO()).run(
+                unittest.defaultTestLoader.loadTestsFromName(f"{self.package}.test_docker"))
+        self.assertEqual([reason for _, reason in result.skipped], ["Run: loaf test docker test_docker.DockerTests.test_container"])
+        self.assertEqual(result.testsRun, 2)
+
+    # Parts ∩ groups ∩ test names; a name of no test is an error.
+    def test_groups_and_names_narrow_the_selection(self):
+        self.add("training", PASSING)
+        self.add("config", PASSING.replace("SampleTests", "ConfigTests") + "    def test_two(self): pass\n")
+        for selection, expected in (
+                ({"groups": ("config",)}, 2),
+                ({"groups": ("config", "research")}, 3),
+                ({"names": ("test_config.ConfigTests.test_two",)}, 1),
+                ({"names": ("test_config", "test_training.SampleTests")}, 3),
+                ({"groups": ("research",), "names": ("test_config",)}, 0)):
+            with self.subTest(selection=selection):
+                self.forget()
+                code, text, _ = self.run_suite(**selection)
+                if expected:
+                    self.assertEqual(code, 0, text)
+                    self.assertIn(f"Ran {expected} test", text)
+                else:
+                    self.assertEqual(code, 5, text)
+                    self.assertIn("No test matches the selection.", text)
+        code, text, _ = self.run_suite(names=("test_config.Missing",))
+        self.assertEqual(code, 2)
+        self.assertIn("No test is named test_config.Missing.", text)
+
+    # The runtime limits filter by the estimates: --max-total-runtime keeps the fastest tests while they fit, with the
+    # fixture of a class once; an unmeasured test counts with its part's score scaled to this host.
+    def test_runtime_limits_select_by_the_estimates(self):
+        self.add("config", """\
+import unittest
+class FixtureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): pass
+    def test_a(self): pass
+    def test_b(self): pass
+class PlainTests(unittest.TestCase):
+    def test_c(self): pass
+    def test_d(self): pass
+    def test_unmeasured(self): pass
+""")
+        seconds = {"FixtureTests.test_a": 0.1, "FixtureTests.test_b": 0.3, "PlainTests.test_c": 0.2, "PlainTests.test_d": 0.6,
+                   "FixtureTests.setUpClass": 0.5}
+        stored = {f"{self.package}.test_config.{name}": value for name, value in seconds.items()}
+        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps({"tests": stored}), encoding="utf-8")
+        suite = unittest.defaultTestLoader.discover(str(self.tests), top_level_dir=str(self.tests.parent))
+        tests = list(testing.test_cases(suite))
+        estimates = testing.Estimates(tests, testing.load_measurements(self.runtime / testing.RUNTIME_FILE))
+        # Measured baseline tests average 0.3 s against a score of 0.02: the host factor is 15.
+        self.assertAlmostEqual(estimates(f"{self.package}.test_config.PlainTests.test_unmeasured"), 0.3)
+        self.assertFalse(estimates.measured(f"{self.package}.test_config.PlainTests.test_unmeasured"))
+
+        def chosen(**limits):
+            selected, _ = testing.select(tests, estimates, testing.TestSelection(**limits))
+            return sorted(testgroups.short_id(test.id()).split(".", 1)[1] for test in selected)
+
+        # A test alone needs the fixture of its class: test_a costs 0.6 s, test_b 0.8 s.
+        self.assertEqual(chosen(max_runtime=0.3), ["PlainTests.test_c", "PlainTests.test_unmeasured"])
+        self.assertEqual(chosen(max_runtime=0.6), ["FixtureTests.test_a", "PlainTests.test_c", "PlainTests.test_d",
+                                                   "PlainTests.test_unmeasured"])
+        self.assertEqual(chosen(min_runtime=0.6), ["FixtureTests.test_b"])
+        self.assertEqual(chosen(min_runtime=0.2, max_runtime=0.6), ["FixtureTests.test_a", "PlainTests.test_d",
+                                                                    "PlainTests.test_unmeasured"])
+        # 0.1 + 0.5 (fixture) + 0.2 + 0.3 (test_b) = 1.1; the unmeasured 0.3 s test ties with test_b and sorts after it.
+        self.assertEqual(chosen(max_total_runtime=1.1), ["FixtureTests.test_a", "FixtureTests.test_b", "PlainTests.test_c"])
+        # The prefix stops at the first test that does not fit, although a later one would.
+        self.assertEqual(chosen(max_total_runtime=0.55), [])
+        self.assertEqual(chosen(max_total_runtime=0.6), ["FixtureTests.test_a"])
+        self.assertAlmostEqual(testing.predicted_seconds(tests, estimates), 2.0)
+
+    # A dry run prints the selection and runs nothing; -v lists each test with its estimate.
+    def test_a_dry_run_lists_the_selection(self):
+        self.add("training", PASSING)
+        self.add("docker", """\
+import unittest
+from loaf.testgroups import optional
+@optional("docker")
+class DockerTests(unittest.TestCase):
+    def test_container(self): raise AssertionError("ran")
+""")
+        code, text, shown = self.run_suite(verbose=1, dry_run=True, parts=("baseline", "docker"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("Selected 2 of 2 tests: parts baseline, docker.", shown)
+        self.assertRegex(shown, r"Research and training +1 +- +1\n")
+        self.assertRegex(shown, r"Setup and deployment +- +1 +1\n")
+        self.assertIn("2 tests have no measurement and count with their part's estimate (marked *).", shown)
+        self.assertRegex(shown, r"s\* docker +test_docker.DockerTests.test_container\n")
+        self.assertFalse((self.runtime / testing.RUNTIME_FILE).exists())
+        self.assertFalse((self.runtime / testing.FAILED_FILE).exists())
+
+    # loaf test failed reruns what failed, a failed class fixture its whole class.
+    def test_failed_reruns_the_failures_of_the_most_recent_run(self):
+        self.add("failing", FAILING)
+        self.add("fixture", """\
+import unittest
+class BrokenFixtureTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): raise RuntimeError("fixture")
+    def test_a(self): pass
+    def test_b(self): pass
+""")
+        code, text, _ = self.run_suite(failed=True)
+        self.assertEqual((code, "The most recent run had no failed tests." in text), (0, True))
+        self.assertEqual(self.run_suite()[0], 1)
+        self.assertEqual(testing.load_failed(self.runtime),
+                         ["test_fixture.BrokenFixtureTests", "test_failing.FailingTests.test_fails"])
+        code, text, _ = self.run_suite(verbose=2, failed=True, parts=testgroups.PART_NAMES)
+        self.assertEqual(code, 1)
+        self.assertIn("Ran 1 test", text)
+        self.assertNotIn("test_skipped", text)
+
+    # The moving mean of a baseline test above 1 s, and of a slow test below 0.25 s, gets a note after the run.
+    def test_a_test_that_drifts_out_of_its_part_gets_a_note(self):
+        self.add("config", """\
+import unittest
+from loaf.testgroups import optional
+class ConfigTests(unittest.TestCase):
+    def test_grew(self): pass
+    @optional("slow")
+    def test_shrank(self): pass
+    def test_fine(self): pass
+""")
+        stored = {f"{self.package}.test_config.ConfigTests.test_grew": 9.0,
+                  f"{self.package}.test_config.ConfigTests.test_shrank": 0.0,
+                  f"{self.package}.test_config.ConfigTests.test_fine": 0.0}
+        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps({"tests": stored}), encoding="utf-8")
+        code, text, _ = self.run_suite(parts=("baseline", "slow"))
+        self.assertEqual(code, 0, text)
+        self.assertIn('Note: 1 baseline tests take more than 1 s; mark them @optional("slow"):\n'
+                      "  test_config.ConfigTests.test_grew (", text)
+        self.assertIn('Note: 1 slow tests take less than 0.25 s; remove their @optional("slow"):\n'
+                      "  test_config.ConfigTests.test_shrank (", text)
+        self.assertNotIn("test_fine", text)
+
+    # Durations take ms, s, min and h; a bare number counts as seconds.
+    def test_durations(self):
+        for text, seconds in (("500ms", 0.5), ("0.5s", 0.5), ("5min", 300), ("1h", 3600), ("2", 2), (".25 s", 0.25)):
+            with self.subTest(text=text):
+                self.assertAlmostEqual(config.duration(text), seconds)
+        for text in ("-1s", "nan", "inf", "5 parsecs", "1e3s", "", "s", "9" * 400):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                config.duration(text)
+
+    # last.json keeps the words and options of the most recent selection; an unusable file counts as none.
+    def test_the_last_selection_is_kept(self):
+        self.assertIsNone(testing.load_last(self.runtime))
+        testing.save_last(self.runtime, ["docker", "lotse"], {"min_runtime": None, "max_runtime": 0.5,
+                                                              "max_total_runtime": None})
+        self.assertEqual(testing.load_last(self.runtime), {"words": ["docker", "lotse"], "min_runtime": None,
+                                                           "max_runtime": 0.5, "max_total_runtime": None,
+                                                           "full": False})
+        testing.save_last(self.runtime, ["power-loss"], {}, True)
+        self.assertTrue(testing.load_last(self.runtime)["full"])
+        for text in ("[]", '{"words": [1]}', '{"words": [], "max_runtime": -1}', '{"words": [], "full": 1}', "{"):
+            (self.runtime / testing.LAST_FILE).write_text(text, encoding="utf-8")
+            self.assertIsNone(testing.load_last(self.runtime), text)
+
+    # --full: the tests read the profile, the summary and the record name it, and its runtimes stay apart.
+    def test_the_full_profile_is_named_and_measured_apart(self):
+        self.add("power_loss", """\
+import os
+import unittest
+from loaf import testgroups
+from loaf.testgroups import optional
+@optional("power-loss")
+class PowerLossTests(unittest.TestCase):
+    def test_profile(self): self.assertEqual(testgroups.FULL, os.environ["SAMPLE_FULL"] == "1")
+""")
+        name = self.name("test_power_loss.PowerLossTests.test_profile")
+        for full in (False, True):
+            with self.subTest(full=full), patch.dict(os.environ, {"SAMPLE_FULL": str(int(full))}):
+                code, text, _ = self.run_suite(verbose=1, write_badges=True, parts=("power-loss",), full=full)
+                self.assertEqual(code, 0, text)
+                profile = "full" if full else "small"
+                self.assertIn(f"(power-loss, {profile})", text)
+                record = (self.badges / "docs/records/testing.md").read_text(encoding="utf-8")
+                self.assertIn(f"Parts: `power-loss` ({profile}).", record.split("\n## ", 2)[1])
+                self.assertFalse(testgroups.FULL)
+        stored = testing.load_measurements(self.runtime / testing.RUNTIME_FILE)
+        self.assertIsNotNone(stored[name])
+        self.assertIsNotNone(stored[name + "[full]"])
+        # A small run keeps the full runtimes, and each profile estimates with its own.
+        stored[name], stored[name + "[full]"] = 1.0, 900.0
+        testing.write_json(self.runtime / testing.RUNTIME_FILE, {"tests": stored})
+        for full, seconds in ((False, "1.000s"), (True, "900.000s")):
+            _, _, shown = self.run_suite(verbose=1, parts=("power-loss",), full=full, dry_run=True)
+            self.assertIn(f"{seconds}  power-loss", shown)
+            self.assertIn(f"parts power-loss ({'full' if full else 'small'})", shown)
+        self.run_suite(parts=("power-loss",))
+        self.assertEqual(testing.load_measurements(self.runtime / testing.RUNTIME_FILE)[name + "[full]"], 900.0)
 
     def test_parallel_results_merge_failures_skips_and_badges(self):
         self.add("mcpo", """\
 import unittest
+from loaf.testgroups import optional
+@optional("network")
 class McpoWorkflowTests(unittest.TestCase):
     def test_passes(self): pass
     @unittest.skip("parallel skip")
@@ -173,19 +409,23 @@ class McpoWorkflowTests(unittest.TestCase):
 """)
         self.add("terminal_server", """\
 import unittest
+from loaf.testgroups import optional
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     def test_passes(self): pass
     def test_fails(self): self.fail("parallel failure")
 """)
-        code, text, _ = self.run_suite(write_badges=True, jobs=2)
+        code, text, _ = self.run_suite(write_badges=True, jobs=2, parts=("docker", "network"))
         self.assertEqual(code, 1)
         self.assertIn("test_fails ... FAIL", text)
         self.assertIn("parallel failure", text)
         self.assertIn("Ran 4 tests", text)
         self.assertIn("FAILED (failures=1, skipped=1)", text)
         record = (self.badges / "docs/records/testing.md").read_text(encoding="utf-8")
-        self.assertIn("| MCPO workflow | 1/1 |", record)
-        self.assertIn("| Open Terminal workflows | 1/2 |", record)
+        self.assertIn("| Group | docker | network |\n| --- | ---: | ---: |\n| Chat services and tools | 1/2 | 1/1 |\n"
+                      "| **Total** | 1/2 | 1/1 |", record)
+        self.assertIn("Parts: `docker`, `network`.", record)
+        self.assertIn("1/2 passed", (self.badges / "docs/badges/docker.svg").read_text(encoding="utf-8"))
         stored = testing.load_measurements(self.runtime / testing.RUNTIME_FILE)
         self.assertEqual(set(stored), {
             f"{self.package}.test_mcpo.McpoWorkflowTests.test_passes",
@@ -202,8 +442,10 @@ class TerminalServerDockerTests(unittest.TestCase):
 import time
 from pathlib import Path
 import unittest
+from loaf.testgroups import optional
 MARKERS = Path({str(markers)!r})
 ACTIVE = MARKERS / "active"
+@optional("docker")
 class DockerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -219,6 +461,7 @@ class DockerTests(unittest.TestCase):
         ACTIVE.unlink()
     def test_first(self): self.hold()
     def test_second(self): self.hold()
+@optional("docker")
 class ShellHelperTests(unittest.TestCase):
     def test_one(self):
         if ACTIVE.exists():
@@ -230,7 +473,9 @@ class ShellHelperTests(unittest.TestCase):
         self.add("browser_workflow", f"""\
 from pathlib import Path
 import unittest
+from loaf.testgroups import optional
 ORDER = Path({str(markers / 'order')!r})
+@optional("browser")
 class Steps(unittest.TestCase):
     fixed_order = True
     @classmethod
@@ -242,24 +487,34 @@ class Steps(unittest.TestCase):
 """)
         self.add("mcpo", """\
 import unittest
+from loaf.testgroups import optional
+@optional("network")
 class McpoWorkflowTests(unittest.TestCase):
     def test_fast(self): pass
 """)
         self.add("terminal_server", """\
 import unittest
+from loaf.testgroups import optional
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     def test_fast(self): pass
 """)
-        code, text, _ = self.run_suite(jobs=2)
+        code, text, _ = self.run_suite(jobs=2, parts=testgroups.PART_NAMES)
         self.assertEqual(code, 0, text)
         self.assertEqual((markers / "setup").read_text(encoding="utf-8"), "once")
         self.assertEqual((markers / "teardown").read_text(encoding="utf-8"), "once")
         self.assertEqual((markers / "order").read_text(encoding="utf-8"), "setup,1,2,3,")
+        # The class fixtures were timed under their class.
+        stored = testing.load_measurements(self.runtime / testing.RUNTIME_FILE)
+        self.assertIsNotNone(stored[f"{self.package}.test_docker.DockerTests.setUpClass"])
+        self.assertIsNotNone(stored[f"{self.package}.test_browser_workflow.Steps.setUpClass"])
 
     def test_parallel_results_keep_their_captured_output_in_the_log(self):
         self.add("mcpo", """\
 import sys
 import unittest
+from loaf.testgroups import optional
+@optional("network")
 class McpoWorkflowTests(unittest.TestCase):
     def test_a(self):
         print("OUTPUT-A")
@@ -268,6 +523,8 @@ class McpoWorkflowTests(unittest.TestCase):
         self.add("terminal_server", """\
 import sys
 import unittest
+from loaf.testgroups import optional
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     def test_b(self):
         print("OUTPUT-B")
@@ -275,7 +532,7 @@ class TerminalServerDockerTests(unittest.TestCase):
 """)
         log = io.StringIO()
         output = testing.TestOutput(io.StringIO(), log)
-        code, text, _ = self.run_suite(output=output, jobs=2)
+        code, text, _ = self.run_suite(output=output, jobs=2, parts=("docker", "network"))
         self.assertEqual(code, 0, text)
         contents = log.getvalue()
         for marker in ("OUTPUT-A", "OUTPUT-B", "ERROR-A", "ERROR-B"):
@@ -293,18 +550,22 @@ class TerminalServerDockerTests(unittest.TestCase):
         self.add("mcpo", """\
 import time
 import unittest
+from loaf.testgroups import optional
+@optional("network")
 class McpoWorkflowTests(unittest.TestCase):
     def test_a(self): time.sleep(0.02)
 """)
         self.add("terminal_server", """\
 import time
 import unittest
+from loaf.testgroups import optional
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     def test_b(self): time.sleep(0.02)
 """)
-        code, text, _ = self.run_suite(jobs=1)
+        code, text, _ = self.run_suite(jobs=1, parts=("docker", "network"))
         self.assertEqual(code, 0, text)
-        self.assertNotIn("MCPO workflow", text)
+        self.assertNotIn("Chat services", text)
 
     def test_the_log_receives_the_run_and_a_crash_is_logged_before_it_is_raised(self):
         self.add("failing", FAILING)

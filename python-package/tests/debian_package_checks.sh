@@ -4,9 +4,15 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 
-# Prepare the minimal runtime dependencies used by the installed package.
+# Prepare the minimal runtime dependencies used by the installed package. test_debian.py runs this in an image that
+# installed them with the same apt-get line, cached between runs; a plain Debian container installs them here.
+for tool in python3 git rsync groff openssl; do
+    command -v "$tool" >/dev/null || missing=yes
+done
+if [ -n "${missing:-}" ]; then
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends python3 git rsync groff-base openssl >/dev/null
+fi
 # A locally installed Python package or launcher can take precedence on a host with both channels.
 local_site=$(/usr/bin/python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
 mkdir -p "$local_site/loaf" /usr/local/bin
@@ -113,7 +119,7 @@ loaf test --badges || fail "installed test suite from a directory with checkout 
 
 [ -s /var/lib/loaf/tests/test.log ] || fail "system test log"
 grep -q 'Ran .* tests' /var/lib/loaf/tests/test.log || fail "system test log summary"
-[ -s /var/lib/loaf/tests/runtime_measurements.json ] || fail "system test timings"
+[ -s /var/lib/loaf/dist/runtimes.json ] || fail "system test timings"
 [ -s /var/lib/loaf/tests/docs/records/testing.md ] || fail "system test record"
 
 # A damaged installed file stops commands until the operator enables the explicit override.

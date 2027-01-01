@@ -6,13 +6,13 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from loaf import testdeps
+from loaf import testdeps, testgroups
 
 
 # VER-1
 class TestDepsTests(unittest.TestCase):
-    # With every probe satisfied, all suites report ready in a stable order.
-    @unittest.skipIf(sys.version_info < (3, 11), "The CLI baseline requires Python 3.11 or newer.")
+    # With every probe satisfied, all parts report ready in the order of testgroups.PARTS.
+    @unittest.skipIf(sys.version_info < (3, 11), "The baseline requires Python 3.11 or newer.")
     def test_every_suite_is_ready_with_all_dependencies(self):
         with (
             patch.object(testdeps.shutil, "which", return_value="/usr/bin/tool"),
@@ -24,8 +24,8 @@ class TestDepsTests(unittest.TestCase):
         ):
             statuses = testdeps.check("loaf")
         self.assertTrue(all(status.ok for status in statuses))
-        self.assertEqual([status.suite.key for status in statuses],
-                         ["cli", "research", "docker", "cpu", "gpu", "open-terminal", "catalog", "mcpo", "browser"])
+        self.assertEqual([status.suite.key for status in statuses], list(testgroups.PART_NAMES))
+        self.assertEqual(testdeps.available_parts(statuses), testgroups.PART_NAMES)
 
     # Missing probes must surface the specific prerequisite names, not a generic gap.
     def test_missing_probes_name_the_suite_prerequisites(self):
@@ -38,33 +38,39 @@ class TestDepsTests(unittest.TestCase):
             patch.object(testdeps, "image_available", return_value=False),
         ):
             statuses = {status.suite.key: status for status in testdeps.check("loaf")}
-        self.assertTrue(statuses["cli"].missing)
+        self.assertTrue(statuses["baseline"].missing)
         self.assertIn("Docker Engine and Compose", statuses["docker"].missing)
         self.assertIn("NVIDIA GPU access", statuses["gpu"].missing)
-        self.assertIn("aiohttp", statuses["open-terminal"].missing)
-        self.assertTrue(any(item.startswith("network ") for item in statuses["catalog"].missing))
-        self.assertTrue(any(item.startswith("image ") for item in statuses["mcpo"].missing))
+        self.assertIn("aiohttp", statuses["docker"].missing)
+        self.assertTrue(any(item.startswith("network ") for item in statuses["network"].missing))
+        self.assertTrue(any(item.startswith("image ") for item in statuses["network"].missing))
         for status in statuses.values():
             self.assertFalse(status.ok)
 
-    # Optional suites report skips, while verbose mode lists the missing items.
+    # Optional parts report skips, while verbose mode lists the missing items and the command of a ready part.
     def test_status_lines_mark_optional_gaps_as_skips(self):
-        ready = testdeps.SuiteStatus(testdeps.SUITES[0], (), True)
-        missing = testdeps.SuiteStatus(
-            testdeps.Suite("docker", "Docker and Compose", "run_docker_tests", docker=True),
-            ("Docker Engine and Compose",), False,
-        )
+        ready = testdeps.SuiteStatus(testdeps.SUITES[0], ())
+        cpu = testdeps.SuiteStatus(testdeps.Suite("cpu", "CPU workflows", docker=True), ())
+        missing = testdeps.SuiteStatus(testdeps.Suite("docker", "Docker", docker=True), ("Docker Engine and Compose",))
         with redirect_stdout(io.StringIO()) as output:
-            self.assertTrue(testdeps.print_suites([ready, missing]))
-        self.assertIn("  CLI baseline: [ok]\n", output.getvalue())
-        self.assertIn("  Docker and Compose: [skip]\n", output.getvalue())
+            self.assertTrue(testdeps.print_suites([ready, cpu, missing]))
+        self.assertIn("  Baseline: [ok]\n", output.getvalue())
+        self.assertIn("  Docker: [skip]\n", output.getvalue())
         with redirect_stdout(io.StringIO()) as output:
-            testdeps.print_suites([ready, missing], verbose=True)
-        self.assertIn("Docker and Compose: [skip] missing: Docker Engine and Compose", output.getvalue())
+            testdeps.print_suites([ready, cpu, missing], verbose=True)
+        self.assertIn("Baseline: [ok] ready; loaf test\n", output.getvalue())
+        self.assertIn("CPU workflows: [ok] ready; loaf test cpu\n", output.getvalue())
+        self.assertIn("Docker: [skip] missing: Docker Engine and Compose", output.getvalue())
+        self.assertEqual(testdeps.available_parts([ready, cpu, missing]), ("baseline", "cpu"))
 
-    # The always-required CLI baseline warns and fails the overall check.
+    # The baseline, which loaf test runs by default, warns and fails the overall check.
     def test_baseline_gap_fails_the_dependency_check(self):
-        broken = testdeps.SuiteStatus(testdeps.SUITES[0], ("git",), False)
+        broken = testdeps.SuiteStatus(testdeps.SUITES[0], ("git",))
         with redirect_stdout(io.StringIO()) as output:
             self.assertFalse(testdeps.print_suites([broken]))
-        self.assertIn("CLI baseline: [warn] missing: git", output.getvalue())
+        self.assertIn("Baseline: [warn] missing: git", output.getvalue())
+
+    # Every part has its suite of prerequisites, and every suite belongs to a part.
+    def test_every_part_has_a_suite(self):
+        self.assertEqual({suite.key for suite in testdeps.SUITES}, set(testgroups.PART_NAMES))
+        self.assertEqual({part.suite for part in testgroups.PARTS} - {suite.key for suite in testdeps.SUITES}, set())

@@ -24,7 +24,8 @@ import unittest
 from unittest import mock
 
 from loaf import config, luntu, transfer
-from tests.docker_support import DEFAULT_IMAGES, DOCKER_ENGINE, DOCKER_TESTS, local_image_precondition
+from loaf.testgroups import optional
+from tests.docker_support import DEFAULT_IMAGES, DOCKER_ENGINE, local_image_precondition
 
 NAME = "xft"
 NAMESPACE = config.namespace(NAME)
@@ -586,7 +587,7 @@ HOLDER_SERVICE = "xft-holder"
 TMPFS = ("--driver", "local", "--opt", "type=tmpfs", "--opt", "device=tmpfs", "--opt", "o=size=512k")
 
 
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+@optional("docker")
 class DockerImportFailureTests(unittest.TestCase):
     """Replacing imports of real volumes that fail: what is back, what is gone and what the note keeps."""
 

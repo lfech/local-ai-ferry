@@ -81,8 +81,9 @@ What happens then:
   `loaf` from the command line, and Luntu restores backups that `loaf` made. `source` is offered when the mounted
   project is a source checkout, using the `git` in the guard's image.
 - A backup reports its stages (project files, images, volumes, export archive) with the percentage of each stage's
-  data size processed and the overall percentage; the total ETA comes from a small probe backup and extract that
-  measures this host's speed before the backup starts.
+  data size processed and the overall percentage; the total ETA comes from the rates that earlier exports and imports
+  measured for each stage's kind of transfer ([runtimes file](configuration.md#runtimes-file)), or, while one is
+  missing, from a small probe backup and extract that measures this host's speed before the backup starts.
 
 
 ## Encrypted exports
@@ -352,7 +353,7 @@ trainings are in Docker volumes, not in this folder, so a copy of it would miss 
 | `exports/` | Only the export that you want to import |
 | `exports/settings-and-accounts/` | Not needed: `config` and `accounts` hold the same. The files help without an export. |
 | `model-exports/` | Only a model that you exported as files in Luntu and want to [move](#move-a-local-model) |
-| `.venv/`, `dist/`, `luntu-package/`, `logs/`, `state/`, `tests/`, lock and counter files | No: they belong to this host, and loaf makes them again |
+| `.venv/`, `dist/`, `luntu-package/`, `logs/`, `state/`, `tests/`, `runtimes.json`, lock and counter files | No: they belong to this host, and loaf makes them again |
 
 Run `loaf setup` while online before the export, so that the install cache is complete.
 
@@ -368,7 +369,7 @@ archive.
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/`, or `dist/install-cache/` in the Debian system deployment |
 | `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[luntu] prepare = true`) and OpenLIT images when available locally | The Docker image store |
-| `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
+| `models` | Ollama blobs, manifests and saved Modelfiles, without the host's [GPU kernel cache](configuration.md#gpu-kernel-cache) | The `models` volume, merged |
 | `models-research` | The safetensors research models with their `loaf-model.json` manifests | The `models-research` volume, also in another namespace. What is missing is added |
 | `datasets-hub` | The datasets that Luntu downloaded | `hub/` of the `research-datasets` volume, also in another namespace. What is missing is added |
 | `datasets-own` | The datasets that Luntu's accounts uploaded, imported or prepared | `accounts/` of the `research-datasets` volume, new or empty, also in another namespace |
@@ -750,7 +751,9 @@ volume. Publishing files and rolling back a source import can require
 short-lived staging on the destination filesystem.
 
 Both commands report per-member progress on standard error. Interactive
-terminals show a live bar and ETA when the total is known. Docker exports
+terminals show a live bar and ETA when the total is known. For the first
+seconds, the ETA comes from the rate of earlier transfers of the same kind and
+is marked `~` ([runtimes file](configuration.md#runtimes-file)). Docker exports
 show bytes transferred, rate, and elapsed time while they stream. Redirected
 logs get periodic updates and a final line for each stage. While Docker prepares
 an image export or pauses its stream, the meter shows `waiting for Docker`.

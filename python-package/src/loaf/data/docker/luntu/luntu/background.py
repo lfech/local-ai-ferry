@@ -93,6 +93,12 @@ async def sync_runs(luntu: Luntu):
                                     "checkpoint": path})
                 fields["model"] = path
                 fields["arguments"] = jobs.with_result({"arguments": run["arguments"] or {}}, result["checkpoint"])["arguments"]
+            if run["type"] in jobs.TRAIN_TYPES.values():
+                # LTS-8: a training with Lotse modules names its phase (the reference statistics, then training).
+                if answer["status"] in ACTIVE and answer.get("phase"):
+                    luntu.phases[run["id"]] = answer["phase"]
+                else:
+                    luntu.phases.pop(run["id"], None)
             if run["type"] in (jobs.PREPARE_TYPE, jobs.GENERATE_TYPE, jobs.EXPORT_TYPE, jobs.EVALUATE_TYPE, jobs.PROMOTE_TYPE, "download"):
                 if answer["status"] in ACTIVE:
                     if isinstance(answer.get("progress"), (int, float)):

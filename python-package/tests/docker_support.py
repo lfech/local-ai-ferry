@@ -12,10 +12,6 @@ from loaf.testing import Precondition
 from tests import DATA, ROOT
 
 
-# Docker and accelerator suites stay opt-in so default discovery needs no daemon.
-DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
-CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
-GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 # The downloader, serving and WebUI images of the default deployment. LOAF_TEST_TAG selects other ones, so that new images
 # are tested before they get the tag that a running deployment uses.
 TEST_TAG = os.environ.get("LOAF_TEST_TAG", "latest")
@@ -134,7 +130,7 @@ def gpu_settings():
     """The GPU runtime of the model workflow: loaf test passes the GPU vendor of [images] ollama_mode and its platform settings."""
     rocm = os.environ.get("GPU_BACKEND", "cuda") == "rocm"
     return config.Settings(ollama_mode="rocm" if rocm else "cuda13",
-                           ollama_image="ollama/ollama:0.40.18-rocm" if rocm else config.OLLAMA_IMAGE,
+                           ollama_image="ollama/ollama:0.40.26-rocm" if rocm else config.OLLAMA_IMAGE,
                            gpu_platform=os.environ.get("GPU_PLATFORM", "auto"),
                            rocdxg_dir=Path(os.environ.get("ROCDXG_DIR", "/opt/rocm")),
                            rocr_visible_devices=os.environ.get("ROCR_VISIBLE_DEVICES", ""))

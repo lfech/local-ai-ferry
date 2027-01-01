@@ -21,6 +21,7 @@ from tests import DATA
 from tests.test_luntu_runner import FAKE_SCHEMA, MODEL_INFO  # noqa: F401
 
 import loaf.actor  # noqa: E402
+from loaf.testgroups import optional
 
 LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
@@ -1728,6 +1729,7 @@ class SourceFolderTests(ApiTestCase):
         self.assertEqual(detail["report"]["rows"], 1)
         self.assertEqual((await self.get(f"runs/{answer['id']}"))["status"], "succeeded")
 
+    @optional("slow")
     async def test_a_running_prepare_shows_its_progress_in_runs_sources_and_events(self):
         answer = await self.post("sources/repo/prepare", {}, expect=201)
         progress = {"prepare_progress": {"phase": "convert", "done": 1, "total": 2}}
@@ -3412,6 +3414,7 @@ class TrainingWorkflowTests(ApiTestCase):
         await self.api("GET", f"runs/compare?a={a['id']}&b=r-dl", expect=400)
 
     # r.all: the detail and the live log of every account's run, read only.
+    @optional("slow")
     async def test_a_viewer_reads_the_runs_of_other_accounts(self):
         project, dataset = await self.dataset()
         run, _ = await self.lora_run(project, dataset)
@@ -3783,6 +3786,7 @@ def parse_events(text):
 
 
 class EventTests(ApiTestCase):
+    @optional("slow")
     async def test_a_finished_run_replays_its_log_metrics_and_ends(self):
         project = await self.project()
         _, upload = await self.upload(project)
@@ -3813,6 +3817,7 @@ class EventTests(ApiTestCase):
                               if False else await (await self.api("GET", f"runs/{run['id']}/events")).text())
         self.assertEqual(events, [("status", {"status": "failed"})])
 
+    @optional("slow")
     async def test_a_running_run_streams_new_lines_until_it_ends(self):
         project = await self.project()
         _, upload = await self.upload(project)
@@ -3909,6 +3914,7 @@ class OnlineDownloadTests(ApiTestCase):
         await self.post("downloads", {"kind": "dataset", "repository": "a/b"}, expect=400)
         self.assertEqual(self.luntu.store.runs("alice"), [])
 
+    @optional("slow")
     async def test_a_download_streams_the_runners_log(self):
         answer = await self.post("downloads", {"kind": "model", "repository": "a/b"}, expect=201)
         self.runner.statuses[answer["id"]] = job_status("running")

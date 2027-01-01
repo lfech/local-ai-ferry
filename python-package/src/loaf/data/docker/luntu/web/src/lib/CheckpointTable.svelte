@@ -11,6 +11,7 @@
 	import Pager from './Pager.svelte';
 	import { Sort } from './sort.svelte';
 	import SortHead from './SortHead.svelte';
+	import { loadLotse, lotseState } from './lotse.svelte';
 
 	// The checkpoints of a training or of one step with their measured values. Columns without a value are left out.
 	// The values that decide stand first; the others follow on request. `from` names the training step of a checkpoint where
@@ -38,6 +39,14 @@
 	const course = $derived(courses.find((s) => s.id === picked) ?? courses.at(-1));
 
 	const keys = $derived([...new Set(checkpoints.flatMap((c) => Object.keys(c.eval ?? {})))]);
+	// Lotse (rule 11): a checkpoint that a module changed after training is marked; its training-time evaluation values
+	// were measured before the change.
+	$effect(() => { if (checkpoints.some((c) => c.lotse?.modules?.length)) void loadLotse(); });
+	const changedBy = (c: Checkpoint) => (c.lotse?.modules ?? []).map((id) => {
+		const m = lotseState.manifest?.modules.find((x) => x.id === id);
+		return (m ? lotseState.manifest!.slots.find((s) => s.id === m.slot)?.title ?? m.title : id).toLowerCase();
+	}).join(', ');
+	const before = (c: Checkpoint, label: string) => !!c.lotse?.modules?.length && keys.some((k) => evalLabel(k) === label);
 	type Column = { label: string; raw: (c: Checkpoint) => string | number | null | undefined; unit?: string; more?: boolean };
 	const known = $derived(([
 		...(from ? [{ label: 'From', raw: from }] : []),
@@ -100,9 +109,10 @@
 					<td class="nowrap">
 						<span class="mono" title={c.path}>{checkpointName(c.path)}</span>
 						{#if c.best}<span class="pill succeeded" title="The best evaluation of its step" data-testid="checkpoint-best">best</span>{/if}
+						{#if c.lotse?.modules?.length}<span class="pill lotse" title={c.lotse.text ?? 'A Lotse module changed this checkpoint after training; its evaluation values are from before the change.'} data-testid="checkpoint-lotse">changed by Lotse: {changedBy(c)}</span>{/if}
 						<button class="btn ghost icon-btn" title="Copy the path {c.path}" aria-label="Copy the path of {checkpointName(c.path)}" onclick={() => copy(c.path)}><Icon name={copied === c.path ? 'check' : 'copy'} size={14} /></button>
 					</td>
-					{#each columns as column (column.label)}<td class="n">{#if column.label === 'From' && job && c.run_id !== undefined}<a class="nowrap" href="#/jobs/{c.run_id}" title="Open the job">{shown(column, c)}</a>{:else}{shown(column, c)}{/if}</td>{/each}
+					{#each columns as column (column.label)}<td class="n" class:stale={before(c, column.label)} title={before(c, column.label) ? 'before the change by Lotse' : undefined}>{#if column.label === 'From' && job && c.run_id !== undefined}<a class="nowrap" href="#/jobs/{c.run_id}" title="Open the job">{shown(column, c)}</a>{:else}{shown(column, c)}{/if}</td>{/each}
 					<td class="keep"><div class="btns">
 						{#if job && !from && c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}
 						{#if can('r.run') && !c.read_only}
@@ -124,4 +134,7 @@
 	.tools:not(:has(.seg, .all)) { display: none; }
 	.all { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 	.n { font-variant-numeric: tabular-nums; }
+	.stale { color: var(--muted); }
+	.stale::after { content: ' (before the change)'; font-size: 11px; }
+	.pill.lotse { color: var(--accent); }
 </style>

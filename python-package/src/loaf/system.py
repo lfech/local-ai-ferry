@@ -12,7 +12,7 @@ import shutil
 import socket
 from typing import Any, Sequence
 
-from . import accounts, assets, config, controls, insight, inventory, luntu, models, packagelocks, services, store, training, transfer
+from . import accounts, assets, config, controls, insight, inventory, lotse, luntu, models, packagelocks, services, store, training, transfer
 from .engine import Engine, EngineError
 from .store import RemoteStore, Store
 from .typed import present
@@ -39,7 +39,8 @@ VOLUMES = {
 }
 # The services behind each switch of the General section, and the image that it needs besides theirs.
 SWITCHES = {"openwebui.enabled": ("webui",), "open_terminal.enabled": ("terminal",), "mcpo.enabled": ("mcpo",), "searxng.enabled": ("web-search",),
-            "luntu.enabled": ("runner",), "luntu.prepare": (), "openlit.enabled": ("openlit", "clickhouse"),
+            "luntu.enabled": ("runner",), "luntu.prepare": (), "luntu.lotse": (), "luntu.lotse_trl": (), "luntu.lotse_engine": (),
+            "luntu.lotse_vllm": (), "openlit.enabled": ("openlit", "clickhouse"),
             "openlit.telemetry_enabled": ("telemetry",)}
 SWITCH_IMAGES = {"luntu.enabled": "swift", "luntu.prepare": "dataprep"}
 
@@ -232,6 +233,7 @@ class View:
 
     def configuration(self, building: Sequence[str]) -> dict:
         defaults, applied, pending = self.defaults(), self.store.applied(), self.store.pending()
+        report = lotse.report(Path(self.scope.project_dir), self.settings)
         sections = []
         for section in controls.SECTIONS:
             rows = []
@@ -247,11 +249,17 @@ class View:
                     entry["choices"] = list(row.choices)
                 if section.id == "general":
                     entry["state"], entry["tone"] = self.switch_state(row.key, building)
+                if (backend := report["backends"].get(lotse.BACKEND_KEYS.get(row.key, ""))) is not None:
+                    # A training backend of Lotse shows its state's sentence, also while its switch is off.
+                    entry["state"] = backend["reason"]
+                    entry["tone"] = "ok" if backend["state"] == "ready" else "muted" if backend["state"] == "off" else "warn"
                 rows.append(entry)
             sections.append({"id": section.id, "title": section.title, "help": section.help, "switch": section.switch,
                              "enabled": section.switch is None or self.texts.get(section.switch) == "true",
                              "recreates": [services.SERVICE[name].name for name in section.services], "settings": rows})
-        return {"sections": sections, "pending": [name for name in pending if name in controls.ROWS]}
+        # Lotse's release and the administrator's plugins, with the reason why each broken plugin is left out (LTS-3).
+        return {"sections": sections, "pending": [name for name in pending if name in controls.ROWS],
+                "lotse": report}
 
     # What this release ships, beside every setting.
     def defaults(self) -> dict[str, str]:

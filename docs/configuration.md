@@ -20,7 +20,7 @@ Configuration pages. There is no user-facing settings file to edit and no
 CLI configuration write or sync. `loaf config list` only prints the settings
 and their source.
 
-Two internal files carry the packaged defaults:
+Two packaged files carry the defaults:
 
 - `luntu.ini` is the initial seed of Luntu's settings database and holds every
   deployment setting. Setup does not copy it into a project; the packaged
@@ -102,6 +102,24 @@ logs, test results, builds, a checkout's virtualenv and the project lock.
 
 The first command that writes creates the folder. loaf never uses a settings folder as the project, so a
 command that runs in `config/` stops and asks for the project's folder.
+
+#### Runtimes file
+
+`runtimes.json` in the data folder (`/var/lib/loaf/dist/runtimes.json` for the Debian system deployment) keeps the
+measured runtimes that loaf's estimates come from:
+
+| Section | What it measures | Used for |
+| --- | --- | --- |
+| `steps` | Each status line step of a command, by the command's log name | The bar and ETA of a step that took 15 s or more before |
+| `transfers` | The rate in bytes per second of each kind of transfer: `hash`, `check`, `unpack`, `compress`, `archive`, `docker-save`, `docker-load` | The ETA of a transfer bar until its own rate settles (marked `~`), and the total ETA of a Luntu backup or restore |
+| `tests` | Each test case of `loaf test` | The order and the ETA of the test run |
+
+Each entry keeps a moving average, the last sample, the shortest and longest one, the number of runs and when it last
+changed. A transfer counts once per command and kind, and only when it moved at least 1 MiB for at least half a
+second. A Luntu backup measures this host with a small probe only while a kind of its stages has no rate yet. The file
+belongs to this host: exports leave it out, and deleting it only loses the estimates. The step timings
+(`logs/*.timings.json`) and test timings (`tests/runtime_measurements.json`) of an older launcher move into it with the
+next update.
 
 `[transfer] archive_version_min` names the oldest archive format that import
 accepts. This release writes and accepts format 7, and 8 for encrypted exports. Archives of an older format need the launcher in their
@@ -188,14 +206,14 @@ Compose project builds the selected recipe for both the downloader and the infer
 | `ollama_mode` | Runtime |
 | --- | --- |
 | `cuda13` | CPU and CUDA 13 (the code default). GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
-| `cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579 (the shipped setting). GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
+| `cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579. GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
 | `cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
 | `full` | The upstream image unchanged as the runtime base, with CUDA 12 and 13 and the same driver requirements. |
 | `rocm` | AMD ROCm, experimental: the ROCm recipe and ROCm serving. Needs the `-rocm` tag below. |
 
-`ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.18-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
+`ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.26-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
 
-The compact recipes copy runtime files from Ollama 0.40.18. The first
+The compact recipes copy runtime files from Ollama 0.40.26. The first
 build can fetch the full upstream source image. The annotated sizes in the
 internal `luntu.ini` seed refer to the resulting images. `loaf upgrade`
 refreshes the images used by the selected recipe.
@@ -220,14 +238,14 @@ These versions were tested together:
 
 | Image | Version |
 | --- | --- |
-| Ollama | 0.40.18 |
+| Ollama | 0.40.26 |
 | Open WebUI | 0.14.3 (slim) |
-| Open Terminal | 0.17.20 (slim) |
-| SearXNG | 2026.12.26-34c191342 |
-| MCPO | 0.0.21 on Python 3.12, with Node 24.24.0 and uv 0.13.10 |
+| Open Terminal | 0.19.5 (slim) |
+| SearXNG | 2027.1.1-d2cb973ba |
+| MCPO | 0.0.21 on Python 3.15, with Node 26.15.1 and uv 0.14.0 |
 | OpenLIT | 2.3.0 |
-| ClickHouse | 26.3.62.3 |
-| OpenTelemetry Collector | 0.166.0 |
+| ClickHouse | 26.12.14.7 |
+| OpenTelemetry Collector | 0.167.0 |
 
 Ollama's store moves only to the same or a newer Ollama. A serving start, a
 download or an import with an older Ollama than the one that last used the
@@ -252,14 +270,11 @@ store fails before it changes any model.
   is on, Compose can also read `CUDA_VISIBLE_DEVICES` from `.env`. Use
   comma-separated NVIDIA device IDs or UUIDs. `ROCR_VISIBLE_DEVICES` and
   `rocr_visible_devices` work the same way for AMD GPUs.
-- For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
-  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`, `RUN_BROWSER_TESTS`,
-  `RUN_RESEARCH_TESTS`,
-  `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
+- For `loaf test`, an exported `ALLOW_LEGACY_TERMINAL_BRIDGE` or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. `LOAF_TEST_JOBS` overrides
-  `[tests] jobs` with a positive worker count. The
-  CPU and GPU model workflows also require the Docker check; with both enabled, the model
-  workflow runs on CPU and then on GPU. The legacy bridge option runs the
+  `[tests] jobs` with a positive worker count. Words of `loaf test` select the optional tests, such as
+  `loaf test docker` or `loaf test cpu gpu`; no setting or variable does ([loaf test](cli-help.md#test)).
+  The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
 
 [Modelfile checks](transfer.md#check-saved-modelfiles-during-export) ·
@@ -377,31 +392,31 @@ a file for you to check and save. The internal
 | `[launcher] models_file` | blank | The `models.ini` of the highest settings layer applies. |
 | `[launcher] wait_timeout` | `300` | Covers a first start with model imports. `0` waits without a limit; at most one week, because Compose refuses longer waits. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
-| `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
-| `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
+| `[images] ollama_image` | `ollama/ollama:0.40.26` | The upstream base that the Ollama recipe patches. |
+| `[images] ollama_image_hash` | `668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5` | Pins the base by digest; empty leaves the tag unpinned. |
 | `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in Luntu's Configuration page for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.14.3-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
 | `[images] webui_image_hash` | `89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47` | Pins the Open WebUI base by digest. |
-| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[luntu]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
-| `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
-| `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
-| `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.36.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[luntu]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
+| `[images] vllm_image_hash` | `690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2` | Pins the vLLM base by digest. |
+| `[images] swift_image` | `python:3.14-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
+| `[images] swift_image_hash` | `6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0` | Pins the Python base by digest. |
 | `[images] swift_mode` | `cuda-slim` | `cuda-slim` builds on `swift_image` with pinned vLLM wheels and uses the GPUs (9.3 GB); `cuda` builds on the complete `vllm_image` (26.8 GB); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. Each built variant stays until you delete it; Luntu's Images page switches between them. [Research](research.md#export-a-checkpoint) |
-| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
-| `[images] terminal_server_image_hash` | `e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pins the Open Terminal base by digest. |
-| `[images] web_search_image` | `searxng/searxng:2026.12.26-34c191342` | Pinned for repeatable builds. |
-| `[images] web_search_image_hash` | `65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b` | Pins the SearXNG base by digest. |
+| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.19.5-slim` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] terminal_server_image_hash` | `43cfa27f5cfa271f1806838040de3b33e9494274893f3a175a9dd164b4f6605b` | Pins the Open Terminal base by digest. |
+| `[images] web_search_image` | `searxng/searxng:2027.1.1-d2cb973ba` | Pinned for repeatable builds. |
+| `[images] web_search_image_hash` | `2ed146987413cda5e82eda3406d5d4e037a5adb2b7b8ab6d43a116761412c3b1` | Pins the SearXNG base by digest. |
 | `[images] openlit_image` | `ghcr.io/openlit/openlit:2.3.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
 | `[images] openlit_image_hash` | `c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9` | Pins the OpenLIT base by digest. |
-| `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.3.62.3` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
-| `[images] openlit_clickhouse_image_hash` | `de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a` | Pins the ClickHouse base by digest. |
-| `[images] telemetry_image` | `otel/opentelemetry-collector:0.166.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[openlit] telemetry_enabled`. A newer 0.x release may rename metrics that `loaf status` reads. |
-| `[images] telemetry_image_hash` | `5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334` | Pins the collector base by digest. |
+| `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.12.14.7` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
+| `[images] openlit_clickhouse_image_hash` | `a26299cbd773b278125b46f692609c7472f1f49cb4713d4b6a2e649b9f0a66fa` | Pins the ClickHouse base by digest. |
+| `[images] telemetry_image` | `otel/opentelemetry-collector:0.167.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[openlit] telemetry_enabled`. A newer 0.x release may rename metrics that `loaf status` reads. |
+| `[images] telemetry_image_hash` | `5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83` | Pins the collector base by digest. |
 | `[images] mcpo_version` | `0.0.21` | The MCPO release. The shipped one builds from the lock inside loaf. Another one is locked with hashes once, online, by `loaf upgrade mcpo` (or Luntu's Images page), into `mcpo.lock` in the settings folder; the lock travels with the config export and later builds, also offline, reuse it. Offline without a lock the build refuses. |
-| `[images] dataprep_image` | `python:3.12-slim-trixie` | The Python base of the `loaf/dataprep` worker (`[luntu] prepare`). It must stay Python 3.12, which the locks of Docling and Data-Juicer resolve for. |
-| `[images] dataprep_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the dataprep Python base by digest. |
+| `[images] dataprep_image` | `python:3.13-slim-trixie` | The Python base of the `loaf/dataprep` worker (`[luntu] prepare`). It must stay Python 3.13, which the locks of Docling and Data-Juicer resolve for (a hold: Data-Juicer pins dill 0.3.8, which fails on Python 3.14 and later). |
+| `[images] dataprep_image_hash` | `8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f` | Pins the dataprep Python base by digest. |
 | `[images] docling_version` | `2.159.1` | The Docling release of the worker. The shipped one builds from the lock inside loaf. Another one is locked with hashes once, online, by `loaf upgrade dataprep` (or Luntu's Images page), into `docling.lock` in the settings folder; the lock travels with the config export and later builds, also offline, reuse it. Offline without a lock the build refuses. A release may rename operators or models, and its dependencies must fit PyTorch 2.14.0, which loaf holds. |
-| `[images] datajuicer_version` | `1.6.4` | The Py-Data-Juicer release of the worker, locked like Docling into `datajuicer.lock`. The build checks that every operator of the recipe loads. |
+| `[images] datajuicer_version` | `1.6.5` | The Py-Data-Juicer release of the worker, locked like Docling into `datajuicer.lock`. The build checks that every operator of the recipe loads. |
 | `[images] gitleaks_version` | `8.30.1` | The gitleaks release of the worker. Another one is locked online into `gitleaks.lock`, which holds the SHA-256 of its `linux_x64` archive from the release's checksums file; the build verifies the download against it. The rules stay loaf's pinned `gitleaks.toml`. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
@@ -462,6 +477,12 @@ a file for you to check and save. The internal
 | `[luntu] sources_dir` | `data/datasets` | The folder of dataset sources: each subfolder is one source, which Luntu lists at `/sources`, read-only, without a copy. Relative to the project (the system deployment: to its data directory, `/var/lib/loaf/datasets`); loaf creates the default folder when Luntu starts. Blank turns it off, and Luntu then takes only uploads. [Datasets](research.md#datasets) |
 | `[luntu] prepare` | `false` | `true` builds the `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA) and lets Luntu prepare a source subfolder that holds documents, code or tables into a training corpus, offline: Docling converts, gitleaks drops files with secrets, Data-Juicer cleans. Needs `sources_dir`. [Prepare](research.md#prepare-a-source-folder) |
 | `[luntu] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one training job at a time on them: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
+| `[luntu] lotse` | `false` | `true` lets training steps run [Lotse](research.md#lotse) modules, which limit what fine-tuning and continued pre-training forget: the job runner then starts `python -m lotse train` around MS-SWIFT with the same arguments. Needs `[luntu] enabled`. No image is built for it: loaf copies its pinned Lotse release into the training volume while research is enabled. Off, a step with modules is refused with that reason. |
+| `[luntu] lotse_plugins` | blank | A host folder with the administrators' own Lotse modules, one `<id>.py` with a literal `MANIFEST` each. Relative to the project like `sources_dir`. Each start of Luntu copies its files beside the Lotse release and removes the copies of files that left the folder; the Configuration page names every plugin that Lotse left out and why. Blank adds none. [Lotse](research.md#lotse) |
+| `[luntu] lotse_trl` | `false` | `true` lets training steps choose TRL as their training backend instead of MS-SWIFT, which is always on. Needs `[luntu] lotse` and the TRL image, which this release does not build yet: until then the Configuration page and the Lotse panel show TRL as not built, and a step on TRL does not start. A step never falls back to MS-SWIFT. [Lotse](research.md#lotse) |
+| `[luntu] lotse_engine` | `false` | `true` lets training steps choose the Lotse engine as their training backend. Needs `[luntu] lotse`, an NVIDIA GPU and an engine build in `lotse_engine_dir`; it runs in the MS-SWIFT worker image. Each missing part is named as the engine's state. [Lotse](research.md#lotse) |
+| `[luntu] lotse_vllm` | `false` | `true` lets Lotse modules that generate text use vLLM instead of the model's own generation. vLLM cannot train. Needs `[luntu] lotse` and a GPU variant of the worker image (`swift_mode` `cuda-slim` or `cuda`). [Lotse](research.md#lotse) |
+| `[luntu] lotse_engine_dir` | `data/lotse-engine` | The host folder of the Lotse engine build: `engine.json` with the engine's version, the Lotse version that it belongs to and the SHA-256 of each file, and the files that it names. Relative to the project like `sources_dir`. A missing folder makes the engine unavailable and never stops a start of loaf. [Lotse](research.md#lotse) |
 | `[openlit] telemetry_enabled` | `false` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
 | `[openlit] telemetry_retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
 | `[openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile. Switch it in Luntu under Configuration, General. |
@@ -469,15 +490,7 @@ a file for you to check and save. The internal
 | `[openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
-| `[tests] jobs` | `2` | Independent end-to-end suites that run at once; `1` runs sequentially. |
-| `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
-| `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
-| `[tests] run_cpu_tests` | `false` | Opt-in: downloads and runs a model on the CPU. |
-| `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
-| `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
-| `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
-| `[tests] run_browser_tests` | `false` | Opt-in: needs Docker, an NVIDIA GPU and internet access, and trains two small models. |
-| `[tests] run_research_tests` | `false` | Opt-in: Luntu's research and training without Docker, about a minute. |
+| `[tests] jobs` | `2` | Independent tests of the Docker, network, CPU, GPU, browser and power-loss parts that run at once; `1` runs them one after the other. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |
@@ -543,3 +556,24 @@ model with its `loaf-model.json`. The disposable import containers of `loaf down
 separate volume names such as `loaf-v1-2-3-models` with the same mount paths.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) · [Docker resources](cli-help.md#docker)
+
+### GPU kernel cache
+
+The CUDA 13 build of Ollama 0.40.18 carries its GPU kernels only as PTX, which the NVIDIA driver compiles for the GPU
+when a model first uses them. Both serving services keep the compiled kernels in `cache/cuda/` of the `models` volume
+(`CUDA_CACHE_PATH=/ollama/cache/cuda`, `CUDA_CACHE_MAXSIZE=4294967296`, the driver's limit), so only the first start
+on a host waits for the compilation. On an RTX 4070 Ti SUPER the first answer of a new container took about 100 s
+without the cache and under 3 s with it; the cache of one model is about 25 MB.
+
+The driver does not check its cache: an entry that a crash or power loss left short fails every model load with
+`device kernel image is invalid`. The startup wrapper therefore marks the cache in use and removes the mark only after
+a requested stop. A start that finds the mark, after a crash, a kill or a power loss, clears the cache and compiles
+again.
+
+The cache belongs to this host's GPU and driver: no export or backup carries `cache/`, and an import keeps the
+destination's. By NVIDIA's documentation the driver compiles again after a driver upgrade. `loaf docker prune --cache`
+clears the cache while Ollama is stopped; `loaf docker rm volumes` removes it with the volume. ROCm serving sets no
+cache: HIP builds carry code objects compiled for each supported GPU.
+
+[CUDA just-in-time compilation](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#just-in-time-compilation) ·
+[CUDA environment variables](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#cuda-environment-variables)

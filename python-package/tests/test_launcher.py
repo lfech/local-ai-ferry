@@ -309,7 +309,8 @@ class HelpTests(unittest.TestCase):
             "import": ("--yes", "--archive PATH", "--delete"),
             "model import": ("--as NAME", "--models-file PATH"),
             "stop": ("--no-remove-containers",),
-            "test": ("--config-dir PATH", "--badges", "--cpu", "--check-deps"),
+            "test": ("--config-dir PATH", "--badges", "--check-deps", "--dry-run", "--full", "--max-runtime DURATION",
+                     "--max-total-runtime DURATION", "last|failed|PART|GROUP|TEST"),
         }
 
         for command, expected in flags.items():

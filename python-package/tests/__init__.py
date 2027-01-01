@@ -29,6 +29,9 @@ if "TMPDIR" not in os.environ:
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent.parent
 DATA = assets.DATA_DIR
+# What end-to-end tests keep between runs, such as the power-loss machine's image record and the browser test's models;
+# loaf clean removes it.
+CACHE = assets.data_path(ROOT, Path("dist/tests/cache"))
 
 
 # Hermetic Git environment for tests that create temporary repositories.

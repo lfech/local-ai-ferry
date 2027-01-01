@@ -139,8 +139,28 @@ install -m 644 "$debian/lintian-overrides" "$root/usr/share/lintian/overrides/lo
     printf 'Upstream-Name: Local AI Ferry\nSource: %s\n\nFiles: *\n' "$homepage"
     printf 'Copyright: %s\n' "$(sed -n '1s/^Copyright (c) //p' LICENSE.txt)"
     printf 'License: BSD-3-Clause\n'
-
     sed -n '3,$p' LICENSE.txt | sed -e 's/^$/./' -e 's/^/ /'
+
+    # The two Open WebUI example functions by Fu-Jie keep their MIT notice.
+    examples=usr/lib/python3/dist-packages/loaf/data/docs/examples/functions
+    fu_jie="$site/loaf/data/docs/examples/functions/LICENSE.fu-jie.txt"
+    printf '\nFiles: %s/markdown_normalizer.py %s/metadata_id_debug.py\n' "$examples" "$examples"
+    printf 'Copyright: %s\n' "$(sed -n 's/^Copyright (c) //p' "$fu_jie" | head -n 1)"
+    printf 'License: MIT\n'
+    sed -n '/^Permission/,$p' "$fu_jie" | sed -e '${/^$/d;}' -e 's/^$/./' -e 's/^/ /'
+
+    # The standalone executable embeds a CPython runtime; its own LICENSE.txt lists every notice of it.
+    if [[ -f "$site/loaf/data/standalone/loaf" ]]; then
+        printf '\nFiles: usr/lib/python3/dist-packages/loaf/data/standalone/loaf\n'
+        printf 'Copyright: %s and the authors of the bundled components\n' \
+            "$(sed -n '1s/^Copyright (c) //p' LICENSE.txt)"
+        printf 'License: BSD-3-Clause and PSF-2.0 and Apache-2.0 and MIT and MPL-2.0 and LGPL-3.0\n'
+        printf ' The executable carries loaf under BSD-3-Clause, the CPython runtime of\n'
+        printf ' Python Build Standalone (PSF-2.0, OpenSSL under Apache-2.0, permissive\n'
+        printf ' libraries), and pip and setuptools (MIT, with MPL-2.0 and LGPL-3.0 parts\n'
+        printf ' in source form). Run "loaf --license" or see LICENSE.txt of the release\n'
+        printf ' for the full notices and source locations.\n'
+    fi
 } > "$root/usr/share/doc/loaf/copyright"
 
 # Generate a reproducible changelog and install the PRERM script.

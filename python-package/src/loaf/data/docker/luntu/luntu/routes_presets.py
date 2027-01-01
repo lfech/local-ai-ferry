@@ -5,7 +5,7 @@ import json
 
 from aiohttp import web
 
-from . import autobatch, datasets, jobs, presetgen, recipes
+from . import autobatch, datasets, jobs, lotse, presetgen, recipes
 from .common import ApiError, fail
 from .handlers import body, Handlers, route
 from .store import now
@@ -121,6 +121,18 @@ class PresetRoutes(Handlers):
         fields, swift = await self.fields()
         typed, problems = presetgen.check_sections(read.get("sections", {}), fields)
         errors += problems
+        # LTS-5, RUI-27: each command's Lotse block is checked against the manifest; the step asks for the reference.
+        blocks: dict[str, dict] = {}
+        if read.get("lotse"):
+            try:
+                manifest = await self.luntu.lotse_manifest()
+            except ApiError:
+                manifest = None
+            for each, raw_block in read["lotse"].items():
+                block, block_problems = lotse.file_block(raw_block, each, manifest)
+                errors += block_problems
+                if block is not None:
+                    blocks[each] = block
         if command is not None and command not in typed and not errors:
             errors.append(f"the file has no values for {command}")
         if errors:
@@ -131,8 +143,9 @@ class PresetRoutes(Handlers):
         if read["swift_version"] and swift and read["swift_version"] != swift:
             warnings.append(f"The file was made for MS-SWIFT {read['swift_version']}; every value was checked against "
                             f"MS-SWIFT {swift}, which this Luntu runs.")
-        saved = self.store.save_presets(request["account"], read["name"], typed) if save else None
+        saved = self.store.save_presets(request["account"], read["name"], typed, blocks) if save else None
         return web.json_response({"name": read["name"], "description": read["description"], "commands": typed,
+                                  **({"lotse": blocks} if blocks else {}),
                                   "saved": saved is not None, "presets": saved or [], "warnings": warnings},
                                  status=201 if save else 200)
 
@@ -152,6 +165,7 @@ class PresetRoutes(Handlers):
         except ApiError:
             swift = None
         document = presetgen.to_file(name, "", {row["command"]: row["overrides"] for row in rows}, swift_version=swift,
-                                     created=max(row["created"] for row in rows))
+                                     created=max(row["created"] for row in rows),
+                                     lotse={row["command"]: row.get("lotse") for row in rows})
         return web.json_response(document, headers={
             "Content-Disposition": f'attachment; filename="{presetgen.file_name(name)}"'})

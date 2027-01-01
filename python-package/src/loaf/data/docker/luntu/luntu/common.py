@@ -45,6 +45,8 @@ class Settings:
     guard_key_file: str = "/run/secrets/luntu-guard-key"
     online: bool = False
     prepare: bool = False
+    # [luntu] lotse: whether a training step may run Lotse modules (LTS-1).
+    lotse: bool = False
     poll_seconds: float = 2.0
 
     @classmethod
@@ -59,7 +61,8 @@ class Settings:
                    guard_url=env.get("LOAF_LUNTU_GUARD", "http://luntu-guard:8091"),
                    guard_key_file=env.get("LOAF_LUNTU_GUARD_KEY_FILE", "/run/secrets/luntu-guard-key"),
                    online=env.get("LOAF_RESEARCH_UI_ONLINE") == "true",
-                   prepare=env.get("LOAF_RESEARCH_UI_PREPARE") == "true")
+                   prepare=env.get("LOAF_RESEARCH_UI_PREPARE") == "true",
+                   lotse=env.get("LOAF_RESEARCH_UI_LOTSE") == "true")
 
 
 class RunnerUnavailable(Exception):

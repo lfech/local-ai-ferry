@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { scale } from './scale.mjs';
 import { createSystem } from './system.mjs';
 import { presetRoute } from './presets.mjs';
+import { OFF_ERROR, manifest as lotseManifest, enabled as lotseEnabled, backends as lotseBackends, fileBlock, lotsePlanText, lotseProblems, lotseRoute, needsLotse, notReady, demoPage, resetBackends, setBackends } from './lotse.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', 'build');
@@ -134,14 +135,18 @@ const newestCheckpoint = (run) => {
 	const found = runCheckpoints(run);
 	return found.length ? found.reduce((best, next) => ((next.step ?? 0) > (best.step ?? 0) ? next : best)) : null;
 };
-const resultCheckpoint = (run) => runCheckpoints(run).find((c) => c.best) ?? newestCheckpoint(run);
+const resultCheckpoint = (run) => runCheckpoints(run).find((c) => c.lotse?.modules?.length) ?? runCheckpoints(run).find((c) => c.best) ?? newestCheckpoint(run); // Lotse's changed checkpoint is the result
 const BUILTIN = [
 	['DoRA', { use_dora: true }, 'Weight-decomposed LoRA: often a little better than LoRA at the same rank, somewhat slower.'],
 	['rsLoRA', { use_rslora: true, lora_alpha: 11 }, 'Rank-stabilized scaling (alpha / sqrt(rank)): keeps higher ranks stable.'],
-	['NEFTune', { neftune_noise_alpha: 5 }, 'Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets.']];
+	['NEFTune', { neftune_noise_alpha: 5 }, 'Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets.'],
+	// A built-in bundle of Lotse modules (no MS-SWIFT arguments of its own), as the Lotse proposal suggests.
+	// Built-in presets carry no reference text, and only modules marked ready: with today's manifest it is not listed.
+	['Protect knowledge', {}, 'Lotse: protected input directions and Fisher pull-back, both from the reference statistics.',
+		{ modules: { 'input-projection': {}, 'fisher-pullback': {}, statistics: {} }, reference: null }]];
 // As luntu/recipes.py builtin_presets: rsLoRA's alpha differs for pt; without a command, those of every command.
-const builtins = (command) => command ? BUILTIN.filter(([name]) => name !== 'NEFTune' || command === 'sft').map(([name, overrides, description]) =>
-	({ name, command, builtin: true, overrides: name === 'rsLoRA' && command === 'pt' ? { ...overrides, lora_alpha: 8 } : overrides, description })) : ['pt', 'sft', 'rlhf'].flatMap(builtins);
+const builtins = (command) => command ? BUILTIN.filter(([name, , , lotse]) => (name !== 'NEFTune' || command === 'sft') && (!lotse || (lotseRoute('GET', 'lotse', 'manifest')?.[0] === 200 && !notReady(lotse).length))).map(([name, overrides, description, lotse]) =>
+	({ name, command, builtin: true, overrides: name === 'rsLoRA' && command === 'pt' ? { ...overrides, lora_alpha: 8 } : overrides, description, ...(lotse ? { lotse } : {}) })) : ['pt', 'sft', 'rlhf'].flatMap(builtins);
 const defaultExportName = (run) => {
 	const project = fx.projects.find((p) => String(p.id) === String(run?.project));
 	const source = String(run?.model ?? '').split('/').filter(Boolean).pop() ?? '';
@@ -245,6 +250,7 @@ function plan(b) {
 	if (b.val_dataset && ids.includes(String(b.val_dataset))) errors.push('the validation dataset must not be one of the training datasets');
 	if (b.model !== '@result' && !fx.models.some((m) => m.path === b.model && m.readable) && !fx.checkpoints.some((c) => c.path === b.model)) errors.push(`model ${b.model} is not available: not listed`);
 	for (const k of Object.keys(o)) if (schema.refused.includes(k)) errors.push(`${k} is refused`);
+	if (r) errors.push(...lotseProblems(b.lotse, r.command, { ...r.defaults, ...o }, fx.datasets, [...ids.map(String), ...(b.val_dataset ? [String(b.val_dataset)] : [])]));
 	const v = fx.datasets.find((x) => x.id === String(b.val_dataset));
 	if (b.val_dataset && !v) errors.push('no such dataset');
 	else if (v?.importable) errors.push(`import ${v.name} first`);
@@ -287,7 +293,8 @@ function plan(b) {
 	delete args.NPROC_PER_NODE;
 	delete args.global_batch_size;
 	const yaml = Object.entries(args).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n') + '\n';
-	return { arguments: args, yaml, errors, ...extra, autobatch: { fits: true, min_global: 1, nproc, per_device_batch: pd, grad_accum: ga, global_batch: nproc * pd * ga, estimate_mib: 15800, reason: 'GPU 0 has 23.1 GiB free; a 4B model with LoRA at length 2048 needs about 15.4 GiB at batch 4, keeping the recipe global batch of 32.' } };
+	const lotseText = lotsePlanText(b.lotse);
+	return { arguments: args, yaml, errors, ...extra, ...(lotseText ? { lotse: { text: lotseText } } : {}), autobatch: { fits: true, min_global: 1, nproc, per_device_batch: pd, grad_accum: ga, global_batch: nproc * pd * ga, estimate_mib: 15800, reason: 'GPU 0 has 23.1 GiB free; a 4B model with LoRA at length 2048 needs about 15.4 GiB at batch 4, keeping the recipe global batch of 32.' } };
 }
 
 // A fake run: replays 40 steps, then ticks one step every 600 ms.
@@ -297,6 +304,10 @@ function events(req, res, id) {
 	const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
 	// r2 exceeds its 24 GiB card after step 20, as WSL does when the driver falls back to system memory.
 	const metric = (s) => ({ step: s * 5, max_steps: 750, epoch: +(s / 100).toFixed(2), grad_norm: +(1.4 * Math.exp(-s / 60) + 0.5 + Math.cos(s * 1.3) * 0.08).toFixed(3), token_acc: +(0.82 - 0.4 * Math.exp(-s / 30) + Math.sin(s) * 0.01).toFixed(4), speed: +(0.16 + Math.sin(s / 7) * 0.01).toFixed(4), ...(String(run?.id) === 'r2' ? {} : { memory_gib: 14.2 + Math.min(s, 10) * 0.05 }), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(String(run?.id) === 'r2' ? { memory_gib: s >= 20 ? 25.5 : 12.0 } : {}), ...(s % 20 === 0 && s ? { eval: { token_acc: +(0.8 - 0.4 * Math.exp(-s / 30)).toFixed(4), loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
+	// A step with protected input directions logs how many it keeps per layer (a lotse_* metric of the manifest).
+	const protecting = !!run?.lotse?.modules?.['input-projection'];
+	const plainMetric = metric;
+	const withLotse = (s) => ({ ...plainMetric(s), ...(protecting && s % 5 === 0 ? { lotse_protected_directions: +(48 - 6 * Math.exp(-s / 40)).toFixed(1) } : {}) });
 	const logLine = (s) => `{'loss': ${metric(s).loss}, 'grad_norm': 0.9, 'learning_rate': ${metric(s).lr.toExponential(3)}, 'epoch': ${metric(s).epoch}, 'global_step/max_steps': '${s * 5}/${150 * 5}', 'train_speed(s/it)': ${(1 / metric(s).speed).toFixed(3)}}`;
 	if (!run) return res.end();
 	if (run.type === 'export') {
@@ -341,11 +352,12 @@ function events(req, res, id) {
 	}
 	const done = run.status !== 'running';
 	const n = done ? 150 : 40;
-	send('status', { status: 'running', progress: 0 });
+	send('status', { status: 'running', progress: 0, ...(run.lotse?.modules?.statistics ? { phase: 'Lotse: measuring the reference statistics' } : {}) });
+	if (run.lotse?.modules?.statistics) send('log', { lines: ['[lotse] statistics: reading the reference text', '[lotse] statistics: from the cache for this model and text'] });
 	send('log', { lines: ['[INFO:swift] swift version: 4.0.2', 'run sh: swift sft --model /models/' + 'Qwen3-4B-Instruct-2507-extra-long-folder-name/'.repeat(8) + 'weights --output_dir /runs/luntu/anna/pcb-assistant/r2', '[INFO:swift] Loading the model ...'] });
 	for (let s = 1; s <= n; s++) {
 		send('log', { lines: [logLine(s)] });
-		send('metric', metric(s));
+		send('metric', withLotse(s));
 	}
 	if (done) {
 		send('status', { status: run.status, progress: 1 });
@@ -355,7 +367,8 @@ function events(req, res, id) {
 	const t = setInterval(() => {
 		s++;
 		send('log', { lines: [logLine(s)] });
-		send('metric', { ...metric(s), progress: Math.min(s / 150, 1) });
+		send('metric', { ...withLotse(s), progress: Math.min(s / 150, 1) });
+		if (s === n + 1 && run.lotse) send('status', { status: 'running', progress: Math.min(s / 150, 1), phase: 'training' });
 		if (s >= 150) { send('status', { status: 'succeeded', progress: 1 }); clearInterval(t); res.end(); }
 	}, 600);
 	req.on('close', () => clearInterval(t));
@@ -433,6 +446,11 @@ http.createServer(async (req, res) => {
 		const relative = inner === '/' ? 'index.html' : inner.slice(1);
 		let file = path.join(root, relative);
 		if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
+		// /luntu/?lotse-demo plants a planned step with Lotse modules in this browser (mock/lotse-demo.json).
+		if (url.searchParams.has('lotse-demo') && file === path.join(root, 'index.html')) {
+			res.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' });
+			return res.end(demoPage(fs.readFileSync(file, 'utf8')));
+		}
 		res.writeHead(200, { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream' });
 		return fs.createReadStream(file).pipe(res);
 	}
@@ -443,7 +461,9 @@ http.createServer(async (req, res) => {
 	const [, , a, b, c, d] = inner.split('/');
 	const m = req.method;
 	// The browser walk starts each pass from the fixtures again.
-	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
+	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), resetBackends(), json(res, {}));
+	// The states of Lotse's training backends during a walk (lotse-backends.json).
+	if (a === 'mock' && b === 'lotse-backends' && m === 'POST') { const [status, answer] = setBackends(body); return json(res, answer, status); }
 	if (a === 'mock' && b === 'scale') return (scale(fx, fx.system), json(res, {}));
 	if (a === 'restore-status') return json(res, system.restoreStatus());
 	const paused = system.paused();
@@ -459,6 +479,8 @@ http.createServer(async (req, res) => {
 	const refusal = research(m, inner, [a, b, c], body, me, res);
 	if (refusal) return json(res, refusal[1], refusal[0]);
 	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
+	const lotse = lotseRoute(m, a, b);
+	if (lotse) return json(res, lotse[1], lotse[0]);
 	if (a === 'export' && b === 'options' && m === 'GET') return json(res, { quantizations: EXPORT_QUANTIZATIONS, default: 'Q8_0', template: null });
 	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: Math.max(1, fx.runs.filter((x) => x.status === 'running' && isStep(x)).length), queued: fx.runs.filter((x) => ['queued', 'waiting'].includes(x.status)).length, cpu: 14, memory_total_mib: 65536, memory_used_percent: 41.5 });
 	const withDetail = (pr) => ({ ...pr, datasets: system.view(me, fx.datasets.filter((d) => d.project === pr.id)), runs: system.view(me, fx.runs.filter((r) => r.project === pr.id)).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
@@ -691,7 +713,10 @@ http.createServer(async (req, res) => {
 		if (m === 'GET') return json(res, [...builtins(command), ...(fx.presets ?? []).filter((x) => !command || x.command === command)]);
 		if (BUILTIN.some(([n]) => n === (m === 'DELETE' ? name : body.name))) return json(res, { error: 'Built-in presets cannot be changed' }, 409);
 		if (m === 'DELETE') return (fx.presets = others(command, name)), json(res, { deleted: name });
-		const preset = { command: body.command, name: body.name, overrides: body.overrides, created: new Date().toISOString() };
+		// A Lotse block (modules, settings, reference) is kept with the preset; a request without `lotse` keeps the stored one.
+		const stored = (fx.presets ?? []).find((x) => x.command === body.command && x.name === body.name);
+		const lotse = 'lotse' in body ? body.lotse : stored?.lotse;
+		const preset = { command: body.command, name: body.name, overrides: body.overrides, created: new Date().toISOString(), ...(lotse ? { lotse } : {}) }; // an empty block is kept: applied, it takes a step's modules out
 		return (fx.presets = [...others(body.command, body.name), preset]), json(res, preset, 201);
 	}
 	if (a === 'schema') return json(res, schema);
@@ -752,7 +777,7 @@ http.createServer(async (req, res) => {
 			const pl = plan(body);
 			if (pl.errors.length) return json(res, { error: pl.errors.join('; '), errors: pl.errors }, 400);
 			const rec = fx.recipes.find((x) => x.id === body.recipe);
-			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, notes: '', status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
+			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), overrides: body.overrides ?? {}, ...(needsLotse(body.lotse) ? { lotse: { ...body.lotse, modules: body.lotse.modules ?? {}, backend: body.lotse.backend || 'swift', backend_version: Object.values(lotseBackends()[body.lotse.backend || 'swift']?.versions ?? {})[0] ?? null, version: lotseManifest.lotse, reference_name: fx.datasets.find((d) => d.id === String(body.lotse.reference))?.name ?? null, reference_sha256: body.lotse.reference ? '3f2a1c'.padEnd(64, '0') : null, statistics: 'measured' } } : {}), notes: '', status: 'queued', progress: null, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
 			if (body.after) {
 				const before = fx.runs.find((x) => x.id === String(body.after));
 				Object.assign(r, { after: { run: before.id, status: before.status }, origin: { kind: 'after', run: before.id } });
@@ -770,10 +795,11 @@ http.createServer(async (req, res) => {
 			if (!isStep(x) || !isStep(y)) return json(res, { error: 'only training steps can be compared' }, 400);
 			const side = (r) => {
 				const cp = newestCheckpoint(r);
-				return { id: r.id, title: r.title, recipe: r.recipe, status: r.status, model: r.model, datasets: r.datasets, created: r.created, finished: r.finished, notes: r.notes ?? '',
+				return { id: r.id, title: r.title, recipe: r.recipe, status: r.status, model: r.model, datasets: r.datasets, created: r.created, finished: r.finished, notes: r.notes ?? '', lotse: r.lotse ?? null,
 					final: { step: cp?.step ?? null, train_loss: r.last_loss ?? cp?.train_loss ?? null, token_acc: cp?.token_acc ?? null, eval: cp?.eval ?? {}, best: r.best ?? null } };
 			};
-			const settings = (r) => ({ ...(fx.recipes.find((q) => q.id === r.recipe)?.defaults ?? {}), ...(r.overrides ?? {}) });
+			// The training backend by name, the default MS-SWIFT without one, as Luntu's compare gives it.
+			const settings = (r) => ({ ...(fx.recipes.find((q) => q.id === r.recipe)?.defaults ?? {}), ...(r.overrides ?? {}), lotse_backend: r.lotse?.backend || 'swift' });
 			const [p1, p2] = [settings(x), settings(y)];
 			const names = [...new Set([...Object.keys(p1), ...Object.keys(p2)])].filter((n) => JSON.stringify(p1[n]) !== JSON.stringify(p2[n]));
 			const ids = (r) => (r.datasets ?? []).map((d) => d.id).join(',');
@@ -798,6 +824,8 @@ http.createServer(async (req, res) => {
 			const run = fx.runs.find((r) => String(r.id) === b);
 			if (!run) return json(res, { error: 'no such run' }, 404);
 			if (!isStep(run) || !['failed', 'cancelled'].includes(run.status)) return json(res, { error: 'only a failed or cancelled training step can be resumed' }, 409);
+			if (needsLotse(run.lotse) && !lotseEnabled()) return json(res, { error: OFF_ERROR }, 409);
+
 			const from = runCheckpoints(run).filter((x) => x.resumable).at(-1);
 			if (!from) return json(res, { error: 'the run has no checkpoint with optimizer state to resume from; repeat it instead' }, 409);
 			const copy = { ...run, id: nextRunId(), status: 'queued', progress: null, error: null, finished: null, checkpoints: [], notes: '', best: null, created: new Date().toISOString(), origin: { kind: 'resume', run: run.id, checkpoint: from.path, step: from.step } };
@@ -850,6 +878,8 @@ http.createServer(async (req, res) => {
 			const r = fx.runs.find((x) => String(x.id) === b);
 			if (!r) return json(res, { error: 'no such run' }, 404);
 			if (!['succeeded', 'failed', 'cancelled'].includes(r.status)) return json(res, { error: 'only a finished, failed or cancelled step can be repeated' }, 409);
+			if (needsLotse(r.lotse) && !lotseEnabled()) return json(res, { error: OFF_ERROR }, 409);
+
 			const parked = isStep(r) && r.after && !r.result && r.model === '@result';
 			if (parked) {
 				const after = fx.runs.find((x) => String(x.id) === String(body.after ?? r.after.run));
@@ -880,10 +910,11 @@ http.createServer(async (req, res) => {
 		if (m === 'DELETE') {
 			fx.runs = fx.runs.filter((x) => String(x.id) !== b);
 			fx.evaluations = (fx.evaluations ?? []).filter((x) => String(x.id) !== b);
+			fx.checkpoints = (fx.checkpoints ?? []).filter((x) => String(x.run_id) !== b); // its folder goes with it
 			return json(res, { deleted: b });
 		}
 		const r = system.view(me, fx.runs).find((x) => String(x.id) === b);
 		return r ? json(res, inDetail(r)) : json(res, { error: 'no such run' }, 404);
 	}
 	json(res, { error: 'Not found.' }, 404);
-}).listen(port, '127.0.0.1', () => console.log(`Luntu mock on http://127.0.0.1:${port}`));
+}).listen(port, '127.0.0.1', () => console.log(`Luntu mock on http://127.0.0.1:${port}\nLotse demo steps: http://127.0.0.1:${port}/luntu/?lotse-demo`));

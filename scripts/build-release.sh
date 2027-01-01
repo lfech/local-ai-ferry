@@ -248,8 +248,9 @@ for name, cached_name, url, expected in downloads:
     shutil.copyfile(cached, stage / name)
 PY
 tar -xzf "$stage/python.tar.gz" -C "$bundle"
-# The pinned Linux runtime uses zlib. Tcl/Tk and its X11 libraries are pruned below.
+# The pinned Linux runtime uses zlib. Tcl/Tk and its X11 libraries and Berkeley DB's _dbm are pruned below.
 tar -xzf "$stage/licenses.tar.gz" -C "$bundle/python-licenses" --strip-components=1 --wildcards \
+    --exclude='*/LICENSE.bdb.txt' \
     --exclude='*/LICENSE.libX11.txt' --exclude='*/LICENSE.libXau.txt' --exclude='*/LICENSE.libxcb.txt' \
     --exclude='*/LICENSE.tcl.txt' --exclude='*/LICENSE.tix.txt' --exclude='*/LICENSE.zlib-ng.txt' \
     '*/LICENSE' '*/LICENSE.*.txt'
@@ -357,11 +358,7 @@ with tarfile.open(upstream, "r:gz") as source:
 cpython = downloads[f"cpython-{sys.version_info.major}.{sys.version_info.minor}"]
 if cpython["version"] != platform.python_version():
     sys.exit("The bundled Python version differs from the pinned source manifest.")
-bdb = downloads["bdb"]
 licenses = bundle / "python-licenses"
-berkeley_license = licenses / bdb["license_file"]
-if not berkeley_license.stat().st_size:
-    sys.exit("The pinned Berkeley DB license is empty.")
 
 stdlib = Path(sysconfig.get_path("stdlib"))
 site = Path(sysconfig.get_path("purelib"))
@@ -417,9 +414,7 @@ with (bundle / "LICENSE.txt").open("wb") as output:
 
     heading("Source locations for the bundled runtime")
     write(
-        f"Berkeley DB {bdb['version']}, linked into CPython's _dbm extension (dbm.ndbm).\n"
-        f"  {bdb['url']}\n  SHA-256 {bdb['sha256']}\n\n"
-        f"CPython {cpython['version']}, including the _dbm extension source.\n"
+        f"CPython {cpython['version']}.\n"
         f"  {cpython['url']}\n  SHA-256 {cpython['sha256']}\n\n"
         f"Python Build Standalone {release} patches, build scripts and complete input manifest.\n"
         f"  https://codeload.github.com/astral-sh/python-build-standalone/tar.gz/refs/tags/{release}\n"
@@ -500,6 +495,10 @@ cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
         lib/python3.*/tkinter lib/python3.*/idlelib lib/python3.*/turtledemo lib/python3.*/turtle.py \
         lib/python3.*/lib-dynload/_tkinter.*
 
+    # Berkeley DB exists only in _dbm (dbm.ndbm). Its Sleepycat license would oblige every redistribution to offer the
+    # source of Berkeley DB and of the software using it; loaf never uses dbm.ndbm, and dbm falls back to dbm.sqlite3.
+    rm -f -- lib/python3.*/lib-dynload/_dbm.*
+
     # Only virtualenvs with pip need ensurepip; the launcher creates none with this runtime.
     rm -rf -- lib/python3.*/ensurepip
 
@@ -509,7 +508,8 @@ cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
     fi
 )
 # -B: the runtime writes the bytecode of what it imports into its own cache, so the payload carries none.
-run_logged "$python" -IB -c 'import loaf.cli, unittest, sqlite3, ssl, venv, urllib.request, pydoc, dbm.ndbm, ctypes'
+run_logged "$python" -IB -c 'import loaf.cli, unittest, sqlite3, ssl, venv, urllib.request, pydoc, dbm, ctypes'
+run_logged "$python" -IB -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("_dbm") is not None)'
 run_logged "$python" -IB -m pip --version
 
 # Drop bytecode so the runtime compiles on first use.

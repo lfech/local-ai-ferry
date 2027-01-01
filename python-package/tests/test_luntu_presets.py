@@ -12,7 +12,7 @@ from tests import DATA
 from tests import test_luntu_backend as base
 
 sys.path.insert(0, str(DATA / "docker" / "luntu"))
-from luntu import autobatch, datasets, jobs, presetgen  # noqa: E402
+from luntu import autobatch, datasets, jobs, lotse, presetgen  # noqa: E402
 from luntu.store import Store  # noqa: E402
 
 BAKED = json.loads((DATA / "docker" / "luntu" / "web" / "src" / "lib" / "baked-schema.json").read_text(encoding="utf-8"))
@@ -144,7 +144,8 @@ class PresetFileTests(unittest.TestCase):
         result = generate(DATA_3000)
         document = presetgen.to_file(result["name"], result["description"], result["values"], swift_version="4.6.2",
                                      created="2026-12-28T10:00:00Z", inputs={"kind": "sft"})
-        self.assertEqual(set(document), presetgen.FILE_KEYS)
+        # A file has a lotse key only with a Lotse block (LTS-5).
+        self.assertEqual(set(document), presetgen.FILE_KEYS - {"lotse"})
         self.assertTrue(document["shared"])
         read, errors = presetgen.read_file(json.loads(json.dumps(document)))
         self.assertEqual(errors, [])
@@ -170,6 +171,31 @@ class PresetFileTests(unittest.TestCase):
         self.assertEqual(errors, ["sft: beta is not an argument of this MS-SWIFT command"])
         _, errors = presetgen.check_sections({"sft": {"target_modules": ["x" * 1000] * 120}}, PINNED)
         self.assertIn("sft: the preset is too large", errors)
+
+    # The training backend per step (lotse-in-luntu.md, U3): a preset file keeps the backend and the phase choices, never
+    # the reference text; a backend that this Lotse does not know, or one that does not train, is refused; a planned one
+    # is kept, for the step to mark.
+    def test_a_preset_file_keeps_its_backend_and_refuses_an_unknown_one(self):
+        from loaf import lotse as host_lotse
+        manifest = host_lotse.release_manifest()
+        block = {"modules": {}, "reference": "d1", "backend": "trl", "phases": {"generate": "vllm"}}
+        document = presetgen.to_file("mine", "", {"sft": {"max_length": 1024}}, swift_version="4.6.2", created="x",
+                                     lotse={"sft": block})
+        self.assertEqual(document["lotse"], {"sft": {"modules": {}, "backend": "trl", "phases": {"generate": "vllm"}}})
+        read, errors = presetgen.read_file(json.loads(json.dumps(document)))
+        self.assertEqual(errors, [])
+        kept, problems = lotse.file_block(read["lotse"]["sft"], "sft", manifest)
+        self.assertEqual((kept, problems), ({"modules": {}, "reference": None, "backend": "trl",
+                                             "phases": {"generate": "vllm"}}, []))
+        plain = presetgen.to_file("mine", "", {"sft": {}}, swift_version="4.6.2", created="x",
+                                  lotse={"sft": {"modules": {}, "reference": None}})
+        self.assertEqual(plain["lotse"], {"sft": {"modules": {}}})
+        self.assertNotIn("backend", lotse.file_block(plain["lotse"]["sft"], "sft", manifest)[0])
+        for backend in ("deepspeed", "vllm"):
+            _, problems = lotse.file_block({"modules": {}, "backend": backend}, "sft", manifest)
+            self.assertEqual(problems, [f"sft: Lotse {manifest['lotse']} has no training backend {backend}"])
+        _, problems = lotse.file_block({"modules": {}, "backend": "trl"}, "sft", None)
+        self.assertTrue(problems)
 
 
 class LengthProfileTests(unittest.TestCase):

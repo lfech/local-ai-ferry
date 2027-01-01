@@ -12,6 +12,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli, config, insight, luntu, readiness, transfer
+from loaf.testgroups import optional
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -71,6 +72,7 @@ class ReadinessTests(StockDefaultsTestCase):
                     readiness.check_volume(None, "image", "ollama", models=True)
 
     # Status inspects both profiles and recognizes the deployment's published port.
+    @optional("slow")
     def test_status_checks_both_profiles_and_recognizes_the_deployments_port(self):
         models = "loaf-v2-models"
         webui = "loaf-v2-chats"

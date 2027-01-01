@@ -16,16 +16,6 @@ this group permit internal use and impose additional terms on distribution.
 1.1 Included in the standalone executable
 -----------------------------------------
 
-SOURCE CONDITIONS — Berkeley DB (Sleepycat), linked into CPython's _dbm
-  Commercial use: Internal use is permitted.
-  Commercial redistribution: Keep the notices and tell recipients how
-  to get complete source for Berkeley DB and accompanying software that
-  uses it. The source must be freely redistributable under reasonable
-  terms and included or available within the license's cost limit. Check
-  these obligations for the standalone executable and any package that
-  embeds it. If you need different terms, see Oracle's licensing options.
-  https://www.oracle.com/database/technologies/related/berkeleydb-downloads.html
-
 SOURCE CONDITIONS — MPL 2.0 and LGPL 3.0 components
   The MPL notices cover Python Build Standalone build files, pip's certifi
   certificate bundle and code from validate-pyproject in setuptools.
@@ -64,6 +54,8 @@ drivers and CUDA components, MCP tools, models, and optional integrations
   artifacts you run or transfer, including their dependencies. Verify
   the full contents of any image, installer or backup you redistribute.
   The project notices below include upstream links for common choices.
+  docs/images.md section 4 lists what a hand-over of images to another
+  company needs and what to leave out of it.
 
 2. Permissive for commercial use
 ================================

@@ -199,7 +199,7 @@ Docker writes its own firewall rules, so a rule must sit in the chain `DOCKER-US
 | T6, T7, T8 | `test_dockerproxy`, `test_proxypolicies`; `test_terminal_server` runs the real provisioner through its proxy |
 | T3, T9 | `test_luntu_gate`, `test_guard`, `test_luntu_runner` |
 | T4, T5 | `test_terminal_server` |
-| T11 | `test_inventory`, the workflow `vulnerability-scan.yml` |
+| T11 | `test_inventory`, the workflow `upstream-versions.yml`, `scripts/vulnerability-scan.py` and the [security record](records/security.md) |
 | T12, T15 | `test_transfer`, `test_interrupted_import`, `test_transfer_failures` |
 
 Review this model when a service gets a new network, mount or secret, and before each release that adds a service.

@@ -12,7 +12,7 @@ The control center is walked too, as several accounts (?as=NAME on the fixture s
 entries, the confirmation dialog, sorting, configuration edits, secrets, the account panel, a Viewer without changing buttons,
 a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, a chain of
 training steps with resume, notes and the comparison, the audit events, load errors, row errors and notes, the Presets
-page with its preset file, and the Hugging Face fields (links, suggestions with sizes, deleting a download). --only NAME runs one.
+page with its preset file, the training backend of a step (Lotse panel), and the Hugging Face fields (links, suggestions with sizes, deleting a download). --only NAME runs one.
 A deployment as after a year of work (POST api/mock/scale) checks that every page stays short, with its lists below its work,
 searched and in pages. The Help tool is checked with disabled buttons, selections, dialogs and the keyboard, and the guide with it.
 """
@@ -20,6 +20,7 @@ searched and in pages. The Help tool is checked with disabled buttons, selection
 import argparse
 import json
 import pathlib
+import re
 import sys
 import time
 
@@ -858,7 +859,10 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     page.goto(url + "#/jobs")
     page.wait_for_selector("[data-testid=command-bar]", timeout=3000)
     check(page, page.get_by_test_id("command-bar").count() == 1, "the running command shows on every page", failures)
+    working = page.get_by_test_id("activity-working")
+    check(page, working.count() == 1 and working.inner_text() == "1", "Activity in the sidebar counts the running command", failures)
     page.wait_for_selector("[data-testid=command-bar]", state="detached", timeout=15000)
+    check(page, working.count() == 0, "the count goes when the command has ended", failures)
     page.goto(url + "#/system/overview")
     page.wait_for_selector("[data-service=telemetry]")
     check(page, "Stopped" in row("telemetry").inner_text() and row("telemetry").get_by_test_id("service-toggle").inner_text() == "Start",
@@ -1038,7 +1042,7 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     # Browsers allow copying only as the direct answer to the click: the copy starts before the server has answered.
     page.evaluate("() => { const c = navigator.clipboard, write = c.write.bind(c); window.copies = 0; c.write = (x) => { window.copies++; return write(x); }; }")
     held = []
-    page.route("**/openlit-password/show", held.append)
+    page.route("**/openlit-password/show", lambda route: held.append(route))
     row.get_by_test_id("secret-copy").click()
     page.get_by_test_id("secret-password").fill("right-one")
     page.get_by_test_id("secret-unlock-go").click()
@@ -1152,7 +1156,7 @@ def yaml_editor(page, url: str, theme: str, out: pathlib.Path, failures: list[st
         step.get_by_test_id("step-advanced").click()
         page.get_by_test_id("drawer-tab-yaml").click()
     # No plan yet: the page was just loaded.
-    page.route(plans, held.append)
+    page.route(plans, lambda route: held.append(route))
     page.reload()
     step.wait_for()
     open_yaml()
@@ -1166,7 +1170,7 @@ def yaml_editor(page, url: str, theme: str, out: pathlib.Path, failures: list[st
           "the YAML names every setting, the global batch included", failures)
     page.get_by_test_id("drawer-done").click()
     # An older plan: the field was edited a moment ago.
-    page.route(plans, held.append)
+    page.route(plans, lambda route: held.append(route))
     fill("max_length", "3000")
     fill("learning_rate", "0.0000005")
     open_yaml()
@@ -2722,6 +2726,279 @@ def presets_page(page, url: str, theme: str, out: pathlib.Path, failures: list[s
           "the Advanced drawer imports the file's values of its training type", failures)
 
 
+def lotse_backends(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """The training backend per step (lotse-in-luntu.md, U2): the Lotse panel, its right sidebar and Apply; TRL and the
+    engine unavailable with their sentence, then simulated ready, missing; greyed modules, the move back to MS-SWIFT on a
+    type change, Train on MS-SWIFT, the keyboard, and no overflow at 1280 and 390 px. U4: the switches in Configuration.
+    U3: the backend of a run in its card, detail, repeat and comparison; the Advanced drawer; presets and their files."""
+    project = "p1"
+    states = lambda **wanted: page.request.post(url + "api/mock/lotse-backends", data=wanted)
+    manifest = lambda: page.request.get(url + "api/lotse/manifest").json()
+    steps = page.get_by_test_id("train-step")
+    panel = page.get_by_test_id("lotse-panel")
+    backend = lambda name: panel.locator(f"[data-testid=lotse-backend][data-backend={name}]")
+
+    def add_step(recipe: str) -> None:
+        if page.get_by_test_id("recipe-picker").count() == 0:
+            page.get_by_test_id("add-step").click()
+        page.get_by_test_id(f"recipe-{recipe}").click()
+        step = steps.last
+        step.get_by_test_id("step-model").select_option("/models/Qwen3-4B")
+        if step.get_by_test_id("dataset-chip").count() == 0:
+            pick(page, step.get_by_test_id("step-dataset"), "pcb-qa v2")
+        step.get_by_test_id("step-plan").wait_for()
+
+    def open_panel(i: int) -> None:
+        steps.nth(i).get_by_test_id("step-lotse-change").click()
+        panel.wait_for()
+
+    def load(**wanted) -> None:
+        states(**wanted)
+        page.reload()
+        page.get_by_test_id("stage-train").click()
+        page.locator("[data-testid=train-step], [data-testid=add-step], [data-testid=recipe-picker]").first.wait_for()
+        page.wait_for_timeout(300)
+
+    states(trl="planned", lotse="planned")
+    # The drafts are cleared before the navigation: one from another query string reloads the page and would end a script.
+    open_page(page, url, "overview")
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}'); localStorage.setItem('luntu-lotse-experimental', '1')")
+    page.goto(url + f"#/trainings/{project}")
+    load(trl="planned", lotse="planned")
+    add_step("sft-lora")
+    # 1. By default nothing changes on the card; the panel names why TRL and the engine cannot be chosen.
+    check(page, steps.first.get_by_test_id("step-lotse-backend").count() == 0
+          and steps.first.get_by_test_id("step-lotse-summary").inner_text().strip() == "Plain MS-SWIFT",
+          "a default server shows no backend pill on the step card", failures)
+    open_panel(0)
+    lines = {b: backend(b).get_by_test_id("lotse-backend-line").inner_text() for b in ("trl", "lotse")}
+    check(page, all(backend(b).get_by_test_id("lotse-backend-radio").is_disabled() and "does not have this backend yet" in lines[b] for b in lines)
+          and backend("swift").get_by_test_id("lotse-backend-radio").is_checked(),
+          f"TRL and the engine are disabled with their sentence, MS-SWIFT is chosen ({lines})", failures)
+    backend("trl").get_by_test_id("lotse-backend-open").click()
+    side = panel.get_by_test_id("lotse-side")
+    check(page, side.get_attribute("data-backend") == "trl" and lines["trl"] in side.get_by_test_id("lotse-backend-state").inner_text(),
+          "the name of a backend opens it in the right sidebar with the same sentence", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-planned.png"))
+    page.keyboard.press("Escape")
+    # Every tile says in one line for which model sizes it helps; the sidebar gives the full entry with its source.
+    tiles, lines_ = panel.get_by_test_id("lotse-module"), panel.get_by_test_id("lotse-scale")
+    m3 = panel.locator("[data-testid=lotse-module][data-module=input-projection]").first
+    brief = " ".join(m3.get_by_test_id("lotse-scale").inner_text().split())
+    m3.get_by_test_id("lotse-tile-open").click()
+    full = side.get_by_test_id("lotse-scale-full")
+    check(page, tiles.count() == lines_.count() and "Helps: 1B LoRA" in brief and "tested 0.6B" in brief and "✓" in brief
+          and "1B LoRA (Llama-3.2, authors only)" in full.inner_text() and "0.6B LoRA: passes (C1)" in full.inner_text()
+          and side.get_by_test_id("lotse-scale-rating").inner_text() == "medium"
+          and full.get_by_role("link").get_attribute("href") == "https://arxiv.org/abs/2612.02912",
+          f"each tile tells the model sizes it helps at ({brief}); the sidebar gives range, test, rating and source", failures)
+    full.scroll_into_view_if_needed()
+    page.screenshot(path=str(out / f"{theme}-lotse-scale.png"))
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    panel.wait_for(state="detached")
+
+    # 2. Both ready: two steps of one training choose the engine and TRL, without modules; the plans carry them.
+    load(trl="ready", lotse="ready")
+    add_step("sft-lora")
+    asked: list[dict] = []
+    page.on("request", lambda r: r.url.endswith("/api/runs/plan") and asked.append((r.post_data_json or {}).get("lotse") or {}))
+    check(page, steps.first.get_by_test_id("step-lotse-backend").inner_text().strip() == "MS-SWIFT",
+          "with another backend ready, the card names MS-SWIFT", failures)
+    for i, name in ((0, "lotse"), (1, "trl")):
+        open_panel(i)
+        backend(name).get_by_test_id("lotse-backend-radio").check()
+        panel.get_by_test_id("lotse-apply").click()
+        panel.wait_for(state="detached")
+    page.wait_for_timeout(900)
+    check(page, {a.get("backend") for a in asked} >= {"lotse", "trl"} and all(not a.get("modules") for a in asked if a.get("backend")),
+          f"the plan requests carry the backends, also without modules ({asked[-3:]})", failures)
+    load(trl="ready", lotse="ready")
+    pills = [steps.nth(i).get_by_test_id("step-lotse-backend").inner_text().strip() for i in (0, 1)]
+    check(page, pills == ["Lotse engine", "TRL"] and steps.first.get_by_test_id("step-lotse-summary").inner_text().strip() == "No modules",
+          f"a reload keeps each step's backend ({pills})", failures)
+
+    # 3. The engine greys exactly the modules that it lacks, switches them off by name, and MS-SWIFT brings them back.
+    data = manifest()
+    open_panel(0)
+    backend("swift").get_by_test_id("lotse-backend-radio").check()
+    for module in ("lean-loss", "input-projection"):
+        panel.get_by_test_id(f"lotse-switch-{module}").first.check()
+    backend("lotse").get_by_test_id("lotse-backend-radio").check()
+    shown = {t.get_attribute("data-module") for t in panel.get_by_test_id("lotse-module").all()}
+    greyed = {t.get_attribute("data-module") for t in panel.locator("[data-testid=lotse-module].off").all()}
+    fits = lambda m: "sft" in m["commands"] and "lora" in m["methods"]
+    expected = {m["id"] for m in data["modules"] if m["id"] in shown and ("lotse" in m.get("lacks", {}) or not fits(m))}
+    notice = panel.get_by_test_id("lotse-panel-notice").inner_text()
+    check(page, greyed == expected and "Not on Lotse engine" in panel.locator("[data-module=lean-loss] .sub").first.inner_text(),
+          f"the engine greys exactly the modules that it lacks or that do not fit ({sorted(greyed ^ expected)})", failures)
+    check(page, "Lean cross-entropy" in notice, f"the switched-off module is named ({notice})", failures)
+    check(page, [w.inner_text() for w in panel.get_by_test_id("lotse-stage-where").all()].count("on Lotse engine") == 1,
+          "each stage says where it runs, the loop on the chosen backend", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-engine.png"))
+    backend("swift").get_by_test_id("lotse-backend-radio").check()
+    check(page, panel.get_by_test_id("lotse-switch-lean-loss").first.is_checked() and panel.get_by_test_id("lotse-switch-input-projection").first.is_checked(),
+          "choosing MS-SWIFT again switches the module back on", failures)
+    backend("lotse").get_by_test_id("lotse-backend-radio").check()
+    panel.get_by_test_id("lotse-apply").click()
+    panel.wait_for(state="detached")
+
+    # 4. Full training: the engine trains LoRA only, so the step goes back to MS-SWIFT, announced in the picker and the card.
+    steps.first.get_by_test_id("step-retype").click()
+    moves = page.get_by_test_id("recipe-sft-full").get_by_test_id("recipe-moves")
+    check(page, moves.count() == 1 and "back to MS-SWIFT" in moves.inner_text(), "the recipe picker announces the move back to MS-SWIFT", failures)
+    page.get_by_test_id("recipe-sft-full").click()
+    removed = steps.first.get_by_test_id("step-lotse-removed")
+    removed.wait_for()
+    check(page, "back to MS-SWIFT" in removed.inner_text() and "LoRA only" in removed.inner_text()
+          and steps.first.get_by_test_id("step-lotse-backend").inner_text().strip() == "MS-SWIFT",
+          f"a full-training step returns to MS-SWIFT with the notice ({removed.inner_text()})", failures)
+
+    # 5. A backend that becomes missing stays chosen and blocks Start; Train on MS-SWIFT is the user's own click.
+    load(trl="missing", lotse="ready")
+    second = steps.nth(1)
+    second.get_by_test_id("step-lotse-unavailable").wait_for()
+    page.wait_for_timeout(700)
+    check(page, "image is not built" in second.get_by_test_id("step-lotse-unavailable").inner_text()
+          and second.get_by_test_id("step-start").is_disabled()
+          and second.get_by_test_id("step-lotse-backend").inner_text().strip() == "TRL: not available",
+          "a missing backend stays chosen, names why and blocks Start", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-missing.png"))
+    second.get_by_test_id("step-lotse-plain").click()
+    page.wait_for_function("() => !document.querySelectorAll('[data-testid=train-step]')[1].querySelector('[data-testid=step-start]').disabled")
+    check(page, second.get_by_test_id("step-lotse-unavailable").count() == 0, "Train on MS-SWIFT clears the problem", failures)
+
+    # 6. By keyboard alone: choose a backend, open and close its details with the focus returning, Apply.
+    second.get_by_test_id("step-lotse-change").focus()
+    page.keyboard.press("Enter")
+    panel.wait_for()
+    backend("swift").get_by_test_id("lotse-backend-radio").focus()
+    page.keyboard.press("ArrowRight")  # TRL is missing, so its disabled radio is skipped
+    check(page, backend("lotse").get_by_test_id("lotse-backend-radio").is_checked(), "the arrow keys choose the next available backend", failures)
+    page.keyboard.press("Tab")
+    page.keyboard.press("Enter")
+    focused = lambda: page.evaluate("document.activeElement?.id || document.activeElement?.dataset.backend || ''")
+    check(page, focused() == "lotse-side-title" and panel.get_by_test_id("lotse-side").get_attribute("data-backend") == "lotse",
+          "Enter on the name opens the details and moves the focus to them", failures)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    check(page, panel.is_visible() and panel.get_by_test_id("lotse-side").count() == 0 and focused() == "lotse",
+          "Escape closes the details and returns the focus to the backend's name", failures)
+    panel.get_by_test_id("lotse-apply").focus()
+    page.keyboard.press("Enter")
+    panel.wait_for(state="detached")
+    check(page, second.get_by_test_id("step-lotse-backend").inner_text().strip() == "Lotse engine", "Apply by keyboard keeps the chosen backend", failures)
+
+    # 7. No overflow at 1280 px with the sidebar open, nor at 390 px; the card keeps at most five settings.
+    dialog_fits = lambda: page.evaluate("() => { const d = document.querySelector('dialog[open]'); return !!d && d.scrollWidth <= d.clientWidth + 1 && d.getBoundingClientRect().right <= innerWidth; }")
+    open_panel(1)
+    backend("lotse").get_by_test_id("lotse-backend-open").click()
+    check(page, dialog_fits() and no_overflow(page), "at 1280 px the panel with its sidebar fits", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-side.png"))
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.set_viewport_size({"width": 390, "height": 844})
+    open_panel(1)
+    page.wait_for_timeout(300)
+    check(page, dialog_fits() and no_overflow(page), "at 390 px the panel fits", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-narrow.png"))
+    page.keyboard.press("Escape")
+    check(page, all(steps.nth(i).locator(".fields > .fld").count() <= 5 for i in (0, 1)), "the step card still has at most five settings", failures)
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}'); localStorage.removeItem('luntu-lotse-experimental')")
+    states(trl="planned", lotse="planned")
+
+    # 8. Configuration (U4): the backends' switches stand under Lotse, show their state's sentence, and grey out while
+    # Lotse is off.
+    open_page(page, url, "config")
+    page.get_by_test_id("section-general").click()
+    page.get_by_test_id("settings").wait_for()
+    rows = {key: page.locator(f"[data-key='luntu.{key}']") for key in ("lotse", "lotse_trl", "lotse_engine", "lotse_vllm")}
+    check(page, all(r.count() == 1 for r in rows.values()) and "does not have this backend yet" in rows["lotse_trl"].inner_text(),
+          "Configuration lists the backends' switches with their sentence", failures)
+    rows["lotse"].get_by_role("button", name="Off", exact=True).click()
+    check(page, all("greyed" in (rows[k].get_attribute("class") or "") for k in ("lotse_trl", "lotse_engine", "lotse_vllm")),
+          "the backends' switches are greyed while Lotse is off", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-config.png"))
+    page.get_by_test_id("discard").click()
+
+    # 9. Showing (U3): a plain TRL run names its backend in its card, detail, comparison and repeat; the Advanced drawer
+    # marks what TRL does not take; a preset keeps its backend, and one without leaves the step's backend alone.
+    states(trl="ready", lotse="ready")
+    trl = {"modules": {}, "reference": None, "backend": "trl"}
+    started = page.request.post(url + "api/runs", data={"project": project, "recipe": "sft-lora", "model": "/models/Qwen3-4B",
+                                                        "datasets": ["d2"], "overrides": {}, "lotse": trl})
+    run = started.json().get("id")
+    page.request.post(f"{url}api/runs/{run}/mock-finish", data={"status": "succeeded"})
+    page.goto(url + f"#/jobs/{run}")
+    page.get_by_test_id("run-lotse").wait_for()
+    check(page, page.get_by_test_id("run-lotse-fact").inner_text().strip() == "TRL"
+          and page.get_by_test_id("run-lotse-backend").inner_text().strip().startswith("TRL "),
+          f"a plain TRL run names its backend with its version ({page.get_by_test_id('run-lotse-backend').inner_text()!r})", failures)
+    page.get_by_test_id("run-repeat").click()
+    page.get_by_test_id("confirm").wait_for()
+    check(page, "Trained by" in page.get_by_test_id("confirm").inner_text() and "TRL" in page.get_by_test_id("confirm").inner_text(),
+          "Train again names the backend among its facts", failures)
+    page.keyboard.press("Escape")
+    page.wait_for_selector("[data-testid=confirm]", state="detached")
+    page.goto(url + f"#/compare?a=r1&b={run}")
+    page.get_by_test_id("compare-arguments").wait_for()
+    row = page.get_by_test_id("compare-backend")
+    check(page, row.count() == 1 and "MS-SWIFT" in row.inner_text() and "TRL" in row.inner_text()
+          and "not directly comparable" in page.get_by_test_id("compare-backend-differs").inner_text(),
+          "the comparison has a Trained by row and says that losses of two backends do not compare", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-compare.png"))
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}')")
+    page.goto(url + f"#/trainings/{project}")
+    load(trl="ready", lotse="ready")
+    card = page.locator(f"[data-testid=run-card]:has(a[href='#/jobs/{run}'])")
+    check(page, card.get_by_test_id("run-lotse-pill").inner_text().strip() == "TRL", "the run card names the backend of a plain TRL run", failures)
+    swift_pill = page.locator("[data-testid=run-card]:has(a[href='#/jobs/r1'])").get_by_test_id("run-lotse-pill").inner_text().strip()
+    check(page, re.fullmatch(r"Lotse \d+", swift_pill) is not None, f"a run on MS-SWIFT names only its modules ({swift_pill!r})", failures)
+    page.request.post(url + "api/presets", data={"command": "sft", "name": "walk-plain", "overrides": {"max_length": 1024}})
+    page.request.post(url + "api/presets", data={"command": "sft", "name": "walk-trl", "overrides": {}, "lotse": trl})
+    load(trl="ready", lotse="ready")
+    add_step("sft-lora")
+    open_panel(0)
+    backend("trl").get_by_test_id("lotse-backend-radio").check()
+    panel.get_by_test_id("lotse-apply").click()
+    panel.wait_for(state="detached")
+    steps.first.get_by_test_id("step-preset").select_option("walk-plain")
+    page.wait_for_timeout(400)
+    check(page, steps.first.get_by_test_id("step-lotse-backend").inner_text().strip() == "TRL",
+          "a preset without a backend leaves the step's backend alone", failures)
+    steps.first.get_by_test_id("step-advanced").click()
+    drawer = page.locator("dialog[open]")
+    drawer.get_by_test_id("schema-group").first.wait_for()
+    check(page, drawer.get_by_test_id("schema-not-on").count() > 0 and "not on TRL" in drawer.get_by_test_id("schema-not-on").first.inner_text(),
+          "the Advanced drawer marks the arguments that TRL does not take", failures)
+    check(page, "backend TRL" in drawer.get_by_test_id("preset-lotse-note").inner_text(), "a preset saved from the step keeps its backend", failures)
+    page.screenshot(path=str(out / f"{theme}-lotse-backends-drawer.png"))
+    page.keyboard.press("Escape")
+    document = page.request.get(url + "api/presets/file?name=walk-trl").json()
+    check(page, document.get("lotse", {}).get("sft", {}).get("backend") == "trl", "a preset file keeps its backend", failures)
+    refused = page.request.post(url + "api/presets/import", data={"file": {**document, "name": "walk-other", "lotse": {"sft": {"modules": {}, "backend": "deepspeed"}}}})
+    check(page, refused.status == 400 and "no training backend deepspeed" in refused.json().get("error", ""),
+          "a preset file with an unknown backend is refused", failures)
+    page.goto(url + "#/presets")
+    pill = page.locator("[data-testid=presets-lotse-backend][data-backend=trl]")
+    pill.first.wait_for()
+    states(trl="planned", lotse="planned")
+    page.reload()
+    pill.first.wait_for()
+    check(page, "not available" in pill.first.inner_text(), "a preset on a backend that this server lacks is marked", failures)
+    page.request.delete(f"{url}api/runs/{run}")
+    for name in ("walk-plain", "walk-trl"):
+        page.request.delete(f"{url}api/presets?command=sft&name={name}")
+
+    # 10. No module of this Lotse generates text: the vLLM switch says so.
+    states(trl="planned", lotse="planned")
+    open_page(page, url, "config")
+    page.get_by_test_id("section-general").click()
+    check(page, "No current module uses it." in page.locator("[data-key='luntu.lotse_vllm']").inner_text(), "the vLLM switch says that no current module uses it", failures)
+    page.evaluate(f"localStorage.removeItem('luntu-drafts-{project}'); localStorage.removeItem('luntu-lotse-experimental')")
+
+
 def hub_downloads(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     """The Hugging Face fields of System > Models and Datasets: a pasted link is read, suggestions show their sizes and are
     chosen with the keyboard, and a downloaded dataset is deleted as a whole after a question, by a command of the
@@ -2802,6 +3079,213 @@ def hub_downloads(page, url: str, theme: str, out: pathlib.Path, failures: list[
           "a raw file of the host folder says why it is read-only", failures)
 
 
+STEP_FLOW = ["step.batch", "step.forward", "step.loss", "step.backward", "step.gradient", "step.optimizer", "step.end"]
+
+
+def architecture(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """About > Architecture: the maths of one training in four bands, four detail levels (an engineering analogy among
+    them), a drawer per node that the keyboard opens and closes, the Lotse modules laid over the flow with their tested
+    combinations, the state in the link, and one column on a phone."""
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "#/system/overview")
+    page.wait_for_selector("main h1")
+    if page.get_by_test_id("side-about").get_attribute("aria-expanded") == "false":
+        page.get_by_test_id("side-about").click()
+    page.get_by_test_id("side-architecture").click()
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    node = lambda id: page.locator(f"[data-testid=mf-node][data-node='{id}']")
+    head = lambda id: node(id).locator("button.head")
+    chip = lambda id: page.locator(f"[data-testid=mf-chip][data-module='{id}']")
+    drawer = lambda id: page.locator(f"[data-testid=mf-drawer][data-node='{id}']")
+    focused = lambda: page.evaluate("document.activeElement?.id")
+    check(page, page.title() == "Architecture · Luntu" and "/about/architecture" in page.url
+          and page.get_by_test_id("side-architecture").get_attribute("class").count("on") == 1,
+          "Sidebar > About > Architecture opens the page, its tab says Architecture · Luntu", failures)
+    bands = page.get_by_test_id("mf-band")
+    step = page.locator("[data-testid=mf-band][data-band=band-step] [data-testid=mf-node]")
+    order = step.evaluate_all("(all) => all.map((x) => x.dataset.node)")
+    check(page, page.get_by_test_id("mf-node").count() == 18 and bands.count() == 4 and order == STEP_FLOW
+          and page.locator("[data-band=band-step] [data-testid=mf-loop]").count() == 1,
+          f"18 nodes in 4 bands; the step band holds its 7 nodes in flow order and the loop ({order})", failures)
+
+    # The levels: Flow fits the window whole, Maths down to the end of the evaluation.
+    page.locator("[data-testid=mf-level] [data-level=flow]").click()
+    settle(page, 150)
+    bottom = lambda sel: page.evaluate(f"document.querySelector({sel!r}).getBoundingClientRect().bottom")
+    flow_bottom = bottom("[data-testid=mf-diagram]")
+    check(page, flow_bottom <= 800 and not page.locator("[data-testid=mf-node] .f").count(),
+          f"Flow: titles only, the whole flow fits 1280 x 800 (ends at {flow_bottom:.0f} px)", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-flow.png"))
+    page.locator("[data-testid=mf-level] [data-level=maths]").click()
+    settle(page, 150)
+    maths_bottom = bottom("[data-band=band-eval]")
+    check(page, maths_bottom <= 800 and page.locator("[data-testid=mf-node] .f").count() == 18 and no_overflow(page),
+          f"Maths: the formulas, the evaluation band whole at 1280 x 800 (ends at {maths_bottom:.0f} px), nothing wider than the window", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-overview.png"))
+    height = page.evaluate("document.querySelector('main').scrollHeight")
+    page.set_viewport_size({"width": 1280, "height": height})
+    settle(page, 150)
+    page.screenshot(path=str(out / f"{theme}-architecture-overview-full.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # A drawer by the keyboard: Enter opens it, its links focus other nodes, Escape closes it and gives the focus back.
+    head("step.loss").focus()
+    page.keyboard.press("Enter")
+    loss = drawer("step.loss")
+    loss.wait_for()
+    text = loss.inner_text()
+    check(page, head("step.loss").get_attribute("aria-expanded") == "true" and "cross-entropy" in text
+          and "Reads ←" in text and "Feeds →" in text and loss.locator("[data-testid=mf-goto]").count() >= 3,
+          "Enter on Loss opens its drawer with the details and the Reads and Feeds links", failures)
+    check(page, node("step.forward").evaluate("(x) => x.classList.contains('related')"),
+          "while the drawer is open, the nodes Loss reads from are outlined", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-expanded.png"))
+    loss.locator("[data-testid=mf-goto][data-node='step.backward']").click()
+    settle(page, 200)
+    check(page, focused() == "mf-h-step-backward", f"Feeds > Backward pass focuses Backward pass ({focused()})", failures)
+    loss.locator("[data-testid=mf-goto]").first.focus()
+    page.keyboard.press("Escape")
+    settle(page, 100)
+    check(page, loss.count() == 0 and head("step.loss").get_attribute("aria-expanded") == "false" and focused() == "mf-h-step-loss",
+          f"Escape in the drawer closes it and the focus returns to Loss ({focused()})", failures)
+
+    # The module overlay: M3 changes two nodes, brings M0 along and puts its results on the evaluation.
+    chip("input-projection").click()
+    settle(page, 150)
+    status = page.get_by_test_id("mf-status").inner_text()
+    changed = page.locator("[data-testid=mf-node][data-changed]").evaluate_all("(all) => all.map((x) => x.dataset.node)")
+    gate = node("eval.gate").inner_text()
+    check(page, chip("input-projection").get_attribute("aria-pressed") == "true"
+          and chip("statistics").get_attribute("aria-pressed") == "false" and "auto" in chip("statistics").inner_text(),
+          "chip M3 is pressed; M0 is on as auto, not pressed", failures)
+    check(page, {"pre.adapter", "step.optimizer"} <= set(changed) and "A₀ ← A₀·(I − Q Qᵀ)" in node("pre.adapter").inner_text()
+          and "M3" in node("step.optimizer").inner_text() and "+0.82" in gate and "M3" in gate,
+          f"LoRA start and Optimizer show M3 and its formula; the evaluation shows M3's results ({changed})", failures)
+    check(page, "Protected input directions changes" in status and "evaluation" in status,
+          f"the live region names the change: {status[:110]}", failures)
+    check(page, "only" not in node("before.statistics").inner_text() and node("before.statistics").get_attribute("data-changed") == "true",
+          "with M0 on, Reference statistics takes its full style", failures)
+    chip("curvature-init").click()
+    settle(page, 150)
+    combo = page.get_by_test_id("mf-combination")
+    check(page, combo.count() == 1 and combo.get_attribute("data-verdict") == "kept" and "kept" in combo.inner_text(),
+          "M3 + M11 shows the C2 combination: kept", failures)
+    head("step.optimizer").click()
+    drawer("step.optimizer").wait_for()
+    first = drawer("step.optimizer").locator("[data-testid=mf-drawer-change]").first.get_attribute("data-module")
+    check(page, first == "input-projection", f"the drawer lists the chosen module's change first ({first})", failures)
+    page.set_viewport_size({"width": 1280, "height": 1180})
+    page.locator("main").evaluate("(m) => m.scrollTo(0, 0)")
+    settle(page, 150)
+    page.screenshot(path=str(out / f"{theme}-architecture-overlay.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    head("step.optimizer").click()
+    chip("curvature-init").click()
+    chip("fisher-pullback").click()
+    settle(page, 150)
+    worse = combo.locator("strong")
+    warn = page.evaluate("""() => { const p = document.createElement('span'); p.style.color = 'var(--warn)'; document.body.append(p);
+        const c = getComputedStyle(p).color; p.remove(); return c; }""")
+    check(page, combo.count() == 1 and combo.get_attribute("data-verdict") == "worse" and worse.evaluate("(x) => getComputedStyle(x).color") == warn,
+          "M3 + M5 shows the combination as worse, in the warning tone", failures)
+
+    # Details opens every drawer, Maths closes them; the link keeps the state over a reload.
+    page.locator("[data-testid=mf-level] [data-level=details]").click()
+    settle(page, 200)
+    all_open = page.get_by_test_id("mf-drawer").count()
+    page.locator("[data-testid=mf-level] [data-level=maths]").click()
+    settle(page, 150)
+    check(page, all_open == 18 and page.get_by_test_id("mf-drawer").count() == 0, f"Details opens all 18 drawers ({all_open}), Maths closes them", failures)
+    sizes = page.get_by_test_id("mf-scale")
+    check(page, sizes.count() == 9 and "helps 405M–9.6B, full training" in page.locator("[data-testid=mf-row][data-module=replay]").inner_text()
+          and "Helps:" in (chip("input-projection").get_attribute("title") or ""),
+          "the results table and the chips tell for which model sizes each module helps", failures)
+
+    # The Analogy level tells the training as software engineering: an intro, the phases, every step, the modules.
+    levels = page.locator("[data-testid=mf-level] button").all_inner_texts()
+    maths_notice = combo.inner_text()
+    page.locator("[data-testid=mf-level] [data-level=analogy]").click()
+    settle(page, 150)
+    told = lambda testid: page.get_by_test_id(testid).count()
+    check(page, levels == ["Flow", "Analogy", "Maths", "Details"] and told("mf-intro") == 1 and told("mf-phase-analogy") == 5
+          and page.locator("[data-testid=mf-node] .an").count() == 18 and page.locator("[data-testid=mf-node] .f").count() == 0
+          and "z=analogy" in page.evaluate("location.hash"),
+          f"Analogy, between Flow and Maths ({levels}): an intro, the 5 phases and all 18 steps in plain words, no formula", failures)
+    check(page, "M3" in node("pre.adapter").locator("[data-testid=mf-module-analogy]").inner_text()
+          and told("mf-row-analogy") == 9 and combo.inner_text() != maths_notice,
+          "the chosen modules tell their analogy on the steps they change, in the table and in the combination notice", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-analogy.png"))
+    chip("fisher-pullback").click()
+    head("pre.adapter").click()
+    page.set_viewport_size({"width": 1280, "height": 1180})
+    page.locator("main").evaluate("(m) => m.scrollTo(0, 0)")
+    settle(page, 150)
+    first_analogy = drawer("pre.adapter").evaluate("""(d) => { const a = d.querySelector('[data-testid=mf-drawer-analogy]'), f = d.querySelector('.formula');
+        return !!a && !!(a.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING); }""")
+    check(page, first_analogy, "a drawer tells the analogy above the formula", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-analogy-overlay.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.locator("[data-testid=mf-level] [data-level=details]").click()
+    settle(page, 200)
+    check(page, page.get_by_test_id("mf-drawer-analogy").count() == 18, "Details: every drawer has its analogy above the formula", failures)
+    page.locator("[data-testid=mf-level] [data-level=maths]").click()
+    chip("fisher-pullback").click()
+    settle(page, 150)
+    chip("fisher-pullback").click()
+    chip("curvature-init").click()
+    head("step.loss").click()
+    settle(page, 150)
+    link = page.evaluate("location.hash")
+    page.reload()
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    pressed = page.locator("[data-testid=mf-chip][aria-pressed=true]").evaluate_all("(all) => all.map((x) => x.dataset.module)")
+    check(page, "m=input-projection,curvature-init" in link and "open=step.loss" in link and sorted(pressed) == ["curvature-init", "input-projection"]
+          and drawer("step.loss").count() == 1 and page.evaluate("location.hash") == link,
+          f"the hash query keeps level, modules and drawers over a reload ({link})", failures)
+
+    # The theme: the module-only node is dashed, the accent stays readable on the cards.
+    page.goto(url + "?as=anna#/about/architecture")  # another query: a fresh load
+    page.get_by_test_id("maths-flow").wait_for()
+    look = page.evaluate("""() => {
+        const lum = (c) => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const n = document.querySelector('[data-node="before.statistics"]'), card = document.querySelector('[data-node="step.loss"]');
+        const p = document.createElement('span'); p.style.color = 'var(--accent)'; document.body.append(p);
+        const a = lum(getComputedStyle(p).color), b = lum(getComputedStyle(card).backgroundColor); p.remove();
+        return { dashed: getComputedStyle(n).borderTopStyle, bg: getComputedStyle(document.body).backgroundColor,
+                 contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+    }""")
+    dark = look["bg"] != "rgb(255, 255, 255)"
+    check(page, look["dashed"] == "dashed" and dark == (theme == "dark") and look["contrast"] >= 3,
+          f"{theme}: the background follows the theme, the accent is readable ({look['contrast']:.1f}:1), Reference statistics is dashed", failures)
+
+    # A phone: one column, each drawer under its node, nothing wider than the window.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(url + "#/about/architecture?open=step.batch")  # another query again
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    lefts = set(page.get_by_test_id("mf-node").evaluate_all("(all) => all.map((x) => Math.round(x.getBoundingClientRect().left))"))
+    under = drawer("step.batch").evaluate("""(d) => { const n = d.previousElementSibling, a = n.getBoundingClientRect(), b = d.getBoundingClientRect();
+        return n.dataset.node === 'step.batch' && b.top >= a.bottom && b.top - a.bottom < 30; }""")
+    check(page, len(lefts) == 1 and under and no_overflow(page), f"390 px: one column ({lefts}), the drawer right under Batch, no sideways scrolling", failures)
+    node("step.batch").evaluate("(n) => n.scrollIntoView({ block: 'start' })")
+    page.locator("main").evaluate("(m) => m.scrollBy(0, -110)")
+    page.screenshot(path=str(out / f"{theme}-architecture-narrow.png"))
+    page.goto(url + "?as=anna#/about/architecture?z=analogy&open=step.loss")  # another query: a fresh load
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    pressed = page.locator("[data-testid=mf-level] [aria-pressed=true]").get_attribute("data-level")
+    check(page, pressed == "analogy" and page.get_by_test_id("mf-intro").count() == 1 and drawer("step.loss").count() == 1 and no_overflow(page),
+          f"390 px: the link opens the Analogy level ({pressed}) with the Loss drawer, no sideways scrolling", failures)
+    page.locator("main").evaluate("(m) => m.scrollTo(0, 0)")
+    page.screenshot(path=str(out / f"{theme}-architecture-narrow-analogy.png"))
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.goto(url + "#/system/overview")
+    page.wait_for_selector("main h1")
+
+
 def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str], only: str | None = None) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
@@ -2814,7 +3298,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     steps = (sidebar_and_dialogs, audit_events, sorting, worker_variants, settings_file, setup_images, locked_research, configuration, secrets, account_panel, image_versions, backups,
-             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, hub_downloads)
+             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, lotse_backends, hub_downloads, architecture)
     if theme == "light":
         steps = (parity_controls,) + steps
     if only:
@@ -2827,7 +3311,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
             page.screenshot(path=str(out / f"{theme}-failed-{step.__name__}.png"))
             page.keyboard.press("Escape")
             open_page(page, url, "overview")
-    for name in ("overview", "config", "models", "volumes", "backups"):
+    for name in () if only else ("overview", "config", "models", "volumes", "backups"):
         open_page(page, url, name)
         page.wait_for_function("() => !document.querySelector('main')?.innerText.includes('Loading')")
         page.screenshot(path=str(out / f"{theme}-{name}.png"))
@@ -2840,6 +3324,8 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     check(page, not problems, f"{theme}: control center without console errors or external requests {problems[:3]}", failures)
     context.close()
     page = None
+    if only:  # only the chosen steps
+        return
     other_research(browser, url, theme, out, failures)
     if theme == "light":
         limited(browser, url, out, failures)
@@ -2856,7 +3342,7 @@ PAGES = {
     "jobs": "page.jobs", "jobs/rs1x1": "page.job", "compare": "page.compare", "evaluation": "page.evaluation", "models": "page.publish",
     "system/overview": "page.overview", "system/config": "page.config", "system/models": "page.models", "system/secrets": "page.secrets",
     "system/images": "page.images", "system/volumes": "page.volumes", "system/backups": "page.backups", "system/activity": "page.activity",
-    "about/guide": "page.about",
+    "about/guide": "page.about", "about/architecture": "page.about",
 }
 
 
@@ -3293,7 +3779,7 @@ def main() -> int:
     parser.add_argument("--out", default=".")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--control-only", action="store_true", help="walk only the control center (faster while working on it)")
-    parser.add_argument("--only", help="run only these steps of the control center, separated by commas (with --control-only)")
+    parser.add_argument("--only", help="run only these steps of the control center, separated by commas (implies --control-only)")
     args = parser.parse_args()
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -3301,11 +3787,11 @@ def main() -> int:
     with sync_playwright() as p:
         browser = p.chromium.launch()
         base = args.url.rstrip("/") + "/"
-        colors = {} if args.control_only else {t: walk(browser, base, t, out, args.offline, failures) for t in ("light", "dark")}
+        colors = {} if args.control_only or args.only else {t: walk(browser, base, t, out, args.offline, failures) for t in ("light", "dark")}
         for theme in () if args.offline else ("light", "dark"):
             control_center(browser, base, theme, out, failures, args.only)
         browser.new_context().new_page().request.post(base + "api/mock/reset")
-        if not args.control_only:
+        if colors:
             # System theme (the default) follows the browser's color scheme; the account menu switches it.
             context = browser.new_context(color_scheme="dark")
             page = context.new_page()

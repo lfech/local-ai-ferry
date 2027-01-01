@@ -5,7 +5,7 @@ from typing import TYPE_CHECKING
 
 from loaf.typed import present
 
-from . import autobatch, datasets, jobs, metrics, recipes
+from . import autobatch, datasets, jobs, lotse, metrics, recipes
 from .common import ApiError
 
 if TYPE_CHECKING:
@@ -127,6 +127,7 @@ class StepPlan:
     def __init__(self, luntu: "Luntu", account: str, body: dict):
         self.luntu, self.account, self.body = luntu, account, body
         self.errors: list[str] = []
+        self.lotse_record: dict | None = None
 
     async def result(self) -> dict:
         """`{arguments, yaml, autobatch, errors, job, reference, length, cost, after, early_stop}`; `job` is the runner's
@@ -148,7 +149,8 @@ class StepPlan:
         self.model, earlier = self.choose_model(project)
         resolved, paths, ids = self.choose_datasets()
         evaluation = self.choose_evaluation()
-        fields = jobs.schema_index(await self.luntu.schema(recipe["command"]))
+        fields_schema = await self.luntu.schema(recipe["command"])
+        fields = jobs.schema_index(fields_schema)
         batch_overrides, global_batch = self.batch_settings()
         arguments, template = self.combine_arguments(evaluation, fields)
         rlhf_type = arguments.get("rlhf_type") if recipe["command"] == "rlhf" else None
@@ -160,6 +162,8 @@ class StepPlan:
             self.errors.append(f"{rlhf_type.upper() if rlhf_type else 'this method'} needs a global batch of at least "
                                f"{method['min_global']}")
         early_stop = self.early_stop(arguments)
+        lotse_block, lotse_text = await self.check_lotse(recipe["command"], {**arguments, **with_reference}, ids,
+                                                         fields_schema)
         max_length = int(arguments.get("max_length") or 2048)
         batch, info, row_tokens, stats = await self.estimate_batch(resolved, arguments, max_length, global_batch,
                                                                    batch_overrides, method)
@@ -172,6 +176,8 @@ class StepPlan:
         if earlier is not None:
             result["after"] = {"run": earlier["id"], "status": earlier["status"], "title": earlier["title"],
                                "result": "best checkpoint when the step evaluates, else the last one"}
+        if lotse_text:
+            result["lotse"] = {"text": lotse_text}
         if not self.errors and batch and self.model and info:
             result["job"] = {
                 "account": self.account, "project": project["id"], "type": f"train-{recipe['command']}",
@@ -182,10 +188,51 @@ class StepPlan:
                               **batch_overrides}}
             if reference_path:
                 result["job"]["reference"] = reference_path
+            if lotse_block:
+                result["job"]["lotse"] = lotse_block
             if earlier is not None:
                 result["job"]["after"] = earlier["id"]
             result["recipe"], result["model_path"], result["dataset_ids"] = recipe, body["model"], ids
+            result["lotse_record"] = self.lotse_record
         return result
+
+    async def check_lotse(self, command: str, arguments: dict, ids: list[str], schema: dict) -> tuple[dict | None, str | None]:
+        """LTS-4: the step's `lotse` block checked against the manifest; `(job block, plan text)`. Off, a block with
+        modules or another backend is refused (rule 10), never run as plain MS-SWIFT. The backend's six checks name
+        every problem at once; the job and the run record carry the backend always by name."""
+        self.lotse_record = None
+        block, errors = lotse.read_block(self.body.get("lotse"))
+        self.errors += errors
+        if block is None:
+            return None, None
+        if not self.luntu.settings.lotse:
+            self.errors.append(lotse.OFF_ERROR)
+            return None, None
+        try:
+            manifest = await self.luntu.lotse_manifest()
+        except ApiError as exc:
+            self.errors.append(f"Lotse cannot be used: {exc}")
+            return None, None
+        if manifest.get("swift") and schema.get("swift_version") and manifest["swift"] != schema["swift_version"]:
+            self.errors.append(f"Lotse {manifest.get('lotse', '?')} runs with MS-SWIFT {manifest['swift']}, but the "
+                               f"worker image has MS-SWIFT {schema['swift_version']}: build the worker image of this "
+                               "loaf release")
+        self.errors += lotse.problems(block, command, arguments, manifest)
+        detected = self.luntu.detection.get("types", {}).get(self.model["model"] if self.model else "", {})
+        self.errors += lotse.backend_problems(block, command, arguments, manifest, model_type=detected.get("model_type"),
+                                              start_adapter=(self.model or {}).get("adapter_config"))
+        job_block: dict = {"modules": block["modules"], "reference": block["reference"], "backend": lotse.backend_of(block),
+                           **({"phases": block["phases"]} if block.get("phases") else {})}
+        record = {**job_block, "version": manifest.get("lotse"), "reference_name": None}
+        if lotse.needs_reference(block, manifest):
+            dataset = self.luntu.lotse_reference(self.account, block["reference"]) if block["reference"] else None
+            validation = self.body.get("val_dataset")
+            self.errors += lotse.reference_problems(block, manifest, dataset, [*ids, *([str(validation)] if validation else [])])
+            if dataset and dataset["usable"]:
+                job_block.update(reference_path=dataset["path"], reference_name=dataset["name"])
+                record["reference_name"] = dataset["name"]
+        self.lotse_record = record
+        return job_block, lotse.plan_text(block, manifest)
 
     def choose_model(self, project: dict) -> tuple[dict | None, dict | None]:
         """The model that the step starts from, and the earlier step that it waits for."""
@@ -361,5 +408,6 @@ class StepPlan:
             self.errors.append(f"no row would be trained: all {length['rows']} rows are longer than max length {max_length}. "
                                + length["advice"])
         model = self.body.get("model")
-        speed = self.luntu.measured_speed(self.account, str(model), self.recipe) if model != "@result" else None
+        speed = self.luntu.measured_speed(self.account, str(model), self.recipe, lotse.backend_of(self.body.get("lotse"))) \
+            if model != "@result" else None
         return length, plan_cost(stats, arguments, length, global_batch, batch, speed)

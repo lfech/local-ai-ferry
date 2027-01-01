@@ -1,7 +1,7 @@
 # tests/test_dataprep.py - The data-preparation worker of Luntu's Prepare job (RUI-15, RUI-16).
 """File routing, rows, inventory and report run everywhere, the orchestration against stand-ins for gitleaks, Docling and
-Data-Juicer, and the job validation and the worker template of the runner too. An opt-in test (RUN_DOCKER_TESTS=1 with
-RUN_CPU_TESTS=1 or RUN_GPU_TESTS=1) runs the real loaf/dataprep image on a small sample folder without a network."""
+Data-Juicer, and the job validation and the worker template of the runner too. An optional test (the cpu or gpu
+part of loaf test) runs the real loaf/dataprep image on a small sample folder without a network."""
 
 import importlib.util
 import io
@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 import zipfile
 
+from loaf.testgroups import optional
 from tests import DATA
 
 DATAPREP = DATA / "docker" / "dataprep"
@@ -24,9 +25,6 @@ LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
 from luntu import jobs, template  # noqa: E402
 
-DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
-CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
-GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 IMAGE_OVERRIDE = os.environ.get("LOAF_TEST_DATAPREP_IMAGE")
 
 
@@ -503,13 +501,13 @@ class ImageFilesTests(unittest.TestCase):
             self.assertTrue(all("==" in line for line in pins), name)
             self.assertEqual(text.count("--hash=sha256:") > 0, True)
         self.assertIn("docling==2.159.1", (DATAPREP / "requirements-docling.txt").read_text(encoding="utf-8"))
-        self.assertIn("py-data-juicer==1.6.4", (DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"))
+        self.assertIn("py-data-juicer==1.6.5", (DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"))
         # emoji and wget have no wheels: their sdist hashes are in the lock, which the build turns into wheels.
         self.assertRegex((DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"), r"(?m)^emoji==[0-9.]+ \\\n")
 
     def test_the_dockerfile_is_offline_pinned_and_non_root(self):
         text = (DATAPREP / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016", text)
+        self.assertIn("sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f", text)
         for part in ("HF_HUB_OFFLINE=1", "DOCLING_ARTIFACTS_PATH", "--require-hashes", "USER 1000:1000", "sha256sum -c"):
             self.assertIn(part, text)
         self.assertIn("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb", text)
@@ -610,12 +608,12 @@ class DataprepImageCase:
         self.assertIn("blocked", result.stdout)
 
 
-@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 to prepare a sample folder with the dataprep image on the CPU.")
+@optional("cpu")
 class DataprepCpuTests(DataprepImageCase, unittest.TestCase):
     pass
 
 
-@unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 to prepare a sample folder with the dataprep image on a GPU.")
+@optional("gpu")
 class DataprepGpuTests(DataprepImageCase, unittest.TestCase):
     GPU = True
 

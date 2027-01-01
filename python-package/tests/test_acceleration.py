@@ -16,6 +16,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import acceleration, cli, config, luntu, readiness
+from loaf.testgroups import optional
 from tests import DATA, StockDefaultsTestCase
 
 CPU_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="inference compute" id=cpu library=cpu '
@@ -27,7 +28,7 @@ ROCM_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="in
 
 # Build settings that select the bundled ROCm recipe and the ROCm backend.
 def rocm_settings(**values):
-    return config.Settings(ollama_mode="rocm", ollama_image="ollama/ollama:0.40.18-rocm", **values)
+    return config.Settings(ollama_mode="rocm", ollama_image="ollama/ollama:0.40.26-rocm", **values)
 
 
 # OLL-3, OLL-4
@@ -49,8 +50,8 @@ class AccelerationTests(StockDefaultsTestCase):
 
     # ollama_mode = rocm and a -rocm tag require each other; no other mode takes the ROCm tag, full included.
     def test_the_rocm_mode_and_the_rocm_tag_must_match(self):
-        rocm = "ollama/ollama:0.40.18-rocm"
-        for mode, image, message in (("rocm", "ollama/ollama:0.40.18", "ollama_mode = rocm needs .*-rocm"),
+        rocm = "ollama/ollama:0.40.26-rocm"
+        for mode, image, message in (("rocm", "ollama/ollama:0.40.26", "ollama_mode = rocm needs .*-rocm"),
                                      ("cuda12", rocm, "needs ollama_mode = rocm, not cuda12"),
                                      ("full", rocm, "needs ollama_mode = rocm, not full")):
             with self.subTest(mode=mode, image=image), tempfile.TemporaryDirectory() as folder:
@@ -84,7 +85,7 @@ class AccelerationTests(StockDefaultsTestCase):
             project = Path(folder)
             (project / "config").mkdir()
             (project / "config/luntu.ini").write_text(
-                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[images]\nollama_image = ollama/ollama:0.40.26-rocm\nollama_mode = rocm\n"
                 "[ollama]\ngpu_platform = native\nrocr_visible_devices = 1\n", encoding="utf-8")
             for flags, overlay in (((), "compose.rocm.yml"), (("--cpu",), "compose.cpu.yml")):
                 with self.subTest(flags=flags), patch.dict(os.environ), patch.object(cli, "execute_plan") as execute, \
@@ -198,13 +199,13 @@ class AccelerationTests(StockDefaultsTestCase):
         self.assertEqual(testdeps.gpu_missing(amd, True), [])
         self.assertEqual(testdeps.gpu_missing(amd, False), ["a ROCm GPU that Ollama discovers in Docker"])
         gpu_suite = next(suite for suite in testdeps.SUITES if suite.gpu)
-        self.assertEqual(testdeps.suite_label(gpu_suite, amd), "GPU inference (AMD ROCm)")
-        self.assertEqual(testdeps.suite_label(gpu_suite, nvidia), "GPU inference (NVIDIA CUDA)")
+        self.assertEqual(testdeps.suite_label(gpu_suite, amd), "GPU workflows (AMD ROCm)")
+        self.assertEqual(testdeps.suite_label(gpu_suite, nvidia), "GPU workflows (NVIDIA CUDA)")
         # loaf test passes the backend to the model workflow, whose fixture then uses the AMD overlay.
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
             (Path(folder) / "config/luntu.ini").write_text(
-                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[images]\nollama_image = ollama/ollama:0.40.26-rocm\nollama_mode = rocm\n"
                 "[ollama]\ngpu_platform = wsl2\nrocdxg_dir = /srv/rocm\n", encoding="utf-8")
             (Path(folder) / cli.TESTS_DIR).mkdir(parents=True)
             with patch.object(cli.subprocess, "run") as run, patch.dict(os.environ):
@@ -226,7 +227,7 @@ class AccelerationTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
             (Path(folder) / "config/luntu.ini").write_text(
-                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[images]\nollama_image = ollama/ollama:0.40.26-rocm\nollama_mode = rocm\n"
                 "[open_terminal]\nenabled = false\n[mcpo]\nenabled = false\n[searxng]\nenabled = false\n",
                 encoding="utf-8")
             command = ["--project-dir", folder, "run", "all"]
@@ -262,8 +263,8 @@ class AccelerationTests(StockDefaultsTestCase):
 # The Docker checks are opt-in, so they run in a Docker group after the standard suite.
 class AccelerationDockerTests(StockDefaultsTestCase):
     # The ROCm overlays replace NVIDIA reservations with AMD device mappings.
-    @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
-                         "Set RUN_DOCKER_TESTS=1 to render the overlays with Docker Compose.")
+    @optional("docker")
+    @unittest.skipUnless(shutil.which("docker"), "Docker renders the overlays with Docker Compose.")
     def test_compose_replaces_the_nvidia_request_with_the_amd_devices(self):
         for overlay, devices in (("compose.rocm.yml", ["/dev/kfd", "/dev/dri"]), ("compose.rocm-wsl.yml", ["/dev/dxg"])):
             with self.subTest(overlay=overlay):
@@ -282,10 +283,10 @@ class AccelerationDockerTests(StockDefaultsTestCase):
                     self.assertIn("OLLAMA_CONTEXT_LENGTH", service["environment"])
 
     # The recipe trims upstream and reports CPU fallback without AMD hardware.
-    @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
-                         "Set RUN_DOCKER_TESTS=1 to build the ROCm recipe from the local upstream image.")
+    @optional("docker")
+    @unittest.skipUnless(shutil.which("docker"), "Docker builds the ROCm recipe from the local upstream image.")
     def test_rocm_recipe_carries_the_runtime_and_reports_its_cpu_fallback(self):
-        upstream = "ollama/ollama:0.40.18-rocm"
+        upstream = "ollama/ollama:0.40.26-rocm"
         if subprocess.run(["docker", "image", "inspect", upstream], capture_output=True).returncode:
             self.skipTest(f"Pull {upstream} first; the suite does not download it.")
         image = "loaf-test/ollama-rocm:recipe"

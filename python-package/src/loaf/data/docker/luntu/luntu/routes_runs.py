@@ -21,7 +21,7 @@ class RunRoutes(Handlers):
         self.acting(request, "projects", data.get("project"))
         result = await self.luntu.plan(request["account"], data)
         shown = ("arguments", "yaml", "autobatch", "errors", "template", "reference", "length", "cost", "early_stop",
-                 "after")
+                 "after", "lotse")
         return web.json_response({key: result[key] for key in shown if key in result})
 
     @route.post("/api/runs")
@@ -49,6 +49,9 @@ class RunRoutes(Handlers):
         if job.get("after"):
             # T8: the step waits for the earlier one; the runner keeps it and starts it from that run's result.
             runmeta.put(self.store, run_id, account, after=job["after"], origin={"kind": "after", "run": job["after"]})
+        if result.get("lotse_record"):
+            # LTS-4: repeat and resume take the block from here unchanged.
+            runmeta.put(self.store, run_id, account, lotse=result["lotse_record"])
         cost = result["cost"]
         if cost and cost["steps"]:
             runmeta.put(self.store, run_id, account, request={"tokens_per_step": round(cost["tokens"] / cost["steps"], 1)})

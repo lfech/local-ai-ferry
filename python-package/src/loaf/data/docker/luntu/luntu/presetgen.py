@@ -43,7 +43,8 @@ MIN_EVAL_ROWS = 50
 NO_CHECKPOINTING_SHARE = 0.5
 
 FILE_FORMAT, FILE_VERSION = "loaf-preset", 1
-FILE_KEYS = {"format", "version", "name", "description", "created", "swift_version", "shared", "commands", "inputs"}
+# `lotse` holds a command's Lotse modules without the reference text (LTS-5).
+FILE_KEYS = {"format", "version", "name", "description", "created", "swift_version", "shared", "commands", "inputs", "lotse"}
 FILE_SUFFIX = ".loaf-preset.json"
 MAX_FILE_CHARS = 400000
 MAX_COMMAND_CHARS = 100000
@@ -348,10 +349,16 @@ def generate(request: dict, fields: dict[str, dict[str, dict]], *, info: autobat
 
 # --- The preset file ---
 def to_file(name: str, description: str, sections: dict[str, dict], *, swift_version: str | None, created: str,
-            inputs: dict | None = None) -> dict:
+            inputs: dict | None = None, lotse: dict[str, dict | None] | None = None) -> dict:
+    """The preset file; `lotse` maps a command to its Lotse block, of which the file keeps the modules, and the backend
+    and phase choices when the block has them; never the reference text."""
     shared, commands = split_shared(sections)
+    blocks = {command: {"modules": dict(block.get("modules") or {}),
+                        **{key: block[key] for key in ("backend", "phases") if block.get(key)}}
+              for command, block in (lotse or {}).items() if isinstance(block, dict)}
     return {"format": FILE_FORMAT, "version": FILE_VERSION, "name": name, "description": description, "created": created,
-            "swift_version": swift_version, "shared": shared, "commands": commands, "inputs": inputs or {}}
+            "swift_version": swift_version, "shared": shared, "commands": commands, "inputs": inputs or {},
+            **({"lotse": blocks} if blocks else {})}
 
 
 def file_name(name: str) -> str:
@@ -400,8 +407,16 @@ def read_file(document) -> tuple[dict, list[str]]:
             else:
                 sections[command] = {**shared, **values}
     swift = document.get("swift_version")
+    blocks = document.get("lotse", {})
+    if not isinstance(blocks, dict):
+        errors.append("lotse must hold a block per command")
+        blocks = {}
+    for command in blocks:
+        if command not in sections:
+            errors.append(f"lotse: the file has no values for {command}")
     return {"name": name.strip() if isinstance(name, str) else "", "description": description,
-            "swift_version": swift if isinstance(swift, str) else None, "sections": sections}, errors
+            "swift_version": swift if isinstance(swift, str) else None, "sections": sections,
+            "lotse": {command: block for command, block in blocks.items() if command in sections}}, errors
 
 
 def check_sections(sections: dict[str, dict], fields: dict[str, dict[str, dict]]) -> tuple[dict[str, dict], list[str]]:

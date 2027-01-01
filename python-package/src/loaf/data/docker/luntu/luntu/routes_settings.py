@@ -5,8 +5,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import jobs, recipes
-from .common import fail, RunnerUnavailable
+from . import jobs, lotse, recipes
+from .common import ApiError, fail, RunnerUnavailable
 from .handlers import body, Handlers, route
 
 
@@ -24,8 +24,22 @@ class SettingRoutes(Handlers):
         command = request.query.get("command") or None
         if command is not None and command not in jobs.TRAIN_TYPES.values():
             fail("command must be pt, sft or rlhf", 400)
-        # T10: the built-in presets come first, read only.
-        return web.json_response(recipes.builtin_presets(command) + self.store.presets(account, command))
+        # T10: the built-in presets come first, read only; one with Lotse modules needs the manifest (LTS-5).
+        try:
+            manifest = await self.luntu.lotse_manifest()
+        except ApiError:
+            manifest = None
+        return web.json_response(recipes.builtin_presets(command, manifest) + self.store.presets(account, command))
+
+    # LTS-7: the slots and modules of the installed Lotse with the administrator's plugins, also while Lotse is off.
+    @route.get("/api/lotse/manifest")
+    async def lotse_manifest(self, request):
+        try:
+            manifest = await self.luntu.lotse_manifest()
+        except ApiError as exc:
+            fail(str(exc), exc.status)
+        return web.json_response({**{key: value for key, value in manifest.items() if key != "release"},
+                                  "enabled": self.settings.lotse})
 
     @route.post("/api/presets")
     async def save_preset(self, request):
@@ -42,11 +56,16 @@ class SettingRoutes(Handlers):
             fail("overrides must be an object", 400)
         fields = jobs.schema_index(await self.luntu.schema(command))
         typed, errors = jobs.validate_arguments(overrides, fields)
+        # LTS-5: a Lotse block stays editable while Lotse is off; a request without one keeps the stored block.
+        block = self.store.KEEP
+        if "lotse" in data:
+            block, problems = lotse.preset_block(data["lotse"])
+            errors += problems
         if errors:
             fail("; ".join(errors[:5]), 400)
         if len(json.dumps(typed)) > 100000:
             fail("the preset is too large", 413)
-        return web.json_response(self.store.save_preset(account, command, name.strip(), typed), status=201)
+        return web.json_response(self.store.save_preset(account, command, name.strip(), typed, block), status=201)
 
     @route.delete("/api/presets")
     async def delete_preset(self, request):

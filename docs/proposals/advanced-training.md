@@ -102,6 +102,9 @@ Taken on 2026-12-28.
    server image (`ghcr.io/ggml-org/llama.cpp:server`, 0.32 GB, pinned by digest) with bge-reranker-v2-m3 (Apache-2.0)
    on its `/v1/rerank` API, which Open WebUI's external reranker speaks. The full image builds its reranker in only
    as a build argument and downloads its CUDA models on first use, which does not work offline.
+   *Revised on 2027-01-01 by the author:* this path becomes the optional stage 4 of the
+   [knowledge base](knowledge-base.md#2-options-and-recommendation); a knowledge server of loaf's own comes first
+   (KNW-1 to KNW-5). The text above stays as the decision of 2026-12-28.
 4. **Data preparation:** both. loaf adds the SFT worker stages of item 3 and still accepts finished datasets.
 5. **Code policy:** all code may be used for training, including third-party, contractor and copyleft code. loaf keeps
    no policy for labelled files.
@@ -128,7 +131,8 @@ Taken on 2026-12-28.
 ## Rough order
 
 1. Decisions 1, 3 and 7; evaluation set and baseline measurement on a base instruct model (items 2 and 1).
-2. Retrieval baseline in Open WebUI with pgvector (item 1); this sets the bar.
+2. Retrieval baseline in Open WebUI with pgvector (item 1); this sets the bar. Since 2027-01-01 the retrieval
+   baseline is the knowledge server of the [knowledge base](knowledge-base.md), and pgvector is its stage 4.
 3. Special converters, RAFT assembly, checks and review (item 3); SFT run and measurement.
 4. CPT pilot at 0.5 to 1.5B with replay and the manual chain to SFT; automate the chain only if it proves useful.
 5. Methods (item 4) one at a time, each with a comparable control, only for demonstrated needs.
