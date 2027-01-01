@@ -859,7 +859,10 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     page.goto(url + "#/jobs")
     page.wait_for_selector("[data-testid=command-bar]", timeout=3000)
     check(page, page.get_by_test_id("command-bar").count() == 1, "the running command shows on every page", failures)
+    working = page.get_by_test_id("activity-working")
+    check(page, working.count() == 1 and working.inner_text() == "1", "Activity in the sidebar counts the running command", failures)
     page.wait_for_selector("[data-testid=command-bar]", state="detached", timeout=15000)
+    check(page, working.count() == 0, "the count goes when the command has ended", failures)
     page.goto(url + "#/system/overview")
     page.wait_for_selector("[data-service=telemetry]")
     check(page, "Stopped" in row("telemetry").inner_text() and row("telemetry").get_by_test_id("service-toggle").inner_text() == "Start",

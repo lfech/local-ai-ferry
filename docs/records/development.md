@@ -211,6 +211,11 @@ Configuration, under Research: switches "Training backend TRL", "Training backen
 
 Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per step". The Lotse panel has a *Trained by* row (MS-SWIFT, TRL, Lotse engine), says per stage where it runs, greys modules the chosen backend lacks with the reason, opens a backend's details in the right sidebar, and offers the text generation source (the model or vLLM) for self-probe. The step card shows the backend and, when it is unavailable, the reason. The Lotse block carries `backend` and `phases`; six checks refuse a step its backend cannot run, at planning and again when the step begins; no silent fallback to MS-SWIFT. The worker passes `--backend`, and the run manifest records the backend. Lotse release vendored with manifest format 2 (45 files, SHA-256 1a885453…). Tests: 507 OK, 5 skipped (luntu_lotse, lotse, luntu_runner, luntu_backend, luntu_presets, luntu_gate, documentation); browser step `lotse_backends` 361 ok, light and dark; `svelte-check` clean. Luntu rebuilt and restarted, all services healthy. Only MS-SWIFT is ready; TRL and the engine show as unavailable until their adapters exist. Open: U3, U4 (switches in the Configuration page), the start adapter config for check 5.
 
+## 2026-12-29 03:23 CET — Count of the running commands beside Activity
+
+- The sidebar shows beside Activity how many commands run or wait, as it does for Jobs (author request). `Sidebar.svelte` takes the
+  number from the summary that every page reads already; the guard is unchanged. Rebuild `loaf/luntu` for it.
+
 ## 2026-12-29 03:10 CET — Export and promotion of checkpoints of downloaded models
 
 - Exporting a checkpoint of a model that Luntu downloaded (`/models/hub/NAME`), making a research model of it, and exporting the

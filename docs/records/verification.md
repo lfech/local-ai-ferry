@@ -9,6 +9,14 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-29 03:23 CET — Count of the running commands beside Activity
+
+- Scope: the number beside Activity in the sidebar. Environment: Node 24.24.0 and Playwright containers, no network, fixture server.
+- Expected: running and waiting commands are counted, and the number goes when none is left.
+- Observed: right for none, one running, one running with two waiting, and one queued; `svelte-check` is clean, and the steps for
+  the sidebar pass in light and dark. The walk of the control center stopped once in light at a timeout of the Help tool; that
+  step passed when repeated, with and without the change. Skips: the other steps in dark, and a deployment with a rebuilt image.
+
 ## 2026-12-29 03:10 CET — Export and promotion of checkpoints of downloaded models
 
 - Scope: EXP-2, EXP-4, EXP-6 for base models below `/models/hub`, and the isolation of the backup tests.

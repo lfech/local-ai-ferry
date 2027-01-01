@@ -416,7 +416,7 @@ const operate = {
 	'page.activity': {
 		title: 'Activity',
 		text: 'Who did what: every command with its result, and in the second list the sign-ins and changes of accounts.',
-		points: ['Click a command for its complete output.']
+		points: ['Click a command for its complete output.', 'The number in the sidebar counts the commands that run or wait.']
 	},
 	'page.about': {
 		title: 'About',

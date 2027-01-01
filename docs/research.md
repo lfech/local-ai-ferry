@@ -251,7 +251,8 @@ Presets and Jobs, and a Publish section with Evaluation and Publish to Chat. Wit
 all of them. With more it lists those at work, the ones that you opened last and the newest ones; the field *Find a training*
 finds the others by name. New project adds a training (configuration keys keep `project`), and *All trainings* opens a table
 of all trainings with their stage and next task. A blue dot marks a training with running or waiting jobs, and Jobs shows
-how many there are. *At work now* on Overview, Trainings and Jobs lists them with their progress.
+how many there are; Activity in the System section does the same for the commands. *At work now* on Overview, Trainings and
+Jobs lists the jobs with their progress.
 
 The button beside the Luntu logo hides the sidebar and the menu button brings it back; the About section starts folded at
 every start, unless one of its pages is open; a window of 800 px or less hides the sidebar by itself and opens it over the

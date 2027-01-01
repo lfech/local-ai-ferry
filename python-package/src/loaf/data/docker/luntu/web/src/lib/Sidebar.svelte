@@ -140,6 +140,11 @@
 		const pages = systemPages.filter((p) => p.id !== 'overview' && p.see());
 		return pages.length === 1 && pages[0].id === 'models' && !can('m.edit') ? [] : pages;
 	});
+	// The commands at work: the running one and those that wait. While none runs, `waiting` counts the shown one too.
+	const commands = $derived.by(() => {
+		const command = app.summary?.command;
+		return command ? Math.max(1, (command.waiting ?? 0) + (command.status === 'running' ? 1 : 0)) : 0;
+	});
 	function shortStatus(entry: Entry): string {
 		if (entry.status) return entry.status;
 		const reason = entry.reason ?? '';
@@ -276,7 +281,8 @@
 			</button>
 			<div class="fold" class:open={fold.system} inert={!fold.system} id="fold-system"><div class="tree">
 				{#each sub as p (p.id)}
-					<a class="item" class:on={here('/system/' + p.id)} href="#/system/{p.id}" data-help="page.{p.id}" onclick={onnavigate}>{p.text}</a>
+					<a class="item" class:on={here('/system/' + p.id)} href="#/system/{p.id}" data-help="page.{p.id}" onclick={onnavigate}><span class="grow">{p.text}</span>
+						{#if p.id === 'activity' && commands}<span class="pill at-work" data-testid="activity-working" title="{commands} running or waiting">{commands}</span>{/if}</a>
 				{/each}
 			</div></div>
 		{/if}
