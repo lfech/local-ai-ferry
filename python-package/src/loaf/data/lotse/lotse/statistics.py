@@ -127,15 +127,15 @@ def measure(model, token_chunks, *, rank: int = 64, fisher: str = "sampled", bat
             gram = {n: torch.zeros(layers[n].out_features, layers[n].out_features, device=device) for n in names}
             handles = [layers[n].register_forward_hook(_accumulate_inputs(sigma, n)) for n in names]
 
-            def output_hook(name):
+            def output_hook(target):
                 def hook(_module, _inputs, output):
                     def on_grad(grad):
                         g = grad.detach().reshape(-1, grad.shape[-1]).float()
-                        gram[name].add_(g.T @ g)
+                        target.add_(g.T @ g)
                     output.register_hook(on_grad)
                 return hook
 
-            handles += [layers[n].register_forward_hook(output_hook(n)) for n in names]
+            handles += [layers[n].register_forward_hook(output_hook(gram[n])) for n in names]
             handles.append(embeddings.register_forward_hook(lambda _m, _i, out: out.requires_grad_(True)))
             tokens = 0
             try:

@@ -221,11 +221,12 @@ def resolved(block: dict, manifest: dict) -> dict[str, dict]:
 def problems(block: dict | None, command: str, arguments: dict, manifest: dict) -> list[str]:
     """Every reason why the block cannot run with this command and these MS-SWIFT arguments, without the reference
     text, which `reference_problems` checks."""
-    if not has_modules(block):
+    if not isinstance(block, dict) or not has_modules(block):
         return []
     known = by_id(manifest)
     method = method_of(arguments)
-    found, slots = [], {}
+    found: list[str] = []
+    slots: dict[str, str] = {}
     for module_id, settings in modules_of(block).items():
         module = known.get(module_id)
         if module is None:
@@ -288,7 +289,9 @@ def manifest_problem(manifest) -> str | None:
 
 def backends_of(manifest: dict) -> dict[str, dict]:
     """The backends of a manifest in its order, MS-SWIFT first."""
-    listed = manifest.get("backends") if isinstance(manifest.get("backends"), dict) else {}
+    listed = manifest.get("backends")
+    if not isinstance(listed, dict):
+        listed = {}
     return {name: {**entry, "id": name} for name, entry in listed.items() if isinstance(entry, dict)}
 
 
@@ -325,6 +328,7 @@ def row_state(name: str, entry: dict, manifest: dict, facts: dict) -> tuple[str,
     engine = facts.get("engine")
     if name == "lotse" and not isinstance(engine, dict):
         return "missing", f"There is no engine build in {facts.get('engine_dir') or ENGINE_DIR}."
+    engine = engine if isinstance(engine, dict) else {}
     if not default and kind == "swift" and name != "lotse" and entry.get("available") is False:
         return "missing", f"{title} is not installed in the worker image."
     if name == "lotse" and engine.get("lotse") != version:
@@ -351,7 +355,7 @@ def backend_problems(block: dict | None, command: str, arguments: dict, manifest
     """Every reason why the block's backend cannot run this step, all at once (the six checks before the start): its
     state, the command and method, the model type, every argument of the step and every argument that a chosen module
     may set, the start checkpoint, and the chosen modules. `manifest` carries the states (`with_states`)."""
-    if not needs_lotse(block):
+    if not isinstance(block, dict) or not needs_lotse(block):
         return []
     name = backend_of(block)
     known = backends_of(manifest)
@@ -359,12 +363,12 @@ def backend_problems(block: dict | None, command: str, arguments: dict, manifest
     if entry is None or entry.get("kind", "training") != "training":
         return [f"Lotse: there is no training backend {name}; the backends are "
                 f"{', '.join(n for n, e in known.items() if e.get('kind', 'training') == 'training')}."]
-    title, found = entry.get("title", name), []
+    title, found = entry.get("title", name), list[str]()
     state, reason = entry.get("state"), entry.get("reason")
     if state is None:
         state, reason = backend_state(name, entry, manifest, {})
     if state != "ready":
-        found.append(reason)
+        found.append(reason or f"{title} is not ready.")
     method = method_of(arguments)
     if entry.get("commands") is not None and command not in entry["commands"]:
         found.append(f"{title} does not run {NAMES.get(command, command)}.")
@@ -546,7 +550,7 @@ def worker_spec(job: dict) -> dict | None:
     """What a training worker needs of the job's block: the configuration, the backend (the worker adds `--backend`
     for any other than MS-SWIFT) and the facts for the run manifest. None for a plain MS-SWIFT step."""
     block = job.get("lotse")
-    if not needs_lotse(block):
+    if not isinstance(block, dict) or not needs_lotse(block):
         return None
     return {"config": config_document(block), "modules": modules_of(block), "reference": block.get("reference"),
             "reference_path": block.get("reference_path"), "reference_name": block.get("reference_name"),

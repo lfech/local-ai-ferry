@@ -82,6 +82,7 @@ loaf = [
     "data/lotse/release.json",
     "data/lotse/lotse/*.py",
     "data/lotse/lotse/modules/*.py",
+    "data/lotse/lotse/shims/*.py",
     "data/packaging/debian/*",
     "data/docker/insight-openlit/*.xml",
     "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",

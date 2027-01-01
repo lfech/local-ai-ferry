@@ -17,7 +17,6 @@ from unittest import mock
 from tests import DATA
 from tests import test_luntu_runner
 from tests.test_luntu_runner import FIRST, RESULT_ANSWER, FakeDocker, ResultDocker, following_job, make_runner, train_job
-from tests.test_luntu_runner import runner_module
 
 from loaf import lotse as host_lotse
 
@@ -28,6 +27,8 @@ from luntu.store import Store  # noqa: E402
 from luntu.workers import result as result_probe  # noqa: E402
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
+if HAS_AIOHTTP:
+    from tests.test_luntu_runner import runner_module
 MANIFEST = host_lotse.release_manifest()
 RELEASE = host_lotse.pin()
 SFT = {"tuner_type": "lora"}
@@ -267,6 +268,7 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(metrics.lotse_statistics("lotse statistics: cached /c/s.pt"), "cache")
         self.assertEqual(metrics.lotse_statistics("lotse statistics: group 1/2"), "measured")
 
+    @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to import the Luntu backend.")
     def test_a_checkpoint_that_lotse_changed_is_marked(self):
         from luntu import backend
         folder = Path(tempfile.mkdtemp(prefix="lotse-checkpoint-"))
@@ -315,6 +317,7 @@ class LotseDocker(FakeDocker):
 
 
 # LTS-7, LTS-1: the runner reads the manifest in a probe and refuses what Lotse cannot run.
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_the_manifest_probe_mounts_the_copy_read_only_and_is_cached(self):
         docker = LotseDocker()
@@ -692,6 +695,7 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(lotse.backend_of(None), "swift")
 
 
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
 class BackendRunnerTests(unittest.IsolatedAsyncioTestCase):
     def runner(self, **config):
         docker = LotseDocker(manifest=released(), engine=ENGINE)

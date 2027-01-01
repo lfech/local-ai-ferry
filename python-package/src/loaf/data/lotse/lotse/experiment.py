@@ -76,7 +76,6 @@ def check(spec: dict) -> list[str]:
             problems.append(f"the specification needs {key}")
     if problems:
         return problems
-    method = config.method_of(spec["swift"])
     for arm, value in spec["arms"].items():
         parts = arm_parts(value)
         fixed = sorted(FIXED_SWIFT & set(parts["swift"]))

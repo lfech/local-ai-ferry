@@ -72,12 +72,15 @@ operating system inside the images are not in it; the image scan covers them.
 | Check | When | Result |
 | --- | --- | --- |
 | Dependabot | GitHub publishes an advisory | A pull request with the fixed version. Enable **Dependabot security updates** in the repository's security settings once |
-| Workflow **Vulnerability scan**, lock files | Weekly, by hand, and in a pull request that changes a pin | Fails on a critical vulnerability that has a fix |
-| Workflow **Vulnerability scan**, images | The same | A report in the run's summary; never fails |
+| Workflow **Vulnerability scan**, lock files | Weekly, by hand, and in a pull request that changes a pin | Fails on any vulnerability that a newer version fixes, whatever its severity; warns about one without a released fix |
+| Workflow **Vulnerability scan**, images | The same | The same, per image |
 
 Before a release, start **Vulnerability scan** by hand and read both reports. Do not
-release while the lock file check fails. A critical finding without a fix belongs in the
+release while a job fails: update the pin, the lock file or the image, or change the setting that
+fixes the finding. A warning is a finding without a released fix; only a custom patch could fix it,
+and the author decides whether to apply one. A critical finding without a fix belongs in the
 [dependency inventory](issues/dependencies.md) with the reason why the release goes ahead.
+`scripts/vulnerability-policy.py` applies these rules to Grype's report.
 
 An offline host gets its security updates like any other version: build or download the
 new release on a connected host, rebuild the images there, export, and import on the

@@ -9,6 +9,27 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-01 18:30 CET — Verify on the v0.18.0 pull request
+
+- The first Verify run of lotse-integration against main (pull request 1) failed in four jobs; the local runs had
+  aiohttp, the wheel was not built, and `loaf test` installs its own SIGTERM handler.
+- Wheel and Debian package: `pyproject.toml` did not name `data/lotse/lotse/shims/*.py`, so the installed release
+  differed from its pin and every Lotse copy refused. Added.
+- Ruff: an unused `method` in Lotse's `experiment.check`, and the gradient hook of `statistics` read `gram` after the
+  loop's `del`; the hook now takes its target tensor. Re-pinned with `scripts/vendor-lotse.py` (SHA-256 f4a52f18…).
+- mypy for the images: `luntu/lotse.py` narrows a missing block, manifest backends and engine build; a backend that
+  is not ready and has no reason now reports "TITLE is not ready." instead of `None`.
+- Tests: `test_luntu_lotse` imports the runner and runs `RunnerTests` and `BackendRunnerTests` only with aiohttp, as
+  the other runner tests do; `test_interrupted_import` checks that the handler from before is restored, not
+  `SIG_DFL`.
+- Checked: `loaf test baseline slow` in a fresh venv without aiohttp, 1731 tests OK (387 skipped); with aiohttp,
+  `test_luntu_lotse`, `test_luntu_runner`, `test_interrupted_import` and `test_lotse` OK; ruff and both mypy runs
+  clean; the built wheel's Lotse files match the pin.
+- Vulnerability scan (author's rule, 2027-01-01): a finding that a newer version fixes fails the job at any severity,
+  in the lock files and now in the images too; one without a released fix is a warning, because only a custom patch
+  could fix it and the author decides on that. New `scripts/vulnerability-policy.py` reads Grype's JSON, writes the
+  summary and the annotations; `releases.md` says so.
+
 ## 2027-01-01 17:10 CET — Ollama keeps its GPU kernel cache between containers
 
 - Author approval (2027-01-01, "Put it in", for v0.18.0). Cause: `libggml-cuda.so` of the pinned `cuda_v13` build

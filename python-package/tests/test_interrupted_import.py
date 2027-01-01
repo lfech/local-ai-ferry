@@ -351,6 +351,7 @@ class InterruptTests(unittest.TestCase):
         interrupts.resume()
 
     def test_a_signal_waits_while_data_moves(self):
+        before = signal.getsignal(signal.SIGTERM)  # loaf test installs its own handler
         with interrupts.handled():
             with interrupts.held():
                 os.kill(os.getpid(), signal.SIGTERM)
@@ -363,7 +364,7 @@ class InterruptTests(unittest.TestCase):
                 time.sleep(1)
             self.assertEqual(raised.exception.number, signal.SIGTERM)
         self.assertFalse(interrupts.requested())
-        self.assertIs(signal.getsignal(signal.SIGTERM), signal.SIG_DFL)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
 
 if __name__ == "__main__":
