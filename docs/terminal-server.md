@@ -27,7 +27,7 @@ tools. Ollama continues to handle inference.
 
 Check these settings in Luntu's Configuration page. Its `[open_terminal]`
 settings apply while it is enabled. The default base image is
-`ghcr.io/open-webui/open-terminal:0.19.4-slim`, configured as
+`ghcr.io/open-webui/open-terminal:0.19.5-slim`, configured as
 `[images] terminal_server_image`. The connection and model
 settings below were verified with Open WebUI v0.14.3. Set `[images] webui_image`
 to a fixed release or digest to reproduce the setup.
@@ -130,15 +130,14 @@ bundled image. It includes file edits, structured search and process control.
 | `send_process_input` | Send input to a command started through `run_command`. |
 | `kill_process` | Stop a running command by its ID. |
 | `display_file` | Present an artifact from the workspace in the chat. |
-| `read_user_terminal` | Read the output of the user's shared interactive terminal when Open WebUI makes it available. |
-| `send_user_terminal_input` | Send input to that interactive terminal. |
+| `manage_terminal` | View, open, type into or close an interactive terminal of the chat that the user shares. |
 
 Relative file paths use the chat's selected working directory, shared with the
 Files tab and shell commands.
 
 For a smaller tool list, set `tool_palette = reduced` under `[open_terminal]`.
 It gives the model `run_command`, `get_process_status`, `display_file`,
-`read_user_terminal` and `send_user_terminal_input`. The Files tab uses the
+and `manage_terminal`. The Files tab uses the
 same workspace APIs in both modes. Run `loaf restart` to apply a palette
 change. For an upgrade from an image built before this setting, build or load
 the updated image first.

@@ -10,7 +10,7 @@ export const THIRD_PARTY: Group[] = [
 			{ name: 'Open WebUI', use: 'Chat interface', license: 'Open WebUI License', url: 'https://docs.openwebui.com/license/', review: 'Branding terms apply to use and redistribution.' },
 			{ name: 'Open WebUI Tether', use: 'Optional desktop app, acquired separately', license: 'Proprietary', url: 'https://github.com/open-webui/tether/blob/main/LICENSE', review: 'Production use needs an Enterprise License.' },
 			{ name: 'Open WebUI functions by Fu-Jie', use: 'Example functions', license: 'MIT', url: 'https://github.com/Fu-Jie/openwebui-extensions/blob/3c16fbf5effdbdd444b0bb4abd3907fab3c205c2/LICENSE' },
-			{ name: 'Open Terminal', use: 'Terminal server', license: 'MIT', url: 'https://github.com/open-webui/open-terminal/blob/v0.19.4/LICENSE' },
+			{ name: 'Open Terminal', use: 'Terminal server', license: 'MIT', url: 'https://github.com/open-webui/open-terminal/blob/v0.19.5/LICENSE' },
 			{ name: 'MCPO', use: 'MCP tools', license: 'MIT', url: 'https://github.com/open-webui/mcpo/blob/main/LICENSE' },
 			{ name: 'SearXNG', use: 'Web search', license: 'AGPL-3.0-or-later', url: 'https://github.com/searxng/searxng/blob/master/LICENSE', review: 'Offer the source when you change it and serve it to others.' },
 			{ name: 'CPython 3.14 in the SearXNG image', use: 'Web search', license: 'PSF-2.0', url: 'https://github.com/astral-sh/python-build-standalone/releases/tag/20261215' },

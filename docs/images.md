@@ -15,7 +15,7 @@ shipped defaults are in [`config.py`](../python-package/src/loaf/config.py) and 
 | `ollama/ollama:0.40.26` | `loaf/ollama` | Runtime files copied out (binary, libraries, CUDA/ROCm folders) into a Debian image; `full` mode uses it directly |
 | `debian:13-slim` | `loaf/ollama` (cpu, cuda, rocm variants) | Base of the compact Ollama variants |
 | `ghcr.io/open-webui/open-webui:v0.14.3-slim` | `loaf/open-webui` | Base, used as is |
-| `ghcr.io/open-webui/open-terminal:0.19.4-slim` | `loaf/terminal-server` | Base, used as is |
+| `ghcr.io/open-webui/open-terminal:0.19.5-slim` | `loaf/terminal-server` | Base, used as is |
 | `searxng/searxng:2027.1.1-d2cb973ba` | `loaf/searxng` | Base; Python patched (see 2) |
 | `ghcr.io/openlit/openlit:2.3.0` | `loaf/insight-openlit` app | Base; Node, receiver and packages patched (see 2) |
 | `clickhouse/clickhouse-server:26.12.14.7` | `loaf/insight-openlit` ClickHouse | Base, used as is |
@@ -44,7 +44,7 @@ the source of what goes in.
 | OpenLIT | npm, corepack and yarn removed | [insight-openlit-app/Dockerfile](../python-package/src/loaf/data/docker/insight-openlit-app/Dockerfile) | — | 2026-12-28 | always |
 | OpenLIT | `libatomic1` installed from Debian (Node 26 links it) | [insight-openlit-app/Dockerfile](../python-package/src/loaf/data/docker/insight-openlit-app/Dockerfile) | [gcc-14](https://snapshot.debian.org/package/gcc-14/) | 2027-01-01 | always |
 | SearXNG | Python 3.14 below 3.14.11 replaced by 3.14.11 of python-build-standalone (SHA-256 pinned) | [searxng/Dockerfile](../python-package/src/loaf/data/docker/searxng/Dockerfile), [patch_python.py](../python-package/src/loaf/data/docker/searxng/patch_python.py) | [python-build-standalone 20261215](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215), [CPython v3.14.11](https://github.com/python/cpython/tree/v3.14.11) | 2026-12-28 | only Python 3.14 below 3.14.11 (the pinned image has 3.14.10) |
-| Terminal server | Open Terminal's `create_runner` replaced at run time (command time limit) | [runner.py](../python-package/src/loaf/data/docker/terminal-server/runner.py) | [Open Terminal v0.19.4](https://github.com/open-webui/open-terminal/tree/v0.19.4) | part of the recipe ([D17](issues/dependencies.md#d17-open-terminal-internals)) | always |
+| Terminal server | Open Terminal's `create_runner` replaced at run time (command time limit) | [runner.py](../python-package/src/loaf/data/docker/terminal-server/runner.py) | [Open Terminal v0.19.5](https://github.com/open-webui/open-terminal/tree/v0.19.5) | part of the recipe ([D17](issues/dependencies.md#d17-open-terminal-internals)) | always |
 
 Not patches (configuration, or loaf's own files added): Open WebUI's environment settings, start script and trace
 filter; the ClickHouse configuration files; Ollama's wrapper scripts; the terminal's APT sources and provisioner;

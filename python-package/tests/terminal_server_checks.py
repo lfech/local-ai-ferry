@@ -166,7 +166,7 @@ async def check_access(webui, accounts, *, palette="standard"):
     assert metadata["features"]["terminal"] and metadata["features"]["system"], metadata
     schema = await webui.request("GET", WORKSPACE + "/openapi.json", alice)
     tools = {operation["operationId"] for methods in schema["paths"].values() for operation in methods.values()}
-    expected = {"run_command", "get_process_status", "display_file", "read_user_terminal", "send_user_terminal_input"}
+    expected = {"run_command", "get_process_status", "display_file", "manage_terminal"}
     if palette == "standard":
         expected.update({"list_files", "glob_search", "grep_search", "read_file", "write_file", "replace_file_content",
                          "match_files", "search_files", "list_processes", "send_process_input", "kill_process"})

@@ -51,8 +51,8 @@ VLLM_IMAGE_HASH = "690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456
 SWIFT_IMAGE = "python:3.14-slim-trixie"
 SWIFT_IMAGE_HASH = "6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0"
 SWIFT_MODES = ("cuda-slim", "cuda", "cpu")
-OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.19.4-slim"
-OPEN_TERMINAL_IMAGE_HASH = "feb775c8336c086e7f522bb530f3d4886ed71f30f4f31f36f09883a7395f4b29"
+OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.19.5-slim"
+OPEN_TERMINAL_IMAGE_HASH = "43cfa27f5cfa271f1806838040de3b33e9494274893f3a175a9dd164b4f6605b"
 # SearXNG is the optional keyless web search backend for Open WebUI.
 WEB_SEARCH_IMAGE = "searxng/searxng:2027.1.1-d2cb973ba"
 OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.3.0"

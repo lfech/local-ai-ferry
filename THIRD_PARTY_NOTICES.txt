@@ -98,8 +98,8 @@ required notices and follow the applicable attribution and modification terms.
 
 - Ollama — MIT.
   https://github.com/ollama/ollama/blob/main/LICENSE
-- Open Terminal 0.19.4 — MIT.
-  https://github.com/open-webui/open-terminal/blob/v0.19.4/LICENSE
+- Open Terminal 0.19.5 — MIT.
+  https://github.com/open-webui/open-terminal/blob/v0.19.5/LICENSE
 - MCPO 0.0.21 — MIT.
   https://pypi.org/project/mcpo/0.0.21/
   https://github.com/open-webui/mcpo/blob/main/LICENSE

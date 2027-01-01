@@ -107,9 +107,9 @@ The runner replaces Open Terminal's function `create_runner` to enforce `command
 commands another way, the limit ends without an error. The [terminal Dockerfile](../../python-package/src/loaf/data/docker/terminal-server/Dockerfile) also assumes the base's apt-based package layout, a `python` on the path that imports `open_terminal.main` for the metadata step, and the `/home/user` and `/home/chat` folders. Its base is `[images] terminal_server_image`.
 
 **History:** 49 releases in November 2026. Since 0.14.3, multi-user mode rejects requests without a user ID. loaf pins
-0.19.4 by digest. [Open Terminal releases](https://github.com/open-webui/open-terminal/releases)
+0.19.5 by digest. [Open Terminal releases](https://github.com/open-webui/open-terminal/releases)
 
-**Checked:** `create_runner` (`open_terminal.utils.runner`, used through `open_terminal.main`) and `config.init` still exist in 0.19.4 (2027-01-01).
+**Checked:** `create_runner` (`open_terminal.utils.runner`, used through `open_terminal.main`) and `config.init` still exist in 0.19.5 (2027-01-01); a runner's `kill` is a coroutine there, and the two user-terminal tools became `manage_terminal`.
 
 ### D20 Ollama model store
 

@@ -1,4 +1,4 @@
-ARG OPEN_TERMINAL_IMAGE=ghcr.io/open-webui/open-terminal:0.19.4-slim@sha256:feb775c8336c086e7f522bb530f3d4886ed71f30f4f31f36f09883a7395f4b29
+ARG OPEN_TERMINAL_IMAGE=ghcr.io/open-webui/open-terminal:0.19.5-slim@sha256:43cfa27f5cfa271f1806838040de3b33e9494274893f3a175a9dd164b4f6605b
 FROM ${OPEN_TERMINAL_IMAGE}
 
 # Build arguments forward the APT source settings from loaf's terminal configuration.

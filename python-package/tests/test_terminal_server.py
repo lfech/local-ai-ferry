@@ -422,13 +422,13 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 "/files/replace": {"post": {"operationId": "replace_file_content"}},
                 "/files/glob": {"get": {"operationId": "glob_search"}},
                 "/files/grep": {"get": {"operationId": "grep_search"}},
-                "/api/terminals/user/output": {"get": {"operationId": "read_user_terminal"}},
+                "/api/terminals/manage": {"post": {"operationId": "manage_terminal"}},
                 "/api/v1/terminals/templates": {},
             }}}
 
             # The reduced palette keeps only command and output operations.
             reduced = module.tool_schema(metadata["schema"]["paths"], 30, palette="reduced")
-            self.assertEqual(set(reduced), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output"})
+            self.assertEqual(set(reduced), {"/execute", "/execute/{process_id}/status", "/api/terminals/manage"})
             self.assertEqual(set(reduced["/execute"]), {"post"})
 
             # Headers combine the provisioner credential with a WebUI identity.
@@ -442,7 +442,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 async with client.get("/openapi.json", headers=headers) as result:
                     paths = (await result.json())["paths"]
                 # Model tools keep Open Terminal's own paths; the chat's single container serves them.
-                self.assertEqual(set(paths), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output",
+                self.assertEqual(set(paths), {"/execute", "/execute/{process_id}/status", "/api/terminals/manage",
                                               "/files/list", "/files/read", "/files/write", "/files/replace",
                                               "/files/glob", "/files/grep"})
                 self.assertEqual(set(paths["/execute"]), {"get", "post"})

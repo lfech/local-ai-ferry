@@ -83,8 +83,7 @@ REDUCED_MODEL_TOOLS = {
     "/execute": "post",
     "/execute/{process_id}/status": "get",
     "/files/display": "get",
-    "/api/terminals/user/output": "get",
-    "/api/terminals/user/input": "post",
+    "/api/terminals/manage": "post",
 }
 REQUEST_HEADERS = ("Accept", "Content-Type", "If-Modified-Since", "If-None-Match", "Range", "X-Session-Id")
 RESPONSE_HEADERS = (

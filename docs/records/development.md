@@ -9,6 +9,13 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-01 22:30 CET — Open Terminal 0.19.5
+
+- Open Terminal moves to 0.19.5, its latest release, which the upstream-versions check asked for. Its runners stop a
+  command with a coroutine `kill`: the terminal runner awaits it, so the command time limit works again. Its two
+  user-terminal tools became `manage_terminal`; the reduced palette, the docs and the checks follow. The terminal
+  suite passes on rebuilt terminal and Open WebUI images.
+
 ## 2027-01-01 21:20 CET — One runtimes file for steps, transfers and tests
 
 - `runtimes.json` in the data folder (`runtimes.py`) replaces `logs/*.timings.json` and `tests/runtime_measurements.json`

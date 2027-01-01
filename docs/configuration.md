@@ -240,7 +240,7 @@ These versions were tested together:
 | --- | --- |
 | Ollama | 0.40.26 |
 | Open WebUI | 0.14.3 (slim) |
-| Open Terminal | 0.19.4 (slim) |
+| Open Terminal | 0.19.5 (slim) |
 | SearXNG | 2027.1.1-d2cb973ba |
 | MCPO | 0.0.21 on Python 3.15, with Node 26.15.1 and uv 0.14.0 |
 | OpenLIT | 2.3.0 |
@@ -402,8 +402,8 @@ a file for you to check and save. The internal
 | `[images] swift_image` | `python:3.14-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
 | `[images] swift_image_hash` | `6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0` | Pins the Python base by digest. |
 | `[images] swift_mode` | `cuda-slim` | `cuda-slim` builds on `swift_image` with pinned vLLM wheels and uses the GPUs (9.3 GB); `cuda` builds on the complete `vllm_image` (26.8 GB); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. Each built variant stays until you delete it; Luntu's Images page switches between them. [Research](research.md#export-a-checkpoint) |
-| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.19.4-slim` | Pinned, so that the provisioner's adaptations match its API. |
-| `[images] terminal_server_image_hash` | `feb775c8336c086e7f522bb530f3d4886ed71f30f4f31f36f09883a7395f4b29` | Pins the Open Terminal base by digest. |
+| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.19.5-slim` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] terminal_server_image_hash` | `43cfa27f5cfa271f1806838040de3b33e9494274893f3a175a9dd164b4f6605b` | Pins the Open Terminal base by digest. |
 | `[images] web_search_image` | `searxng/searxng:2027.1.1-d2cb973ba` | Pinned for repeatable builds. |
 | `[images] web_search_image_hash` | `2ed146987413cda5e82eda3406d5d4e037a5adb2b7b8ab6d43a116761412c3b1` | Pins the SearXNG base by digest. |
 | `[images] openlit_image` | `ghcr.io/openlit/openlit:2.3.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
