@@ -410,7 +410,8 @@ class DispatchTests(DispatchTestCase):
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertFalse(any(name.startswith("RUN_") and name.endswith("_TESTS") for name in run.call_args.kwargs["env"]
                              if name not in os.environ))
-        self.assertEqual(run.call_args.args[0][-7], str(self.project / cli.TESTS_DIR))
+        self.assertEqual(run.call_args.args[0][-8], str(self.project / cli.TESTS_DIR))
+        self.assertEqual(run.call_args.args[0][-2], str(self.project / "data/runtimes.json"))
         self.assertEqual(json.loads(run.call_args.args[0][-1]), {
             "parts": ["baseline"], "groups": [], "names": [], "failed": False, "dry_run": False, "full": False,
             "min_runtime": None, "max_runtime": None, "max_total_runtime": None})

@@ -18,7 +18,7 @@ import threading
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
-from . import assets, backups, cli, config, controls, deployment, interrupts, luntu, models, resources, services, snapshots, store as storage, system, training, transfer
+from . import assets, backups, cli, config, controls, deployment, interrupts, luntu, models, resources, runtimes, services, snapshots, store as storage, system, training, transfer
 from .engine import Engine
 
 
@@ -1488,6 +1488,8 @@ def _run_backup_create(body: dict, runtime: Runtime, reporter: Reporter) -> None
     mcpo_path = config.select_file(scope.layer_dirs, scope.settings.mcpo_config_file)
     with ExitStack() as stack:
         stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
+        # The stored transfer rates estimate the backup; the guard records new ones where it may write the project.
+        stack.enter_context(runtimes.recording(runtimes.path_for(scope.project_dir)))
         # The export stops the services itself, and the stop and start around it are the guard's: the stop of Luntu is not.
         stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
                                               backups.stops_services(kinds, restore=False)))
@@ -1508,6 +1510,8 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     luntu_lock = (lambda: runtime.pause.hold(f"Restoring {folder.name}")) if backups.pauses_luntu(kinds) else None
     with ExitStack() as stack:
         stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
+        # The stored transfer rates estimate the backup; the guard records new ones where it may write the project.
+        stack.enter_context(runtimes.recording(runtimes.path_for(scope.project_dir)))
         if backups.freezes_research(kinds):
             stack.enter_context(runtime.pause.freeze())
         stack.enter_context(_services_stopped(runtime, reporter, scope, compose,

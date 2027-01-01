@@ -81,8 +81,9 @@ What happens then:
   `loaf` from the command line, and Luntu restores backups that `loaf` made. `source` is offered when the mounted
   project is a source checkout, using the `git` in the guard's image.
 - A backup reports its stages (project files, images, volumes, export archive) with the percentage of each stage's
-  data size processed and the overall percentage; the total ETA comes from a small probe backup and extract that
-  measures this host's speed before the backup starts.
+  data size processed and the overall percentage; the total ETA comes from the rates that earlier exports and imports
+  measured for each stage's kind of transfer ([runtimes file](configuration.md#runtimes-file)), or, while one is
+  missing, from a small probe backup and extract that measures this host's speed before the backup starts.
 
 
 ## Encrypted exports
@@ -352,7 +353,7 @@ trainings are in Docker volumes, not in this folder, so a copy of it would miss 
 | `exports/` | Only the export that you want to import |
 | `exports/settings-and-accounts/` | Not needed: `config` and `accounts` hold the same. The files help without an export. |
 | `model-exports/` | Only a model that you exported as files in Luntu and want to [move](#move-a-local-model) |
-| `.venv/`, `dist/`, `luntu-package/`, `logs/`, `state/`, `tests/`, lock and counter files | No: they belong to this host, and loaf makes them again |
+| `.venv/`, `dist/`, `luntu-package/`, `logs/`, `state/`, `tests/`, `runtimes.json`, lock and counter files | No: they belong to this host, and loaf makes them again |
 
 Run `loaf setup` while online before the export, so that the install cache is complete.
 
@@ -750,7 +751,9 @@ volume. Publishing files and rolling back a source import can require
 short-lived staging on the destination filesystem.
 
 Both commands report per-member progress on standard error. Interactive
-terminals show a live bar and ETA when the total is known. Docker exports
+terminals show a live bar and ETA when the total is known. For the first
+seconds, the ETA comes from the rate of earlier transfers of the same kind and
+is marked `~` ([runtimes file](configuration.md#runtimes-file)). Docker exports
 show bytes transferred, rate, and elapsed time while they stream. Redirected
 logs get periodic updates and a final line for each stage. While Docker prepares
 an image export or pauses its stream, the meter shows `waiting for Docker`.

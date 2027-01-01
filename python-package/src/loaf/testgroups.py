@@ -41,7 +41,7 @@ GROUPS = (
     Group("config", "Configuration and credentials", (
         "test_secrets", "test_vault", "test_exportcrypt", "test_config")),
     Group("setup", "Setup and deployment", (
-        "test_installcache", "test_deployment", "test_cleanup", "test_cleanup_dist", "test_locks", "test_setup",
+        "test_installcache", "test_deployment", "test_cleanup", "test_cleanup_dist", "test_locks", "test_setup", "test_runtimes",
         "test_readiness", "test_docker.ComposeContractTests", "test_docker.BuiltImageTests",
         "test_docker.ShellHelperTests", "test_docker.DockerTests")),
     Group("cli", "Command line", (

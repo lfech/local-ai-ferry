@@ -25,7 +25,7 @@ from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
 from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight, installcache,
-               integrations, interrupts, inventory, lotse, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
+               integrations, interrupts, inventory, lotse, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, runtimes, services, setup, snapshots,
                statusline, store, testdeps, testgroups, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
 from .progress import wait_status
@@ -73,7 +73,8 @@ sys.path.insert(0, sys.argv[1])
 from loaf.testing import run
 sys.path.pop(0)
 sys.exit(run(sys.argv[2], verbose=int(sys.argv[3]), write_badges=sys.argv[4] == "1",
-             runtime_dir=sys.argv[5], badges_dir=sys.argv[6], log_file=sys.argv[7], selection=sys.argv[8]))
+             runtime_dir=sys.argv[5], badges_dir=sys.argv[6], log_file=sys.argv[7], runtimes_file=sys.argv[8],
+             selection=sys.argv[9]))
 """
 # What loaf test repeats or reruns instead of a selection of its own.
 TEST_LAST, TEST_FAILED = "last", "failed"
@@ -230,7 +231,7 @@ class Compose:
         self.project_name = project_name or namespace
         # Steps that change services show one status line each and log Compose's output.
         self.status = statusline.Steps(setup.data_path(self.project_dir, Path(f"dist/logs/{log_name}.log")),
-                                       verbose=verbose > 0)
+                                       verbose=verbose > 0, runtimes_path=runtimes.path_for(self.project_dir))
         self.settings = settings or config.Settings()
         self.verbose = verbose
         # loaf build --with-apt-repos: the [open_terminal] APT settings also serve the terminal image's build.
@@ -1680,7 +1681,8 @@ def docker_resources(command: str, types: Sequence[str], namespace: str, project
         if not confirm_removal(f"Remove {resources.quantity(total, 'resource')}?", force):
             return 1
 
-        status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose)
+        status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose,
+                                  runtimes_path=runtimes.path_for(project))
         removed = resources.remove(namespace, types, verbose=verbose, status=status)
 
         if "volumes" in types:
@@ -1720,7 +1722,8 @@ def remove_named_resources(names: Sequence[str], namespace: str, project: Path, 
             print("\n" + warning, flush=True)
         if not confirm_removal(f"Remove {resources.quantity(sum(map(len, chosen.values())), 'resource')}?", force):
             return 1
-        status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose)
+        status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose,
+                                  runtimes_path=runtimes.path_for(project))
         removed = resources.remove_selected(chosen, verbose=verbose, status=status)
     print(f"Removed {resources.quantity(removed, 'Docker resource')} of deployment {namespace}.")
     return 0
@@ -1751,7 +1754,8 @@ def prune_resources(namespace: str, project: Path, *, cache: bool, dry_run: bool
                                  *(["Ollama's GPU kernel cache"] if kernels == "idle" else [])])
         if not confirm_removal(f"Remove {question}?", force):
             return 1
-        status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose)
+        status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose,
+                                  runtimes_path=runtimes.path_for(project))
         resources.prune(namespace, found, cache=cache, verbose=verbose, status=status, kernel_cache=kernels == "idle")
     print(f"Removed the leftovers of deployment {namespace}" + (" and the unused build cache." if cache else "."))
     return 0
@@ -1955,7 +1959,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     skipped = []
 
     with project_lock(project), statusline.Steps(setup.data_path(project, SETUP_LOG),
-                                              verbose=args.verbose) as runner:
+                                              verbose=args.verbose, runtimes_path=runtimes.path_for(project)) as runner:
         if checkout and set(parts) & set(HOST_PARTS):
             setup.check_checkout(project)
 
@@ -3859,7 +3863,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     journal = activity.Journal()
     previous_listener, command_listener = command_listener, journal.docker.append
     try:
-        code = run_command(argv, journal, verify_code)
+        # Transfers measure their rates for the estimates of later ones in the project's runtimes file.
+        with runtimes.recording(None):
+            code = run_command(argv, journal, verify_code)
     finally:
         command_listener = previous_listener
     # Luntu's activity list also shows what changed from the command line (CTL-12).
@@ -4780,7 +4786,8 @@ def run_tests(parser, args, target: Target, settings: config.Settings, tests_pro
             print(f"Using system Python for the tests. {exc}", file=sys.stderr)
     command = [str(python), "-IB", "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]), str(tests_dir),
                str(int(args.verbose)), str(int(args.badges)), str(runtime_dir),
-               str(runtime_dir if system_mode else project_dir), str(log_file), runner_selection]
+               str(runtime_dir if system_mode else project_dir), str(log_file), str(runtimes.path_for(project_dir)),
+               runner_selection]
     env = dict(os.environ)
     jobs = env.get("LOAF_TEST_JOBS")
     if jobs is not None:
@@ -4965,6 +4972,8 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     target = resolve_project(parser, args, operands, system_mode)
     if isinstance(target, int):
         return target
+    if not args.dry_run:
+        runtimes.activate(runtimes.path_for(target.project_dir))
     if args.mode in ("package", "clean"):
         return package_or_clean_command(args, parser, project_dir=target.project_dir, system_mode=system_mode,
                                         targets=operands.targets, unexpected=unexpected)

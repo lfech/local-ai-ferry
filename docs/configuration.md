@@ -103,6 +103,24 @@ logs, test results, builds, a checkout's virtualenv and the project lock.
 The first command that writes creates the folder. loaf never uses a settings folder as the project, so a
 command that runs in `config/` stops and asks for the project's folder.
 
+#### Runtimes file
+
+`runtimes.json` in the data folder (`/var/lib/loaf/dist/runtimes.json` for the Debian system deployment) keeps the
+measured runtimes that loaf's estimates come from:
+
+| Section | What it measures | Used for |
+| --- | --- | --- |
+| `steps` | Each status line step of a command, by the command's log name | The bar and ETA of a step that took 15 s or more before |
+| `transfers` | The rate in bytes per second of each kind of transfer: `hash`, `check`, `unpack`, `compress`, `archive`, `docker-save`, `docker-load` | The ETA of a transfer bar until its own rate settles (marked `~`), and the total ETA of a Luntu backup or restore |
+| `tests` | Each test case of `loaf test` | The order and the ETA of the test run |
+
+Each entry keeps a moving average, the last sample, the shortest and longest one, the number of runs and when it last
+changed. A transfer counts once per command and kind, and only when it moved at least 1 MiB for at least half a
+second. A Luntu backup measures this host with a small probe only while a kind of its stages has no rate yet. The file
+belongs to this host: exports leave it out, and deleting it only loses the estimates. The step timings
+(`logs/*.timings.json`) and test timings (`tests/runtime_measurements.json`) of an older launcher move into it with the
+next update.
+
 `[transfer] archive_version_min` names the oldest archive format that import
 accepts. This release writes and accepts format 7, and 8 for encrypted exports. Archives of an older format need the launcher in their
 export folder. [Archive contents](transfer.md#archive-contents)
