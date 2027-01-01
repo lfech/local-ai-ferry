@@ -119,7 +119,7 @@ loaf test --badges || fail "installed test suite from a directory with checkout 
 
 [ -s /var/lib/loaf/tests/test.log ] || fail "system test log"
 grep -q 'Ran .* tests' /var/lib/loaf/tests/test.log || fail "system test log summary"
-[ -s /var/lib/loaf/tests/runtime_measurements.json ] || fail "system test timings"
+[ -s /var/lib/loaf/dist/runtimes.json ] || fail "system test timings"
 [ -s /var/lib/loaf/tests/docs/records/testing.md ] || fail "system test record"
 
 # A damaged installed file stops commands until the operator enables the explicit override.
