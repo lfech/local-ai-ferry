@@ -977,7 +977,7 @@ COMMAND_HELP = {
     "test": CommandHelp(
         "Run the verification suite from the checkout or Debian package.",
         ("--config-dir", "--dry-run", "--max-runtime", "--min-runtime", "--max-total-runtime", "--full", "--badges",
-         "--check-deps"),
+         "--fresh-runtimes", "--check-deps"),
         "Without words, loaf test runs the baseline: the tests that need only the host and take at most "
         f"{testgroups.BASELINE_LIMIT:g} s.\n"
         f"Parts add optional tests: {', '.join(testgroups.PART_NAMES)}; all is every part.\n"
@@ -989,6 +989,8 @@ COMMAND_HELP = {
         "part whose prerequisites this host has. DURATION is a number with ms, s, min or h, such as 500ms or 5min.\n"
         f"The parts {' and '.join(testgroups.PROFILED_PARTS)} run a small profile; --full runs their full profile, which\n"
         "a release check takes.\n"
+        "--fresh-runtimes stores this run's runtimes of the tests that run in place of their moving means, after a\n"
+        "change that made them faster or slower.\n"
         "--dry-run lists the selection, with -v each test and its estimate. --check-deps reports which parts have\n"
         "every dependency.",
     ),
@@ -1257,6 +1259,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--encrypt", action=argparse.BooleanOptionalAction, default=None,
         help="Encrypt the export with the export password, or not (default: [transfer] encrypt_exports).")
     add("--check-deps", action="store_true", help="Report which test parts have every dependency, without running them.")
+    add("--fresh-runtimes", action="store_true",
+        help="Store the runtimes that this test run measures in place of the moving means of those tests.")
     add("--max-runtime", type=duration_option, metavar="DURATION",
         help="Run only the selected tests whose estimated runtime is at most DURATION, such as 500ms.")
     add("--min-runtime", type=duration_option, metavar="DURATION",
@@ -4360,6 +4364,12 @@ def check_other_options(parser, args, operands: Operands) -> None:
         parser.error("--check-deps does not run tests, so it cannot update badges.")
     if args.mode == "test" and args.dry_run and args.badges:
         parser.error("--dry-run runs no tests, so it cannot update badges.")
+    if args.fresh_runtimes and args.mode != "test":
+        parser.error("--fresh-runtimes is only supported by test.")
+    if args.fresh_runtimes and (args.dry_run or args.check_deps):
+        parser.error("--fresh-runtimes needs a test run; --dry-run and --check-deps measure nothing.")
+    if args.fresh_runtimes and args.verbose >= 2:
+        parser.error("-vv measures no runtimes, so it does not take --fresh-runtimes; use -v.")
     for name in TEST_RUNTIME_OPTIONS:
         if getattr(args, name) is not None and args.mode != "test":
             parser.error(f"--{name.replace('_', '-')} is only supported by test.")
@@ -4401,8 +4411,8 @@ def select_project_option(parser, args) -> bool:
 # The folder whose tests loaf test runs, or the exit status of the launcher that ran them instead.
 def tests_folder(parser, args, argv: Sequence[str] | None, system_mode: bool) -> Path | int:
     if args.namespace_name is not None:
-        parser.error("test supports --system, --project-dir, --config-dir, -v, --dry-run, the runtime options, --badges "
-                     "and --check-deps.")
+        parser.error("test supports --system, --project-dir, --config-dir, -v, --dry-run, the runtime options, --badges, "
+                     "--fresh-runtimes and --check-deps.")
     if args.system and not assets.debian_package() and assets.system_deployment_installed():
         arguments = sys.argv[1:] if argv is None else argv
         try:
@@ -4769,7 +4779,8 @@ def run_tests(parser, args, target: Target, settings: config.Settings, tests_pro
         parser.error("No test part is selected.")
     runner_selection = json.dumps({
         "parts": list(parts), "groups": list(selection.groups), "names": list(selection.names),
-        "failed": selection.failed, "dry_run": bool(args.dry_run), "full": selection.full, **options,
+        "failed": selection.failed, "dry_run": bool(args.dry_run), "full": selection.full,
+        "fresh_runtimes": bool(args.fresh_runtimes), **options,
     })
 
     # A child isolates suite imports. Require a nonempty suite on every

@@ -1,9 +1,9 @@
 # Packages for the optional terminal server API tests and Luntu's guard, gate and encryption tests. Install them with
-# loaf setup test-packages. PyNaCl matches the Luntu image.
-# aiohttp and yarl match the provisioner's Debian Python in the Open Terminal image.
-# open-terminal matches the image tag in config.ini. pip resolves their requirements.
-aiohttp==3.11.16
-yarl==1.19.0
-httpx==0.28.1
-open-terminal==0.17.20
+# loaf setup test-packages. PyNaCl matches the Luntu image, aiohttp the Luntu image's lock (the terminal image's
+# provisioner uses Debian's security-maintained python3-aiohttp instead), and yarl aiohttp's newest release.
+# open-terminal and httpx match the image tag in config.ini. pip resolves their requirements.
+aiohttp==3.14.5
+yarl==1.25.1
+httpx==0.29.0
+open-terminal==0.19.4
 PyNaCl==1.6.2

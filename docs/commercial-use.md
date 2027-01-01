@@ -10,23 +10,23 @@
 > contents you intend to use or deliver. Have a qualified person review
 > the conclusions before relying on them.
 
-This assessment covers the Local AI Ferry 0.6.0 working-tree standalone
-and Debian artifacts inspected on 2026-11-29, the tagged release build
-workflow, and the default deployment recipes. The third-party terms depend
-on the components you actually use or ship. Published assets and individual
-container layers, model files, and customer exports were outside this check.
+This assessment covers Local AI Ferry 0.18.0, checked on 2027-01-01: the
+release build (standalone executable, wheel, Debian package), the release
+workflow, the default deployment recipes and the locally built images.
+The third-party terms depend on the components you actually use or ship.
+What a hand-over of images needs is in
+[Images and licenses](images.md#4-passing-images-on-what-to-do-and-what-to-leave-out).
 
 ## Company-internal commercial production use
 
 **Finding.** The reviewed terms allow a company to run Local AI Ferry
 internally. The project's BSD 3-Clause license permits commercial use.
-The standalone runtime contains Berkeley DB 6.0.19 under Sleepycat.
-Its source-provision condition applies when redistributing the software.
-A company can keep its own code private while running the reviewed MPL
+The standalone runtime leaves out CPython's `_dbm` module, the only part
+of Python Build Standalone that contains Berkeley DB, so its Sleepycat
+source duty does not apply. A company can keep its own code private while running the reviewed MPL
 and LGPL components internally.
 Check transfers to customers, contractors, and separate legal entities
 against the redistribution section. [Project license](../LICENSE.txt) ·
-[Berkeley DB license](https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt) ·
 [Mozilla MPL FAQ](https://www.mozilla.org/en-US/MPL/2.0/FAQ/) ·
 [GNU LGPL 3.0](https://www.gnu.org/licenses/lgpl-3.0.html)
 
@@ -52,7 +52,12 @@ exception covers personal, non-commercial use on one's own behalf.
 
 - [ ] Record the actual WebUI image, Ollama image, model files, and optional
   extensions in the deployment. Check their licenses and applicable vendor
-  agreements, including GPU drivers, CUDA, and any hosted services you enable.
+  agreements, including GPU drivers, CUDA, the NVIDIA Deep Learning
+  Container License of the vLLM base, and any hosted services you enable.
+  NVIDIA's parts may run only on NVIDIA GPUs.
+- [ ] Subsidiaries, sister companies and contractors' own hosts are separate
+  legal entities: a hand-over to them follows
+  [Commercial redistribution](#commercial-redistribution).
 - [ ] The optional SearXNG web search image is AGPL-3.0-or-later. Keep its
   license notice and meet the source-offer duties where you redistribute the
   image or a modified version. [Web search](web-search.md)
@@ -73,77 +78,60 @@ representing it as cleared for customer delivery.
 
 ### What the build already provides
 
-- The standalone `loaf --license` output matched the generated
+- The standalone `loaf --license` output matches the generated
   `LICENSE.txt`. It contains the project's BSD license and indexes the
   bundled notices and source locations. The runtime includes the notices,
-  including Berkeley DB's Sleepycat terms, the MPL notices, LGPL and GPL
-  texts for setuptools' vendored code, and the MIT notice for the shipped
-  Open WebUI function examples. [Standalone license](releases.md#standalone-license)
-- The inspected Debian package contains the same standalone executable,
-  project copyright, and third-party notices. The tagged release workflow
-  builds a source archive from Git and publishes it alongside the
-  executables, Debian package, release wheel, full-text `LICENSE.txt`,
-  and checksums. The local `loaf package` command builds from the working
-  files and does not create that source archive. The release wheel and
-  Debian package both carry the standalone runtime.
+  including the MPL notices, LGPL and GPL texts for setuptools' vendored
+  code, and the MIT notice for the shipped Open WebUI function examples.
+  It carries no Berkeley DB. [Standalone license](releases.md#standalone-license)
+- The Debian package contains the same standalone executable, the
+  third-party notices and a copyright file whose stanzas name the MIT
+  function examples and the licenses of the embedded runtime. The release
+  workflow publishes the executable, Debian package, release wheel,
+  full-text `LICENSE.txt`, SBOM and checksums; the source of each release
+  is GitHub's archive of its tag. The release wheel and Debian package
+  both carry the standalone runtime.
   [Local builds](releases.md#build-and-check-locally)
 - The standard package carries deployment recipes, configuration, and
   instructions. An offline handoff can also carry actual image layers,
   model weights, host installers, prepared MCP tools, and the launcher.
-  Those payloads add their own terms. [Archive types](transfer.md#select-archive-types)
+  Those payloads add their own terms; the image layers carry GPL and LGPL
+  packages of their Linux distributions, and what that means for a hand-over
+  to another company is in [Images and licenses](images.md#4-passing-images-on-what-to-do-and-what-to-leave-out).
+  [Archive types](transfer.md#select-archive-types)
 
 ### Before commercial delivery
 
-1. **Provide the matching source for the delivered executable.** Berkeley
-   DB is linked into CPython's `_dbm` extension. Sleepycat requires
-   redistribution with information on obtaining complete source for DB
-   and accompanying software that uses it. Source must be included or
-   available for at most the cost of distribution plus a nominal fee
-   and freely redistributable under reasonable conditions. For each
-   binary, wheel, Debian package, or export carrying that executable,
-   capture its exact Loaf source, upstream inputs, build scripts, and
-   patches. Use the current source
-   links and hashes to assemble and test a version-matched source delivery
-   process. For local builds, capture the working files used. Confirm
-   source availability for recipients, including offline handoffs.
-   [Bundled Berkeley DB license](https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt) ·
-   [Oracle licensing options](https://www.oracle.com/database/technologies/related/berkeleydb-downloads.html)
-2. **Complete the attribution and source review for each format.** Scope
-   the Debian copyright file's current blanket `Files: *` BSD entry to
-   accurately account for third-party material, including the nested
-   runtime and MIT function examples. Review the release wheel's notice
-   presentation as well. Keep the required notices and disclaimers with
-   each format. Obtain written permission before using the project's
-   copyright holder or contributor names to imply endorsement. Check
-   source provision for MPL-covered material, including
-   certifi's certificate bundle, validate-pyproject, and any Python Build
-   Standalone build files you distribute. Check LGPL-covered autocommand
-   in the setuptools wheel. Apply the LGPL's combined-work requirements
-   where applicable. [Project license](../LICENSE.txt) ·
-   [Debian copyright format](https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/) ·
+1. **Keep the notices with each format.** Pass `LICENSE.txt` and
+   `THIRD_PARTY_NOTICES.txt` on with the executable, wheel or Debian
+   package. Obtain written permission before using the project's copyright
+   holder or contributor names to imply endorsement. The MPL and LGPL parts
+   of pip and setuptools travel as source with their texts; apply the
+   LGPL's combined-work conditions where they apply. A local build with
+   `loaf package` has no tag archive: keep the exact source you built it
+   from. [Project license](../LICENSE.txt) ·
    [MPL 2.0, section 3](https://www.mozilla.org/en-US/MPL/2.0/#distribution-of-software) ·
    [LGPL 3.0](https://www.gnu.org/licenses/lgpl-3.0.html)
-3. **Audit the exact images, installers, and prepared tools being shipped.**
-   Record image digests, OS packages, language runtimes, and resolved
-   MCP dependencies. Retain required license files and provide source
-   where the terms require it. In particular, the MCPO recipe copies Node
-   and uv executables from other images without an explicit step copying
-   their upstream notices. Verify the resulting image and add any missing
-   notices. For the CUDA Ollama variants, verify redistribution eligibility
-   and conditions for every NVIDIA library in the image and for any
-   NVIDIA installers in the bundle. The Container Toolkit's Apache terms
-   cover that project. CUDA libraries carry their own terms.
-   [Archive types](transfer.md#select-archive-types) ·
-   [NVIDIA Container Toolkit license](https://github.com/NVIDIA/nvidia-container-toolkit/blob/main/LICENSE) ·
-   [NVIDIA CUDA Toolkit terms](https://docs.nvidia.com/cuda/eula/index.html)
+2. **Prefer handing over loaf alone.** The recipient then builds or pulls
+   the images from the upstreams and gets their terms from there. An export
+   with images or installers makes you the distributor of every part in
+   them.
+3. **For images, follow [Images and licenses, section 4](images.md#4-passing-images-on-what-to-do-and-what-to-leave-out).**
+   It lists the license texts that v0.18.0's images lack, the package list
+   and written source offer for the GPL, LGPL, AGPL and MPL parts, and what
+   to leave out: Tether, the NVIDIA-based images whose terms forbid or limit
+   passing them on, the NLTK data without a stated license, and the
+   `installers` archive type while it carries Berkeley DB.
+   [NVIDIA CUDA Toolkit terms](https://docs.nvidia.com/cuda/eula/index.html) ·
+   [NVIDIA Deep Learning Container License](https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license)
 4. **Check the model, branding, and optional client rights.** The default
    IBM Granite GGUF is published under Apache 2.0. Verify each model and
-   quantization you actually ship, retain its required notices, and
-   document changes where required. For Open WebUI images, retain the
-   upstream branding and notices unless the applicable terms permit the
-   change. Keep Tether executables and installers out of the delivery
-   unless you obtain separate redistribution rights. Customer-held copies
-   can connect using the optional instructions.
+   quantization you actually ship, pass its license text and notices on
+   with the weights, and document changes where required. For Open WebUI
+   images, retain the upstream branding and copyright notice unless the
+   applicable terms permit the change. Keep Tether executables and
+   installers out of the delivery. Customer-held copies can connect using
+   the optional instructions.
    [Default model](https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF) ·
    [Apache 2.0 license](https://www.apache.org/licenses/LICENSE-2.0) ·
    [Open WebUI v0.14.3 license](https://github.com/open-webui/open-webui/blob/v0.14.3/LICENSE) ·

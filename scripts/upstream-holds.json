@@ -1,0 +1,12 @@
+[
+  {
+    "image": "python:3.14-slim-trixie",
+    "reason": "the MS-SWIFT worker (SWIFT_IMAGE, cpu-wheels) installs vLLM 0.36.0, which requires Python < 3.15",
+    "approved": "author, 2027-01-01"
+  },
+  {
+    "image": "python:3.13-slim-trixie",
+    "reason": "the dataprep image runs Data-Juicer 1.6.5, which pins dill 0.3.8; dill 0.3.8 fails on Python 3.14 and later (pickle._batch_setitems)",
+    "approved": "author, 2027-01-01"
+  }
+]

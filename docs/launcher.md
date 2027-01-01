@@ -142,7 +142,7 @@ page, then build the images.
 
 ```ini
 [images]
-ollama_image = ollama/ollama:0.40.18-rocm
+ollama_image = ollama/ollama:0.40.26-rocm
 ollama_image_hash = ab28cc8337abd53e03d21a3d160f3fff2e798ff13d0eb6125284622f9074e5ac
 ollama_mode = rocm
 ```

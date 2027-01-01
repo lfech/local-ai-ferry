@@ -188,6 +188,12 @@ OPTION_ERRORS = (
     (["status", "--check-deps"], "--check-deps is only supported by test."),
     (["test", "--check-deps", "--badges"], "--check-deps does not run tests, so it cannot update badges."),
     (["test", "--dry-run", "--badges"], "--dry-run runs no tests, so it cannot update badges."),
+    (["status", "--fresh-runtimes"], "--fresh-runtimes is only supported by test."),
+    (["test", "--dry-run", "--fresh-runtimes"], "--fresh-runtimes needs a test run; --dry-run and --check-deps measure "
+                                                "nothing."),
+    (["test", "--check-deps", "--fresh-runtimes"], "--fresh-runtimes needs a test run; --dry-run and --check-deps "
+                                                   "measure nothing."),
+    (["test", "-vv", "--fresh-runtimes"], "-vv measures no runtimes, so it does not take --fresh-runtimes; use -v."),
     (["status", "--full"], "--full is only supported by clean and test."),
     (["status", "--full-licenses"], "--full-licenses is only supported by package."),
     (["status", "--default-config-dir", "@"], "--default-config-dir is only supported by package."),
@@ -198,7 +204,7 @@ OPTION_ERRORS = (
     (["status", "--with-project"], "--with-project is only supported by import."),
     (["version", "--dry-run"], "Unexpected option for version. See 'loaf version --help'."),
     (["test", "--namespace", "x"], "test supports --system, --project-dir, --config-dir, -v, --dry-run, the runtime "
-                                   "options, --badges and --check-deps."),
+                                   "options, --badges, --fresh-runtimes and --check-deps."),
     (["setup", "--force"], SETUP_FORCE),
     (["status", "--config-dir", "@/missing"], "Configuration directory does not exist: @/missing."),
     (["status", "--repository-dir", "@/r"], "--repository-dir requires the setup part apt-repository."),
@@ -414,7 +420,7 @@ class DispatchTests(DispatchTestCase):
         self.assertEqual(run.call_args.args[0][-2], str(self.project / "data/runtimes.json"))
         self.assertEqual(json.loads(run.call_args.args[0][-1]), {
             "parts": ["baseline"], "groups": [], "names": [], "failed": False, "dry_run": False, "full": False,
-            "min_runtime": None, "max_runtime": None, "max_total_runtime": None})
+            "fresh_runtimes": False, "min_runtime": None, "max_runtime": None, "max_total_runtime": None})
 
     # Words sort into parts, groups and test names; a test name alone selects every part.
     def test_test_words_become_the_selection(self):
@@ -430,6 +436,7 @@ class DispatchTests(DispatchTestCase):
             (["failed"], {"parts": list(cli.testgroups.PART_NAMES), "failed": True, "full": False}),
             (["power-loss", "browser", "--full"], {"parts": ["browser", "power-loss"], "full": True}),
             (["failed", "--full"], {"failed": True, "full": True}),
+            (["power-loss", "--fresh-runtimes", "-v"], {"parts": ["power-loss"], "fresh_runtimes": True}),
         )
         for words, expected in cases:
             with self.subTest(words=words), patch("loaf.cli.subprocess.run") as run:

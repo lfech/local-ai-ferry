@@ -7,15 +7,15 @@
 # locks next to this file; loaf's re-lock stages (docker build --target relock-docling | relock-datajuicer |
 # relock-gitleaks --output DIR, needing the internet) make the locks of other releases, which loaf keeps in the settings
 # folder and hands in as the build contexts docling_lock and datajuicer_lock.
-ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+ARG PYTHON_IMAGE=python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
 ARG DOCLING_VERSION=2.159.1
-ARG DATAJUICER_VERSION=1.6.4
+ARG DATAJUICER_VERSION=1.6.5
 ARG GITLEAKS_VERSION=8.30.1
 ARG GITLEAKS_SHA256=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 ARG DOCLING_LOCK=requirements-docling.txt
 ARG DATAJUICER_LOCK=requirements-datajuicer.txt
 
-FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+FROM ghcr.io/astral-sh/uv:0.14.0@sha256:63f073253f2826c7776cfd6072c08003422c4ada0ed87c7edc734ad2358f2c7f AS uv
 
 # Re-lock stages: resolve one release with hashes and send only the lock file to the output folder.
 FROM ${PYTHON_IMAGE} AS resolve-docling
@@ -23,7 +23,7 @@ ARG DOCLING_VERSION
 COPY --from=uv /uv /usr/local/bin/uv
 COPY docling.in /tmp/docling.in
 RUN test -n "$DOCLING_VERSION" && (echo "docling==${DOCLING_VERSION}"; grep -v '^docling==' /tmp/docling.in) \
-    | uv pip compile - --python-version 3.12 --python-platform x86_64-manylinux_2_35 --generate-hashes --no-header --no-annotate --output-file /lock.txt
+    | uv pip compile - --python-version 3.13 --python-platform x86_64-manylinux_2_35 --generate-hashes --no-header --no-annotate --output-file /lock.txt
 FROM scratch AS relock-docling
 COPY --from=resolve-docling /lock.txt /lock.txt
 
@@ -32,7 +32,7 @@ ARG DATAJUICER_VERSION
 COPY --from=uv /uv /usr/local/bin/uv
 COPY datajuicer.in /tmp/datajuicer.in
 RUN test -n "$DATAJUICER_VERSION" && (echo "py-data-juicer==${DATAJUICER_VERSION}"; grep -v '^py-data-juicer==' /tmp/datajuicer.in) \
-    | uv pip compile - --python-version 3.12 --python-platform x86_64-manylinux_2_35 --generate-hashes --no-header --no-annotate --output-file /lock.txt
+    | uv pip compile - --python-version 3.13 --python-platform x86_64-manylinux_2_35 --generate-hashes --no-header --no-annotate --output-file /lock.txt
 FROM scratch AS relock-datajuicer
 COPY --from=resolve-datajuicer /lock.txt /lock.txt
 
@@ -76,17 +76,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends git libreoffice
     && useradd --uid 1000 --user-group --no-create-home --home-dir /tmp dataprep
 # The two environments never share packages: Data-Juicer's dill and multiprocess pins conflict with the MS-SWIFT worker
 # and would with Docling's. Every package is pinned with hashes (how they are generated is in the requirements files).
+# The Data-Juicer wheels are mounted, not copied, so that they leave no layer in the image.
 ARG DOCLING_VERSION
 ARG DATAJUICER_VERSION
 ARG GITLEAKS_VERSION
 ARG DOCLING_LOCK
 COPY --from=docling_lock ${DOCLING_LOCK} /tmp/requirements-docling.txt
-COPY --from=datajuicer-wheels /wheels /tmp/wheels
-RUN grep -q "^docling==${DOCLING_VERSION} " /tmp/requirements-docling.txt \
+RUN --mount=type=bind,from=datajuicer-wheels,source=/wheels,target=/tmp/wheels \
+    grep -q "^docling==${DOCLING_VERSION} " /tmp/requirements-docling.txt \
     && python3 -m venv /opt/docling && python3 -m venv /opt/datajuicer \
     && /opt/docling/bin/pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: -r /tmp/requirements-docling.txt \
     && /opt/datajuicer/bin/pip install --no-cache-dir --no-deps --no-index /tmp/wheels/*.whl \
-    && rm -r /tmp/requirements-*.txt /tmp/wheels
+    && rm /tmp/requirements-docling.txt
 # The models of Docling's PDF pipeline, picture classifier and OCR at the revisions that this Docling release pins.
 ENV DOCLING_ARTIFACTS_PATH=/opt/docling-models
 RUN /opt/docling/bin/docling-tools models download -o /opt/docling-models layout tableformer code_formula picture_classifier rapidocr \

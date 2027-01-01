@@ -12,6 +12,8 @@ index for the bundled runtime, build wheels and shipped examples. Run
 When building, `--full-licenses` reproduces the indexed texts in that
 document. New or changed notice texts enter the review group until their
 exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
+What a hand-over of built images to another company needs, and what to
+leave out of it, is in docs/images.md section 4.
 
 1. Review for commercial applications
 =====================================
@@ -19,11 +21,6 @@ exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
 1.1 Included in the standalone runtime
 ---------------------------------------
 
-- Berkeley DB — Sleepycat, linked into CPython's _dbm extension. Internal
-  commercial use is permitted under its terms. When redistributing a
-  package or backup that carries this runtime, preserve notices and check
-  the requirements for access to matching source.
-  https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt
 - MPL 2.0 and LGPL 3.0 components — Review source and notice conditions
   for the affected Python Build Standalone build files and vendored code
   in pip and setuptools. The generated index identifies the notice files,
@@ -42,8 +39,37 @@ exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
   seats. The personal-use exception is non-commercial. Check for separate
   rights before redistributing the client.
   https://github.com/open-webui/tether/blob/main/LICENSE
-- Container images, host installers, NVIDIA drivers and CUDA components, AMD
-  ROCm components,
+- NVIDIA CUDA libraries in the CUDA variants of loaf/ollama — CUDA
+  Toolkit End User License Agreement. Runs only on NVIDIA GPUs; passing
+  the libraries on is limited to the files in its Attachment A and to
+  terms at least as protective as NVIDIA's.
+  https://docs.nvidia.com/cuda/eula/index.html
+- NVIDIA Deep Learning Container License — the vLLM image, base of the
+  cuda variant of loaf/swift, carries it as /NGC-DL-CONTAINER-LICENSE.
+  It covers use by your employees and contractors; another company may
+  receive the image only as a derived image that includes the whole
+  container, under terms at least as protective as NVIDIA's.
+  https://developer.nvidia.com/ngc/nvidia-deep-learning-container-license
+- NVIDIA Python packages in the cuda-slim variant of loaf/swift and in
+  loaf/dataprep (cuBLAS, cuDNN, NCCL, cuSPARSELt, NVSHMEM, cuFFT and the
+  other nvidia-* packages of the lock files) — NVIDIA's proprietary terms
+  named in each package's metadata; cuDNN has its own agreement.
+  https://docs.nvidia.com/deeplearning/cudnn/backend/latest/reference/eula.html
+- Docling's table and code-formula models (docling-models, CodeFormulaV2)
+  in loaf/dataprep — CDLA-Permissive-2.0: pass the agreement text on with
+  the models.
+  https://huggingface.co/docling-project/docling-models
+  https://huggingface.co/docling-project/CodeFormulaV2
+  https://cdla.dev/permissive-2-0/
+- NLTK punkt_tab tokenizer data in loaf/swift, nltk_data at
+  550b6625bcef1f2abff2ff770a5a0d272c9c6b2a — NLTK's data index states no
+  license for it. Review before handing the image to another company.
+  https://github.com/nltk/nltk_data/tree/550b6625bcef1f2abff2ff770a5a0d272c9c6b2a
+- Git in loaf/luntu and loaf/dataprep, and the other GPL and LGPL packages
+  of Debian in every image — their copyright files stay in /usr/share/doc.
+  Handing an image to another company makes their source duties apply.
+  https://github.com/git/git/blob/master/COPYING
+- Container images, host installers, NVIDIA drivers, AMD ROCm components,
   prepared MCP tools, model weights and optional integrations can carry
   additional terms. Review the exact artifacts and dependencies included in
   your deployment or backup. Preserve their applicable notices.
@@ -72,31 +98,31 @@ required notices and follow the applicable attribution and modification terms.
 
 - Ollama — MIT.
   https://github.com/ollama/ollama/blob/main/LICENSE
-- Open Terminal 0.17.20 — MIT.
-  https://github.com/open-webui/open-terminal/blob/v0.17.20/LICENSE
+- Open Terminal 0.19.4 — MIT.
+  https://github.com/open-webui/open-terminal/blob/v0.19.4/LICENSE
 - MCPO 0.0.21 — MIT.
   https://pypi.org/project/mcpo/0.0.21/
   https://github.com/open-webui/mcpo/blob/main/LICENSE
-- SearXNG 2026.12.26 — AGPL-3.0-or-later.
+- SearXNG 2027.1.1 — AGPL-3.0-or-later.
   https://github.com/searxng/searxng/blob/master/LICENSE
 - CPython 3.14.11 in the SearXNG image, a build of python-build-standalone —
   PSF-2.0; the libraries that it links keep their own licenses.
   https://github.com/astral-sh/python-build-standalone/releases/tag/20261215
-- vLLM 0.34.0, the optional vLLM image with its bundled PyTorch, CUDA and
+- vLLM 0.36.0, the optional vLLM image with its bundled PyTorch, CUDA and
   Python packages — Apache-2.0 for vLLM; check the image for the others.
-  https://github.com/vllm-project/vllm/blob/v0.34.0/LICENSE
-- OpenTelemetry Collector 0.166.0 (core distribution), copied into the
-  loaf/research image for the telemetry collector — Apache-2.0.
+  https://github.com/vllm-project/vllm/blob/v0.36.0/LICENSE
+- OpenTelemetry Collector 0.167.0 (core distribution), copied into the
+  loaf/telemetry image for the telemetry collector — Apache-2.0.
   https://github.com/open-telemetry/opentelemetry-collector-releases/blob/main/LICENSE
 - OpenLIT 2.3.0 — Apache-2.0. The optional OpenLIT ClickHouse image also
   bundles the initialization script and settings from upstream at
   5edb5450efa6be8cd4270cac3efa00985bf82302.
   https://github.com/openlit/openlit/blob/5edb5450efa6be8cd4270cac3efa00985bf82302/LICENSE
-- Node.js 24.24.0 in the OpenLIT image — MIT, with the notices of its bundled
+- Node.js 26.15.1 in the OpenLIT image — MIT, with the notices of its bundled
   libraries. The receiver of OpenLIT in the same image is built from
   its source with Go modules under their own licenses.
-  https://github.com/nodejs/node/blob/v24.24.0/LICENSE
-- ClickHouse 26.3 — Apache-2.0. Used by the optional OpenLIT stack.
+  https://github.com/nodejs/node/blob/v26.15.1/LICENSE
+- ClickHouse 26.12 — Apache-2.0. Used by the optional OpenLIT stack.
   https://github.com/ClickHouse/ClickHouse/blob/master/LICENSE
 - PyNaCl 1.6.2 with libsodium, CFFI and pycparser in the Luntu image —
   Apache-2.0, ISC, MIT and BSD-3-Clause.
@@ -105,8 +131,46 @@ required notices and follow the applicable attribution and modification terms.
 - Liger-Kernel 0.8.7 in the GPU targets of the loaf/swift image — BSD-2-Clause;
   its NOTICE file names code derived from Unsloth (Apache-2.0) and Triton (MIT).
   https://github.com/linkedin/Liger-Kernel/blob/v0.8.7/LICENSE
-- uv 0.13.10 — Apache-2.0 or MIT.
+- uv 0.14.0 — Apache-2.0 or MIT.
   https://github.com/astral-sh/uv#license
+- Lotse, vendored into loaf and installed in loaf/swift — BSD-3-Clause, same
+  copyright holder and license as loaf (LICENSE.txt).
+- MS-SWIFT 4.6.2 in loaf/swift — Apache-2.0.
+  https://github.com/modelscope/ms-swift/blob/main/LICENSE
+- EvalScope in loaf/swift — Apache-2.0.
+  https://github.com/modelscope/evalscope/blob/main/LICENSE
+- PyTorch, torchvision, Triton and FlashInfer in loaf/swift and
+  loaf/dataprep — BSD-3-Clause, BSD-3-Clause, MIT and Apache-2.0.
+  https://github.com/pytorch/pytorch/blob/main/LICENSE
+  https://github.com/pytorch/vision/blob/main/LICENSE
+  https://github.com/triton-lang/triton/blob/main/LICENSE
+  https://github.com/flashinfer-ai/flashinfer/blob/main/LICENSE
+- Transformers in loaf/swift — Apache-2.0.
+  https://github.com/huggingface/transformers/blob/main/LICENSE
+- llama.cpp at f7c9e791ea1695e3c3ae5912e387d707d37284d3, its converter,
+  gguf-py and a llama-quantize built from it, in loaf/swift — MIT.
+  https://github.com/ggml-org/llama.cpp/blob/f7c9e791ea1695e3c3ae5912e387d707d37284d3/LICENSE
+- Docling 2.159.1 in loaf/dataprep — MIT. Its layout models
+  (docling-layout-heron and its ONNX export) are Apache-2.0, the picture
+  classifier DocumentFigureClassifier-v2.5 MIT; the RapidOCR engine and
+  its PaddleOCR models are Apache-2.0.
+  https://github.com/docling-project/docling/blob/main/LICENSE
+  https://huggingface.co/docling-project/docling-layout-heron
+  https://huggingface.co/docling-project/DocumentFigureClassifier-v2.5
+  https://github.com/RapidAI/RapidOCR/blob/main/LICENSE
+- Data-Juicer 1.6.5 in loaf/dataprep — Apache-2.0.
+  https://github.com/datajuicer/data-juicer/blob/main/LICENSE
+- Gitleaks 8.30.1 in loaf/dataprep — MIT.
+  https://github.com/gitleaks/gitleaks/blob/master/LICENSE
+- LibreOffice from Debian in loaf/dataprep — MPL-2.0.
+  https://www.libreoffice.org/about-us/licenses/
+- Svelte and SvelteKit, bundled into Luntu's web interface — MIT.
+  https://github.com/sveltejs/svelte/blob/main/LICENSE.md
+  https://github.com/sveltejs/kit/blob/main/LICENSE
+- aiohttp in the Luntu image — Apache-2.0 and MIT.
+  https://github.com/aio-libs/aiohttp/blob/master/LICENSE.txt
+- Docker CLI from Debian in the Luntu image — Apache-2.0.
+  https://github.com/docker/cli/blob/master/LICENSE
 - AMD ROCm runtime libraries in Ollama's ROCm build, copied by the
   loaf-ollama-rocm recipe: HIP, rocBLAS, hipBLAS, hipBLASLt, rocSOLVER, ROCr
   and Comgr under MIT, BSD or NCSA-style terms; the bundled libdrm under MIT,

@@ -27,7 +27,7 @@ tools. Ollama continues to handle inference.
 
 Check these settings in Luntu's Configuration page. Its `[open_terminal]`
 settings apply while it is enabled. The default base image is
-`ghcr.io/open-webui/open-terminal:0.17.20-slim`, configured as
+`ghcr.io/open-webui/open-terminal:0.19.4-slim`, configured as
 `[images] terminal_server_image`. The connection and model
 settings below were verified with Open WebUI v0.14.3. Set `[images] webui_image`
 to a fixed release or digest to reproduce the setup.

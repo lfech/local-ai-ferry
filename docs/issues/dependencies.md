@@ -40,10 +40,10 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 | [D21](#d21-ollama-environment) | Ollama still reads `OLLAMA_MODELS`, `OLLAMA_NOPRUNE`, `OLLAMA_NO_CLOUD` and `OLLAMA_CONTEXT_LENGTH` | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [start-ollama-offline.sh](../../python-package/src/loaf/data/docker/ollama/start-ollama-offline.sh), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 2 | 3 | **6** |
 | [D31](#d31-luntu-frontend-build) | SvelteKit 3.5.3, Svelte 5.61.1, Vite 8.4.4 and TypeScript 6.0.3 build Luntu's frontend in a pinned Node image, with the packages fetched from npm at build time | [package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json), [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) | Image update | | | |
 | [D27](#d27-vllm-base-image) | The vLLM image has `python3`, the MS-SWIFT packages it does not ship and its own torch and transformers, with the entrypoint cleared by loaf | [Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile), [requirements.txt](../../python-package/src/loaf/data/docker/swift/requirements.txt), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 4 | 3 | **12** |
-| [D28](#d28-python-base-image) | The Python base has `python3` and `pip` installing into its system site-packages, Python 3.12 and Debian `apt-get` | [mcpo Dockerfile](../../python-package/src/loaf/data/docker/mcpo/Dockerfile), [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile), [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) | Image update | 3 | 3 | **9** |
+| [D28](#d28-python-base-image) | The Python base has `python3` and `pip` installing into its system site-packages, Python 3.15 (3.14 for the MS-SWIFT worker, 3.13 for dataprep) and Debian `apt-get` | [mcpo Dockerfile](../../python-package/src/loaf/data/docker/mcpo/Dockerfile), [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile), [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) | Image update | 3 | 3 | **9** |
 | [D29](#d29-ollama-image-layout) | The Ollama image keeps `/usr/bin/ollama`, the libraries in `/usr/lib/ollama` and the `cuda_v12`, `cuda_v13` and `rocm*` folders where loaf copies them | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [acceleration.py](../../python-package/src/loaf/acceleration.py) | Image update | 3 | 4 | **12** |
 | [D30](#d30-open-webui-image-layout) | Open WebUI's image has `python3`, its backend at `/app/backend` with `start.sh` and `data/webui.db`, and packages in the interpreter's purelib | [Dockerfile](../../python-package/src/loaf/data/docker/open-webui/Dockerfile), [start-webui.py](../../python-package/src/loaf/data/docker/open-webui/start-webui.py) | Image update | 3 | 4 | **12** |
-| [D32](#d32-dataprep-image) | The optional `loaf/dataprep` image (`[luntu] prepare`): Docling 2.159.1 with its baked models and LibreOffice, Data-Juicer 1.6.4 (second venv), gitleaks 8.30.1; releases and Python base configurable | [Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) | Image update | 3 | 2 | 6 |
+| [D32](#d32-dataprep-image) | The optional `loaf/dataprep` image (`[luntu] prepare`): Docling 2.159.1 with its baked models and LibreOffice, Data-Juicer 1.6.5 (second venv), gitleaks 8.30.1; releases and Python base configurable | [Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) | Image update | 3 | 2 | 6 |
 
 ## Upstream history
 
@@ -107,9 +107,9 @@ The runner replaces Open Terminal's function `create_runner` to enforce `command
 commands another way, the limit ends without an error. The [terminal Dockerfile](../../python-package/src/loaf/data/docker/terminal-server/Dockerfile) also assumes the base's apt-based package layout, a `python` on the path that imports `open_terminal.main` for the metadata step, and the `/home/user` and `/home/chat` folders. Its base is `[images] terminal_server_image`.
 
 **History:** 49 releases in November 2026. Since 0.14.3, multi-user mode rejects requests without a user ID. loaf pins
-0.17.20 by digest. [Open Terminal releases](https://github.com/open-webui/open-terminal/releases)
+0.19.4 by digest. [Open Terminal releases](https://github.com/open-webui/open-terminal/releases)
 
-**Checked:** `create_runner`, `config.init` and the used API paths still exist in 0.18.9.
+**Checked:** `create_runner` (`open_terminal.utils.runner`, used through `open_terminal.main`) and `config.init` still exist in 0.19.4 (2027-01-01).
 
 ### D20 Ollama model store
 
@@ -121,13 +121,13 @@ registers its GGUF with the running Ollama's `ollama create`, and its existence 
 running Ollama's CLI; only without a running Ollama do they read `manifests*/` and the saved Modelfiles in the volume.
 
 **History:** Ollama ships an unwired `MigrateManifestLinks` that would move `manifests` entries into `manifests-v2`
-as links under another host name; wiring it requires a backup format change. `manifest/paths.go` is unchanged in
-0.40.21. [paths.go](https://github.com/ollama/ollama/blob/v0.40.18/manifest/paths.go)
+as links under another host name; wiring it requires a backup format change. `manifest/paths.go` is unchanged from 0.40.18 to
+0.40.26 (2027-01-01). [paths.go](https://github.com/ollama/ollama/blob/v0.40.26/manifest/paths.go)
 
 ### D21 Ollama environment
 
 Ollama ignores a variable it no longer knows. Without `OLLAMA_NOPRUNE` it may prune blobs; without
-`OLLAMA_NO_CLOUD` offline isolation weakens. All four are read in 0.40.18's `envconfig/config.go`.
+`OLLAMA_NO_CLOUD` offline isolation weakens. All four are read in 0.40.26's `envconfig/config.go` (checked 2027-01-01).
 
 ### D22 MS-SWIFT worker
 
@@ -141,9 +141,12 @@ Dockerfile copies. `loaf research measure` uses EvalScope 1.10.0, the last relea
 that MS-SWIFT 4.6.2 uses; `swift eval` itself needs `opencompass` and is not used.
 
 **History:** 4.x renamed `swift.llm` to `swift.model` and `train_type` to `tuner_type`. 4.6.0 to 4.6.2 came within
-two months. vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed requirements refuse at build time.
+two months. On 2027-01-01 the worker was locked again for vLLM 0.36.0, which moved to Python 3.14 and CUDA 13.2.1: all
+three targets run Python 3.14 with transformers 5.27.0, the release of the vLLM image, although MS-SWIFT 4.6.2 declares
+`transformers<5.27.0`; `test_docker_swift` trains, evaluates, exports and measures with it. editdistance 0.8.1, which
+EvalScope needs, has no CPython 3.14 wheel and is built from source.
 [MS-SWIFT releases](https://github.com/modelscope/ms-swift/releases) ·
-[vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0)
+[vLLM 0.36.0](https://github.com/vllm-project/vllm/releases/tag/v0.36.0)
 
 ### D23 MS-SWIFT command line
 
@@ -155,8 +158,9 @@ Advanced form from that. [metrics.py](../../python-package/src/loaf/data/docker/
 the Evaluate stage. [jobs.py](../../python-package/src/loaf/data/docker/luntu/luntu/jobs.py) refuses some fields by name (`REFUSED`, `REFUSED_PREFIXES`), so an
 upstream field that loads plugins or reaches the network is refused only once its name is listed there.
 
-**History:** the pins are MS-SWIFT 4.6.2. Nothing at build time compares the form, the metrics or the refused list with
-MS-SWIFT; check the Advanced form and a run's loss chart after an MS-SWIFT update.
+**History:** the pins are MS-SWIFT 4.6.2, since 2027-01-01 with transformers 5.27.0 (beyond MS-SWIFT's declared
+`transformers<5.27.0`). Nothing at build time compares the form, the metrics or the refused list with MS-SWIFT; check
+the Advanced form and a run's loss chart after an MS-SWIFT or transformers update.
 
 ### D24 OpenLIT
 
@@ -170,7 +174,7 @@ empty volume, so an upgrade that adds tables does not create them. The ClickHous
 **Checked:** 2.3.0 is pinned. Its seed keeps an existing password; `clickhouse-init.sh` matches
 upstream's schema. [OpenLIT releases](https://github.com/openlit/openlit/releases)
 
-**Patched** (author approval, 2026-12-28): the recipe replaces what has critical findings with a fix. Node.js 20 becomes 24.24.0
+**Patched** (author approval, 2026-12-28; Node 26 and `libatomic1`, which Node 26 links, 2027-01-01): the recipe replaces what has critical findings with a fix. Node.js 20 becomes 26.15.1
 from the pinned Node image, and OpenLIT's OTLP receiver is built from the source of the release (commit `572d2371`) with brotli
 1.2.7 and x/net 0.60.0 on the pinned Go image. Both apply only to OpenLIT 2.3.0; another `openlit_image` keeps its own. Debian's
 `libgnutls30` and `perl-base` are upgraded, and npm, corepack and yarn, which nothing uses, are removed. Next.js 14 has no fixed
@@ -180,9 +184,9 @@ findings are; the third concerns Windows servers. An update of OpenLIT needs a n
 ### D25 Telemetry collector
 
 `collector.py` writes `retry_on_failure`, `sending_queue`, the Prometheus reader syntax for its own metrics and `health_check` for
-collector 0.166.0. It forwards only Open WebUI's chat traces; `insight.py` reads `otelcol_exporter_sent_spans` and `send_failed_spans` with or without `_total`.
+collector 0.167.0. It forwards only Open WebUI's chat traces; `insight.py` reads `otelcol_exporter_sent_spans` and `send_failed_spans` with or without `_total`.
 OpenLIT's own OTLP receiver accepts spans without a key while `OTLP_REQUIRE_API_KEY` stays false by default; rejected
-spans would show as delivery failures in `loaf status`. The [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile) copies the collector binary from `/otelcol` of the collector image to `/usr/local/bin/otelcol`, the path that `collector.py` starts; it runs on the [Python base](#d28-python-base-image). The collector image is `[images] telemetry_image` and `telemetry_image_hash` (shipped 0.166.0 with its digest, passed as the `TELEMETRY_IMAGE` build argument): another 0.x release is tested only through the metric names and configuration keys above, so a pin to it carries that risk.
+spans would show as delivery failures in `loaf status`. The [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile) copies the collector binary from `/otelcol` of the collector image to `/usr/local/bin/otelcol`, the path that `collector.py` starts; it runs on the [Python base](#d28-python-base-image). The collector image is `[images] telemetry_image` and `telemetry_image_hash` (shipped 0.167.0 with its digest, passed as the `TELEMETRY_IMAGE` build argument): another 0.x release is tested only through the metric names and configuration keys above, so a pin to it carries that risk.
 
 **History:** the collector is 0.x with frequent breaking changes; 0.167.0 came out on 2026-12-09. OpenLIT 2.1 replaced
 its bundled collector with its own receiver.
@@ -203,18 +207,19 @@ Python 3.14.10 or later, or with another release line, keeps its own. Remove the
 
 ### D27 vLLM base image
 
-The `cuda` research worker's target `loaf-swift-cuda` starts `FROM ${VLLM_IMAGE}`, which [compose.yml](../../python-package/src/loaf/data/compose.yml) fills from `[images] vllm_image` and `vllm_image_hash` (shipped: `vllm/vllm-openai:v0.34.0` with its digest). `swift_image` is the Python base of the `cpu` and `cuda-slim` targets ([D28](#d28-python-base-image)). The target keeps the base's entrypoint cleared (`ENTRYPOINT []`) and installs [requirements.txt](../../python-package/src/loaf/data/docker/swift/requirements.txt) with `--no-deps --require-hashes` into the base's `python3`. It keeps the base's torch, NCCL, OpenTelemetry and transformers, and fails at build time unless `swift`, `peft`, `trl`, `datasets`, `aiohttp`, `evalscope.run` and `vllm_gguf_plugin` import; the Gradio web UI packages are not pinned because loaf uses the command line. It runs as uid 1000 with `HOME=/tmp`, and it owns `/runs` as 1000:1000.
+The `cuda` research worker's target `loaf-swift-cuda` starts `FROM ${VLLM_IMAGE}`, which [compose.yml](../../python-package/src/loaf/data/compose.yml) fills from `[images] vllm_image` and `vllm_image_hash` (shipped: `vllm/vllm-openai:v0.36.0` with its digest). `swift_image` is the Python base of the `cpu` and `cuda-slim` targets ([D28](#d28-python-base-image)). The target keeps the base's entrypoint cleared (`ENTRYPOINT []`) and installs [requirements.txt](../../python-package/src/loaf/data/docker/swift/requirements.txt) with `--no-deps --require-hashes` into the base's `python3`. It keeps the base's torch, NCCL, OpenTelemetry and transformers, and fails at build time unless `swift`, `peft`, `trl`, `datasets`, `aiohttp`, `evalscope.run` and `vllm_gguf_plugin` import; the Gradio web UI packages are not pinned because loaf uses the command line. It runs as uid 1000 with `HOME=/tmp`, and it owns `/runs` as 1000:1000.
 
-**History:** the pins were resolved against this image's torch and transformers, so another base changes what the
-hashes must match. D22 records that vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed requirements
-refuse at build time. Layout changes in other vLLM tags were not checked for this entry.
-[vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0)
+**History:** the pins were resolved against v0.36.0 (Python 3.14.11 as `/usr/bin/python3`, torch 2.14.0+cu132,
+transformers 5.27.0, numpy 2.4.6, huggingface_hub 2.6.0), so another base changes what the hashes must match; the image
+now ships tomlkit itself. The image has gcc, which builds editdistance from source.
+Layout changes in other vLLM tags were not checked for this entry.
+[vLLM 0.36.0](https://github.com/vllm-project/vllm/releases/tag/v0.36.0)
 
 ### D28 Python base image
 
-`python:3.12-slim-trixie` is the base of the MCPO and telemetry images, which hard-code it in their Dockerfiles and have no `[images]` key for it. It is also the `cpu` and `cuda-slim` base through `[images] swift_image` (the default in [config.py](../../python-package/src/loaf/config.py)), and the `cpu-wheels` and `nltk-data` stages of the [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) take it from `PYTHON_IMAGE`, which is not configurable. The recipes assume `python3` and `pip` on the path, installing into the system site-packages with no virtual environment, Python 3.12 (the requirement headers were resolved for it), and Debian trixie's `apt-get` for `gcc` and `libc6-dev` in `cpu-wheels`. The `cuda-slim` target named in `config.ini` and `compose.yml` is not in the swift Dockerfile yet; `requirements-cuda-slim.txt` is used by no recipe.
+`python:3.15-slim-trixie` is the base of the MCPO, telemetry and Luntu images, which hard-code it in their Dockerfiles and have no `[images]` key for it. The default `[images] dataprep_image` stays on `python:3.13-slim-trixie` ([D32](#d32-dataprep-image): Data-Juicer 1.6.5 pins dill 0.3.8). The MS-SWIFT worker stays on `python:3.14-slim-trixie` (a hold in `scripts/upstream-holds.json`: vLLM 0.36.0 requires Python below 3.15): the `cpu` and `cuda-slim` base through `[images] swift_image` (the default in [config.py](../../python-package/src/loaf/config.py)), and the `cpu-wheels` and `nltk-data` stages of the [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) through `PYTHON_IMAGE`, which is not configurable. The recipes assume `python3` and `pip` on the path, installing into the system site-packages with no virtual environment, the Python line that the requirement headers were resolved for, and Debian trixie's `apt-get` for `gcc` and `libc6-dev` in `cpu-wheels`.
 
-**History:** the Python 3.12 assumption comes from the requirement headers, not from upstream release notes. Only the tag and digest in `config.ini` were checked for this entry.
+**History:** until 2027-01-01 every image used Python 3.12; the lines come from the requirement headers, not from upstream release notes. Only the tag and digest in `config.ini` were checked for this entry.
 
 ### D29 Ollama image layout
 
@@ -231,7 +236,7 @@ The [Open WebUI Dockerfile](../../python-package/src/loaf/data/docker/open-webui
 ### D31 Luntu frontend build
 
 Luntu's static frontend is built in the `web` stage of [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) with `npm ci` and `npm run build`, on the
-`node:24.24.0-trixie-slim` image pinned by digest that [docker/mcpo](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) also uses. npm fetches the packages
+`node:26.15.1-trixie-slim` image pinned by digest that [docker/mcpo](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) also uses. npm fetches the packages
 from the registry at build time on a connected host; the Dockerfile says nothing is downloaded at run time. The versions are in
 [package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json): SvelteKit 3.5.3 (`@sveltejs/kit`, with `@sveltejs/adapter-static` 4.0.1), Svelte 5.61.1,
 Vite 8.4.4 (with `@sveltejs/vite-plugin-svelte` 7.3.3) and TypeScript 6.0.3. A release that breaks `npm ci` or the build, such as a
@@ -239,25 +244,26 @@ new SvelteKit major version, needs a new pin.
 
 ### D32 Dataprep image
 
-The [dataprep Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) builds on `[images] dataprep_image` (shipped: the pinned `python:3.12-slim-trixie` digest,
-D28; keep Python 3.12, which the locks resolve for) and installs hash-locked requirements into two virtual environments: Docling 2.159.1 (MIT; PyTorch 2.14.0 CUDA wheels, BSD-style) in `/opt/docling`
-and Py-Data-Juicer 1.6.4 (Apache-2.0) in `/opt/datajuicer`; its `dill` and `multiprocess` pins conflict with MS-SWIFT, so it never shares an
-environment with `loaf/swift`. The static gitleaks 8.30.1 binary (MIT) is checked against its SHA-256; its default rules are pinned in `gitleaks.toml`
+The [dataprep Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) builds on `[images] dataprep_image` (shipped: the pinned `python:3.13-slim-trixie` digest,
+D28, held on Python 3.13 in `scripts/upstream-holds.json` by author decision of 2027-01-01; the locks resolve for Python 3.13) and installs hash-locked requirements into two virtual environments: Docling 2.159.1 (MIT; PyTorch 2.16.0 CUDA wheels, BSD-style) in `/opt/docling`
+and Py-Data-Juicer 1.6.5 (Apache-2.0; 1.6.4 breaks with jsonargparse 5, which 1.6.5 excludes) in `/opt/datajuicer`; its `dill` and `multiprocess` pins conflict with MS-SWIFT, so it never shares an
+environment with `loaf/swift`. Data-Juicer pins `dill` 0.3.8, which fails on Python 3.14 and newer (`pickle`'s `_batch_setitems` takes `obj`
+since 3.14; dill 0.4.1 follows), so the image holds Python 3.13 until a Data-Juicer release moves off dill 0.3.8. The static gitleaks 8.30.1 binary (MIT) is checked against its SHA-256; its default rules are pinned in `gitleaks.toml`
 (gitleaks allowlists AWS's documented example key). LibreOffice (`libreoffice-core`, writer, calc, impress from Debian trixie, MPL-2.0) converts the
 legacy Office formats and needs a passwd entry for the user, so the image creates `dataprep` with uid 1000. The Docling models (layout,
 TableFormer, code/formula, picture classifier, RapidOCR; each under the licence of its Hugging Face repository, at the revisions Docling 2.159.1
 pins) are downloaded at build time into `/opt/docling-models` (`DOCLING_ARTIFACTS_PATH`, `HF_HUB_OFFLINE=1`). Data-Juicer installs a missing optional
 package at run time without an off switch, so its dependencies (ftfy, scipy) are pre-installed and the worker runs with `--network none`.
-`emoji` and `wget` have no wheels: a `datajuicer-wheels` stage builds wheels of the whole Data-Juicer lock (`pip wheel --require-hashes`), and the final stage installs them offline. The image is about 10 GB.
+`emoji` and `wget` have no wheels: a `datajuicer-wheels` stage builds wheels of the whole Data-Juicer lock (`pip wheel --require-hashes`), and the final stage installs them offline from a bind mount, which leaves no layer. The image is about 10 GB.
 
-`[images] docling_version`, `datajuicer_version` and `gitleaks_version` select the releases. The shipped ones build from the locks next to the Dockerfile ([requirements-docling.txt](../../python-package/src/loaf/data/docker/dataprep/requirements-docling.txt), [requirements-datajuicer.txt](../../python-package/src/loaf/data/docker/dataprep/requirements-datajuicer.txt), [gitleaks.lock](../../python-package/src/loaf/data/docker/dataprep/gitleaks.lock)). Another release is locked online by the `relock-docling`, `relock-datajuicer` and `relock-gitleaks` stages (`uv pip compile --generate-hashes` for `x86_64-manylinux_2_35` on the pinned uv image `ghcr.io/astral-sh/uv:0.13.10`, as for MCPO, D26; gitleaks: the `linux_x64` line of the release's `gitleaks_X_checksums.txt` on github.com) into `docling.lock`, `datajuicer.lock` and `gitleaks.lock` in the settings folder, which `packagelocks.py` hands to the build as the contexts `docling_lock` and `datajuicer_lock` and the build argument `GITLEAKS_SHA256`. Only the Docling and Data-Juicer lines of `docling.in` and `datajuicer.in` change; torch 2.14.0 stays held, so a Docling release that needs another torch fails to lock. The checksums file comes from the same host as the archive, so it proves integrity from the first lock on, not authenticity. A new Docling or Data-Juicer release can rename operators or
+`[images] docling_version`, `datajuicer_version` and `gitleaks_version` select the releases. The shipped ones build from the locks next to the Dockerfile ([requirements-docling.txt](../../python-package/src/loaf/data/docker/dataprep/requirements-docling.txt), [requirements-datajuicer.txt](../../python-package/src/loaf/data/docker/dataprep/requirements-datajuicer.txt), [gitleaks.lock](../../python-package/src/loaf/data/docker/dataprep/gitleaks.lock)). Another release is locked online by the `relock-docling`, `relock-datajuicer` and `relock-gitleaks` stages (`uv pip compile --generate-hashes` for `x86_64-manylinux_2_35` on the pinned uv image `ghcr.io/astral-sh/uv:0.14.0`, as for MCPO, D26; gitleaks: the `linux_x64` line of the release's `gitleaks_X_checksums.txt` on github.com) into `docling.lock`, `datajuicer.lock` and `gitleaks.lock` in the settings folder, which `packagelocks.py` hands to the build as the contexts `docling_lock` and `datajuicer_lock` and the build argument `GITLEAKS_SHA256`. Only the Docling and Data-Juicer lines of `docling.in` and `datajuicer.in` change; torch 2.16.0 stays held, so a Docling release that needs another torch fails to lock. The checksums file comes from the same host as the archive, so it proves integrity from the first lock on, not authenticity. A new Docling or Data-Juicer release can rename operators or
 parameters; the build checks that every operator of `recipe.yaml` loads.
 
 ### D33 Development checks
 
 [pyproject.toml](../../python-package/pyproject.toml) pins Ruff 0.17.8, mypy 2.5.0 (both MIT) and aiohttp 3.14.5 (Apache-2.0), whose types Luntu's checks use, in the dependency group `lint`. Only the `lint` job of
-[verify.yml](../../.github/workflows/verify.yml) installs them; the wheel does not depend on them. The workflow
-[vulnerability-scan.yml](../../.github/workflows/vulnerability-scan.yml) downloads Grype 0.124.0 (Apache-2.0) and checks it against a pinned SHA-256. Its
+[verify.yml](../../.github/workflows/verify.yml) installs them; the wheel does not depend on them. The local
+[vulnerability scan](../../scripts/vulnerability-scan.py) downloads Grype 0.124.0 (Apache-2.0) into `data/cache/` and checks it against a pinned SHA-256. Its
 vulnerability database is current at every run and not pinned.
 
 Checked against osv.dev on 2026-12-27: orjson 3.13.0 in the MS-SWIFT locks has a critical advisory without a fixed release (GHSA-x24x-6cph-g679);
@@ -279,7 +285,7 @@ For v0.17.0 the images were updated and scanned again with Grype on 2026-12-28:
 | Image | Critical, with a fix | Before |
 | --- | --- | --- |
 | `alpine/git:2.56.1` | 0 | yes |
-| `node:24.24.0-trixie-slim` | 0 | 13 |
+| `node:26.15.1-trixie-slim` | 0 | 13 |
 | `open-webui:v0.14.3-slim` | 0 | 2 |
 | `openlit:2.3.0` | 15 | 16 |
 | `searxng:2026.12.26-34c191342` | 1: Python 3.14.8 (CVE-2026-115557) | 1 |

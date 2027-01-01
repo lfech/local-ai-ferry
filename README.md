@@ -258,6 +258,7 @@ covered since the parts replaced the earlier suites.
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/architecture.md) | Overview of the launcher, serving, networks, chat tools, insight, research, storage and transfer |
+| [Images and licenses](docs/images.md) | The upstream base images, what loaf patches in them with links to the sources, what it builds itself, and how licenses travel with the images |
 | [Threat model](docs/threat-model.md) | What a deployment protects on a local network and on one host, what each service reaches, open risks and what "offline" means |
 | [Requirements](docs/specification/requirements.md) | Hierarchical requirements specification: the binding design decisions |
 | [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
@@ -268,6 +269,7 @@ covered since the parts replaced the earlier suites.
 | [Development record](docs/records/development.md) | Dated implementation milestones |
 | [Release Record](docs/records/releases.md) | Release records with explanations |
 | [Verification record](docs/records/verification.md) | Verification scope, findings and follow-up checks |
+| [Security record](docs/records/security.md) | Critical vulnerabilities that no update fixes, per scan |
 | [Problems](docs/issues/issues.md) | Active issues |
 | [CLI and UI feature parity](docs/issues/cli-ui-feature-parity.md) | Comparison of loaf CLI and Luntu UI workflows and their gaps |
 | [Upstream dependencies](docs/issues/dependencies.md) | Docker and image behavior that can break, with likelihood and impact |

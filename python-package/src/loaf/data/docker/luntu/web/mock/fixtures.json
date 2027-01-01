@@ -1895,7 +1895,7 @@
       [
         "ollama",
         "Ollama",
-        "ollama/ollama:0.40.18",
+        "ollama/ollama:0.40.26",
         1370000000,
         "2026-12-18T19:07:00Z"
       ],
@@ -1923,21 +1923,21 @@
       [
         "sx",
         "SearXNG",
-        "searxng/searxng:2026.12.26-34c191342",
+        "searxng/searxng:2027.1.1-d2cb973ba",
         277000000,
         "2026-12-05T15:49:00Z"
       ],
       [
         "swift",
         "MS-SWIFT worker",
-        "vllm/vllm-openai:v0.34.0",
+        "vllm/vllm-openai:v0.36.0",
         26600000000,
         "2026-12-19T03:41:00Z"
       ],
       [
         "prep",
         "Document preparation",
-        "python:3.12-slim-trixie",
+        "python:3.15-slim-trixie",
         9910000000,
         "2026-12-19T02:27:00Z"
       ],
@@ -1951,14 +1951,14 @@
       [
         "ch",
         "ClickHouse",
-        "clickhouse/clickhouse-server:26.3.62.3",
+        "clickhouse/clickhouse-server:26.12.14.7",
         903000000,
         "2026-12-18T19:07:00Z"
       ],
       [
         "tel",
         "Telemetry collector",
-        "otel/opentelemetry-collector:0.166.0",
+        "otel/opentelemetry-collector:0.167.0",
         304000000,
         "2026-12-18T19:07:00Z"
       ],
@@ -2222,7 +2222,7 @@
         "status": "done",
         "result": "done in 412 s",
         "finished": "2026-12-19T10:09:00Z",
-        "log": "[1/22] FROM vllm/vllm-openai:v0.34.0\\n[22/22] COPY evaluate.py\\nBuild finished"
+        "log": "[1/22] FROM vllm/vllm-openai:v0.36.0\\n[22/22] COPY evaluate.py\\nBuild finished"
       }
     ],
     "cpu": false,

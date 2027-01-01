@@ -254,7 +254,8 @@ def write_json(path, value):
 
 
 # Merge the current samples into the tests of the runtimes file, keeping the discovered tests; return the new means.
-def save_measurements(path, discovered, samples, legacy=None):
+# fresh: the samples replace the stored moving means instead of entering them (loaf test --fresh-runtimes).
+def save_measurements(path, discovered, samples, legacy=None, fresh=False):
     """Raise OSError or AlreadyRunningError when the file cannot be written. A legacy file is removed once its
     values are in the runtimes file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -270,7 +271,11 @@ def save_measurements(path, discovered, samples, legacy=None):
         tests = {name: stored.get(name) for name in discovered}
         for name, seconds in samples.items():
             # Exponential moving mean with a quarter of the weight on the newest sample.
-            tests[name] = runtimes.sample(tests.get(name), seconds, runtimes.TEST_WEIGHT)
+            # A fresh sample starts the mean again; the run count and range go on.
+            entry = tests.get(name)
+            if fresh and entry is not None:
+                entry = {key: value for key, value in entry.items() if key != "mean"}
+            tests[name] = runtimes.sample(entry, seconds, runtimes.TEST_WEIGHT)
         document["tests"] = tests
         saved.update({name: runtimes.mean(entry) for name, entry in tests.items()})
 
@@ -371,6 +376,8 @@ class TestSelection:
     dry_run: bool = False
     # The full profile of the parts that have one, as loaf test --full selects it.
     full: bool = False
+    # loaf test --fresh-runtimes: this run's runtimes replace the stored moving means of the tests that ran.
+    fresh_runtimes: bool = False
 
     # The selection that the launcher passes to the runner as one JSON argument.
     @classmethod
@@ -380,7 +387,7 @@ class TestSelection:
 
     @property
     def default(self):
-        return self == TestSelection(dry_run=self.dry_run)
+        return self == TestSelection(dry_run=self.dry_run, fresh_runtimes=self.fresh_runtimes)
 
 
 # Seconds per capability score on this host.
@@ -1246,7 +1253,7 @@ def run_profile(discovered, suite, stored, path, selection, *, verbose, write_ba
     try:
         return run_selected(selected, discovered, suite, measurements, estimates, path, verbose=verbose,
                             write_badges=write_badges, runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
-                            log_path=log_path, jobs=jobs)
+                            log_path=log_path, jobs=jobs, fresh_runtimes=selection.fresh_runtimes)
     finally:
         testgroups.ENABLED.clear()
         testgroups.ENABLED.update(enabled)
@@ -1254,7 +1261,7 @@ def run_profile(discovered, suite, stored, path, selection, *, verbose, write_ba
 
 # Group and run the selected tests, then persist timings, failures and badges.
 def run_selected(selected, discovered, suite, measurements, estimates, path, *, verbose, write_badges, runtime_dir,
-                 badges_dir, output, log_path, jobs):
+                 badges_dir, output, log_path, jobs, fresh_runtimes=False):
     groups = grouped_suites(unittest.TestSuite(selected), measurements)
     # Measurements of deselected tests and of fixtures stay; those of removed tests go.
     preconditions = precondition_suite(unittest.TestSuite(selected))
@@ -1390,7 +1397,7 @@ def run_selected(selected, discovered, suite, measurements, estimates, path, *, 
         try:
             samples = {name + (testgroups.FULL_SUFFIX if name in full_keys else ""): seconds
                        for name, seconds in {**progress.samples, **fixture_samples}.items()}
-            timings = save_measurements(path, kept, samples, legacy_file(runtime_dir))
+            timings = save_measurements(path, kept, samples, legacy_file(runtime_dir), fresh=fresh_runtimes)
         except (OSError, AlreadyRunningError) as exc:
             print(f"Could not save test runtimes to {path}: {exc}", file=output)
             return

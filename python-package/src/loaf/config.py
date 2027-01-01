@@ -41,36 +41,36 @@ TRANSFER_TYPES = ("source", "config", "installers", "datasets-sources", "images"
 TRANSFER_PURPOSES = ("transfer", "local", "backup")
 TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
 # The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
-OLLAMA_IMAGE = "ollama/ollama:0.40.18"
-OLLAMA_IMAGE_HASH = "1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec"
+OLLAMA_IMAGE = "ollama/ollama:0.40.26"
+OLLAMA_IMAGE_HASH = "668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5"
 OLLAMA_MODES = ("cpu", "cuda12", "cuda13", "full", "rocm")
 WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.14.3-slim"
 WEBUI_IMAGE_HASH = "89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47"
-VLLM_IMAGE = "vllm/vllm-openai:v0.34.0"
-VLLM_IMAGE_HASH = "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
-SWIFT_IMAGE = "python:3.12-slim-trixie"
-SWIFT_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+VLLM_IMAGE = "vllm/vllm-openai:v0.36.0"
+VLLM_IMAGE_HASH = "690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2"
+SWIFT_IMAGE = "python:3.14-slim-trixie"
+SWIFT_IMAGE_HASH = "6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0"
 SWIFT_MODES = ("cuda-slim", "cuda", "cpu")
-OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
-OPEN_TERMINAL_IMAGE_HASH = "e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d"
+OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.19.4-slim"
+OPEN_TERMINAL_IMAGE_HASH = "feb775c8336c086e7f522bb530f3d4886ed71f30f4f31f36f09883a7395f4b29"
 # SearXNG is the optional keyless web search backend for Open WebUI.
-WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.26-34c191342"
+WEB_SEARCH_IMAGE = "searxng/searxng:2027.1.1-d2cb973ba"
 OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.3.0"
 OPENLIT_IMAGE_HASH = "c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9"
-OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
-OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
+OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.12.14.7"
+OPENLIT_CLICKHOUSE_IMAGE_HASH = "a26299cbd773b278125b46f692609c7472f1f49cb4713d4b6a2e649b9f0a66fa"
 # The Python base of the data-preparation worker, built only with [luntu] prepare.
-DATAPREP_IMAGE = "python:3.12-slim-trixie"
-DATAPREP_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+DATAPREP_IMAGE = "python:3.13-slim-trixie"
+DATAPREP_IMAGE_HASH = "8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f"
 # Packages and binaries that images build from by release, no image bases: the shipped locks are in packagelocks.py's
 # folders (docker/mcpo, docker/dataprep).
 MCPO_VERSION = "0.0.21"
 DOCLING_VERSION = "2.159.1"
-DATAJUICER_VERSION = "1.6.4"
+DATAJUICER_VERSION = "1.6.5"
 GITLEAKS_VERSION = "8.30.1"
-TELEMETRY_IMAGE = "otel/opentelemetry-collector:0.166.0"
-TELEMETRY_IMAGE_HASH = "5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334"
-WEB_SEARCH_IMAGE_HASH = "65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b"
+TELEMETRY_IMAGE = "otel/opentelemetry-collector:0.167.0"
+TELEMETRY_IMAGE_HASH = "5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83"
+WEB_SEARCH_IMAGE_HASH = "2ed146987413cda5e82eda3406d5d4e037a5adb2b7b8ab6d43a116761412c3b1"
 # Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
 # system deployment (RUI-5).
 SOURCES_DIR = Path("data/datasets")
@@ -654,7 +654,7 @@ class Settings:
     dataprep_image: str = setting("images", image_value, DATAPREP_IMAGE)
     dataprep_image_hash: str = setting("images", image_hash_value, DATAPREP_IMAGE_HASH)
     docling_version: str = setting("images", release_value("Docling", "2.159.1"), DOCLING_VERSION)
-    datajuicer_version: str = setting("images", release_value("Data-Juicer", "1.6.4"), DATAJUICER_VERSION)
+    datajuicer_version: str = setting("images", release_value("Data-Juicer", "1.6.5"), DATAJUICER_VERSION)
     gitleaks_version: str = setting("images", release_value("gitleaks", "8.30.1"), GITLEAKS_VERSION)
     telemetry_image: str = setting("images", image_value, TELEMETRY_IMAGE)
     telemetry_image_hash: str = setting("images", image_hash_value, TELEMETRY_IMAGE_HASH)

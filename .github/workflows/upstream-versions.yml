@@ -1,0 +1,32 @@
+name: Upstream versions
+
+# Check that every pinned upstream image is its project's latest official release, by tag and digest (PKG-6).
+# The vulnerability check runs locally in the development flow (scripts/vulnerability-scan.py, PKG-7), not here.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  images:
+    name: Latest official releases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare every pin with its registry
+        run: |
+          status=0
+          python3 scripts/upstream-versions.py > "$RUNNER_TEMP/versions.txt" || status=$?
+          { echo "### Upstream images"; echo '```'; cat "$RUNNER_TEMP/versions.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/versions.txt"
+          exit "$status"

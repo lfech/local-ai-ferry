@@ -957,6 +957,7 @@ loaf test docker test_debian
 loaf test --dry-run --max-total-runtime 300s
 loaf test --max-runtime 500ms
 loaf test power-loss browser --full
+loaf test power-loss --fresh-runtimes -v
 loaf test failed
 ```
 
@@ -970,7 +971,10 @@ Non-verbose runs save timings in the `tests` section of the
 [runtimes file](configuration.md#runtimes-file), also of the class and module
 fixtures; those in the `tests/runtime_measurements.json` of an older launcher
 move there with the next run. Each new run
-contributes a quarter of the moving average. Skipped and unselected tests keep their
+contributes a quarter of the moving average; `-vv` measures nothing. After
+a change that made tests much faster or slower, `--fresh-runtimes` stores
+the runtimes of this run in place of the moving means of the tests that
+ran, such as `loaf test all --fresh-runtimes -v`. Skipped and unselected tests keep their
 previous timing, and removed cases are dropped. After the run, a note names each
 baseline test whose moving mean is above 1 s and each slow test below 0.25 s, so
 that its `@optional("slow")` decorator can move. `failed.json` and `last.json`

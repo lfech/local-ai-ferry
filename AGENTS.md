@@ -42,6 +42,7 @@ Keep those up to date after every development cycle.
 | Development Record | [development record](docs/records/development.md) |
 | Verification Record | [verification record](docs/records/verification.md) |
 | Test Suite Record | [test run record](docs/records/testing.md) |
+| Security Record | [security record](docs/records/security.md) |
 
 
 ## Issues & Resolutions

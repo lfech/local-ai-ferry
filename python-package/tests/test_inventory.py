@@ -46,7 +46,7 @@ class InventoryTests(unittest.TestCase):
             }}),
             f"{DATA}/docker/web/node_modules/dep/requirements.txt": "unpinned>=1\n",
             f"{DATA}/config/luntu.ini": (
-                f"[images]\nollama_image = ollama/ollama:0.40.18\nollama_image_hash = {'c' * 64}\n"
+                f"[images]\nollama_image = ollama/ollama:0.40.26\nollama_image_hash = {'c' * 64}\n"
                 f"# webui_image = ghcr.io/open-webui/open-webui:v1\n# webui_image_hash = {'d' * 64}\n"
                 "dataprep_image = python:3.12-slim\ndataprep_image_hash =\n"),
             "showcase/demo/requirements.txt": "playwright==1.66.1\n",
@@ -69,7 +69,7 @@ class InventoryTests(unittest.TestCase):
             "pkg:golang/github.com/zricethezav/gitleaks/v8@v8.30.1",
             "pkg:npm/%40scope/kit@2.0.0",
             f"pkg:oci/base@sha256%3A{DIGEST}?repository_url=ghcr.io/org/base&tag=1.0-slim",
-            f"pkg:oci/ollama@sha256%3A{'c' * 64}?repository_url=docker.io/ollama/ollama&tag=0.40.18",
+            f"pkg:oci/ollama@sha256%3A{'c' * 64}?repository_url=docker.io/ollama/ollama&tag=0.40.26",
             f"pkg:oci/python@sha256%3A{'b' * 64}?repository_url=docker.io/library/python&tag=3.12-slim",
             "pkg:pypi/playwright@1.66.1",
             "pkg:pypi/torch@2.14.0%2Bcpu",
@@ -126,7 +126,7 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(inventory.main(["images"]), 0)
         self.assertEqual(stdout.getvalue().splitlines(), [
             f"ghcr.io/org/base:1.0-slim@sha256:{DIGEST}",
-            f"ollama/ollama:0.40.18@sha256:{'c' * 64}",
+            f"ollama/ollama:0.40.26@sha256:{'c' * 64}",
             f"python:3.12-slim@sha256:{'b' * 64}",
         ])
 

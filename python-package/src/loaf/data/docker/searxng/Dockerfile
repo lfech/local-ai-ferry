@@ -1,5 +1,5 @@
 # SearXNG is pinned; the image carries loaf's JSON-enabled settings.
-ARG SEARXNG_IMAGE=searxng/searxng:2026.12.26-34c191342@sha256:65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b
+ARG SEARXNG_IMAGE=searxng/searxng:2027.1.1-d2cb973ba@sha256:2ed146987413cda5e82eda3406d5d4e037a5adb2b7b8ab6d43a116761412c3b1
 
 # Python 3.14.8 of the pinned image has the critical CVE-2026-115557. The stage puts Python 3.14.11 (PSF-2.0), a build of
 # python-build-standalone, under /patch, and nothing when the image has a fixed Python or another release line.

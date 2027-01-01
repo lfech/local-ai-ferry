@@ -28,7 +28,7 @@ ROCM_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="in
 
 # Build settings that select the bundled ROCm recipe and the ROCm backend.
 def rocm_settings(**values):
-    return config.Settings(ollama_mode="rocm", ollama_image="ollama/ollama:0.40.18-rocm", **values)
+    return config.Settings(ollama_mode="rocm", ollama_image="ollama/ollama:0.40.26-rocm", **values)
 
 
 # OLL-3, OLL-4
@@ -50,8 +50,8 @@ class AccelerationTests(StockDefaultsTestCase):
 
     # ollama_mode = rocm and a -rocm tag require each other; no other mode takes the ROCm tag, full included.
     def test_the_rocm_mode_and_the_rocm_tag_must_match(self):
-        rocm = "ollama/ollama:0.40.18-rocm"
-        for mode, image, message in (("rocm", "ollama/ollama:0.40.18", "ollama_mode = rocm needs .*-rocm"),
+        rocm = "ollama/ollama:0.40.26-rocm"
+        for mode, image, message in (("rocm", "ollama/ollama:0.40.26", "ollama_mode = rocm needs .*-rocm"),
                                      ("cuda12", rocm, "needs ollama_mode = rocm, not cuda12"),
                                      ("full", rocm, "needs ollama_mode = rocm, not full")):
             with self.subTest(mode=mode, image=image), tempfile.TemporaryDirectory() as folder:
@@ -85,7 +85,7 @@ class AccelerationTests(StockDefaultsTestCase):
             project = Path(folder)
             (project / "config").mkdir()
             (project / "config/luntu.ini").write_text(
-                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[images]\nollama_image = ollama/ollama:0.40.26-rocm\nollama_mode = rocm\n"
                 "[ollama]\ngpu_platform = native\nrocr_visible_devices = 1\n", encoding="utf-8")
             for flags, overlay in (((), "compose.rocm.yml"), (("--cpu",), "compose.cpu.yml")):
                 with self.subTest(flags=flags), patch.dict(os.environ), patch.object(cli, "execute_plan") as execute, \
@@ -205,7 +205,7 @@ class AccelerationTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
             (Path(folder) / "config/luntu.ini").write_text(
-                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[images]\nollama_image = ollama/ollama:0.40.26-rocm\nollama_mode = rocm\n"
                 "[ollama]\ngpu_platform = wsl2\nrocdxg_dir = /srv/rocm\n", encoding="utf-8")
             (Path(folder) / cli.TESTS_DIR).mkdir(parents=True)
             with patch.object(cli.subprocess, "run") as run, patch.dict(os.environ):
@@ -227,7 +227,7 @@ class AccelerationTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
             (Path(folder) / "config/luntu.ini").write_text(
-                "[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[images]\nollama_image = ollama/ollama:0.40.26-rocm\nollama_mode = rocm\n"
                 "[open_terminal]\nenabled = false\n[mcpo]\nenabled = false\n[searxng]\nenabled = false\n",
                 encoding="utf-8")
             command = ["--project-dir", folder, "run", "all"]
@@ -286,7 +286,7 @@ class AccelerationDockerTests(StockDefaultsTestCase):
     @optional("docker")
     @unittest.skipUnless(shutil.which("docker"), "Docker builds the ROCm recipe from the local upstream image.")
     def test_rocm_recipe_carries_the_runtime_and_reports_its_cpu_fallback(self):
-        upstream = "ollama/ollama:0.40.18-rocm"
+        upstream = "ollama/ollama:0.40.26-rocm"
         if subprocess.run(["docker", "image", "inspect", upstream], capture_output=True).returncode:
             self.skipTest(f"Pull {upstream} first; the suite does not download it.")
         image = "loaf-test/ollama-rocm:recipe"

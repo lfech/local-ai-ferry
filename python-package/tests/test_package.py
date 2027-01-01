@@ -142,6 +142,7 @@ class PackageTests(ProjectCase):
         self.assertEqual((web / "license.txt").read_bytes(), (ROOT / "LICENSE.txt").read_bytes())
         listed = (web / "licenses.ts").read_text(encoding="utf-8")
         second = {"https://www.gnu.org/licenses/lgpl-3.0.html", "https://pypi.org/project/mcpo/0.0.21/",
+                  "https://cdla.dev/permissive-2-0/",
                   "https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF",
                   "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF",
                   "https://huggingface.co/Qwen/Qwen3-14B-GGUF/blob/main/LICENSE",

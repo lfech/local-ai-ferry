@@ -69,6 +69,20 @@ class RunnerTests(unittest.TestCase):
         stored = testing.load_measurements(self.runtime / testing.RUNTIME_FILE)
         self.assertEqual(list(stored), [f"{self.package}.test_sample.SampleTests.test_one"])
 
+    # A stored moving mean takes a quarter of a new runtime; --fresh-runtimes replaces it with the new one.
+    def test_fresh_runtimes_replace_the_moving_mean_of_the_tests_that_ran(self):
+        self.add("sample", PASSING)
+        path = self.runtime / testing.RUNTIME_FILE
+        test = f"{self.package}.test_sample.SampleTests.test_one"
+        for fresh, expected in ((False, 0.75 * 1000), (True, 0)):
+            with self.subTest(fresh=fresh):
+                path.write_text(json.dumps({"tests": {test: {"mean": 1000, "runs": 3}}}), encoding="utf-8")
+                code, text, _ = self.run_suite(fresh_runtimes=fresh)
+                self.assertEqual(code, 0, text)
+                self.assertAlmostEqual(testing.load_measurements(path)[test], expected, delta=1)
+                # Either way the run counts in the entry's history.
+                self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["tests"][test]["runs"], 4)
+
     def test_a_failing_suite_exits_one_and_names_the_failure_even_without_verbosity(self):
         self.add("failing", FAILING)
         for verbose in (0, 1, 2):

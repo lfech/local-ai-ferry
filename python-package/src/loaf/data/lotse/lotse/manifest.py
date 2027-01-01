@@ -541,7 +541,7 @@ BACKENDS = {
     },
     "vllm": {
         "title": "vLLM", "kind": "generation", "stage": "planned", "image": "swift", "package": "vllm",
-        "versions": {"vllm": "0.34.0"},
+        "versions": {"vllm": "0.36.0"},
         "summary": "Generates and scores text for modules, with LoRA adapters from checkpoint folders; does not train. "
                    "No current module uses it.",
         "pros": ["Much faster text generation than the model's own"],

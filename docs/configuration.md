@@ -211,9 +211,9 @@ Compose project builds the selected recipe for both the downloader and the infer
 | `full` | The upstream image unchanged as the runtime base, with CUDA 12 and 13 and the same driver requirements. |
 | `rocm` | AMD ROCm, experimental: the ROCm recipe and ROCm serving. Needs the `-rocm` tag below. |
 
-`ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.18-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
+`ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.26-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
 
-The compact recipes copy runtime files from Ollama 0.40.18. The first
+The compact recipes copy runtime files from Ollama 0.40.26. The first
 build can fetch the full upstream source image. The annotated sizes in the
 internal `luntu.ini` seed refer to the resulting images. `loaf upgrade`
 refreshes the images used by the selected recipe.
@@ -238,14 +238,14 @@ These versions were tested together:
 
 | Image | Version |
 | --- | --- |
-| Ollama | 0.40.18 |
+| Ollama | 0.40.26 |
 | Open WebUI | 0.14.3 (slim) |
-| Open Terminal | 0.17.20 (slim) |
-| SearXNG | 2026.12.26-34c191342 |
-| MCPO | 0.0.21 on Python 3.12, with Node 24.24.0 and uv 0.13.10 |
+| Open Terminal | 0.19.4 (slim) |
+| SearXNG | 2027.1.1-d2cb973ba |
+| MCPO | 0.0.21 on Python 3.15, with Node 26.15.1 and uv 0.14.0 |
 | OpenLIT | 2.3.0 |
-| ClickHouse | 26.3.62.3 |
-| OpenTelemetry Collector | 0.166.0 |
+| ClickHouse | 26.12.14.7 |
+| OpenTelemetry Collector | 0.167.0 |
 
 Ollama's store moves only to the same or a newer Ollama. A serving start, a
 download or an import with an older Ollama than the one that last used the
@@ -392,31 +392,31 @@ a file for you to check and save. The internal
 | `[launcher] models_file` | blank | The `models.ini` of the highest settings layer applies. |
 | `[launcher] wait_timeout` | `300` | Covers a first start with model imports. `0` waits without a limit; at most one week, because Compose refuses longer waits. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
-| `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
-| `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
+| `[images] ollama_image` | `ollama/ollama:0.40.26` | The upstream base that the Ollama recipe patches. |
+| `[images] ollama_image_hash` | `668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5` | Pins the base by digest; empty leaves the tag unpinned. |
 | `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in Luntu's Configuration page for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.14.3-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
 | `[images] webui_image_hash` | `89dc128359c27d7380dc6096b03a53d3a5e9740289e859086b25acd1a3762b47` | Pins the Open WebUI base by digest. |
-| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[luntu]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
-| `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
-| `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
-| `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.36.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[luntu]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
+| `[images] vllm_image_hash` | `690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2` | Pins the vLLM base by digest. |
+| `[images] swift_image` | `python:3.14-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
+| `[images] swift_image_hash` | `6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0` | Pins the Python base by digest. |
 | `[images] swift_mode` | `cuda-slim` | `cuda-slim` builds on `swift_image` with pinned vLLM wheels and uses the GPUs (9.3 GB); `cuda` builds on the complete `vllm_image` (26.8 GB); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. Each built variant stays until you delete it; Luntu's Images page switches between them. [Research](research.md#export-a-checkpoint) |
-| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
-| `[images] terminal_server_image_hash` | `e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pins the Open Terminal base by digest. |
-| `[images] web_search_image` | `searxng/searxng:2026.12.26-34c191342` | Pinned for repeatable builds. |
-| `[images] web_search_image_hash` | `65fbc80818551d6709ec3e231a4c33fa10fa51102be750fae1cffa0f5d29103b` | Pins the SearXNG base by digest. |
+| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.19.4-slim` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] terminal_server_image_hash` | `feb775c8336c086e7f522bb530f3d4886ed71f30f4f31f36f09883a7395f4b29` | Pins the Open Terminal base by digest. |
+| `[images] web_search_image` | `searxng/searxng:2027.1.1-d2cb973ba` | Pinned for repeatable builds. |
+| `[images] web_search_image_hash` | `2ed146987413cda5e82eda3406d5d4e037a5adb2b7b8ab6d43a116761412c3b1` | Pins the SearXNG base by digest. |
 | `[images] openlit_image` | `ghcr.io/openlit/openlit:2.3.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
 | `[images] openlit_image_hash` | `c12a8ec017f6edb6f977471f8455f8a0408b77fa1a532cbf140dfacf8e1d6cc9` | Pins the OpenLIT base by digest. |
-| `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.3.62.3` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
-| `[images] openlit_clickhouse_image_hash` | `de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a` | Pins the ClickHouse base by digest. |
-| `[images] telemetry_image` | `otel/opentelemetry-collector:0.166.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[openlit] telemetry_enabled`. A newer 0.x release may rename metrics that `loaf status` reads. |
-| `[images] telemetry_image_hash` | `5dfb40297a8da893e4e9b6b98d3ddbdd9082f73611170d6381e355e08b235334` | Pins the collector base by digest. |
+| `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.12.14.7` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
+| `[images] openlit_clickhouse_image_hash` | `a26299cbd773b278125b46f692609c7472f1f49cb4713d4b6a2e649b9f0a66fa` | Pins the ClickHouse base by digest. |
+| `[images] telemetry_image` | `otel/opentelemetry-collector:0.167.0` | The OpenTelemetry Collector whose binary the telemetry image copies; built only with `[openlit] telemetry_enabled`. A newer 0.x release may rename metrics that `loaf status` reads. |
+| `[images] telemetry_image_hash` | `5aa3a4501ec3748a48ec7bc1558ce8803d8250f3f859cd8fbc789f3f771dac83` | Pins the collector base by digest. |
 | `[images] mcpo_version` | `0.0.21` | The MCPO release. The shipped one builds from the lock inside loaf. Another one is locked with hashes once, online, by `loaf upgrade mcpo` (or Luntu's Images page), into `mcpo.lock` in the settings folder; the lock travels with the config export and later builds, also offline, reuse it. Offline without a lock the build refuses. |
-| `[images] dataprep_image` | `python:3.12-slim-trixie` | The Python base of the `loaf/dataprep` worker (`[luntu] prepare`). It must stay Python 3.12, which the locks of Docling and Data-Juicer resolve for. |
-| `[images] dataprep_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the dataprep Python base by digest. |
+| `[images] dataprep_image` | `python:3.13-slim-trixie` | The Python base of the `loaf/dataprep` worker (`[luntu] prepare`). It must stay Python 3.13, which the locks of Docling and Data-Juicer resolve for (a hold: Data-Juicer pins dill 0.3.8, which fails on Python 3.14 and later). |
+| `[images] dataprep_image_hash` | `8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f` | Pins the dataprep Python base by digest. |
 | `[images] docling_version` | `2.159.1` | The Docling release of the worker. The shipped one builds from the lock inside loaf. Another one is locked with hashes once, online, by `loaf upgrade dataprep` (or Luntu's Images page), into `docling.lock` in the settings folder; the lock travels with the config export and later builds, also offline, reuse it. Offline without a lock the build refuses. A release may rename operators or models, and its dependencies must fit PyTorch 2.14.0, which loaf holds. |
-| `[images] datajuicer_version` | `1.6.4` | The Py-Data-Juicer release of the worker, locked like Docling into `datajuicer.lock`. The build checks that every operator of the recipe loads. |
+| `[images] datajuicer_version` | `1.6.5` | The Py-Data-Juicer release of the worker, locked like Docling into `datajuicer.lock`. The build checks that every operator of the recipe loads. |
 | `[images] gitleaks_version` | `8.30.1` | The gitleaks release of the worker. Another one is locked online into `gitleaks.lock`, which holds the SHA-256 of its `linux_x64` archive from the release's checksums file; the build verifies the download against it. The rules stay loaf's pinned `gitleaks.toml`. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |

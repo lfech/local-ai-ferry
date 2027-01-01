@@ -1,12 +1,12 @@
 # Ollama downloader and serving images. BuildKit builds only the selected runtime.
 # OLLAMA_IMAGE is the upstream image that the recipe patches; OLLAMA_MODE selects the variant: cpu, cuda12, cuda13,
 # rocm (the base must be Ollama's -rocm tag, which carries its own runtime) or full (the base as it is).
-ARG OLLAMA_IMAGE=ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
+ARG OLLAMA_IMAGE=ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
 ARG OLLAMA_MODE=cuda13
 # GEN-5
 FROM ${OLLAMA_IMAGE} AS upstream
 
-FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS loaf-ollama-cpu
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS loaf-ollama-cpu
 # The CPU stage starts from a minimal Debian base and installs only runtime libraries.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
@@ -30,7 +30,7 @@ COPY --from=upstream /usr/lib/ollama/cuda_v13 /usr/lib/ollama/cuda_v13
 
 # The ROCm build has its own executable. Keep it, the CPU and ROCm libraries and the notices on the Debian base,
 # without the upstream Ubuntu userland. The ROCm directory carries its own libdrm, libnuma and libelf.
-FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS loaf-ollama-rocm
+FROM debian:13-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS loaf-ollama-rocm
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*

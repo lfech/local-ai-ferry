@@ -501,13 +501,13 @@ class ImageFilesTests(unittest.TestCase):
             self.assertTrue(all("==" in line for line in pins), name)
             self.assertEqual(text.count("--hash=sha256:") > 0, True)
         self.assertIn("docling==2.159.1", (DATAPREP / "requirements-docling.txt").read_text(encoding="utf-8"))
-        self.assertIn("py-data-juicer==1.6.4", (DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"))
+        self.assertIn("py-data-juicer==1.6.5", (DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"))
         # emoji and wget have no wheels: their sdist hashes are in the lock, which the build turns into wheels.
         self.assertRegex((DATAPREP / "requirements-datajuicer.txt").read_text(encoding="utf-8"), r"(?m)^emoji==[0-9.]+ \\\n")
 
     def test_the_dockerfile_is_offline_pinned_and_non_root(self):
         text = (DATAPREP / "Dockerfile").read_text(encoding="utf-8")
-        self.assertIn("sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016", text)
+        self.assertIn("sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f", text)
         for part in ("HF_HUB_OFFLINE=1", "DOCLING_ARTIFACTS_PATH", "--require-hashes", "USER 1000:1000", "sha256sum -c"):
             self.assertIn(part, text)
         self.assertIn("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb", text)

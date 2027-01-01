@@ -4,14 +4,14 @@
 # need a GPU, so the CPU target leaves it out.
 # VLLM_IMAGE ([images] vllm_image) is the base of the GPU target with vLLM preinstalled; SWIFT_IMAGE ([images]
 # swift_image) is the Python base of the targets that install their own packages:
-#   --target loaf-swift-cuda  (the last stage) vLLM 0.34.0 (Apache-2.0), on VLLM_IMAGE, for GPUs
-#   --target loaf-swift-cuda-slim  vLLM 0.34.0 and CUDA 13.0 PyTorch from wheels on SWIFT_IMAGE, for GPUs, without the vLLM image;
+#   --target loaf-swift-cuda  (the last stage) vLLM 0.36.0 (Apache-2.0), on VLLM_IMAGE, for GPUs
+#   --target loaf-swift-cuda-slim  vLLM 0.36.0 and CUDA 13.0 PyTorch from wheels on SWIFT_IMAGE, for GPUs, without the vLLM image;
 #                                  the default of [images] swift_mode
 #   --target loaf-swift-cpu   the CPU-only PyTorch build, without vLLM and CUDA, on SWIFT_IMAGE (RES-4)
-ARG VLLM_IMAGE=vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1
-ARG SWIFT_IMAGE=python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+ARG VLLM_IMAGE=vllm/vllm-openai:v0.36.0@sha256:690e6f539ad5745f0637f6eb0aff180733778e80c3a15fbed66952b131456aa2
+ARG SWIFT_IMAGE=python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 # The Python image of the internal helper stages, independent of the configured base.
-ARG PYTHON_IMAGE=python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+ARG PYTHON_IMAGE=python:3.14-slim-trixie@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 ARG LLAMA_CPP_COMMIT=f7c9e791ea1695e3c3ae5912e387d707d37284d3
 
 # The converter, its gguf package and llama-quantize come from one pinned llama.cpp commit.
@@ -25,7 +25,7 @@ RUN git init /llama.cpp && cd /llama.cpp \
 
 # llama-quantize for the K-quantizations as a fully static binary, so that it runs on both worker bases whatever their
 # glibc. A portable CPU build with static ggml libraries and no OpenMP needs nothing from the base image.
-FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 AS llama-quantize
+FROM ubuntu:26.10@sha256:29ac5e68db830ab61b7d77c1ffdb78c73f0631de88a5d77bf4399868f64f38dd AS llama-quantize
 RUN apt-get update && apt-get install -y --no-install-recommends cmake g++ make && rm -rf /var/lib/apt/lists/*
 COPY --from=llama-cpp /llama.cpp /llama.cpp
 RUN cmake -S /llama.cpp -B /build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
@@ -58,7 +58,7 @@ COPY --chmod=0644 swift_common.py evaluate.py export.py promote.py measure.py sc
 # CPU variant. torch comes from the PyTorch CPU index; requirements-cpu.txt pins every package with hashes
 # (how it is generated is documented in its header).
 FROM ${PYTHON_IMAGE} AS cpu-wheels
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ libc6-dev && rm -rf /var/lib/apt/lists/*
 COPY requirements-cpu-sdist.txt /tmp/requirements.txt
 RUN pip wheel --no-cache-dir --no-deps --require-hashes --wheel-dir /wheels --requirement /tmp/requirements.txt
 
@@ -84,7 +84,7 @@ RUN mkdir /runs && chown 1000:1000 /runs
 WORKDIR /opt/loaf-swift
 USER 1000:1000
 
-# Slim GPU variant: PyPI wheels of torch with its CUDA 13.0 runtime wheels, vLLM 0.34.0 and FlashInfer (without its
+# Slim GPU variant: PyPI wheels of torch with its CUDA 13.0 runtime wheels, vLLM 0.36.0 and FlashInfer (without its
 # cubin and JIT-cache packages) on the slim Python base, without the vLLM image and a CUDA toolkit;
 # requirements-cuda-slim.txt pins every package with hashes (how it is generated is documented in its header).
 FROM ${SWIFT_IMAGE} AS loaf-swift-cuda-slim

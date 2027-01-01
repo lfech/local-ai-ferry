@@ -278,7 +278,7 @@ export function createSystem(getFx, later) {
 		return { errors, recreates: [...recreates], builds: [...builds] };
 	};
 	// The releases that an image builds from besides its base, which loaf locks online.
-	const RELEASES = { prep: [['docling', 'Docling', '2.159.1'], ['datajuicer', 'Data-Juicer', '1.6.4'], ['gitleaks', 'gitleaks', '8.30.1']] };
+	const RELEASES = { prep: [['docling', 'Docling', '2.159.1'], ['datajuicer', 'Data-Juicer', '1.6.5'], ['gitleaks', 'gitleaks', '8.30.1']] };
 	// The worker's variants: the one in use is built when its image is; cpu is there from an earlier switch.
 	const VARIANTS = [['cuda-slim', 'For NVIDIA GPUs, with vLLM from its packages: about 9 GB.', 9.1e9], ['cuda', 'For NVIDIA GPUs, on the complete vLLM image: about 27 GB.', 26.8e9], ['cpu', 'Without a GPU and without vLLM: about 2.6 GB. Slow, for tests.', 2.6e9]];
 	const variantState = () => (sys().variants ??= { active: 'cuda-slim', kept: ['cpu'] });
@@ -297,7 +297,7 @@ export function createSystem(getFx, later) {
 			const pin = sys().pins?.[id];
 			// MCPO is a package release that loaf locks online, not a base image.
 			if (id === 'mcpo') ref = '0.0.21';
-			if (id === 'swift') { const v = VARIANTS.find(([x]) => x === variantState().active); size = v[2]; if (v[0] !== 'cuda') ref = 'python:3.12-slim-trixie'; }
+			if (id === 'swift') { const v = VARIANTS.find(([x]) => x === variantState().active); size = v[2]; if (v[0] !== 'cuda') ref = 'python:3.15-slim-trixie'; }
 			return {
 				id, name, reference: pin ?? ref, digest: pin && id !== 'mcpo' ? `sha256:${'ab12'.repeat(16)}` : null, pinnable: ref !== 'shipped with loaf', versioned: id === 'mcpo', changed: !!pin || Object.keys(sys().releases?.[id] ?? {}).length > 0, shipped: ref,
 				...(RELEASES[id] ? { versions: RELEASES[id].map(([key, label, shipped]) => { const value = sys().releases?.[id]?.[key] ?? shipped; return { key, label, value, shipped, changed: value !== shipped }; }) } : {}),
