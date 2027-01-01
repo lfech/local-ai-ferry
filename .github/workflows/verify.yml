@@ -19,14 +19,8 @@ jobs:
         # 3.11 and 3.13 are the system Pythons of Debian 12 and 13.
         python: ["3.10", "3.11", "3.13"]
 
-    # The runner has no Docker or GPU; dedicated suites cover those paths.
-    env:
-      RUN_DOCKER_TESTS: "0"
-      RUN_GPU_TESTS: "0"
-      RUN_TERMINAL_SERVER_TESTS: "0"
-      RUN_CATALOG_TESTS: "0"
-      # Opt-in for loaf test on a developer's host; every push checks them.
-      RUN_RESEARCH_TESTS: "1"
+    # The runner has no GPU and no built images: it runs the baseline and the slow tests, which need only the host.
+    # The other parts of loaf test run on a prepared host.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,13 +44,11 @@ jobs:
 
       # The checks below are independent: each runs after another one failed, and the job still fails.
       - name: Run the Docker-free suite
-        run: '"$RUNNER_TEMP/test-venv/bin/loaf" test -v'
+        run: '"$RUNNER_TEMP/test-venv/bin/loaf" test baseline slow -v'
 
       - name: Build the Debian package and install it on Debian 12 and 13
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.python == '3.13' }}
-        run: |
-          cd python-package
-          RUN_DOCKER_TESTS=1 "$RUNNER_TEMP/test-venv/bin/python" -m unittest -v tests.test_debian
+        run: '"$RUNNER_TEMP/test-venv/bin/loaf" test test_debian -v'
 
       # Install the wheel without the checkout to prove the packaged data is complete.
       - name: Build and smoke-test the wheel
