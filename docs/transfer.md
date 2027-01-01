@@ -677,7 +677,7 @@ made with `--no-terminal-server` adds `"skip_terminal_server": true`.
   "format": "loaf-archive",
   "version": 7,
   "created": "2026-12-14T18:30:00+01:00",
-  "loaf": "0.17.0",
+  "loaf": "0.18.0",
   "deployment": "",
   "launcher": {"size": 22501263, "sha256": "…"},
   "items": [
