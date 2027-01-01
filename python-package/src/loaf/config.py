@@ -91,10 +91,10 @@ def signing_key_url(version: str) -> str:
 
 SIGNING_KEY_URL = signing_key_url(assets.release_version())
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
-TEST_FLAGS = (
-    "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "run_browser_tests", "run_research_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
-)
+# [tests] settings that loaf test passes to the tests as environment variables of the same name in capitals.
+TEST_FLAGS = ("allow_legacy_terminal_bridge", "use_memory_tmp")
+# The units of a duration such as loaf test --max-runtime 500ms takes, in seconds.
+DURATION_UNITS = {"ms": 0.001, "s": 1, "min": 60, "h": 3600}
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
 
@@ -163,6 +163,17 @@ def positive_int(value: str) -> int:
         raise ValueError("expected a positive integer")
 
     return number
+
+
+# A duration with ms, s, min or h, in seconds; a bare number counts as seconds: 500ms, 0.5s, 5min, 1h.
+def duration(value: str) -> float:
+    match = re.fullmatch(r"\s*(\d+(?:\.\d*)?|\.\d+)\s*([a-z]*)\s*", value)
+    if not match or (match[2] and match[2] not in DURATION_UNITS):
+        raise ValueError("expected a number with ms, s, min or h, such as 500ms, 0.5s, 5min or 1h")
+    seconds = float(match[1]) * DURATION_UNITS[match[2] or "s"]
+    if not isfinite(seconds):
+        raise ValueError("expected a finite duration")
+    return seconds
 
 
 # Reject NaN and infinity so downstream arithmetic stays meaningful.
@@ -685,14 +696,6 @@ class Settings:
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
     insight_openlit_url: str | None = setting("openlit", public_url_value, None)
 
-    run_docker_tests: bool = setting("tests", boolean_value, False)
-    run_gpu_tests: bool = setting("tests", boolean_value, False)
-    run_cpu_tests: bool = setting("tests", boolean_value, False)
-    run_catalog_tests: bool = setting("tests", boolean_value, False)
-    run_terminal_server_tests: bool = setting("tests", boolean_value, False)
-    run_mcpo_tests: bool = setting("tests", boolean_value, False)
-    run_browser_tests: bool = setting("tests", boolean_value, False)
-    run_research_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)

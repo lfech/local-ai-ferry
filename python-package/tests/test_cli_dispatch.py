@@ -4,6 +4,7 @@
 
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -64,8 +65,27 @@ SETUP_FORCE = ("--force replaces only what the parts named on the command line w
                "for example: loaf setup config --force")
 
 # Operand errors: the command word, its subcommand and its operands.
+TEST_WORDS = ("Parts: all, baseline, slow, docker, network, cpu, gpu, browser, power-loss; groups: config, setup, cli, "
+              "models, services, luntu, research, lotse, transfer, packaging, workflow; tests start with test_.")
 OPERAND_ERRORS = (
     (["run", "--link-docker-project"], cli.NO_DOCKER_PROJECT),
+    (["test", "bogus"], f"loaf test knows no part, group or test 'bogus'. {TEST_WORDS}"),
+    (["test", "last", "docker"], "last stands alone: loaf test last."),
+    (["test", "failed", "--max-runtime", "1s"], "failed stands alone: loaf test failed."),
+    (["test", "failed", "--badges"], "--badges counts whole parts, so it does not take failed."),
+    (["test", "lotse", "--badges"], "--badges counts whole parts, so it takes only part words, without groups, test names "
+                                    "or runtime options."),
+    (["test", "--badges", "--max-total-runtime", "5min"], "--badges counts whole parts, so it takes only part words, "
+                                                          "without groups, test names or runtime options."),
+    (["test", "docker", "--check-deps"], "--check-deps reports every part; it takes no words, --full or runtime options."),
+    (["test", "--full", "--check-deps"], "--check-deps reports every part; it takes no words, --full or runtime options."),
+    (["test", "last", "--full"], "last stands alone: loaf test last."),
+    (["test", "docker", "docker"], "Specify each test part once per operation."),
+    (["test", "--max-runtime", "5 parsecs"], "argument --max-runtime: '5 parsecs': expected a number with ms, s, min or "
+                                             "h, such as 500ms, 0.5s, 5min or 1h"),
+    (["test", "--min-runtime", "-1s"], "argument --min-runtime: expected one argument"),
+    (["test", "--max-total-runtime", "nan"], "argument --max-total-runtime: 'nan': expected a number with ms, s, min or "
+                                             "h, such as 500ms, 0.5s, 5min or 1h"),
     (["status", "--docker-project"], "unrecognized arguments: --docker-project"),
     (["online"], "loaf online is now loaf run online."),
     (["bogus"], f"argument mode: invalid choice: 'bogus' (choose from {', '.join(cli.COMMAND_HELP)})"),
@@ -157,13 +177,18 @@ OPTION_ERRORS = (
     (["status", "--no-web-search"], "--no-web-search is only supported when creating an export."),
     (["status", "--replace"], "--replace is only supported by import."),
     (["status", "--delete"], "--delete is only supported by import, for the models type."),
-    (["stop", "--cpu"], "--cpu is only supported by run, restart, status, test and integration systemd."),
+    (["stop", "--cpu"], "--cpu is only supported by run, restart, status and integration systemd."),
+    (["test", "--cpu"], "--cpu is only supported by run, restart, status and integration systemd. loaf test cpu runs the "
+                        "CPU workflows."),
+    (["status", "--max-runtime", "1s"], "--max-runtime is only supported by test."),
+    (["status", "--max-total-runtime", "1s"], "--max-total-runtime is only supported by test."),
     (["status", "--mode", "last"], "--mode is only supported by integration systemd."),
     (["status", "--with-apt-repos"], "--with-apt-repos is only supported by build and upgrade."),
     (["status", "--badges"], "--badges is only supported by test."),
     (["status", "--check-deps"], "--check-deps is only supported by test."),
     (["test", "--check-deps", "--badges"], "--check-deps does not run tests, so it cannot update badges."),
-    (["status", "--full"], "--full is only supported by clean."),
+    (["test", "--dry-run", "--badges"], "--dry-run runs no tests, so it cannot update badges."),
+    (["status", "--full"], "--full is only supported by clean and test."),
     (["status", "--full-licenses"], "--full-licenses is only supported by package."),
     (["status", "--default-config-dir", "@"], "--default-config-dir is only supported by package."),
     (["status", "--reset-version-counter"], "--reset-version-counter is only supported by package."),
@@ -172,7 +197,8 @@ OPTION_ERRORS = (
     (["status", "--backup-dir", "@"], "--backup-dir is only supported by export and import."),
     (["status", "--with-project"], "--with-project is only supported by import."),
     (["version", "--dry-run"], "Unexpected option for version. See 'loaf version --help'."),
-    (["test", "--dry-run"], "test supports --system, --project-dir, --config-dir, -v, --cpu, --badges and --check-deps."),
+    (["test", "--namespace", "x"], "test supports --system, --project-dir, --config-dir, -v, --dry-run, the runtime "
+                                   "options, --badges and --check-deps."),
     (["setup", "--force"], SETUP_FORCE),
     (["status", "--config-dir", "@/missing"], "Configuration directory does not exist: @/missing."),
     (["status", "--repository-dir", "@/r"], "--repository-dir requires the setup part apt-repository."),
@@ -374,16 +400,79 @@ class DispatchTests(DispatchTestCase):
             self.assertEqual(code, 0)
             self.assertIn("[Unit]", output)
 
-    # The test runner gets the selected suites and never the caller's terminal.
+    # The test runner gets the selection as one JSON argument and never the caller's terminal.
     def test_the_test_command_runs_a_child(self):
         (self.project / cli.TESTS_DIR).mkdir(parents=True)
         with patch("loaf.cli.subprocess.run") as run:
             run.return_value.returncode = 3
-            code, _, _ = self.run_cli("test", "--cpu")
+            code, _, _ = self.run_cli("test")
         self.assertEqual(code, 3)
         self.assertEqual(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
-        self.assertEqual(run.call_args.kwargs["env"]["RUN_CPU_TESTS"], "1")
-        self.assertEqual(run.call_args.args[0][-6], str(self.project / cli.TESTS_DIR))
+        self.assertFalse(any(name.startswith("RUN_") and name.endswith("_TESTS") for name in run.call_args.kwargs["env"]
+                             if name not in os.environ))
+        self.assertEqual(run.call_args.args[0][-7], str(self.project / cli.TESTS_DIR))
+        self.assertEqual(json.loads(run.call_args.args[0][-1]), {
+            "parts": ["baseline"], "groups": [], "names": [], "failed": False, "dry_run": False, "full": False,
+            "min_runtime": None, "max_runtime": None, "max_total_runtime": None})
+
+    # Words sort into parts, groups and test names; a test name alone selects every part.
+    def test_test_words_become_the_selection(self):
+        (self.project / cli.TESTS_DIR).mkdir(parents=True)
+        cases = (
+            (["all", "-power-loss", "lotse", "--max-total-runtime", "5min", "--dry-run"],
+             {"parts": [part for part in cli.testgroups.PART_NAMES if part != "power-loss"], "groups": ["lotse"],
+              "names": [], "max_total_runtime": 300.0, "dry_run": True}),
+            (["tests.test_config.ConfigTests", "test_debian"],
+             {"parts": list(cli.testgroups.PART_NAMES), "names": ["test_config.ConfigTests", "test_debian"]}),
+            (["+docker", "slow", "--min-runtime", "500ms", "--max-runtime", "0.1h"],
+             {"parts": ["slow", "docker"], "min_runtime": 0.5, "max_runtime": 360.0}),
+            (["failed"], {"parts": list(cli.testgroups.PART_NAMES), "failed": True, "full": False}),
+            (["power-loss", "browser", "--full"], {"parts": ["browser", "power-loss"], "full": True}),
+            (["failed", "--full"], {"failed": True, "full": True}),
+        )
+        for words, expected in cases:
+            with self.subTest(words=words), patch("loaf.cli.subprocess.run") as run:
+                run.return_value.returncode = 0
+                self.assertEqual(self.run_cli("test", *words)[0], 0)
+                selection = json.loads(run.call_args.args[0][-1])
+                self.assertEqual({key: selection[key] for key in expected}, expected)
+
+    # Runtime limits alone start from every part that this host can run, and name the parts they leave out.
+    def test_runtime_limits_alone_leave_out_the_parts_this_host_lacks(self):
+        (self.project / cli.TESTS_DIR).mkdir(parents=True)
+        statuses = [cli.testdeps.SuiteStatus(suite, () if suite.key in ("docker", "network") else ("x",))
+                    for suite in cli.testdeps.SUITES]
+        with patch("loaf.cli.subprocess.run") as run, patch.object(cli.testdeps, "check", return_value=statuses):
+            run.return_value.returncode = 0
+            code, _, errors = self.run_cli("test", "--max-runtime", "500ms")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(json.loads(run.call_args.args[0][-1])["parts"], ["baseline", "slow", "docker", "network"])
+        self.assertIn("Leaving out the parts cpu, gpu, browser, power-loss, whose prerequisites are missing", errors)
+
+    # last repeats the most recent selection with words or runtime options; a plain run does not replace it.
+    def test_last_repeats_the_most_recent_selection(self):
+        (self.project / cli.TESTS_DIR).mkdir(parents=True)
+        with patch("loaf.cli.subprocess.run") as run:
+            run.return_value.returncode = 0
+            code, _, errors = self.run_cli("test", "last")
+            self.assertEqual(code, 2)
+            self.assertIn("There is no earlier loaf test with words or runtime options to repeat.", errors)
+            for words in (["docker", "test_config", "--max-total-runtime", "2min"], [], ["failed"]):
+                self.assertEqual(self.run_cli("test", *words)[0], 0)
+            code, _, errors = self.run_cli("test", "last")
+        self.assertEqual(code, 0, errors)
+        self.assertIn("Repeating loaf test docker test_config --max-total-runtime 120s", errors)
+        self.assertEqual({key: value for key, value in json.loads(run.call_args.args[0][-1]).items()
+                          if key in ("parts", "names", "max_total_runtime")},
+                         {"parts": ["docker"], "names": ["test_config"], "max_total_runtime": 120.0})
+        # --full is part of the selection that last repeats.
+        with patch("loaf.cli.subprocess.run") as run:
+            run.return_value.returncode = 0
+            self.assertEqual(self.run_cli("test", "power-loss", "--full")[0], 0)
+            code, _, errors = self.run_cli("test", "last")
+        self.assertEqual(code, 0, errors)
+        self.assertIn("Repeating loaf test power-loss --full", errors)
+        self.assertTrue(json.loads(run.call_args.args[0][-1])["full"])
 
 
 # Failures of the dispatched command: their exit status and what the activity list records.

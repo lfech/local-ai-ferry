@@ -12,8 +12,9 @@ from pathlib import Path
 
 from loaf import assets
 from loaf.testing import Precondition
+from loaf.testgroups import optional
 from tests import ROOT, TESTS_DIR
-from tests.docker_support import DOCKER_ENGINE, DOCKER_TESTS, command
+from tests.docker_support import DOCKER_ENGINE, command
 
 
 # Precondition probe: the standalone build needs Linux amd64 and its tools.
@@ -41,8 +42,20 @@ def previous_package(package: Path, target: Path) -> None:
     shutil.rmtree(root)
 
 
+# The clean Debian image with the dependencies that debian_package_checks.sh installs, built with its own apt-get line.
+# Docker's build cache keeps the layer, so only the first run downloads the packages.
+def dependency_image(base: str, tag: str) -> str:
+    script = (TESTS_DIR / "debian_package_checks.sh").read_text(encoding="utf-8").splitlines()
+    install = next(line for line in script if line.startswith("apt-get install "))
+    command(["docker", "build", "--quiet", "--tag", tag, "-"], timeout=900,
+            input=f"FROM {base}\nENV DEBIAN_FRONTEND=noninteractive\n"
+                  f"RUN apt-get update -qq && {install} && rm -rf /var/lib/apt/lists/*\n")
+    return tag
+
+
 # PKG-1, PKG-3, PKG-5, CFG-6
-@unittest.skipUnless(DOCKER_TESTS and shutil.which("dpkg-deb"), "Set RUN_DOCKER_TESTS=1 on a host with dpkg-deb.")
+@optional("docker")
+@unittest.skipUnless(shutil.which("dpkg-deb"), "Needs a host with dpkg-deb.")
 class DebianPackageTests(unittest.TestCase):
     preconditions = (DOCKER_ENGINE, Precondition("Debian package build host", check_debian_build_host))
 
@@ -110,16 +123,18 @@ class DebianPackageTests(unittest.TestCase):
         client = shutil.which("docker")
         mounts = ["--mount", f"type=bind,source={Path(client).resolve()},target=/opt/docker-cli/docker,readonly"] \
             if client else []
+        def check(image):
+            tag = f"loaf-test-debian:{image.split(':')[1]}-{os.getpid()}"
+            self.addCleanup(subprocess.run, ["docker", "image", "rm", tag], capture_output=True)
+            return command([
+                "docker", "run", "--rm", "--pull", "never",
+                "--mount", f"type=bind,source={self.output},target=/deb,readonly",
+                "--mount", f"type=bind,source={TESTS_DIR / 'debian_package_checks.sh'},target=/checks.sh,readonly",
+                *mounts, dependency_image(image, tag), "sh", "/checks.sh",
+            ], timeout=900)
+
         with ThreadPoolExecutor(max_workers=2) as workers:
-            installs = {
-                image: workers.submit(command, [
-                    "docker", "run", "--rm", "--pull", "missing",
-                    "--mount", f"type=bind,source={self.output},target=/deb,readonly",
-                    "--mount", f"type=bind,source={TESTS_DIR / 'debian_package_checks.sh'},target=/checks.sh,readonly",
-                    *mounts, image, "sh", "/checks.sh",
-                ], timeout=900)
-                for image in ("debian:12-slim", "debian:13-slim")
-            }
+            installs = {image: workers.submit(check, image) for image in ("debian:12-slim", "debian:13-slim")}
             for image, install in installs.items():
                 with self.subTest(image=image):
                     self.assertIn("Debian package checks passed", install.result())

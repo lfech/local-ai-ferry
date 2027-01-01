@@ -3,9 +3,11 @@
 [Project overview](../../README.md) · [Advanced training](advanced-training.md) ·
 [Requirements](../specification/requirements.md#9-research) · [Research guide](../research.md#trainings-and-their-stages)
 
-2026-12-31 · **System engineer decision and drafted specification wording, awaiting the author's review.** This file does
-not change the requirements: [the drafted wording](#drafted-specification-wording) goes into `requirements.md` only after
-the author approves it. Lotse is the optional training backend in the separate project `lotse`
+2026-12-31 · **System engineer decision and drafted specification wording.** The author approved the wording on
+2027-01-01; it is in `requirements.md` section 9.5 (LTS-1 to LTS-11) with the amendments, with four changes: LTS-2 and
+LTS-9 say that `loaf/swift` carries liger-kernel among its own pins and that this release builds no TRL image (B-Q1
+default), LTS-8 no longer names the removed monitor's metrics, and Q1 stays at the reference text per step and preset.
+The text below is the draft as reviewed. Lotse is the optional training backend in the separate project `lotse`
 (`python-package/src/lotse`, design in `docs/proposals/collateral-aware-training.md` of that project). The choice between
 MS-SWIFT, TRL and the Lotse engine has [its own section](#choosing-the-training-backend-per-step).
 

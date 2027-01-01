@@ -368,7 +368,7 @@ archive.
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/`, or `dist/install-cache/` in the Debian system deployment |
 | `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[luntu] prepare = true`) and OpenLIT images when available locally | The Docker image store |
-| `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
+| `models` | Ollama blobs, manifests and saved Modelfiles, without the host's [GPU kernel cache](configuration.md#gpu-kernel-cache) | The `models` volume, merged |
 | `models-research` | The safetensors research models with their `loaf-model.json` manifests | The `models-research` volume, also in another namespace. What is missing is added |
 | `datasets-hub` | The datasets that Luntu downloaded | `hub/` of the `research-datasets` volume, also in another namespace. What is missing is added |
 | `datasets-own` | The datasets that Luntu's accounts uploaded, imported or prepared | `accounts/` of the `research-datasets` volume, new or empty, also in another namespace |

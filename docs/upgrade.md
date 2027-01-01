@@ -22,6 +22,14 @@ as its upgrade guide describes, and then upgrade to this release. Otherwise the 
 files stay where they are, unused and in plain text: delete them. The `secret_file` and `accounts_file` settings are no
 longer read. [OpenLIT sign-in](insight.md#openlit)
 
+## Test parts instead of the test switches
+
+`loaf test` selects optional tests with words instead of the `[tests] run_*_tests` settings and the `RUN_*_TESTS`
+variables, which are gone: `loaf test docker`, `loaf test cpu gpu`, `loaf test all -power-loss`. Remove the
+`run_*_tests` lines from the `[tests]` section of `cli.ini`, because loaf refuses unknown settings. `loaf test --cpu`
+is now `loaf test cpu`. Without words `loaf test` runs the baseline, which now includes the research and training
+tests. [loaf test](cli-help.md#test)
+
 ## Upgrade to v0.17
 
 **Export before you upgrade, with the old release:** `loaf export backup`. Open WebUI 0.14 converts the chat database at its

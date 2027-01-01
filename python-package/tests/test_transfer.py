@@ -10,8 +10,9 @@ from hashlib import sha256
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import posixpath
+import re
 import shlex
 import shutil
 import sqlite3
@@ -26,8 +27,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, config, docs, exportcrypt, insight, luntu, setup, training, transfer
+from loaf import assets, cli, config, docs, exportcrypt, insight, luntu, resources, setup, training, transfer
 from loaf.progress import Progress, StageProgress, wait_status
+from loaf.testgroups import optional
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 from tests.test_exportcrypt import cheap
 
@@ -372,6 +374,7 @@ class TransferTests(StockDefaultsTestCase):
         return (transfer.INSTALLER_ARCHIVE_ROOT / path.relative_to(self.cache)).as_posix()
 
     # A full backup writes every type and restore applies each one to a new project.
+    @optional("slow")
     def test_backup_writes_a_typed_archive_and_restore_applies_every_type(self):
         # A scratch TMPDIR proves that staging is cleaned up after the backup.
         scratch = self.project.parent / "scratch"
@@ -477,6 +480,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(positions, sorted(positions), progress)
 
     # Type aliases select archive members, and terminal always brings the WebUI data.
+    @optional("slow")
     def test_types_and_aliases_select_members_and_terminal_adds_webui(self):
         for arguments, members, docker in (
             (("project",), ["config.tar", "installers.tar"], False),
@@ -899,6 +903,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(list(self.volumes), ["loaf-research"])
 
     # A backup that skips the terminal restores with the terminal disabled and its connection removed.
+    @optional("slow")
     def test_no_terminal_server_backup_restores_without_the_terminal(self):
         self.add_terminal_volume()
         self.settings.write_text("# Local settings\n[open_terminal]\n# The terminal is on here.\nenabled = true\n",
@@ -1270,6 +1275,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Changed, old or newer archives fail before Docker or the project is touched.
     # BAK-1: loaf.json stays readable, everything else needs the export password.
+    @optional("slow")
     def test_encrypted_exports_open_only_with_their_password(self):
         cheap(self)
         # Small blocks, so that damage can lie behind the first one, which tells whether the password is right.
@@ -2413,6 +2419,18 @@ class ModelTransferTests(unittest.TestCase):
             self.assertEqual((target / blob).read_bytes(), corrupt)
             self.assertEqual((target / tag).read_bytes(), manifest)
 
+    # The GPU kernel cache of both serving services is in the model volume, outside the folders that an archive takes.
+    def test_the_gpu_kernel_cache_is_in_the_model_volume_but_in_no_archive(self):
+        compose = (DATA / "compose.yml").read_text(encoding="utf-8")
+        path, = re.findall(r"^ +CUDA_CACHE_PATH: (\S+)$", compose, re.MULTILINE)
+        self.assertRegex(compose, r"(?m)^x-ollama-gpu: &ollama-gpu\n(?:  .*\n)*?    - models:/ollama$")
+        cache = PurePosixPath(path).relative_to("/ollama")
+        (volume, folders), = transfer.volume_sources("loaf", "models")
+        self.assertEqual(volume, "loaf-models")
+        self.assertNotIn(cache.parts[0], folders)
+        self.assertEqual(PurePosixPath(resources.KERNEL_CACHE), PurePosixPath("/ollama", cache.parts[0]))
+        self.assertGreaterEqual(int(re.search(r'CUDA_CACHE_MAXSIZE: "(\d+)"', compose)[1]), 2 ** 30)
+
     # Snapshot skips partial files; import merges by default and deletes on request.
     @unittest.skipUnless(shutil.which("rsync") and shutil.which("sh"), "rsync and sh are required.")
     def test_snapshot_and_import_scripts_merge_by_default_and_delete_on_request(self):
@@ -2436,8 +2454,11 @@ class ModelTransferTests(unittest.TestCase):
             (source / (str(blob) + "-partial")).touch()
             (source / "config").mkdir()
             (source / "config/example.model").write_text("FROM local\n")
+            # Ollama's GPU kernel cache belongs to the host (compose.yml: CUDA_CACHE_PATH).
+            (source / "cache/cuda/ComputeCache").mkdir(parents=True)
+            (source / "cache/cuda/ComputeCache/index").write_bytes(b"kernels")
 
-            # Snapshot writes a valid archive without the partial blob.
+            # Snapshot writes a valid archive without the partial blob and without the kernel cache.
             archive = project / "models.tar"
             snapshot = transfer.SNAPSHOT_MODELS.replace("/ollama", str(source))
             with archive.open("wb") as payload:
@@ -2445,6 +2466,8 @@ class ModelTransferTests(unittest.TestCase):
             transfer.validate_model_archive(archive)
             with tarfile.open(archive) as snapshot_archive:
                 self.assertNotIn(str(blob) + "-partial", snapshot_archive.getnames())
+                self.assertEqual({PurePosixPath(name).parts[0] for name in snapshot_archive.getnames()},
+                                 {"models", "config"})
 
             # A target store with obsolete entries and one file outside the store.
             (target / manifest).parent.mkdir(parents=True)
@@ -2457,6 +2480,8 @@ class ModelTransferTests(unittest.TestCase):
             (target / "config").mkdir()
             (target / "config/obsolete.model").touch()
             (target / "outside-model-store").touch()
+            (target / "cache/cuda").mkdir(parents=True)
+            (target / "cache/cuda/index").write_bytes(b"this host")
 
             import_script = transfer.IMPORT_MODELS.replace("/ollama", str(target))
             with archive.open("rb") as payload:
@@ -2480,6 +2505,7 @@ class ModelTransferTests(unittest.TestCase):
             self.assertFalse((target / "models/blobs/obsolete").exists())
             self.assertFalse((target / "config/obsolete.model").exists())
             self.assertTrue((target / "outside-model-store").is_file())
+            self.assertEqual((target / "cache/cuda/index").read_bytes(), b"this host")
 
             # The import unpacks inside the store and moves blobs into place, without a second copy elsewhere.
             self.assertEqual(list(target.glob(".loaf-transfer.*")), [])

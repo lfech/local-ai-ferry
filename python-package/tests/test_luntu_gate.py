@@ -21,6 +21,7 @@ import unittest
 from unittest import mock
 
 from loaf import actor, assets
+from loaf.testgroups import optional
 
 LUNTU = assets.DATA_DIR / "docker" / "luntu"
 KEY = b"0123456789abcdef" * 4
@@ -409,11 +410,13 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         reply = await self.client.post("/luntu/login", data={"account": "alice", "password": "right"}, allow_redirects=False)
         self.assertEqual((reply.status, reply.headers["Location"]), (303, "/luntu/?signed-in"))
 
+    @optional("slow")
     async def test_only_signed_in_requests_reach_luntu_and_carry_the_signed_account(self):
         reply = await self.client.get("/luntu/api/me")
         self.assertEqual(reply.status, 401)
         self.assertEqual(self.seen, [])
-        bad = await self.client.post("/luntu/login", data={"account": "alice", "password": "wrong"})
+        with mock.patch.object(self.gate, "FAILURE_DELAY", 0):
+            bad = await self.client.post("/luntu/login", data={"account": "alice", "password": "wrong"})
         self.assertEqual(bad.status, 401)
         self.assertIn("Luntu sign-in", await bad.text())
         self.assertIn("The account or the password is wrong.", await bad.text())
@@ -477,6 +480,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/luntu/api/me", cookies=cookies)).status, 401)
 
     # A failed sign-in keeps its slot through the pause, so parallel guesses beyond the slots get 429 (RUI-4).
+    @optional("slow")
     async def test_a_failed_sign_in_holds_its_slot_through_the_delay(self):
         wrong = {"account": "alice", "password": "wrong"}
         with mock.patch.object(self.gate, "FAILURE_DELAY", 0.5):
@@ -550,9 +554,12 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(upgrade.status, 501)
         self.assertEqual(self.seen, [])
 
+    # The pause after a refusal is the same for both; test_the_gate_s_limits_and_its_sign_in_log checks its length.
+    @optional("slow")
     async def test_an_unknown_account_and_a_wrong_password_look_alike(self):
-        replies = [await self.client.post("/luntu/login", data={"account": name, "password": "wrong"})
-                   for name in ("alice", "nobody")]
+        with mock.patch.object(self.gate, "FAILURE_DELAY", 0):
+            replies = [await self.client.post("/luntu/login", data={"account": name, "password": "wrong"})
+                       for name in ("alice", "nobody")]
         self.assertEqual([reply.status for reply in replies], [401, 401])
         self.assertEqual(await replies[0].text(), await replies[1].text())
         self.assertNotIn("loaf_research_ui_", "".join(reply.headers.get("Set-Cookie", "") for reply in replies))

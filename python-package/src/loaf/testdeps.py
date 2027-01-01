@@ -1,4 +1,4 @@
-"""Report which verification suites have every dependency they need."""
+"""Report which parts of the verification suite have every dependency they need."""
 
 from dataclasses import dataclass
 from functools import lru_cache
@@ -12,12 +12,11 @@ from pathlib import Path
 from . import acceleration, mcpo, setup, statusline, transfer
 
 
-# Describe the requirements of one verification suite.
+# Describe the requirements of the tests of one part of testgroups.py.
 @dataclass(frozen=True)
 class Suite:
     key: str
     label: str
-    flag: str | None = None
     tools: tuple[str, ...] = ()
     modules: tuple[str, ...] = ()
     docker: bool = False
@@ -28,12 +27,11 @@ class Suite:
     min_docker: int = 0
 
 
-# Pair a suite with its missing dependencies and whether the environment enables it.
+# Pair a part's suite with its missing dependencies.
 @dataclass(frozen=True)
 class SuiteStatus:
     suite: Suite
     missing: tuple[str, ...]
-    enabled: bool
     label: str = ""
 
     # A suite is runnable only when nothing is missing.
@@ -42,24 +40,24 @@ class SuiteStatus:
         return not self.missing
 
 
-# Conservative: a suite counts as runnable only when every skipped test could run too.
+# One suite per part, by its name. Conservative: a part counts as runnable only when every one of its tests could run.
+BASELINE_TOOLS = ("git", "rsync", "sh", "tar", "bash", "gpg", "gpgconf")
 SUITES = (
-    Suite("cli", "CLI baseline", tools=("git", "rsync", "sh", "tar", "bash", "gpg", "gpgconf"),
-          min_python=(3, 11)),
-    Suite("research", "Research and training", "run_research_tests", modules=("aiohttp",)),
-    Suite("docker", "Docker and Compose", "run_docker_tests", tools=("bash", "openssl", "dpkg-deb"), docker=True),
-    Suite("cpu", "CPU model workflow", "run_cpu_tests", docker=True, images=("ollama-offline", "open-webui")),
+    Suite("baseline", "Baseline", BASELINE_TOOLS, ("aiohttp",), min_python=(3, 11)),
+    Suite("slow", "Slow", BASELINE_TOOLS, ("aiohttp",), min_python=(3, 11)),
+    Suite("docker", "Docker", ("bash", "openssl", "dpkg-deb", "ip"), ("aiohttp", "httpx", "open_terminal", "yarl"),
+          docker=True, min_docker=26, images=("open-terminal", "open-webui")),
+    Suite("network", "Network", docker=True,
+          network=(("huggingface.co", 443), ("registry.npmjs.org", 443), ("pypi.org", 443)),
+          images=("mcpo", "open-webui")),
+    Suite("cpu", "CPU workflows", docker=True, images=("ollama-offline", "open-webui")),
     # The GPU model workflow follows [images] ollama_mode: NVIDIA CUDA or AMD ROCm.
-    Suite("gpu", "GPU inference", "run_gpu_tests", docker=True, gpu=True, images=("ollama-offline", "open-webui")),
-    Suite("open-terminal", "Open Terminal", "run_terminal_server_tests", tools=("dpkg-deb", "ip"),
-          modules=("aiohttp", "httpx", "open_terminal", "yarl"), docker=True, min_docker=26,
-          images=("open-terminal", "open-webui")),
-    Suite("catalog", "Model catalog", "run_catalog_tests", network=(("huggingface.co", 443),)),
-    Suite("mcpo", "MCPO tools", "run_mcpo_tests", docker=True,
-          network=(("registry.npmjs.org", 443), ("pypi.org", 443)), images=("mcpo", "open-webui")),
+    Suite("gpu", "GPU workflows", docker=True, gpu=True, images=("ollama-offline", "open-webui")),
     # Training in the browser workflow needs an NVIDIA GPU, whatever GPU the deployment serves on.
-    Suite("browser", "Browser workflow", "run_browser_tests", tools=("nvidia-smi",), docker=True,
+    Suite("browser", "Browser workflow", ("nvidia-smi",), docker=True,
           network=(("mcr.microsoft.com", 443), ("pypi.org", 443), ("huggingface.co", 443)), images=("ollama-offline",)),
+    # The virtual machine runs in a container; its first build pulls a Debian image.
+    Suite("power-loss", "Power loss", docker=True, network=(("registry-1.docker.io", 443),)),
 )
 IMAGE_ROLES = {
     "ollama-offline": lambda namespace: transfer.image_names(namespace)[1],
@@ -216,33 +214,35 @@ def check(namespace: str, settings=None, *, images: set[str] | None = None, dock
             if not (image in images if images is not None else image_available(image)):
                 missing.append(f"image {image}")
 
-        enabled = bool(settings is not None and suite.flag and getattr(settings, suite.flag, False))
-        statuses.append(SuiteStatus(suite, tuple(missing), enabled, suite_label(suite, settings)))
+        statuses.append(SuiteStatus(suite, tuple(missing), suite_label(suite, settings)))
 
     return statuses
 
 
-# Print suite readiness and report whether the CLI baseline has everything it needs.
+# Print the readiness of each part and report whether the baseline has everything it needs.
 def print_suites(statuses: list[SuiteStatus], *, verbose: bool = False) -> bool:
-    """Print the suite list and return whether the default CLI baseline is complete.
+    """Print the part list and return whether the default baseline is complete.
 
-    The details follow a suite's state with verbose, and always for a missing CLI baseline.
+    The details follow a part's state with verbose, and always for a missing baseline.
     """
-    print("\nTest suites", flush=True)
+    print("\nTest parts", flush=True)
     baseline = True
     for status in statuses:
         if status.ok:
-            detail = "ready"
-            if status.suite.flag and not status.enabled:
-                detail += f"; enable with {status.suite.flag.upper()}=1"
+            detail = f"ready; loaf test {status.suite.key}" if status.suite.key != "baseline" else "ready; loaf test"
             state = "ok"
         else:
             detail = "missing: " + ", ".join(status.missing)
-            state = "warn" if status.suite.key == "cli" else "skip"
+            state = "warn" if status.suite.key == "baseline" else "skip"
 
         shown = verbose or state == "warn"
         print("  " + statusline.line(status.label or status.suite.label, state, detail if shown else ""))
-        if status.suite.key == "cli":
+        if status.suite.key == "baseline":
             baseline = status.ok
 
     return baseline
+
+
+# The parts whose prerequisites are all present, for runtime limits without a part word.
+def available_parts(statuses: list[SuiteStatus]) -> tuple[str, ...]:
+    return tuple(status.suite.key for status in statuses if status.ok)

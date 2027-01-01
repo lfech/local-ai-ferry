@@ -31,9 +31,7 @@ export interface Metric {
 	speed?: number; // iterations per second, averaged since the start
 	memory_gib?: number; // memory that PyTorch reserved so far
 	eval?: Record<string, number>;
-	lotse_kl?: number; // Lotse: measured KL to the start model on the reference text
-	lotse_predicted_kl?: number; // Lotse: the KL that the statistics predict
-	[lotse: `lotse_${string}`]: number | undefined; // every other lotse_* value of the training log
+	[lotse: `lotse_${string}`]: number | undefined; // every lotse_* value of the training log
 }
 export interface Checkpoint extends Foreign {
 	path: string;
@@ -54,7 +52,6 @@ export interface Checkpoint extends Foreign {
 	best?: boolean; // the best evaluation of its run
 	resumable?: boolean; // holds the optimizer state
 	lotse?: { modules: string[]; text?: string } | null; // a Lotse module changed or wrote it after training (its lotse.json)
-	lotse_kl?: number | null; // Lotse's measured KL to the start model on the reference text, at this checkpoint
 }
 /** The Lotse block of a step, preset or job: modules with their non-default settings, the reference text's dataset id,
  *  the training backend (missing: MS-SWIFT) and the choices of phases other than the loop (only those not the first). */

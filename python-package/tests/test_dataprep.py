@@ -1,7 +1,7 @@
 # tests/test_dataprep.py - The data-preparation worker of Luntu's Prepare job (RUI-15, RUI-16).
 """File routing, rows, inventory and report run everywhere, the orchestration against stand-ins for gitleaks, Docling and
-Data-Juicer, and the job validation and the worker template of the runner too. An opt-in test (RUN_DOCKER_TESTS=1 with
-RUN_CPU_TESTS=1 or RUN_GPU_TESTS=1) runs the real loaf/dataprep image on a small sample folder without a network."""
+Data-Juicer, and the job validation and the worker template of the runner too. An optional test (the cpu or gpu
+part of loaf test) runs the real loaf/dataprep image on a small sample folder without a network."""
 
 import importlib.util
 import io
@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 import zipfile
 
+from loaf.testgroups import optional
 from tests import DATA
 
 DATAPREP = DATA / "docker" / "dataprep"
@@ -24,9 +25,6 @@ LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
 from luntu import jobs, template  # noqa: E402
 
-DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
-CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
-GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 IMAGE_OVERRIDE = os.environ.get("LOAF_TEST_DATAPREP_IMAGE")
 
 
@@ -610,12 +608,12 @@ class DataprepImageCase:
         self.assertIn("blocked", result.stdout)
 
 
-@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 to prepare a sample folder with the dataprep image on the CPU.")
+@optional("cpu")
 class DataprepCpuTests(DataprepImageCase, unittest.TestCase):
     pass
 
 
-@unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 to prepare a sample folder with the dataprep image on a GPU.")
+@optional("gpu")
 class DataprepGpuTests(DataprepImageCase, unittest.TestCase):
     GPU = True
 

@@ -1,5 +1,6 @@
 """Exercise model deployment and transfer with isolated Compose projects."""
 
+import atexit
 from contextlib import redirect_stdout
 from copy import deepcopy
 import dataclasses
@@ -20,9 +21,10 @@ from uuid import uuid4
 
 from loaf import acceleration, cli, config, models, readiness, transfer
 from loaf.testing import Precondition
+from loaf.testgroups import optional
 from tests import ROOT
 from tests.docker_support import (
-    CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, FixtureCompose, GPU_TESTS, PROJECT_IMAGES, TEST_TAG,
+    DEFAULT_IMAGES, DOCKER_COMPOSE, FixtureCompose, PROJECT_IMAGES, TEST_TAG,
     command, compose_command, compose_config, gpu_settings, poll_fixture_health,
 )
 from tests.webui_chat import WebUIChat
@@ -91,7 +93,7 @@ def check_model_gpu():
             readiness.check_gpu(compose, DEFAULT_IMAGES[1])
     except ValueError as exc:
         vendor = "an AMD ROCm GPU" if ROCM else "NVIDIA GPU access"
-        raise AssertionError(f"Docker could not verify {vendor}. Run `loaf test --cpu` for CPU workflows.\n"
+        raise AssertionError(f"Docker could not verify {vendor}. Run `loaf test cpu` for CPU workflows.\n"
                              f"{exc}") from exc
 
 
@@ -100,8 +102,23 @@ MODEL_GPU = Precondition("AMD ROCm GPU in Docker" if ROCM else "NVIDIA GPU acces
                          (PROJECT_IMAGES[1],))
 
 
+# The CPU and the GPU class import the same download, which a test process fetches once and removes at its exit.
+# loaf test runs each group as a suite of its own, and the end of each suite runs every module cleanup; a module cleanup
+# would remove the download after the CPU group, before the GPU group uses it.
+DOWNLOADS = {}
+
+
+def download_granite():
+    """The scratch folder and the ChatImport of the checked GGUF, downloaded at the first call."""
+    if not DOWNLOADS:
+        folder = models.scratch_folder()
+        atexit.register(folder.cleanup)
+        DOWNLOADS[GRANITE] = (Path(folder.name), models.download_chat(GRANITE, Path(folder.name)))
+    return DOWNLOADS[GRANITE]
+
+
 class ModelWorkflow:
-    """The model workflow cases. Each subclass serves them on its device with its own download and projects (MOD-5, MOD-6, BAK-1, RST-6, EXP-5)."""
+    """The model workflow cases. Each subclass serves them on its device with its own projects and the shared download (MOD-5, MOD-6, BAK-1, RST-6, EXP-5)."""
 
     cpu: bool
     preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES, MODEL_SCRATCH)
@@ -131,10 +148,10 @@ class ModelWorkflow:
         cls.seed_volume = cls.model_volume(seed)
         # The importer also creates the research store, which no service of the fixture uses.
         cls.addClassCleanup(cls.remove_volume_if_present, f"{seed.project_name}-models-research")
-        with models.scratch_folder() as folder, tempfile.TemporaryFile() as output, redirect_stdout(io.StringIO()):
+        with tempfile.TemporaryFile() as output, redirect_stdout(io.StringIO()):
             try:
-                downloaded = models.download_chat(GRANITE, Path(folder))
-                models.import_models(ROOT, seed.project_name, Path(folder),
+                folder, downloaded = download_granite()
+                models.import_models(ROOT, seed.project_name, folder,
                                      [dataclasses.replace(downloaded, name=model.ollama_name) for model in SELECTION],
                                      [], image=DEFAULT_IMAGES[1], output=output)
             except BaseException:
@@ -394,14 +411,14 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "online", "open-webui-online"), webui)
 
 
-# CPU model workflow; opt in with RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1.
-@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 for the CPU model workflow.")
+# CPU model workflow: loaf test cpu.
+@optional("cpu")
 class CpuModelWorkflowTests(ModelWorkflow, unittest.TestCase):
     cpu = True
 
 
-# GPU model workflow; opt in with RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1.
-@unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 for the GPU model workflow.")
+# GPU model workflow: loaf test gpu.
+@optional("gpu")
 class GpuModelWorkflowTests(ModelWorkflow, unittest.TestCase):
     cpu = False
     preconditions = (*ModelWorkflow.preconditions, MODEL_GPU)

@@ -885,7 +885,7 @@ class Luntu:
 
 
 # Rule 11: a Lotse module that changed or wrote a checkpoint after training leaves lotse.json in it.
-LOTSE_CHANGES = {"fisher-pullback": "pull-back", "graft": "transfer", "terminal-averaging": "averaging"}
+LOTSE_CHANGES = {"fisher-pullback": "pull-back", "graft": "transfer"}
 
 
 def lotse_change(folder: Path) -> dict | None:

@@ -18,11 +18,23 @@ The goal is to make local LLM inference, chat and model fine-tuning manageable w
 
 Training and model conversion use isolated containers. Data preparation and export workers run without network access. Chat history is not automatically used for training.
 
-## **Development priorities**
+## **What is new in 0.18.0** (built, in final testing)
 
-The current priority is to stabilize the existing deployment, training and transfer workflows, improve documentation and make the system easier to operate.
+- **Lotse in Luntu:** training modules switched on per run, backend chosen per step, with the model sizes each module's evidence covers.
+- **Measured, not promised:** every method ran against a plain baseline with seeds and controls. Replay and input projection cut forgetting; seven methods that did not hold up were removed.
+- **About 19 % faster training steps** by default on supported models, with the same maths.
+- **1,658 baseline tests in about a minute;** the slowest end-to-end checks went from 86 minutes to about 5.
 
-Longer term, I want to explore controlled model adaptation using approved team data, automated evaluation against verifiable tests and provide more up-to-date training and inference serving methods.
+## **Next milestones, and why they need tokens**
+
+![LoAF milestones from v0.18.0: every milestone runs the same loop of research, proposal, approval, build, verify and release](loaf-milestones.png)
+
+The GPU work runs locally and costs nothing but electricity. The real cost is agent time: reading research, designing, writing code, testing and checking it with a stronger model.
+
+1. **Knowledge you can measure, on your own data.** An honest finding first: on our test corpus, fine-tuning taught the answer *format*, not the facts, and retrieval wins clearly for new facts. This milestone measures real fact learning on a real corpus, always against retrieval, and tests what research expects to help: many more exposures, varied restatements, and questions written by your own local model. About 15 agent work packages and 35–37 local GPU hours.
+2. **A built-in knowledge base.** A local knowledge server with keyword and embedding search, connected to Open WebUI and backed up with the deployment. A helper suggests which documents belong in training and which in the knowledge base; you confirm each one. About 11 work packages, roughly 20 agent-days as planned.
+
+All estimates. With five-hour usage windows, that is weeks of stop-and-go instead of days of steady work.
 
 ## **License**
 

@@ -34,7 +34,8 @@ and `loaf research ui-account NAME` adds more.
 ## Enable research
 
 `[luntu] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
-and the llama.cpp converter. `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda-slim` (default, 9.3 GB, uses the GPUs)
+and the llama.cpp converter; its GPU variants also carry Liger-Kernel 0.8.7, whose fused RMSNorm, RoPE and SwiGLU
+kernels Lotse uses by default ([Lotse](#lotse)). `loaf/luntu`, Luntu's image, is always built. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda-slim` (default, 9.3 GB, uses the GPUs)
 installs pinned vLLM wheels on `swift_image`; `cuda` (26.8 GB) builds on the complete `vllm_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it.
 Every variant that you build stays until you delete it. Luntu's Images page lists the variants with their sizes, switches
 between them and deletes them one by one; a switch to a built variant needs no build and no internet. Luntu is described [below](#luntu-the-research-web-ui).
@@ -679,10 +680,11 @@ The API is `POST /api/presets/generate` (the answers: `kind` pt, sft, dpo, orpo,
 
 Lotse is a set of collateral-aware training modules for MS-SWIFT: they limit what fine-tuning or continued
 pre-training forgets of what the model knew, measured on a reference text of general language, while it keeps what the
-step learns. `[luntu] lotse = true` (with `[luntu] enabled`) lets a training step choose modules under **Lotse** below
-its settings; the worker then runs `python -m lotse train COMMAND --config FILE -- ARGUMENTS` with the same MS-SWIFT
-arguments, and a step without modules runs MS-SWIFT as before. Off, a step, repeat or resume with modules is refused
-with that reason; it never runs as plain MS-SWIFT.
+step learns. `[luntu] lotse = true` (with `[luntu] enabled`) lets a training step choose modules and a training backend
+under **Lotse** below its settings; the worker then runs
+`python -m lotse train COMMAND --config FILE [--backend NAME] -- ARGUMENTS` with the same MS-SWIFT arguments, and a step
+without modules on MS-SWIFT runs MS-SWIFT as before. Off, a step, repeat or resume with modules or another backend is
+refused with that reason; it never runs as plain MS-SWIFT.
 
 loaf carries one Lotse release, pinned by version and SHA-256 (`python-package/src/loaf/data/lotse/release.json`;
 `scripts/vendor-lotse.py SOURCE` vendors a release). While research is enabled, every start of Luntu copies it without
@@ -691,19 +693,62 @@ unchanged `loaf/swift` image mount that folder read-only, and the modules of one
 `ui/lotse-cache/ACCOUNT`. A step with modules is refused when the worker image's MS-SWIFT version is not the one that
 the release names.
 
-The runner reads the slots, modules, parameters, pros and cons from `python -m lotse manifest` in a probe worker without
-a network, also while Lotse is off (`GET /api/lotse/manifest`, with `enabled`); Luntu hard-codes no module. A plugin is
-one `<id>.py` with a literal `MANIFEST` in the plugin folder: Lotse lists it without running it, and the Configuration
-page names each broken plugin with the reason. A plugin runs only in a training whose step chose it.
+A Lotse release with its speed settings (from 2027-01-01) trains on a GPU with Liger-Kernel and without PEFT's float32
+input cast by default, with or without modules (`LOTSE_LIGER`, `LOTSE_PEFT_INPUT_CAST` in Lotse's CLI reference). A GPU
+variant of the worker image built before liger-kernel was added refuses such a training and names the reason: rebuild it
+with `loaf build swift`.
 
-A step's `lotse` block, `{"modules": {ID: {SETTING: VALUE}}, "reference": DATASET_ID}`, goes with `POST /api/runs/plan`
-and `POST /api/runs`. Luntu and the runner check it against the manifest for the step's type and method (one module per
+The runner reads the slots, modules, parameters, pros and cons from `python -m lotse manifest` in a probe worker without
+a network, also while Lotse is off (`GET /api/lotse/manifest`, with `enabled`); Luntu hard-codes no module. Luntu reads
+manifest format 3 only and refuses another format, naming it as the reason. A module that the installed Lotse does not
+list is refused like any unknown module. A plugin is one `<id>.py` with a literal `MANIFEST` in the plugin folder: Lotse
+lists it without running it, and the Configuration page names each broken plugin with the reason. A plugin runs only in
+a training whose step chose it.
+
+**Change…** or **Choose…** on the step's Lotse line opens the panel, which draws the training loop with one tile per
+module. Experimental modules are listed after **Show experimental modules** (kept per browser) or while chosen; planned
+ones are never listed. A tile shows a line on model size, `Helps: … · tested …`, with ✓ or ✗ for a test that passed or
+failed, or `not tested`. A click on the tile opens the sidebar with the module's settings, its probable advantages and
+disadvantages, and under **Model size** what it helps, what Lotse tested, the evidence rating (`not rated` without one)
+and a link to the source. All of these come from the manifest (`pros`, `cons`, `scale`).
+
+**Trained by** in the panel chooses the backend of the step, which runs its training loop; what modules do before and
+after training runs in Python on every backend. Each step of a training chooses its own.
+
+| Backend | Switch | Needs |
+| --- | --- | --- |
+| MS-SWIFT (default) | always on | the MS-SWIFT worker image |
+| TRL | `[luntu] lotse_trl` | the TRL image, which this release does not build |
+| Lotse engine | `[luntu] lotse_engine` | an NVIDIA GPU and an engine build in `[luntu] lotse_engine_dir` |
+| vLLM (text generation, no training) | `[luntu] lotse_vllm` | an NVIDIA GPU and a GPU variant of the worker image |
+
+The [configuration guide](configuration.md) describes the settings. The Lotse release that loaf carries marks TRL, the
+Lotse engine and vLLM as planned, so only MS-SWIFT can be chosen, whatever the switches say. A backend that is not ready
+or does not run the step's type or method is disabled with one reason. Modules that the chosen backend does not run are
+disabled with the reason; changing the backend switches chosen ones off, names them and switches them on again on the way
+back. The sidebar of a backend shows its state, what it trains and which modules it does not run. Where the manifest
+names a module that generates text, its sidebar offers **Text generation**: the model's own generation or vLLM.
+
+A step never falls back to another backend. A chosen backend that is not available stays chosen, the Lotse line names
+why, and the step does not start until it is ready or you click **Train on MS-SWIFT**. The runner checks again when a
+waiting or queued step begins. Only a change of the training type to one that the backend cannot run moves a step to
+MS-SWIFT, with a notice.
+
+A step's `lotse` block,
+`{"modules": {ID: {SETTING: VALUE}}, "reference": DATASET_ID, "backend": NAME, "phases": {PHASE: CHOICE}}`, goes with
+`POST /api/runs/plan` and `POST /api/runs`; `backend` is left out for MS-SWIFT, `phases` for the first choice of each.
+The job carries the block, with the reference text's path and name; it names no image, and the runner takes its own
+image for the backend. Luntu and the runner check it against the manifest for the step's type and method (one module per
 slot, the parameter ranges, unknown and planned modules, the reference text, which must be a research dataset other than
-the step's own training and validation datasets) and name every problem; the plan answers `lotse.text` with the extra
+the step's own training and validation datasets), and the backend against its state, the command, method, model type,
+arguments, start checkpoint and chosen modules, and name every problem; the plan answers `lotse.text` with the extra
 work that the modules add. Repeat and resume carry the block unchanged. The run manifest (`manifest.json`) records it
-with Lotse's version and SHA-256, the reference text's id, name and SHA-256, and the SHA-256 of every plugin file that the
-run used. A checkpoint that a module changed after training holds `lotse.json` and is marked in its run. A preset may
-hold a block per type; a preset file carries it without the reference text, and its import checks it against the manifest.
+with Lotse's version and SHA-256, the backend and its version (for the Lotse engine also the engine build's SHA-256),
+the reference text's id, name and SHA-256, and the SHA-256 of every plugin file that the run used. The Compare page
+notes when two steps used different backends. A checkpoint that a module changed after training holds `lotse.json` and
+is marked in its run. A preset may hold a block per type, with its backend; a preset file carries it without the
+reference text, and its import checks it against the manifest. A preset without a backend leaves the step's backend as
+it is.
 
 ### GPUs
 
@@ -849,11 +894,10 @@ the worker image, then answers a chat request from the exported GGUF in a dispos
 model once at its pinned revision, so it needs Hugging Face access once:
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 data/.venv/bin/python -m unittest discover -s python-package/tests \
-    -t python-package -p 'test_docker_swift.py' -v
+loaf test cpu test_docker_swift -vv
 ```
 
-Set `[tests] run_docker_tests` and `run_cpu_tests` to `true` to include the gate in `loaf test`.
+`loaf test cpu` runs it with the other CPU workflows.
 [Test suite](specification/testing.md)
 
 ## Limits

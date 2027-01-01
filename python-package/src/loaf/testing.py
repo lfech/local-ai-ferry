@@ -3,7 +3,7 @@
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partial
 import json
 from math import isfinite
@@ -19,10 +19,11 @@ from traceback import format_exc
 from typing import Callable
 import unittest
 
+from . import testgroups
 from .badges import BadgeResult, update_badges
 from .locks import AlreadyRunningError, lock_file, shared_directory
 from .statusline import shorten
-from .testgroups import END_TO_END_GROUPS, FUNCTIONAL_GROUPS, find_group
+from .testgroups import BASELINE, GROUPS, PARTS, PARTS_BY_NAME, RESOURCE_PARTS, find_group, part_of, short_id
 
 
 COLORS = {"PASS": 32, "OK": 32, "SKIP": 33, "SKIPPED": 33, "XFAIL": 33,
@@ -31,12 +32,20 @@ FAILURE_STATUSES = {"FAIL", "ERROR", "XPASS"}
 COUNT_LABELS = {"PASS": "passed", "FAIL": "failed", "ERROR": "with errors", "SKIP": "skipped",
                 "XFAIL": "expected failures", "XPASS": "unexpected passes"}
 RUNTIME_FILE = "runtime_measurements.json"
+# The tests that failed or erred in the most recent run, for loaf test failed.
+FAILED_FILE = "failed.json"
+# The most recent selection with words or runtime options, for loaf test last.
+LAST_FILE = "last.json"
 PRECONDITION_GROUP = "Test Precondition"
-# A test inherits its group's score, and the host factor scales it from real measurements:
+# The suite of the tests that no selector of testgroups.py names; test_testgroups fails while there are any.
+UNREGISTERED = "Unregistered tests"
+# A test inherits its part's score, and the host factor scales it from real measurements:
 # estimate = capability_score * host_factor. The score is a heuristic work score for the test, not an AI model benchmark.
-CAPABILITY_SCORES = {PRECONDITION_GROUP: 0.02,
-                     **{group.title: group.score for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS)}}
-DEFAULT_CAPABILITY_SCORE = 0.05
+PRECONDITION_SCORE = 0.02
+# The key under which a class or module fixture's runtime is stored beside the tests.
+FIXTURE_SUFFIXES = (".setUpClass", ".setUpModule")
+# At most this many drift notes are listed without -v.
+DRIFT_LINES = 10
 # Seconds past its estimate before the progress line names a running test or fixture.
 OVERRUN_SECONDS = 5
 # End-to-end tests without class or module fixtures can run concurrently; two workers stay within a 16 GiB host.
@@ -96,49 +105,56 @@ def test_cases(suite):
             yield item
 
 
-# Sort the discovered tests into the groups, each kind of group, each class in it and each test by runtime.
-def grouped_suites(suite, measurements=None):
-    """Return (title, suite) pairs in the order of testgroups.py: the functional groups, then the end-to-end groups.
+# The title of the suite of a group's tests in a part: the group's title, and the part for an optional one, with its
+# profile for a part that has one.
+def suite_title(part: str, group_title: str) -> str:
+    if part == BASELINE:
+        return group_title
+    profile = testgroups.profile(part)
+    return f"{group_title} ({part}, {profile})" if profile else f"{group_title} ({part})"
 
-    In a group the fastest test runs first and a skipped one last. A class or module with a fixture stays together and
+
+# Sort the selected tests into suites: each part in the order of testgroups.PARTS, in it each group, each class in it and
+# each test by runtime.
+def grouped_suites(suite, measurements=None):
+    """Return (title, suite) pairs: the baseline, then the optional parts, each in the group order of testgroups.py.
+
+    In a suite the fastest test runs first and a skipped one last. A class or module with a fixture stays together and
     counts with the runtime of all its tests. fixed_order = True on a class keeps its tests in the alphabetical order of unittest,
-    for steps that build on each other.
+    for steps that build on each other. Tests in no group run last in their part, as unregistered tests.
     """
     measurements = measurements or {}
     classes = {}
     for test in test_cases(suite):
-        group, priority = find_group(type(test))
-        classes.setdefault(group, {}).setdefault((priority, type(test)), []).append(test)
+        group, priority = find_group(type(test)) or (None, 0)
+        classes.setdefault((part_of(test), group), {}).setdefault((priority, type(test)), []).append(test)
 
     ordered = []
-    for group in (group for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS) if group in classes):
-        # A test that never ran counts with its group's score.
-        def order(tests, group=group):
-            return (all(statically_skipped(test) for test in tests),
-                    sum(group.score if (seconds := measurements.get(test.id())) is None else seconds for test in tests))
+    for part in PARTS:
+        for group in (*GROUPS, None):
+            if (part.name, group) not in classes:
+                continue
 
-        blocks, modules = [], {}
-        for (_, case), tests in sorted(classes[group].items(), key=lambda item: item[0][0]):
-            if not getattr(case, "fixed_order", False):
-                tests = sorted(tests, key=lambda test: order([test]))
-            if module_fixture(case):
-                if case.__module__ not in modules:
-                    blocks.append(modules.setdefault(case.__module__, []))
-                modules[case.__module__] += tests
-            elif getattr(case, "fixed_order", False) or class_fixture(case):
-                blocks.append(tests)
-            else:
-                blocks += [[test] for test in tests]
-        ordered.append((group.title, unittest.TestSuite(test for tests in sorted(blocks, key=order) for test in tests)))
+            # A test that never ran counts with its part's score.
+            def order(tests, score=part.score):
+                return (all(statically_skipped(test) for test in tests),
+                        sum(score if (seconds := measurements.get(test.id())) is None else seconds for test in tests))
+
+            blocks, modules = [], {}
+            for (_, case), tests in sorted(classes[part.name, group].items(), key=lambda item: item[0][0]):
+                if not getattr(case, "fixed_order", False):
+                    tests = sorted(tests, key=lambda test: order([test]))
+                if module_fixture(case):
+                    if case.__module__ not in modules:
+                        blocks.append(modules.setdefault(case.__module__, []))
+                    modules[case.__module__] += tests
+                elif getattr(case, "fixed_order", False) or class_fixture(case):
+                    blocks.append(tests)
+                else:
+                    blocks += [[test] for test in tests]
+            title = suite_title(part.name, group.title if group else UNREGISTERED)
+            ordered.append((title, unittest.TestSuite(test for tests in sorted(blocks, key=order) for test in tests)))
     return ordered
-
-
-# Skip the tests of the groups whose switch is off. A direct unittest run of such a module does not ask for the switch.
-def skip_switched_off(suite):
-    for case in {type(test) for test in test_cases(suite)}:
-        switch = find_group(case)[0].switch
-        if switch and os.environ.get(switch) != "1":
-            unittest.skip(f"Set {switch}=1 for the tests of {find_group(case)[0].title.lower()}.")(case)
 
 
 # Resolve the end-to-end worker count from the argument or the test environment.
@@ -174,15 +190,13 @@ def parallel_eligible(test):
                 or isinstance(test, unittest.IsolatedAsyncioTestCase))
 
 
-# Keep only end-to-end groups whose cases are all independent enough to run together.
+# Keep only the suites of resource parts whose cases are all independent enough to run together.
 def parallel_groups(groups):
-    end_to_end = {group.title for group in END_TO_END_GROUPS}
     eligible = []
     for title, group in groups:
-        if title not in end_to_end:
-            continue
         cases = list(test_cases(group))
-        if (cases and any(not statically_skipped(case) for case in cases)
+        if (cases and title != PRECONDITION_GROUP and part_of(cases[0]) in RESOURCE_PARTS
+                and any(not statically_skipped(case) for case in cases)
                 and all(parallel_eligible(case) for case in cases)):
             eligible.append((title, cases))
     return eligible
@@ -204,7 +218,24 @@ def load_measurements(path):
             if seconds is None or (type(seconds) in (int, float) and 0 <= seconds and isfinite(seconds))}
 
 
-# Merge the current samples into stored timings and replace the file atomically under a lock.
+# Replace a small JSON file of the runtime folder atomically, so that readers never see a partial file.
+def write_json(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode="w", encoding="utf-8", prefix=f".loaf-{path.stem}-", dir=path.parent,
+                            delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            json.dump(value, handle, sort_keys=True, indent=2)
+            handle.write("\n")
+            handle.close()
+            if shared_directory(path.parent):
+                temporary.chmod(0o660)
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+# Merge the current samples into stored timings and replace the file atomically under a lock; return the new timings.
 def save_measurements(path, discovered, samples):
     path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -217,22 +248,62 @@ def save_measurements(path, discovered, samples):
         timings = {name: previous.get(name) for name in discovered}
         for name, seconds in samples.items():
             # Exponential moving mean with a quarter of the weight on the newest sample.
-            mean_seconds = timings[name] if timings[name] is not None else seconds
+            mean_seconds = timings.get(name) if timings.get(name) is not None else seconds
             timings[name] = round(0.75 * mean_seconds + 0.25 * seconds, 6)
 
-        # Write beside the target first so readers never see a partially written file.
-        with NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".loaf-test-times-",
-                                dir=path.parent, delete=False) as handle:
-            temporary = Path(handle.name)
-            try:
-                json.dump(timings, handle, sort_keys=True, indent=2)
-                handle.write("\n")
-                handle.close()
-                if shared_directory(path.parent):
-                    temporary.chmod(0o660)
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
+        write_json(path, timings)
+        return timings
+
+
+# Read a JSON file of the runtime folder that loaf test wrote, or the default when there is none or it is unusable.
+def read_json(path, default):
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        return default
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return default
+
+
+# The tests that failed or erred in the most recent run, by their names from the test module on.
+def load_failed(runtime_dir):
+    names = read_json(Path(runtime_dir) / FAILED_FILE, [])
+    return [name for name in names if isinstance(name, str)] if isinstance(names, list) else []
+
+
+# The most recent selection with words or runtime options: its words and options as loaf test took them.
+def load_last(runtime_dir):
+    stored = read_json(Path(runtime_dir) / LAST_FILE, None)
+    if not isinstance(stored, dict) or not isinstance(stored.get("words"), list) \
+            or not all(isinstance(word, str) for word in stored["words"]):
+        return None
+    options = {key: stored.get(key) for key in ("min_runtime", "max_runtime", "max_total_runtime")}
+    if not all(value is None or (type(value) in (int, float) and isfinite(value) and value >= 0)
+               for value in options.values()):
+        return None
+    full = stored.get("full", False)
+    if not isinstance(full, bool):
+        return None
+    return {"words": stored["words"], **options, "full": full}
+
+
+def save_last(runtime_dir, words, options, full=False):
+    write_json(Path(runtime_dir) / LAST_FILE, {"words": list(words), **options, "full": full})
+
+
+# The names of the tests that failed, erred or passed unexpectedly; a failed class or module fixture names its class
+# or module, which selects all of its tests.
+def failed_names(result):
+    names = []
+    for test in (*(test for test, _ in (*result.errors, *result.failures)), *result.unexpectedSuccesses):
+        test = getattr(test, "test_case", test)
+        if isinstance(test, PreconditionCase):
+            continue
+        name = test.id()
+        if fixture := re.fullmatch(r"\w+ \((.+)\)", name):
+            name = fixture[1]
+        names.append(short_id(name))
+    return list(dict.fromkeys(names))
 
 
 # A statically skipped test never runs, so it gets no estimate and no precondition checks.
@@ -261,6 +332,271 @@ def precondition_suite(suite):
     return unittest.TestSuite(checks.values())
 
 
+# What loaf test runs: parts, narrowed by groups and test names, then filtered by the estimated runtimes.
+@dataclass(frozen=True)
+class TestSelection:
+    parts: tuple[str, ...] = (BASELINE,)
+    groups: tuple[str, ...] = ()
+    names: tuple[str, ...] = ()
+    min_runtime: float | None = None
+    max_runtime: float | None = None
+    max_total_runtime: float | None = None
+    failed: bool = False
+    dry_run: bool = False
+    # The full profile of the parts that have one, as loaf test --full selects it.
+    full: bool = False
+
+    # The selection that the launcher passes to the runner as one JSON argument.
+    @classmethod
+    def from_json(cls, text):
+        data = json.loads(text) if text else {}
+        return cls(**{key: tuple(value) if isinstance(value, list) else value for key, value in data.items()})
+
+    @property
+    def default(self):
+        return self == TestSelection(dry_run=self.dry_run)
+
+
+# Seconds per capability score on this host.
+def fit_host_factor(pairs):
+    """The proportional model measured = host_factor * capability_score, fitted through the origin by least squares:
+    H = sum(c * t) / sum(c^2). It is 1.0 before the first measurement, so the scores themselves are the first estimate."""
+    denominator = sum(score * score for score, _ in pairs)
+    return sum(score * seconds for score, seconds in pairs) / denominator if denominator else 1.0
+
+
+# The work score of a test: zero for a static skip, else the score of its part.
+def capability(test):
+    if statically_skipped(test):
+        return 0
+    if isinstance(test, PreconditionCase):
+        return PRECONDITION_SCORE
+    return PARTS_BY_NAME[part_of(test)].score
+
+
+# The keys under which the class and module fixtures of a test store their runtime.
+def fixture_keys(test):
+    case = type(test)
+    keys = []
+    if module_fixture(case):
+        keys.append(f"{case.__module__}.setUpModule")
+    if class_fixture(case):
+        keys.append(f"{case.__module__}.{case.__qualname__}.setUpClass")
+    return tuple(keys)
+
+
+# The estimated runtime of each test: its moving mean, else its part's score scaled to this host.
+class Estimates:
+    def __init__(self, tests, measurements):
+        self.measurements = measurements
+        self.capability = {test.id(): capability(test) for test in tests}
+        self.factor = fit_host_factor([(self.capability[name], seconds) for name, seconds in measurements.items()
+                                       if seconds is not None and self.capability.get(name, 0) > 0])
+        self.fixtures = {}
+        self.fixture_capability = {}
+        for test in tests:
+            keys = fixture_keys(test)
+            self.fixtures[test.id()] = keys
+            for key in keys:
+                self.fixture_capability[key] = max(self.fixture_capability.get(key, 0), self.capability[test.id()])
+
+    def measured(self, name):
+        return self.capability.get(name, 0) == 0 or self.measurements.get(name) is not None
+
+    def __call__(self, name):
+        if self.capability.get(name, 0) == 0:
+            return 0.0
+        seconds = self.measurements.get(name)
+        return seconds if seconds is not None else self.capability[name] * self.factor
+
+    # A fixture that never ran counts like one test of its part.
+    def fixture(self, key):
+        seconds = self.measurements.get(key)
+        return seconds if seconds is not None else self.fixture_capability.get(key, 0) * self.factor
+
+    # What a test costs when it runs alone: its estimate and the fixtures of its class and module.
+    def alone(self, name):
+        return self(name) + sum(self.fixture(key) for key in self.fixtures.get(name, ()))
+
+
+# The measurement keys of the tests of a part with profiles and of their fixtures: a full run keeps its runtimes under
+# KEY[full], beside those of the small profile.
+def profiled_keys(tests):
+    return {key for test in tests if testgroups.profile(part_of(test)) is not None
+            for key in (test.id(), *fixture_keys(test))}
+
+
+# The runtimes that a run estimates with: in the full profile those stored under KEY[full] for the profiled keys.
+def profile_measurements(measurements, tests):
+    if not testgroups.FULL:
+        return measurements
+    view = dict(measurements)
+    for key in profiled_keys(tests):
+        view[key] = measurements.get(key + testgroups.FULL_SUFFIX)
+    return view
+
+
+# Whether a test is one of the named ones: its module, class or method, from the test module on.
+def named(test_id, names):
+    short = short_id(test_id)
+    return any(short == name or short.startswith(name + ".") for name in names)
+
+
+def select(tests, estimates, selection):
+    """Return the selected tests in discovery order and the test names that match no test.
+
+    The selection is parts ∩ groups ∩ names. Then --min-runtime keeps the tests estimated above it, --max-runtime those
+    at most at it, each with the fixtures that it needs when it runs alone, and --max-total-runtime the longest prefix of the tests sorted by estimate, ties by id, whose sum
+    with the fixtures of their classes and modules, once each, stays within it.
+    """
+    parts, groups, names = set(selection.parts), set(selection.groups), selection.names
+    chosen = []
+    for test in tests:
+        found = find_group(type(test))
+        if (part_of(test) in parts and (not groups or (found is not None and found[0].id in groups))
+                and (not names or named(test.id(), names))):
+            chosen.append(test)
+    unmatched = [name for name in names if not any(named(test.id(), (name,)) for test in tests)]
+
+    if selection.min_runtime is not None:
+        chosen = [test for test in chosen if estimates.alone(test.id()) > selection.min_runtime]
+    if selection.max_runtime is not None:
+        chosen = [test for test in chosen if estimates.alone(test.id()) <= selection.max_runtime]
+    if selection.max_total_runtime is not None:
+        total, kept, fixtures = 0.0, set(), set()
+        for test in sorted(chosen, key=lambda test: (estimates(test.id()), test.id())):
+            keys = [key for key in fixture_keys(test) if key not in fixtures]
+            cost = estimates(test.id()) + sum(estimates.fixture(key) for key in keys)
+            if total + cost > selection.max_total_runtime + 1e-9:
+                break
+            total += cost
+            fixtures.update(keys)
+            kept.add(test.id())
+        chosen = [test for test in chosen if test.id() in kept]
+    return chosen, unmatched
+
+
+# The predicted runtime of tests with the fixtures of their classes and modules, once each.
+def predicted_seconds(tests, estimates):
+    fixtures = {key for test in tests for key in fixture_keys(test)}
+    return sum(estimates(test.id()) for test in tests) + sum(estimates.fixture(key) for key in fixtures)
+
+
+# A runtime for the selection summary: tenths below a minute.
+def format_seconds(seconds):
+    return f"{seconds:.1f}s" if seconds < 60 else format_duration(seconds)
+
+
+# Name the baseline tests that became slow and the slow tests that became fast, from their moving means.
+def drift_notes(tests, timings, *, verbose=False):
+    above, below = [], []
+    for test in tests:
+        seconds = timings.get(test.id())
+        if seconds is None or statically_skipped(test):
+            continue
+        part = part_of(test)
+        if part == BASELINE and seconds > testgroups.DRIFT_ABOVE:
+            above.append((seconds, short_id(test.id())))
+        elif part == "slow" and seconds < testgroups.DRIFT_BELOW:
+            below.append((seconds, short_id(test.id())))
+
+    lines = []
+    for items, text in (
+            (above, f'baseline tests take more than {testgroups.DRIFT_ABOVE:g} s; mark them @optional("slow")'),
+            (below, f'slow tests take less than {testgroups.DRIFT_BELOW:g} s; remove their @optional("slow")')):
+        if not items:
+            continue
+        lines.append(f"Note: {len(items)} {text}:")
+        items.sort(reverse=True)
+        shown = items if verbose else items[:DRIFT_LINES]
+        lines += [f"  {name} ({seconds:.2f} s)" for seconds, name in shown]
+        if len(shown) < len(items):
+            lines.append(f"  and {len(items) - len(shown)} more; -v lists them all.")
+    return lines
+
+
+# Print what a selection would run: tests per group and part, the predicted time, and with -v each test.
+def print_selection(selected, discovered, estimates, selection, stream, *, verbose=0):
+    parts = [part.name for part in PARTS if any(part_of(test) == part.name for test in selected)]
+    rows = {}
+    for test in selected:
+        found = find_group(type(test))
+        title = found[0].title if found else UNREGISTERED
+        rows.setdefault(title, Counter())[part_of(test)] += 1
+    order = [group.title for group in GROUPS] + [UNREGISTERED]
+    width = max([len("Group"), len("Predicted time"), *map(len, rows)])
+    columns = [max(len(part), 6) for part in parts]
+
+    def line(label, cells):
+        return "  ".join([f"{label:<{width}}", *(f"{cell:>{size}}" for cell, size in zip(cells, [*columns, 6]))])
+
+    print(f"Selected {len(selected)} of {len(discovered)} tests: "
+          + ("parts " + ", ".join(map(testgroups.part_label, selection.parts))) + ".", file=stream)
+    if selected:
+        print(line("Group", [*parts, "Total"]), file=stream)
+        for title in (title for title in order if title in rows):
+            counts = rows[title]
+            print(line(title, [*(str(counts[part] or "-") for part in parts), str(sum(counts.values()))]), file=stream)
+        totals = [sum(part_of(test) == part for test in selected) for part in parts]
+        print(line("Total", [*map(str, totals), str(len(selected))]), file=stream)
+        times = [predicted_seconds([test for test in selected if part_of(test) == part], estimates) for part in parts]
+        print(line("Predicted time", [*map(format_seconds, times), format_seconds(predicted_seconds(selected, estimates))]),
+              file=stream)
+    unmeasured = [test for test in selected if not estimates.measured(test.id())]
+    if unmeasured:
+        print(f"{len(unmeasured)} tests have no measurement and count with their part's estimate (marked *).",
+              file=stream)
+    if verbose:
+        for test in sorted(selected, key=lambda test: (estimates(test.id()), test.id())):
+            mark = " " if estimates.measured(test.id()) else "*"
+            print(f"  {estimates(test.id()):9.3f}s{mark} {part_of(test):<10} {short_id(test.id())}", file=stream)
+    for note in drift_notes(selected, estimates.measurements, verbose=verbose >= 1):
+        print(note, file=stream)
+
+
+# Time the class and module fixtures of the selected tests under their keys while the run lasts.
+@contextmanager
+def timed_fixtures(tests, samples):
+    restore = []
+
+    def wrap(owner, name, key, call):
+        def timed(*args):
+            started = monotonic()
+            try:
+                return call(*args)
+            finally:
+                subject = key(*args)
+                samples[subject] = samples.get(subject, 0.0) + monotonic() - started
+        timed.loaf_timed = True
+        restore.append((owner, name, vars(owner).get(name) if isinstance(owner, type) else getattr(owner, name)))
+        return timed
+
+    for case in {type(test) for test in tests}:
+        if class_fixture(case):
+            for name in ("setUpClass", "tearDownClass"):
+                method = getattr(case, name)
+                if getattr(method.__func__, "loaf_timed", False):
+                    continue
+                timed = wrap(case, name, lambda cls: f"{cls.__module__}.{cls.__qualname__}.setUpClass",
+                             method.__func__)
+                setattr(case, name, classmethod(timed))
+        module = sys.modules.get(case.__module__)
+        if module_fixture(case):
+            for name in ("setUpModule", "tearDownModule"):
+                function = getattr(module, name, None)
+                if function is not None and not getattr(function, "loaf_timed", False):
+                    key = f"{case.__module__}.setUpModule"
+                    setattr(module, name, wrap(module, name, lambda key=key: key, function))
+    try:
+        yield
+    finally:
+        for owner, name, original in reversed(restore):
+            if original is None:
+                delattr(owner, name)
+            else:
+                setattr(owner, name, original)
+
+
 # Draw a fixed-width bar so that line lengths stay stable while progress changes.
 def progress_bar(completed, total):
     filled = 10 * completed // total
@@ -269,19 +605,25 @@ def progress_bar(completed, total):
 
 # Track remaining work, measured and estimated time, and render a live two-line progress display.
 class TestProgress:
-    # Seed counters and derive per-test capability scores from the configured groups.
+    # Seed counters and derive per-test capability scores from the parts.
     def __init__(self, groups, measurements, *, show_groups=True):
         self.groups = {title: tuple(test.id() for test in group) for title, group in groups}
         self.remaining = {name for names in self.groups.values() for name in names}
         self.discovered = self.remaining.copy()
         self.show_groups = show_groups
 
-        # Static skips score zero; every other test inherits the work score of its group.
+        # Static skips score zero; every other test inherits the work score of its part.
         self.capability = {}
+        # A class or module fixture counts until the first of its tests starts.
+        self.fixtures = {}
         for title, group in groups:
-            score = CAPABILITY_SCORES.get(title, DEFAULT_CAPABILITY_SCORE)
             for test in group:
-                self.capability[test.id()] = 0 if statically_skipped(test) else score
+                self.capability[test.id()] = capability(test)
+                if keys := fixture_keys(test):
+                    self.fixtures[test.id()] = keys
+        self.fixture_seconds = {key: seconds for keys in self.fixtures.values() for key in keys
+                                if (seconds := measurements.get(key))}
+        self.started_fixtures = set()
 
         # Prefer a stored measurement; fall back to a host-scaled capability estimate.
         self.measurements = {name: seconds for name, seconds in measurements.items()
@@ -350,6 +692,7 @@ class TestProgress:
         with self.lock:
             started = monotonic()
             self.running[name] = started
+            self.started_fixtures.update(self.fixtures.get(name, ()))
             self.current = (name, started)
             self.between = None
 
@@ -420,19 +763,11 @@ class TestProgress:
 
     # Fit one host-wide scale factor from all known capability score and runtime pairs.
     def host_factor(self):
-        """Seconds per capability score on this host.
-
-        The proportional model measured = host_factor * capability_score is fitted through the origin by least
-        squares, H = sum(c * t) / sum(c^2), over the stored and current measurements. It is 1.0 before the first
-        measurement, so the capability scores themselves are the rough first estimate.
-        """
-
+        """Seconds per capability score on this host, fitted over the stored and current measurements."""
         pairs = [(self.capability[name], seconds) for name, seconds in self.measurements.items()]
         pairs += [(self.capability[name], seconds) for name, seconds in self.samples.items()
                   if name in self.capability and self.capability[name] > 0]
-
-        denominator = sum(score * score for score, _ in pairs)
-        return sum(score * seconds for score, seconds in pairs) / denominator if denominator else 1.0
+        return fit_host_factor(pairs)
 
     # Use the stored estimate if present, otherwise scale the capability score to this host.
     def estimate(self, name):
@@ -443,6 +778,8 @@ class TestProgress:
     # Estimate the remaining wall time, discounting the part of running tests already spent.
     def eta(self, scope, remaining, now):
         seconds = sum(self.estimate(name) for name in remaining)
+        fixtures = {key for name in remaining for key in self.fixtures.get(name, ())} - self.started_fixtures
+        seconds += sum(self.fixture_seconds.get(key, 0) for key in fixtures)
 
         for name, started in self.running.items():
             if name in remaining:
@@ -767,9 +1104,15 @@ class GroupedResult(BadgeResult):
 
 
 # Run the suite with an optional detailed log and preserve unexpected exceptions in it (VER-1).
-def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, jobs=None):
+def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, jobs=None, selection=None):
+    if isinstance(selection, str):
+        selection = TestSelection.from_json(selection)
     path = Path(log_file)
     runtime = Path(runtime_dir)
+    # A dry run only reads: it needs neither the test lock nor the log.
+    if selection is not None and selection.dry_run:
+        return run_suite(tests_dir, verbose=verbose, write_badges=False, runtime_dir=runtime_dir, badges_dir=badges_dir,
+                         output=TestOutput(sys.stderr, None), selection=selection)
     try:
         runtime.mkdir(parents=True, exist_ok=True)
         lock = lock_file(runtime / ".test.lock", "Another test run is running. Wait for it to finish.")
@@ -779,7 +1122,7 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file, 
                 try:
                     return run_suite(tests_dir, verbose=verbose, write_badges=write_badges,
                                      runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
-                                     log_path=None if verbose else path, jobs=jobs)
+                                     log_path=None if verbose else path, jobs=jobs, selection=selection)
                 except KeyboardInterrupt:
                     print("Interrupted.", file=output)
                     return 130
@@ -806,8 +1149,10 @@ def merge_result(result, worker):
     result.passed.update(worker.passed)
 
 
-# Discover, group, and execute the suite, then persist timings and badges.
-def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output, log_path=None, jobs=None):
+# Discover, select, group and execute the suite, then persist timings, failures and badges.
+def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output, log_path=None, jobs=None,
+              selection=None):
+    selection = selection or TestSelection()
     tests_dir = Path(tests_dir)
     # A standalone runtime installs its test packages into a private target.
     private = Path(runtime_dir) / "packages"
@@ -823,20 +1168,81 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         measurements = {}
 
     suite = unittest.defaultTestLoader.discover(str(tests_dir), top_level_dir=str(tests_dir.parent))
-    skip_switched_off(suite)
-    groups = grouped_suites(suite, measurements)
-    if not groups:
+    discovered = list(test_cases(suite))
+    if not discovered:
         print(f"No tests discovered in {tests_dir}.", file=output)
         return 5
 
+    if selection.failed:
+        names = load_failed(runtime_dir)
+        if not names:
+            print("The most recent run had no failed tests.", file=output)
+            return 0
+        selection = replace(selection, names=tuple(names))
+    # The tests read the profile when they start; a run inside a test run gives the outer run its profile back.
+    full = testgroups.FULL
+    testgroups.FULL = selection.full
+    try:
+        return run_profile(discovered, suite, measurements, path, selection, verbose=verbose, write_badges=write_badges,
+                           runtime_dir=runtime_dir, badges_dir=badges_dir, output=output, log_path=log_path, jobs=jobs)
+    finally:
+        testgroups.FULL = full
+
+
+# Select the tests in the profile of the run, then run them with their parts enabled.
+def run_profile(discovered, suite, stored, path, selection, *, verbose, write_badges, runtime_dir, badges_dir, output,
+                log_path, jobs):
+    measurements = profile_measurements(stored, discovered)
+    estimates = Estimates(discovered, measurements)
+    selected, unmatched = select(discovered, estimates, selection)
+    if unmatched and not selection.failed:
+        print(f"Error: No test is named {', '.join(unmatched)}.", file=output)
+        return 2
+    if selection.dry_run:
+        print_selection(selected, discovered, estimates, selection, sys.stdout, verbose=verbose)
+        return 0
+    if not selected:
+        print("No test matches the selection. 'loaf test --dry-run' shows what a selection holds.", file=output)
+        return 5
+    if not selection.default:
+        print(f"Selected {len(selected)} of {len(discovered)} tests.", file=output)
+    if selection.full and not profiled_keys(selected):
+        print(f"Note: --full changes only the parts {', '.join(testgroups.PROFILED_PARTS)}, which the selection does "
+              "not hold.", file=output)
+
+    # Only the selected tests run; those of a resource part may run because their part is enabled. A run inside a test
+    # run, as the runner's own tests make, gives the outer run its parts back.
+    enabled = set(testgroups.ENABLED)
+    testgroups.ENABLED.clear()
+    testgroups.ENABLED.update(part_of(test) for test in selected)
+    try:
+        return run_selected(selected, discovered, suite, measurements, estimates, path, verbose=verbose,
+                            write_badges=write_badges, runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
+                            log_path=log_path, jobs=jobs)
+    finally:
+        testgroups.ENABLED.clear()
+        testgroups.ENABLED.update(enabled)
+
+
+# Group and run the selected tests, then persist timings, failures and badges.
+def run_selected(selected, discovered, suite, measurements, estimates, path, *, verbose, write_badges, runtime_dir,
+                 badges_dir, output, log_path, jobs):
+    groups = grouped_suites(unittest.TestSuite(selected), measurements)
+    # Measurements of deselected tests and of fixtures stay; those of removed tests go.
+    preconditions = precondition_suite(unittest.TestSuite(selected))
+    kept = [*(test.id() for test in discovered), *(test.id() for test in precondition_suite(suite)),
+            *{key for test in discovered for key in fixture_keys(test)},
+            *sorted(key + testgroups.FULL_SUFFIX for key in profiled_keys(discovered))]
+    # A full run keeps the runtimes of the profiled tests under KEY[full].
+    full_keys = profiled_keys(selected) if testgroups.FULL else set()
+
     # Shared preconditions run as their own leading group so failures stop the run early.
-    preconditions = precondition_suite(suite)
     if preconditions.countTestCases():
         groups.insert(0, (PRECONDITION_GROUP, preconditions))
 
     jobs = test_jobs(jobs)
     eligible = parallel_groups(groups)
-    parallel = jobs > 1 and sum(len(cases) for _, cases in eligible) > 1
+    concurrent = jobs > 1 and sum(len(cases) for _, cases in eligible) > 1
 
     progress = None
     if verbose < 2:
@@ -846,18 +1252,16 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
     color = sys.stderr.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
 
     # Run independent end-to-end groups together, with longer cases scheduled first.
-    def run_parallel(result, selected):
+    def run_parallel(result, parallel):
         tasks = []
-        for title, cases in selected:
-            group, _ = find_group(type(cases[0]))
+        for title, cases in parallel:
             for test in cases:
-                seconds = measurements.get(test.id())
-                tasks.append((group.score if seconds is None else seconds, title, test))
+                tasks.append((estimates(test.id()), title, test))
         tasks.sort(key=lambda item: -item[0])
 
-        group_counts = {title: Counter() for title, _ in selected}
+        group_counts = {title: Counter() for title, _ in parallel}
         if result.verbose >= 1:
-            for title, _ in selected:
+            for title, _ in parallel:
                 result.print_heading(title)
         if progress:
             progress.parallel = True
@@ -890,13 +1294,13 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         if progress:
             progress.render(force=True, final=True)
             progress.parallel = False
-        for title, _ in selected:
+        for title, _ in parallel:
             result.overall += group_counts[title]
             result.print_summary(group_counts[title], title)
 
     # Run groups in order, starting each fresh and aborting after a failed precondition group.
     def run_groups(result):
-        if not parallel:
+        if not concurrent:
             for title, group in groups:
                 if result.shouldStop:
                     break
@@ -949,25 +1353,43 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         resultclass=partial(GroupedResult, verbose=verbose, color=color, progress=progress,
                              log_path=log_path),
     )
+    fixture_samples = {}
+
+    # Keep the timings of the tests that ran, and of their fixtures, and name the tests that drifted out of their part.
+    def save(notes=True):
+        if not progress:
+            return
+        try:
+            samples = {name + (testgroups.FULL_SUFFIX if name in full_keys else ""): seconds
+                       for name, seconds in {**progress.samples, **fixture_samples}.items()}
+            timings = save_measurements(path, kept, samples)
+        except (OSError, AlreadyRunningError) as exc:
+            print(f"Could not save test runtimes to {path}: {exc}", file=output)
+            return
+        if notes:
+            for note in drift_notes(selected, timings, verbose=verbose >= 1):
+                print(note, file=output)
+
     try:
-        if progress:
-            with progress:
+        with timed_fixtures(selected, fixture_samples):
+            if progress:
+                with progress:
+                    result = runner.run(run_all)
+            else:
                 result = runner.run(run_all)
-            try:
-                save_measurements(path, progress.discovered, progress.samples)
-            except (OSError, AlreadyRunningError) as exc:
-                print(f"Could not save test runtimes to {path}: {exc}", file=output)
-        else:
-            result = runner.run(run_all)
+        save()
     except KeyboardInterrupt:
         # Keep the timings of the tests that finished, then leave without a traceback.
-        if progress:
-            try:
-                save_measurements(path, progress.discovered, progress.samples)
-            except (OSError, AlreadyRunningError) as exc:
-                print(f"Could not save test runtimes to {path}: {exc}", file=output)
+        save(notes=False)
         print("Interrupted.", file=output)
         return 130
+
+    # A failed precondition keeps the failures of the run before it for loaf test failed.
+    if not any(isinstance(test, PreconditionCase) for test, _ in (*result.errors, *result.failures)):
+        try:
+            write_json(Path(runtime_dir) / FAILED_FILE, failed_names(result))
+        except OSError as exc:
+            print(f"Could not save the failed tests: {exc}", file=output)
 
     # Badge updates are best effort: a failure is reported but does not hide the test result.
     if write_badges:

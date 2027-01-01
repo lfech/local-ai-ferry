@@ -1,16 +1,26 @@
 """One browser step of test_browser_workflow.py, run inside the Playwright image: workflow_browser.py STEP '{"key": "value"}'.
 
-Each step uses the web pages as a person does and saves a screenshot, also when it fails. It prints one JSON line.
+Each step uses the web pages as a person does and saves a screenshot, also when it fails. It prints one JSON line. The
+first sign-in to Open WebUI saves the browser's storage state in the screenshots folder; later steps of the same account
+start signed in and fall back to the sign-in form when the saved session no longer holds. Steps wait for elements, never
+for a fixed time.
 """
 
 import json
 from pathlib import Path
 import re
 import sys
+import time
 
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 SHOTS = Path("/shots")
+# Seconds since the step started at its milestones, which the test writes into its timings.
+STARTED, MARKS = time.monotonic(), {}
+
+
+def mark(name):
+    MARKS[name] = round(time.monotonic() - STARTED, 1)
 
 
 # Luntu: sign in at the gate, open or create the project, and start one training step from the Train stage.
@@ -75,6 +85,7 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     page.get_by_test_id("drawer-apply").click()
     page.get_by_test_id("drawer-done").click()
 
+    mark("planned")
     card.get_by_test_id("step-start").click()
     run = page.get_by_test_id("run-card").last
     run.wait_for(timeout=60000)
@@ -87,6 +98,23 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
             "text": run.inner_text()}
 
 
+# The Open WebUI session of an account, saved by its first sign-in.
+def saved_session(options):
+    return SHOTS / f"webui-{options['email']}.json" if "email" in options else None
+
+
+# Read a value until it stays the same for quiet seconds: a list or a text that the page fills in pieces.
+def settled(read, quiet=0.5, limit=15):
+    value, since, deadline = read(), time.monotonic(), time.monotonic() + limit
+    while time.monotonic() < deadline:
+        time.sleep(0.1)
+        if (current := read()) != value:
+            value, since = current, time.monotonic()
+        elif time.monotonic() - since >= quiet:
+            break
+    return value
+
+
 # Wait for Open WebUI's main page; a fresh browser occasionally stalls before its first API call.
 def wait_for_chat(page, webui):
     try:
@@ -96,12 +124,26 @@ def wait_for_chat(page, webui):
         page.locator("#chat-input").wait_for(timeout=60000)
 
 
-# Open WebUI: sign in, on a fresh deployment by creating the administrator.
+# Open WebUI: start signed in with the saved session, else sign in, on a fresh deployment by creating the administrator.
 def enter(page, webui, email, password):
-    page.goto(webui + "/auth")
+    page.goto(webui + "/")
+    chat_input, email_field, start = page.locator("#chat-input"), page.locator("input#email"), page.get_by_text("Get started")
+    # A saved session can leave the page at an error page or stalled after a restart: then it signs in afresh.
+    failed = page.get_by_text(re.compile(r"^\d{3}: "))
+    try:
+        chat_input.or_(email_field).or_(start).or_(failed).first.wait_for(timeout=30000)
+    except PlaywrightError:
+        pass
+    mark("page")
+    if chat_input.count():
+        return
+    if not (email_field.count() or start.count()):
+        page.context.clear_cookies()
+        page.evaluate("localStorage.clear()")
+        page.goto(webui + "/auth")
+        email_field.or_(start).first.wait_for(timeout=60000)
+        mark("fresh")
     # A fresh deployment shows a welcome page first.
-    email_field, start = page.locator("input#email"), page.get_by_text("Get started")
-    email_field.or_(start).first.wait_for(timeout=60000)
     if start.count():
         start.click()
     email_field.wait_for(timeout=60000)
@@ -111,18 +153,17 @@ def enter(page, webui, email, password):
     page.locator("input#password").fill(password)
     page.locator("button[type=submit]").click()
     wait_for_chat(page, webui)
-    page.wait_for_timeout(2000)
-    # The release notes open once.
-    if (notes := page.get_by_role("button", name="Okay, Let's Go!")).count():
-        notes.click()
+    mark("signed in")
+    page.context.storage_state(path=saved_session({"email": email}))
 
 
 # The models that the model menu offers.
 def models(page, **account):
     enter(page, **account)
     page.locator("#model-selector-model-button").click()
-    page.wait_for_timeout(2000)
-    found = [item.get_attribute("aria-label") for item in page.locator("[id^=model-option-]").all()]
+    options = page.locator("[id^=model-option-]")
+    options.first.wait_for(timeout=30000)
+    found = settled(lambda: [item.get_attribute("aria-label") for item in options.all()])
     return {"models": sorted(label.removeprefix("Select ").removesuffix(" model") for label in found)}
 
 
@@ -143,26 +184,35 @@ def chat(page, model, question, search=False, **account):
         page.get_by_role("button", name="Continue").click()
         page.keyboard.press("Escape")
     box.click()
+    mark("model")
     page.keyboard.type(question)
     page.keyboard.press("Enter")
     answer = page.locator(".chat-assistant").last
     answer.wait_for(timeout=120000)
     # The copy button appears below a finished answer.
     page.locator(".copy-response-button").last.wait_for(timeout=180000)
+    mark("answer")
     # A collapsed line holds the input and output of each tool call, whether or not the model repeats them.
     for call in answer.get_by_text(re.compile(r"^(Ran |Searched the web|View Result from )")).locator("visible=true").all():
         call.click()
-    page.wait_for_timeout(1500)
-    return {"answer": answer.inner_text().strip()}
+    return {"answer": settled(lambda: answer.inner_text().strip())}
 
 
 def main():
     step, options = sys.argv[1], json.loads(sys.argv[2])
+    session = saved_session(options)
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
-        page = browser.new_page(viewport={"width": 1500, "height": 1300})
+        page = browser.new_context(viewport={"width": 1500, "height": 1300},
+                                   storage_state=session if session and session.exists() else None).new_page()
+        # The release notes of Open WebUI open once, whenever they like; they are closed before the next action.
+        page.add_locator_handler(page.get_by_role("button", name="Okay, Let's Go!"), lambda button: button.click())
         try:
             result = {"train": train, "models": models, "chat": chat}[step](page, **options)
+            result["marks"] = MARKS
+            # Open WebUI renews the session while it is used; the next step starts with the newest one.
+            if session:
+                page.context.storage_state(path=session)
         finally:
             page.screenshot(path=SHOTS / f"{step}.png")
             browser.close()

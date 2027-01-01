@@ -2,7 +2,6 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -11,10 +10,10 @@ import unittest
 from unittest.mock import patch
 
 from loaf import luntu, transfer
+from loaf.testgroups import optional
 from tests import TESTS_DIR
 
 WHEELS = ("aiohttp-3.11.16", "httpx-0.28.1", "open_terminal-0.17.20")
-WHEEL_CACHE_CHECK = os.environ.get("RUN_OFFLINE_WHEEL_CHECK") == "1"
 
 
 # RST-3, RST-5
@@ -85,7 +84,7 @@ class RestoreDestinationTests(unittest.TestCase):
 
 
 # The old live restore check's offline resolution against the checkout's real wheel cache (RST-3, RST-5).
-@unittest.skipUnless(WHEEL_CACHE_CHECK, "Set RUN_OFFLINE_WHEEL_CHECK=1 to resolve the restored real wheel cache offline.")
+@optional("docker")
 class OfflineWheelRestoreTests(unittest.TestCase):
     # Resolve one restored test requirements file from its restored wheels with no index or network.
     def resolve(self, install_cache):

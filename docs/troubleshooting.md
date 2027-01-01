@@ -42,6 +42,10 @@ mean it is idle/unloaded. CPU offload can occur when weights, KV cache, buffers
 and other GPU applications exceed VRAM. Reduce context or use a smaller model;
 see [the hardware estimates](models.md).
 
+A chat that fails with `device kernel image is invalid` found a damaged [GPU kernel
+cache](configuration.md#gpu-kernel-cache). Stop Ollama with `loaf stop`, clear the cache with
+`loaf docker prune --cache` and start again; the first answer of each model then takes longer.
+
 [CPU serving](launcher.md#serve-on-cpu) · [Debian setup](debian.md) ·
 [Ollama build selection](configuration.md#select-an-ollama-build-recipe)
 

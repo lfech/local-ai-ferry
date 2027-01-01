@@ -14,6 +14,11 @@ x-ollama-gpu: &ollama-gpu
     OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-${LOAF_INI_CONTEXT_LENGTH:-16384}}
     OLLAMA_STARTUP_TIMEOUT: ${OLLAMA_STARTUP_TIMEOUT:-${LOAF_INI_STARTUP_TIMEOUT:-60}}
     CUDA_VISIBLE_DEVICES:
+    # The CUDA build ships its kernels as PTX, which the driver compiles for the GPU on first use. Its cache stays in
+    # the model volume beside the store, so a new container starts warm; no export or backup takes cache/. The start
+    # wrapper clears it after a run that did not stop cleanly. 4 GiB is the driver's limit; docker prune --cache clears it.
+    CUDA_CACHE_PATH: /ollama/cache/cuda
+    CUDA_CACHE_MAXSIZE: "4294967296"
   # The NVIDIA driver and runtime belong on the Docker host.
   # Every supported Compose release reserves devices this way; `gpus: all` beside it would request them twice.
   deploy:

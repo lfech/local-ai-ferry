@@ -180,7 +180,7 @@ MODULES = [
      "params": [_p("ratio", "float", 0.1, "Settled at", "A matrix settles when its smoothed mean absolute gradient "
                    "falls below this share of its largest value.", 0.0, 1.0),
                 _p("start", "float", 0.55, "Earliest", "No matrix freezes before this share of the run (the paper's "
-                   "α).", 0.0, 1.0),
+                   "α); the forgetting budget is checked from the monitor's first reading on.", 0.0, 1.0),
                 _p("smoothing", "float", 0.9, "Smoothing", "Weight of the past in the smoothed gradient.", 0.0,
                    0.999),
                 _p("every", "int", 0, "Every N steps", "How often to decide; 0 follows logging_steps.", 0, 100000),
@@ -410,6 +410,50 @@ COSTS = {
     "graft": "Writes a complete model after training",
     "mix-merge": "Several complete runs",
 }
+# For which model sizes a module helps, for Luntu's selector: `helps` the parameter range where outside evidence shows
+# it (the paper the size comes from is `source`), `tested` what Lotse measured, `rating` the outside evidence as
+# docs/reports/evidence.md rates it (strong, medium, weak, contradicted; none for instruments, which it does not rate).
+# Compiled from evidence.md, c1.md, r1.md and triage-1.md; no range is guessed.
+SCALE = {
+    "statistics": {"helps": "no outside evidence (an instrument)", "tested": "0.6B LoRA: serves M3, M5, M11 (C1)",
+                   "rating": "none", "source": "https://arxiv.org/abs/2612.02912"},
+    "monitor": {"helps": "no outside evidence (an instrument)", "tested": "0.6B LoRA: fails (R1)",
+                "rating": "none", "source": "https://arxiv.org/abs/2610.37719"},
+    "lean-loss": {"helps": "2B, memory (Gemma 2); speed only on large multi-GPU setups",
+                  "tested": "0.6B LoRA: passes, same loss, 0.71× step time (C1)", "rating": "strong",
+                  "source": "https://arxiv.org/abs/2411.09009"},
+    "curvature-init": {"helps": "size not stated (ULoRA, preprint)", "tested": "0.6B LoRA: passes (C1)",
+                       "rating": "weak", "source": "https://arxiv.org/abs/2607.26247"},
+    "replay": {"helps": "405M–9.6B, full training", "tested": "0.6B LoRA: passes (R1)", "rating": "strong",
+               "source": "https://arxiv.org/abs/2403.08763"},
+    "spaced-replay": {"helps": "size not stated", "tested": "not built (planned)", "rating": "weak",
+                      "source": "https://arxiv.org/abs/2608.17530"},
+    "replay-on-demand": {"helps": "size not stated", "tested": "not built (planned)", "rating": "weak",
+                         "source": "https://arxiv.org/abs/2609.40089"},
+    "input-projection": {"helps": "1B LoRA (Llama-3.2, authors only)", "tested": "0.6B LoRA: passes (C1)",
+                         "rating": "medium", "source": "https://arxiv.org/abs/2612.02912"},
+    "dual-null": {"helps": "1.7B–3B, instruct-model safety only", "tested": "not built (planned)", "rating": "medium",
+                  "source": "https://arxiv.org/abs/2612.25563"},
+    "head-epsilon": {"helps": "160M–12B, full training (authors only)", "tested": "not tested yet (T3)",
+                     "rating": "weak", "source": "https://arxiv.org/abs/2610.09835"},
+    "proximal-distillation": {"helps": "size not stated; doubtful at 0.6B", "tested": "not built (planned)",
+                              "rating": "weak", "source": "https://arxiv.org/abs/2609.24646"},
+    "speculative-distillation": {"helps": "size not stated; doubtful at 0.6B", "tested": "not built (planned)",
+                                 "rating": "weak", "source": "https://arxiv.org/abs/2611.12016"},
+    "settle-stop": {"helps": "8B–14B LoRA, about 10 % less time (authors only)", "tested": "0.6B LoRA: fails (R1)",
+                    "rating": "weak", "source": "https://arxiv.org/abs/2509.01842"},
+    "terminal-averaging": {"helps": "size not stated (pre-training from scratch)", "tested": "0.6B LoRA: fails (R1)",
+                           "rating": "weak", "source": "https://arxiv.org/abs/2609.25482"},
+    "fisher-pullback": {"helps": "1B, full training (authors only)", "tested": "0.6B LoRA: passes (C1)",
+                        "rating": "weak", "source": "https://arxiv.org/abs/2612.44069"},
+    "graft": {"helps": "4B and up; small or none at 1B (Shadow-FT)", "tested": "not tested yet (T4)",
+              "rating": "strong", "source": "https://arxiv.org/abs/2505.12716"},
+    "mix-merge": {"helps": "large scale only, size not stated", "tested": "not built (planned)", "rating": "weak",
+                  "source": "https://arxiv.org/abs/2612.34421"},
+}
+SCALE_RATINGS = ("strong", "medium", "weak", "contradicted", "none")
+# An admin plugin that states nothing about model sizes.
+PLUGIN_SCALE = {"helps": "not stated by the plugin", "tested": "not tested by Lotse", "rating": "none", "source": ""}
 # Backend features that a module needs beyond what its hooks, methods and commands imply (`needs` below adds those;
 # `complete` generates each module's `needs` and `backends`): optimizer_regroup changes the optimizer's parameter
 # groups or reads its state, model_forward runs the model inside a step (the monitor for its measured KL).
@@ -419,7 +463,8 @@ READS_REFERENCE = {"statistics", "monitor", "replay"}
 # The values that modules add to MS-SWIFT's training log.
 METRICS = {
     "lotse_kl": {"label": "Forgetting, measured", "unit": "nats per token", "module": "monitor",
-                 "help": "KL divergence from the start model on the test part of the reference text"},
+                 "help": "KL divergence from the start model on the tune part of the reference text, which the "
+                         "evaluation does not read"},
     "lotse_predicted_kl": {"label": "Forgetting, predicted", "unit": "nats per token", "module": "monitor",
                            "help": "Predicted from the reference statistics: ½ tr(G ΔW Σ ΔWᵀ), summed over the layers"},
     "lotse_token_acc": {"label": "Token accuracy", "unit": "share", "module": "lean-loss",
@@ -549,7 +594,8 @@ def missing(entry: dict, backend: str) -> list:
 
 def complete(entry: dict) -> dict:
     """The module with its generated `needs`, `backends` (the training backends whose hooks and features cover it),
-    `lacks` (each other training backend: why not) and `sets`."""
+    `lacks` (each other training backend: why not) and `sets`, and a `scale` if it has none (a plugin)."""
+    entry.setdefault("scale", dict(PLUGIN_SCALE))
     entry["needs"] = needs(entry)
     entry["backends"], entry["lacks"] = [], {}
     for name in training_backends():
@@ -607,6 +653,7 @@ for _module in MODULES:
     _module["source"] = "lotse"
     _module["pros"], _module["cons"] = NOTES[_module["id"]]["pros"], NOTES[_module["id"]]["cons"]
     _module["cost"] = COSTS[_module["id"]]
+    _module["scale"] = SCALE[_module["id"]]
     _module["reads_reference"] = _module["id"] in READS_REFERENCE
     _module["needs"] = list(NEEDS.get(_module["id"], []))
     complete(_module)

@@ -35,6 +35,7 @@ export const THIRD_PARTY: Group[] = [
 			{ name: 'MS-SWIFT', use: 'Training and evaluation', license: 'Apache-2.0', url: 'https://github.com/modelscope/ms-swift/blob/main/LICENSE' },
 			{ name: 'PyTorch', use: 'Training', license: 'BSD-3-Clause', url: 'https://github.com/pytorch/pytorch/blob/main/LICENSE' },
 			{ name: 'Transformers', use: 'Training', license: 'Apache-2.0', url: 'https://github.com/huggingface/transformers/blob/main/LICENSE' },
+			{ name: 'Liger-Kernel 0.8.7', use: 'Fused training kernels (GPU)', license: 'BSD-2-Clause', url: 'https://github.com/linkedin/Liger-Kernel/blob/v0.8.7/LICENSE', review: 'Its NOTICE file names code derived from Unsloth (Apache-2.0) and Triton (MIT).' },
 			{ name: 'Docling', use: 'Reading documents', license: 'MIT', url: 'https://github.com/docling-project/docling/blob/main/LICENSE' },
 			{ name: 'Data-Juicer', use: 'Cleaning text', license: 'Apache-2.0', url: 'https://github.com/datajuicer/data-juicer/blob/main/LICENSE' },
 			{ name: 'Gitleaks', use: 'Finding secrets in sources', license: 'MIT', url: 'https://github.com/gitleaks/gitleaks/blob/master/LICENSE' },

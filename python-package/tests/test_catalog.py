@@ -1,17 +1,17 @@
 # test_catalog.py - Opt-in checks that the pinned example models exist at Hugging Face.
 # The checks read repository listings only; they never download model weights.
-# Set RUN_CATALOG_TESTS=1 before discovery; default tests perform no network I/O.
+# They are in the network part: loaf test network test_catalog. Other tests perform no network I/O.
 """Small optional Hugging Face listing requests for every shipped model list."""
 from concurrent.futures import ThreadPoolExecutor
-import os
 import unittest
 
 from loaf import models
+from loaf.testgroups import optional
 from tests import ROOT, TESTS_DIR
 
 
 # --- Pinned commits of the public example lists ---
-@unittest.skipUnless(os.environ.get('RUN_CATALOG_TESTS') == '1', 'Set RUN_CATALOG_TESTS=1 for public Hugging Face listing checks.')
+@optional("network")
 class CatalogTests(unittest.TestCase):
     # Every pinned chat model has exactly one GGUF file with an LFS checksum, and every research model its weights.
     def test_every_example_resolves_to_pinned_files(self):

@@ -8,6 +8,7 @@ exported GGUF and answers a chat request.
 The model is downloaded once on the test host at its pinned revision. It declares no license and serves this test only.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -23,11 +24,10 @@ from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from loaf import training
+from loaf.testgroups import optional
 from tests import DATA
 from tests.docker_support import TEST_TAG
 
-DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
-CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
 # A prebuilt worker image per variant, such as a disposable build's; by default the test builds its own tagged copy.
 IMAGE_OVERRIDES = {"loaf-swift-cpu": os.environ.get("LOAF_TEST_SWIFT_CPU_IMAGE"),
                    "loaf-swift-cuda": os.environ.get("LOAF_TEST_SWIFT_CUDA_IMAGE")}
@@ -40,14 +40,18 @@ FILES = ("added_tokens.json", "chat_template.jinja", "config.json", "generation_
 TEMPLATE = "qwen3"
 QUESTIONS = (("What is the ferry's name?", "Local AI Ferry."), ("Which tool trains models?", "MS-SWIFT."),
              ("Which tool serves chat models?", "Ollama."))
+# One answer per model named on the command line, as one JSON list.
 OLLAMA_CHAT = dedent("""\
     import json, sys
     from urllib.request import Request, urlopen
 
-    request = Request("http://127.0.0.1:11434/api/chat", data=json.dumps({
-        "model": "exported", "stream": False, "options": {"temperature": 0, "num_predict": 16},
-        "messages": [{"role": "user", "content": "What is the ferry's name?"}]}).encode())
-    print(json.dumps(json.load(urlopen(request))))
+    answers = []
+    for model in sys.argv[1:]:
+        request = Request("http://127.0.0.1:11434/api/chat", data=json.dumps({
+            "model": model, "stream": False, "options": {"temperature": 0, "num_predict": 16},
+            "messages": [{"role": "user", "content": "What is the ferry's name?"}]}).encode())
+        answers.append(json.load(urlopen(request)))
+    print(json.dumps(answers))
     """)
 
 
@@ -63,16 +67,17 @@ def sha256(path):
 
 
 class SwiftWorkspace:
-    """The mounts of the worker: a read-only model folder, a ui/ folder that training writes, and exports/."""
+    """The mounts of the worker: a read-only model folder, a ui/ folder that training writes, and exports/. The model is
+    a copy of the class's one download."""
 
-    def __init__(self, test):
+    def __init__(self, test, cleanup=None):
         self.root = Path(tempfile.mkdtemp(prefix="loaf-swift-test-"))
-        test.addCleanup(self.remove)
+        (cleanup or test.addCleanup)(self.remove)
         self.models, self.datasets, self.ui, self.exports = (self.root / name
                                                              for name in ("models", "datasets", "ui", "exports"))
         for folder in (self.models, self.datasets, self.ui, self.exports):
             folder.mkdir()
-        self.prepare_model()
+        shutil.copytree(test.model, self.models / "tiny")
         rows = [{"messages": [{"role": "user", "content": q}, {"role": "assistant", "content": a}]}
                 for q, a in QUESTIONS * 4][:10]
         (self.datasets / "train.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
@@ -90,8 +95,9 @@ class SwiftWorkspace:
     def remove(self):
         shutil.rmtree(self.root, ignore_errors=True)
 
-    def prepare_model(self):
-        folder = self.models / "tiny"
+    @staticmethod
+    def prepare_model(folder):
+        """Download the model at its pinned revision and write its loaf-model.json."""
         folder.mkdir()
         files = {}
         for name in FILES:
@@ -116,6 +122,11 @@ class SwiftWorkspace:
                  "--max_steps", "2", "--save_steps", "1", "--save_total_limit", "1", "--per_device_train_batch_size", "1",
                  "--max_length", "128", "--torch_dtype", "float32", "--split_dataset_ratio", "0", "--report_to", "none",
                  "--use_hf", "true", "--learning_rate", "1e-5", ui_writable=True)
+        return next(self.ui.glob(f"output-{tuner}/*/checkpoint-2")).relative_to(self.ui).as_posix()
+
+    def add_training(self, other, tuner):
+        """Copy the plain training of another workspace, which train(image, tuner) would repeat bit for bit."""
+        shutil.copytree(other.ui / f"output-{tuner}", self.ui / f"output-{tuner}", symlinks=True)
         return next(self.ui.glob(f"output-{tuner}/*/checkpoint-2")).relative_to(self.ui).as_posix()
 
     def export(self, image, checkpoint, name, *args):
@@ -145,20 +156,40 @@ class SwiftWorkerCase(unittest.TestCase):
             cls.image = f"loaf/swift:test-{uuid4().hex[:8]}"
             docker("build", "--target", cls.TARGET, "--tag", cls.image, str(DATA / "docker" / "swift"), timeout=3600)
             cls.addClassCleanup(subprocess.run, ["docker", "image", "rm", cls.image], capture_output=True)
+        # One download serves every case; each workspace works on a copy.
+        folder = Path(tempfile.mkdtemp(prefix="loaf-swift-model-"))
+        cls.addClassCleanup(shutil.rmtree, folder, True)
+        cls.model = folder / "tiny"
+        SwiftWorkspace.prepare_model(cls.model)
+        cls.plain = {}
+
+    def plain_training(self, workspace, tuner):
+        """A plain two-step training of the tuner: the first case that needs it trains, later ones get a copy."""
+        if tuner not in self.plain:
+            source = SwiftWorkspace(self, self.addClassCleanup)
+            source.train(self.image, tuner)
+            type(self).plain[tuner] = source
+        return workspace.add_training(self.plain[tuner], tuner)
 
 
 # RES-4
-@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 for the CPU research worker gate.")
+@optional("cpu")
 class SwiftCpuEndToEndTests(SwiftWorkerCase):
     __test__ = True
     TARGET = "loaf-swift-cpu"
 
     def test_lora_and_full_checkpoints_export_and_chat_in_ollama(self):
         workspace = SwiftWorkspace(self)
-        lora = workspace.train(self.image, "lora")
-        full = workspace.train(self.image, "full")
+        # The two trainings, and then the two exports, write folders of their own and run side by side.
+        with ThreadPoolExecutor(2) as pool:
+            full = pool.submit(workspace.train, self.image, "full")
+            lora = self.plain_training(workspace, "lora")
+            full = full.result()
+            # A full-parameter checkpoint is converted as it is; a K-quantization goes through llama-quantize.
+            exported = pool.submit(workspace.export, self.image, full, "full", "--quantization", "Q4_K_M")
+            workspace.export(self.image, lora, "lora")
+            exported.result()
 
-        workspace.export(self.image, lora, "lora")
         export = workspace.read("lora", "export-manifest.json")
         gguf = workspace.exports / "lora" / "model.gguf"
         self.assertEqual(export["gguf"]["sha256"], sha256(gguf))
@@ -171,12 +202,9 @@ class SwiftCpuEndToEndTests(SwiftWorkerCase):
         self.assertEqual(export["quantization"], "Q8_0")
         self.assertRegex(export["converter"]["llama.cpp"], r"^[0-9a-f]{40}$")
         self.assertFalse((workspace.exports / "lora/merged").exists())
-        self.assertTrue(self.chat_in_ollama(gguf)["message"]["content"])
-
-        # A full-parameter checkpoint is converted as it is; a K-quantization goes through llama-quantize.
-        workspace.export(self.image, full, "full", "--quantization", "Q4_K_M")
         self.assertEqual(workspace.read("full", "export-manifest.json")["quantization"], "Q4_K_M")
-        self.assertTrue(self.chat_in_ollama(workspace.exports / "full" / "model.gguf")["message"]["content"])
+        for answer in self.chat_in_ollama(gguf, workspace.exports / "full" / "model.gguf"):
+            self.assertTrue(answer["message"]["content"])
 
     def test_evaluation_in_training_and_the_measurement_of_the_export_run_offline(self):
         """MS-SWIFT evaluates each checkpoint with EvalScope on custom datasets without any download (BLEU needs the
@@ -246,33 +274,37 @@ class SwiftCpuEndToEndTests(SwiftWorkerCase):
         name = f"{network}-ollama"
         self.addCleanup(subprocess.run, ["docker", "rm", "-f", name], capture_output=True)
         script = ("OLLAMA_HOST=0.0.0.0:11434 ollama serve >/tmp/serve.log 2>&1 & "
-                  "export OLLAMA_HOST=127.0.0.1:11434; for i in $(seq 60); do ollama list >/dev/null 2>&1 && break; sleep 1; done; "
+                  "export OLLAMA_HOST=127.0.0.1:11434; "
+                  "for i in $(seq 300); do ollama list >/dev/null 2>&1 && break; sleep 0.2; done; "
                   "ollama create exported -f /gguf/Modelfile && touch /tmp/ready; wait")
         docker("run", "-d", "--name", name, "--network", network, "--network-alias", "ollama-offline", "--entrypoint", "sh",
                "-v", f"{folder}:/gguf:ro", OLLAMA_IMAGE, "-c", script)
-        for _ in range(120):
+        deadline = time.monotonic() + 120
+        while time.monotonic() < deadline:
             if subprocess.run(["docker", "exec", name, "test", "-e", "/tmp/ready"], capture_output=True).returncode == 0:
                 return
-            time.sleep(1)
+            time.sleep(0.2)
         self.fail(docker("logs", name))
 
-    def chat_in_ollama(self, gguf):
-        """Import the GGUF into a disposable offline Ollama container and ask it one question."""
+    def chat_in_ollama(self, *ggufs):
+        """Import the GGUFs into one disposable offline Ollama container and ask each the same question."""
         folder = Path(tempfile.mkdtemp(prefix="loaf-swift-ollama-"))
         self.addCleanup(shutil.rmtree, folder, True)
-        shutil.copy(gguf, folder / "model.gguf")
-        (folder / "Modelfile").write_text("FROM /gguf/model.gguf\n", encoding="utf-8")
-        (folder / "chat.py").write_text(OLLAMA_CHAT, encoding="utf-8")
         script = ("ollama serve >/tmp/serve.log 2>&1 & "
-                  "for i in $(seq 60); do ollama list >/dev/null 2>&1 && break; sleep 1; done; "
-                  "ollama create exported -f /gguf/Modelfile >/dev/null && python3 /gguf/chat.py")
+                  "for i in $(seq 300); do ollama list >/dev/null 2>&1 && break; sleep 0.2; done")
+        for number, gguf in enumerate(ggufs):
+            shutil.copy(gguf, folder / f"model-{number}.gguf")
+            (folder / f"Modelfile-{number}").write_text(f"FROM /gguf/model-{number}.gguf\n", encoding="utf-8")
+            script += f" && ollama create exported-{number} -f /gguf/Modelfile-{number} >/dev/null"
+        (folder / "chat.py").write_text(OLLAMA_CHAT, encoding="utf-8")
+        script += " && python3 /gguf/chat.py " + " ".join(f"exported-{number}" for number in range(len(ggufs)))
         output = docker("run", "--rm", "--network", "none", "--entrypoint", "sh", "-v", f"{folder}:/gguf:ro",
                         OLLAMA_IMAGE, "-c", script, timeout=600)
         return json.loads(output.strip().splitlines()[-1])
 
     def test_rejections_leave_the_exports_and_ui_unchanged(self):
         workspace = SwiftWorkspace(self)
-        lora = workspace.train(self.image, "lora")
+        lora = self.plain_training(workspace, "lora")
         workspace.export(self.image, lora, "kept")
         before = sorted(str(path.relative_to(workspace.root)) for path in workspace.root.rglob("*")
                         if "models" not in path.relative_to(workspace.root).parts[:1])

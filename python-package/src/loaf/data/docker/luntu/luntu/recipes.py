@@ -202,9 +202,8 @@ BUILTIN_PRESETS: list[dict] = [
     # A bundle of Lotse modules without MS-SWIFT arguments of its own (LTS-5). Built-in presets carry no reference text
     # and are listed only while every module of theirs is marked ready in the manifest (rule 8).
     {"name": "Protect knowledge", "commands": ("pt", "sft", "rlhf"), "overrides": {},
-     "lotse": {"modules": {"input-projection": {}, "fisher-pullback": {}, "monitor": {}, "statistics": {}},
-               "reference": None},
-     "description": "Lotse: protected input directions, Fisher pull-back and the side-effect monitor."},
+     "lotse": {"modules": {"input-projection": {}, "fisher-pullback": {}, "statistics": {}}, "reference": None},
+     "description": "Lotse: protected input directions and Fisher pull-back, both from the reference statistics."},
 ]
 
 

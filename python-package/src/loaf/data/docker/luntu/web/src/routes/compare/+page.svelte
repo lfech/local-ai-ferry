@@ -79,8 +79,7 @@
 		{ title: 'Loss', pick: (m: Metric) => m.loss },
 		{ title: 'Eval loss', pick: (m: Metric) => m.eval?.loss },
 		{ title: 'Token accuracy', pick: (m: Metric) => m.token_acc, format: percent },
-		{ title: 'Learning rate', pick: (m: Metric) => m.lr, format: (v: number) => (v === 0 ? '0' : v.toExponential(1)) },
-		{ title: 'Forgetting: KL to the start model on the reference text', pick: (m: Metric) => m.lotse_kl }
+		{ title: 'Learning rate', pick: (m: Metric) => m.lr, format: (v: number) => (v === 0 ? '0' : v.toExponential(1)) }
 	].map((c) => ({ ...c, points: series('a', c.pick), marks: series('b', c.pick) })).filter((c) => c.points.length || c.marks.length));
 
 	const names = $derived<[string, string]>([`A · ${a}`, `B · ${b}`]);
@@ -94,16 +93,13 @@
 			{ name: 'Train token accuracy', values: of((r) => r.final?.token_acc), low: null, text: percent },
 			{ name: 'Eval loss at the end', values: of((r) => r.final?.eval?.loss), low: true, text: (v: number) => num(v) },
 			{ name: 'Best eval loss', values: of((r) => r.final?.best?.value), low: true, text: (v: number) => num(v) },
-			{ name: 'Step of the best evaluation', values: of((r) => r.final?.best?.step), low: null, text: (v: number) => String(v) },
-			{ name: 'KL to the start model at the end', values: (['a', 'b'] as const).map((side) => [...curves[side]].reverse().find((m) => m.lotse_kl !== undefined)?.lotse_kl ?? null), low: true, kl: true, text: (v: number) => num(v) }
+			{ name: 'Step of the best evaluation', values: of((r) => r.final?.best?.step), low: null, text: (v: number) => String(v) }
 		].filter((row) => row.values.some((v) => v !== null));
 	});
 	// Eval losses say which step did better only when both were measured on the same data.
 	const wins = (row: { values: (number | null)[]; low: boolean | null }, i: number) => {
 		const [x, y] = [row.values[i], row.values[1 - i]];
-		// The KL says which forgot less only when both measured it on the same reference text.
-		const same = 'kl' in row ? !!data?.a.lotse?.reference && data?.a.lotse?.reference === data?.b.lotse?.reference : data?.same.datasets;
-		return row.low && same && x !== null && y !== null && x < y;
+		return row.low && data?.same.datasets && x !== null && y !== null && x < y;
 	};
 	const shown = (v: unknown) => (v === null || v === undefined ? 'not set' : typeof v === 'object' ? JSON.stringify(v) : String(v));
 	// Lotse: one row per slot and one for the reference text, where the two steps differ (LTS-8).

@@ -54,7 +54,6 @@
 		{ label: 'Epoch', raw: (c) => c.epoch },
 		{ label: 'Train loss', raw: (c) => c.train_loss },
 		{ label: 'Train token acc', raw: (c) => c.token_acc, more: true },
-		{ label: 'KL', raw: (c) => c.lotse_kl },
 		...keys.map((k) => ({ label: evalLabel(k), raw: (c: Checkpoint) => c.eval?.[k] })),
 		{ label: 'Learning rate', raw: (c) => c.lr, more: true },
 		{ label: 'Grad norm', raw: (c) => c.grad_norm, more: true },

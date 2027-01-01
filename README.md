@@ -10,12 +10,14 @@
 
 <div align="center">
 
-[![CLI baseline · 2026-12-29 01:38 — 1057/1057 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
-[![GPU/CPU inference · 2026-12-29 01:38 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
-[![Core services · 2026-12-29 01:38 — 55/55 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)<br>
-[![Optional services · 2026-12-29 01:38 — 16/16 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
-[![Research · 2026-12-29 01:38 — 596/596 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
+[![Baseline · not run yet](docs/badges/baseline.svg)](docs/records/testing.md)
+[![Slow · not run yet](docs/badges/slow.svg)](docs/records/testing.md)
+[![Docker · not run yet](docs/badges/docker.svg)](docs/records/testing.md)
+[![Network · not run yet](docs/badges/network.svg)](docs/records/testing.md)<br>
+[![CPU workflows · not run yet](docs/badges/cpu.svg)](docs/records/testing.md)
+[![GPU workflows · not run yet](docs/badges/gpu.svg)](docs/records/testing.md)
 [![Browser Workflow · 2026-12-29 01:38 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-29-013823-0100--test-badge-run)
+[![Power loss · not run yet](docs/badges/power-loss.svg)](docs/records/testing.md)
 
 </div>
 
@@ -225,7 +227,9 @@ Third-party components carry their own license terms.
 
 ## Badges refresh
 
-Run `loaf test -v --badges` to refresh the badges whose suites run.
+Run `loaf test all --badges` to refresh the badge of every part, or name the parts that ran, such as
+`loaf test baseline slow --badges`. A badge that says *not run yet* belongs to a part that no badge run has
+covered since the parts replaced the earlier suites.
 
 [Test groups and GitHub Actions](docs/specification/testing.md#readme-test-badges)
 
@@ -248,7 +252,8 @@ Run `loaf test -v --badges` to refresh the badges whose suites run.
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
 | [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
 | [Research](docs/research.md) | MS-SWIFT training and evaluation in the web UI, export of checkpoints as chat models and their measurement through Ollama |
-| [Lotse in Luntu](docs/proposals/lotse-in-luntu.md) | Where Lotse's training modules sit in Luntu's workflow, and the drafted specification wording that awaits approval |
+| [Lotse in Luntu](docs/proposals/lotse-in-luntu.md) | Where Lotse's training modules sit in Luntu's workflow and the backend choice, with the reasons behind requirements section 9.5 |
+| [Next milestone](docs/proposals/next-milestone.md) | Merge checklist for loaf 0.18.0 and milestone K1, knowledge you can measure on your own data, for the author's review |
 | [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat traces |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
@@ -280,6 +285,10 @@ Where Local AI Ferry may go next, and what became of earlier ideas. If you would
 | Proposal | What it is about |
 | --- | --- |
 | [Advanced training](docs/proposals/advanced-training.md) | Teach a model your own knowledge base and show that it beats plain retrieval |
+| [Lotse in loaf](docs/proposals/lotse-monorepo.md) | Lotse's source, docs and history moved into loaf's `lotse/` folder, in place of the vendored copy, and the Lotse repository retired |
+| [Test selection](docs/proposals/test-selection.md) | Tests in semantic groups, a 0.5 s baseline, optional parts instead of the `RUN_*_TESTS` switches, and runtime limits for `loaf test` |
+| [Fast end-to-end tests](docs/proposals/fast-e2e-tests.md) | Power-loss resets at the named on-disk states of import and export, run in parallel, and a small default and a full release profile for the power-loss and browser tests |
+| [Knowledge base](docs/proposals/knowledge-base.md) | A knowledge base that Luntu builds from your datasets and Open WebUI searches in chat, the retrieval baseline for training, and which documents go to training or to the knowledge base |
 | [Agent settings](docs/proposals/done/open-webui-agent-settings.md) | Agent-capable Open WebUI defaults for local models |
 | [Research author test](docs/proposals/done/llm-research/author-test.md) | The research path walked step by step on a GPU host, with a results table |
 

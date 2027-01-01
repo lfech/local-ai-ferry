@@ -1,11 +1,19 @@
 """Walk the whole workflow in a real browser: chat with tools, train, export, update, keep and remove a model.
 
 The test starts a deployment of its own, trains in Luntu, loaf's research UI, chats in Open WebUI and changes models
-only with loaf commands. workflow_browser.py holds the browser steps, which run in Microsoft's Playwright image.
+only with loaf commands. workflow_browser.py holds the browser steps, which run one after the other in one container of
+Microsoft's Playwright image.
+
+The small profile, the default, imports the two pinned models with loaf model import from a cache in data/tests/cache/,
+which its first run fills from Hugging Face and loaf clean removes. The full profile (loaf test browser --full, for a
+release) downloads them with loaf download models, as a user does. The Playwright image is kept between runs as
+loaf-workflow-browser:HASH, which loaf clean removes too. The durations of every loaf command and browser step, with the
+milestones of each step, go to loaf-browser-workflow-timings.log in the folder for kept test files.
 """
 
 import atexit
 from functools import wraps
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,16 +26,21 @@ import tempfile
 import time
 import unittest
 
-from tests import KEPT, TESTS_DIR
+from loaf import models, testgroups
+from loaf.testgroups import optional
+from tests import CACHE, KEPT, TESTS_DIR
 from tests.docker_support import DOCKER_COMPOSE, command
 from tests.test_docker_gpu import MODEL_GPU, MODEL_SCRATCH, model_scratch_directory
 from tests.test_docker_native_accounts import free_port
 from tests.webui_chat import WebUIChat
 
-# The image holds the browsers and their libraries, but not the Python package.
+# The image holds the browsers and their libraries, but not the Python package. It is kept between runs under a tag of
+# the hash of its Dockerfile, which the test cache records for loaf clean.
 DOCKERFILE = """FROM mcr.microsoft.com/playwright/python:v1.66.0-noble
 RUN pip install --no-cache-dir --break-system-packages playwright==1.66.0
 """
+BROWSER_IMAGE = f"loaf-workflow-browser:{hashlib.sha256(DOCKERFILE.encode()).hexdigest()[:12]}"
+TIMINGS = KEPT / "loaf-browser-workflow-timings.log"
 BASE, RESEARCH = "granite-4.0-h-350m:latest", "qwen2.5-0.5b-instruct"
 QUESTION = "What is the ferry's name?"
 FACTS = (json.dumps({"messages": [{"role": "user", "content": QUESTION},
@@ -55,6 +68,7 @@ namespace = {namespace}
 [luntu]
 port = {ui}
 """
+# The models of the full profile; the small one imports the same files from the cache.
 MODELS = """[models.chat.granite]
 name = granite-4.0-h-350m
 model_gguf = hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M
@@ -65,14 +79,37 @@ revision_safetensors = 7ae557604adf67be50417f59c2c2f167def9a775
 """
 
 
+def cached_models():
+    """The GGUF file and the research folder of MODELS in the test cache, fetched from Hugging Face on the first run.
+
+    The folder is named by the hash of MODELS, so a new revision fetches anew; loaf's own download checks each file."""
+    folder = CACHE / f"browser-{hashlib.sha256(MODELS.encode()).hexdigest()[:12]}"
+    chat, research = folder / "chat/granite.gguf", folder / f"research/{RESEARCH}"
+    if not folder.is_dir():
+        CACHE.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".browser-", dir=CACHE) as partial, \
+                tempfile.NamedTemporaryFile("w", suffix=".ini") as ini:
+            ini.write(MODELS)
+            ini.flush()
+            for entry in models.file_entries(Path(ini.name)):
+                if isinstance(entry, models.ChatModel):
+                    models.download_chat(entry, Path(partial))
+                else:
+                    models.download_research(entry, Path(partial))
+            Path(partial).rename(folder)
+    return chat, research
+
+
 # A step builds on the steps before it, so a failure skips the rest. It keeps the screenshots and logs.
 def step(test):
     @wraps(test)
     def run(self):
         if self.failed:
             self.skipTest("An earlier step failed.")
+        started = time.monotonic()
         try:
             test(self)
+            self.timing(test.__name__, started)
         except BaseException:
             type(self).failed = True
             kept = tempfile.mkdtemp(prefix="loaf-browser-workflow-", dir=KEPT)
@@ -93,7 +130,7 @@ def step(test):
     return run
 
 
-@unittest.skipUnless(os.environ.get("RUN_BROWSER_TESTS") == "1", "Set RUN_BROWSER_TESTS=1 for the browser workflow on a GPU.")
+@optional("browser")
 class BrowserWorkflowTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, MODEL_SCRATCH, MODEL_GPU)
     fixed_order = True
@@ -101,9 +138,12 @@ class BrowserWorkflowTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        with open(TIMINGS, "a", encoding="utf-8") as log:
+            log.write(f"# {time.strftime('%Y-%m-%d %H:%M:%S')} browser workflow\n")
         folder = Path(tempfile.mkdtemp(prefix="loaf-browser-", dir=model_scratch_directory()))
         cls.namespace = f"browser-{secrets.token_hex(4)}"
-        cls.browser_image = f"loaf-workflow-browser:{cls.namespace}"
+        cls.full = testgroups.FULL
+        cls.browser_container = f"loaf-workflow-browser-{cls.namespace}"
         cls.folder, cls.project, cls.shots = folder, folder / "project", folder / "screenshots"
         data = folder / "data"
         for path in (cls.project / "config", data, cls.shots):
@@ -120,7 +160,7 @@ class BrowserWorkflowTests(unittest.TestCase):
         (cls.project / "config/luntu.ini").write_text(SETTINGS.format(webui=webui, data=data), encoding="utf-8")
         (cls.project / "config/cli.ini").write_text(
             CLI_SETTINGS.format(namespace=cls.namespace, ui=ui), encoding="utf-8")
-        (cls.project / "config/models.ini").write_text(MODELS, encoding="utf-8")
+        (cls.project / "config/models.ini").write_text(MODELS if cls.full else "", encoding="utf-8")
         (data / "first.jsonl").write_text(FACTS, encoding="utf-8")
         (data / "second.jsonl").write_text(FACTS.replace("Local AI Ferry", "Blue Heron"), encoding="utf-8")
 
@@ -131,7 +171,7 @@ class BrowserWorkflowTests(unittest.TestCase):
         try:
             cls.loaf("stop", check=False)
             cls.loaf("docker", "rm", "all", "--force")
-            subprocess.run(["docker", "image", "rm", cls.browser_image], check=False, capture_output=True)
+            subprocess.run(["docker", "rm", "--force", cls.browser_container], check=False, capture_output=True)
         finally:
             shutil.rmtree(cls.folder, ignore_errors=True)
 
@@ -140,18 +180,45 @@ class BrowserWorkflowTests(unittest.TestCase):
         # loaf test exports the checkout's GPU settings, which would override those of this project.
         env = {name: value for name, value in os.environ.items()
                if name not in ("GPU_BACKEND", "GPU_PLATFORM", "ROCDXG_DIR")}
+        started = time.monotonic()
         result = subprocess.run([sys.executable, "-m", "loaf", "--project-dir", cls.project, *arguments], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
-        print(f"$ loaf {' '.join(arguments)}  [{result.returncode}]", flush=True)
+        cls.timing(f"$ loaf {' '.join(arguments)}  [{result.returncode}]", started)
         if check and result.returncode:
             raise AssertionError(result.stdout[-4000:])
         return result.stdout
 
+    # The duration of each loaf command and browser step, printed and kept in TIMINGS for a comparison of runs.
+    @classmethod
+    def timing(cls, text, started):
+        line = f"{text}  {time.monotonic() - started:.1f} s"
+        print(line, flush=True)
+        with open(TIMINGS, "a", encoding="utf-8") as log:
+            log.write(line + "\n")
+
+    # One container of the Playwright image serves every browser step of the class.
+    @classmethod
+    def start_browser(cls):
+        started = time.monotonic()
+        if subprocess.run(["docker", "image", "inspect", BROWSER_IMAGE], capture_output=True).returncode:
+            command(["docker", "build", "-q", "-t", BROWSER_IMAGE, "-"], input=DOCKERFILE, timeout=1800)
+            older = command(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "loaf-workflow-browser"])
+            for name in set(older.split()) - {BROWSER_IMAGE}:
+                subprocess.run(["docker", "image", "rm", name], capture_output=True)
+            CACHE.mkdir(parents=True, exist_ok=True)
+            (CACHE / "browser.image").write_text(BROWSER_IMAGE + "\n", encoding="utf-8")
+        command(["docker", "run", "-d", "--rm", "--name", cls.browser_container, "--network", "host", "--ipc", "host",
+                 "-v", f"{TESTS_DIR / 'workflow_browser.py'}:/step.py:ro", "-v", f"{cls.shots}:/shots",
+                 "--entrypoint", "sleep", BROWSER_IMAGE, "infinity"])
+        cls.timing("browser container", started)
+
     def browser(self, name, **options):
-        output = command(["docker", "run", "--rm", "--network", "host", "--ipc", "host",
-                          "-v", f"{TESTS_DIR / 'workflow_browser.py'}:/step.py:ro", "-v", f"{self.shots}:/shots",
-                          self.browser_image, "python3", "/step.py", name, json.dumps(options)], timeout=900)
-        return json.loads(output.splitlines()[-1])
+        started = time.monotonic()
+        output = command(["docker", "exec", self.browser_container, "python3", "/step.py", name, json.dumps(options)],
+                         timeout=900)
+        result = json.loads(output.splitlines()[-1])
+        self.timing(f"browser {name} {result.pop('marks', {})}", started)
+        return result
 
     def chat(self, model, question=QUESTION, **options):
         answer = self.browser("chat", webui=self.webui, model=model, question=question, **options, **self.account)["answer"]
@@ -211,11 +278,18 @@ class BrowserWorkflowTests(unittest.TestCase):
     # One loaf run serves the chat and Luntu.
     @step
     def test_1_deployment_starts(self):
-        command(["docker", "build", "-q", "-t", self.browser_image, "-"], input=DOCKERFILE, timeout=1800)
+        self.start_browser()
         self.loaf("build")
-        # A dropped connection to Hugging Face fails the download; a user runs the command again.
-        if "Cannot fetch" in self.loaf("download", "models", check=False):
-            self.loaf("download", "models")
+        if self.full:
+            # A dropped connection to Hugging Face fails the download; a user runs the command again.
+            if "Cannot fetch" in self.loaf("download", "models", check=False):
+                self.loaf("download", "models")
+        else:
+            started = time.monotonic()
+            chat, research = cached_models()
+            self.timing("cached models", started)
+            self.loaf("model", "import", str(chat), "--as", BASE.split(":")[0])
+            self.loaf("model", "import", str(research), "--as", RESEARCH)
         # The first start creates the settings database and the secrets; the chat joins Luntu afterwards.
         self.loaf("run", "online")
         self.loaf("run", "chat")

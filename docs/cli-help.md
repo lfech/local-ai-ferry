@@ -202,6 +202,10 @@ the selected project. Uses `--dry-run`.
   cannot download again, and keeps them without a terminal.
 - `-f`, `--force` with `--full` removes cached installers without asking.
 
+Both modes also remove `data/tests/cache/`, what the end-to-end tests keep
+between runs (the browser workflow's models), and the Docker images of the
+power loss check and of the browser workflow that it names.
+
 Both modes keep Git history and working files, saved exports, settings,
 credentials and Docker data. A generated directory that holds Git work, an
 export archive or a mount stays, with a note; the checked Python downloads in
@@ -393,8 +397,8 @@ directory, WebUI URL and settings files, with the project's `.env` when
   volume is created on first startup. Host port checks need a local Docker
   endpoint.
 
-- Test suites: which verification suites can run here and how to enable them.
-  The GPU row follows the configured backend.
+- Test parts: which parts of `loaf test` have every prerequisite here and the
+  command that runs them. The GPU row follows the configured backend.
 
 Independent image and volume checks run at the same time; the report keeps
 its order. A failure gives a nonzero exit status. Uses `--config-dir PATH`,
@@ -485,7 +489,9 @@ Remove what the deployment left behind, as Luntu's cleanup buttons do: stopped s
 the untagged images of earlier builds. `prune` lists them and asks for confirmation. Chat containers, volumes and
 tagged images stay. Uses `--dry-run` and `--force`.
 
-- `--cache` also cleans Docker's unused build cache. All projects on this host share that cache.
+- `--cache` also cleans Docker's unused build cache. All projects on this host share that cache. It also clears
+  the GPU kernel cache of the deployment's Ollama in the `models` volume while Ollama is stopped; the first
+  answer of each model after the next start then takes longer. [GPU kernel cache](configuration.md#gpu-kernel-cache)
 
 ### export
 
@@ -857,26 +863,115 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--yes`.
 
 ### test
 
+```text
+loaf test [OPTIONS] [last|failed|PART|GROUP|TEST ...]
+```
+
 Run the verification suite. The Debian launcher uses its bundled suite by
 default. To run checkout tests, use the checkout's launcher or select the
 checkout with `--project-dir PATH`. The Debian launcher uses the selected
 checkout's editable virtualenv. Use `--config-dir PATH` to select test
 settings for a project.
+
+Every test has a **group**, what it verifies, and a **part**, what it needs.
+Without words, `loaf test` runs the `baseline`: the tests that need only the
+host and the test packages and take at most 0.5 s each. Words select other
+tests:
+
+| Word | Selects |
+| --- | --- |
+| *(none)* | the `baseline` |
+| `baseline`, `slow`, `docker`, `network`, `cpu`, `gpu`, `browser`, `power-loss` | the tests of these parts; `all` is every part |
+| `+PART`, `-PART` | adds or removes a part, as in [Select command parts](#select-command-parts): `loaf test all -power-loss` |
+| `config`, `setup`, `cli`, `models`, `services`, `luntu`, `research`, `lotse`, `transfer`, `packaging`, `workflow` | narrows the selection to these groups; without a part word, their baseline: `loaf test lotse`, `loaf test research all` |
+| `test_MODULE[.CLASS[.METHOD]]` | narrows the selection to these tests; without a part word, whatever their part: `loaf test test_debian` |
+| `last` | repeats the most recent `loaf test` that had words or runtime options, alone |
+| `failed` | runs the tests that failed or erred in the most recent run, alone; a failed class fixture reruns its class |
+
+The selection is the tests of the parts, of the groups (default: all) and of
+the named tests (default: all). The parts are:
+
+| Part | Needs |
+| --- | --- |
+| `baseline` | the Docker-free host and the test packages; at most 0.5 s a test |
+| `slow` | the same host; over 0.5 s a test |
+| `docker` | Docker Engine 26 or newer, Compose, the built images and `dpkg-deb`; no internet |
+| `network` | the internet (Hugging Face, npm, PyPI); the MCPO workflow also Docker |
+| `cpu` | Docker, the images, model serving and the research worker on the CPU |
+| `gpu` | the same on the configured NVIDIA or AMD GPU |
+| `browser` | Docker, an NVIDIA GPU, the internet and Chromium |
+| `power-loss` | Docker for a virtual machine (QEMU); the internet for its first build |
+
+`loaf test --check-deps` reports which parts have every prerequisite, without
+running tests. It exits nonzero only when the baseline is incomplete.
+
+The runtime options filter the selection by the estimated runtime of each
+test. `DURATION` is a number with `ms`, `s`, `min` or `h`; a bare number
+counts as seconds: `500ms`, `0.5s`, `5min`, `1h`.
+
+- `--max-runtime DURATION` keeps each test whose estimate, with the class and
+  module fixtures it needs when it runs alone, is at most `DURATION`.
+- `--min-runtime DURATION` keeps each test above `DURATION`, the complement of
+  `--max-runtime` with the same value.
+- `--max-total-runtime DURATION` sorts the tests by estimate, fastest first
+  and ties by name, and keeps them while their sum, with each class and module
+  fixture once, stays within `DURATION`. It stops at the first test that does
+  not fit.
+
+They apply in this order. Without a part word they start from every part whose
+prerequisites this host has, and name the parts they leave out: `loaf test
+--max-total-runtime 300s` runs as much of everything as fits into five
+minutes here. With part words nothing is left out, and a part that lacks a
+prerequisite fails in `Test Precondition`.
+
+An estimate is the moving mean of the test's measured runtimes. A test that
+never ran counts with its part's capability score (baseline 0.02, slow 0.8,
+docker 0.5, network 60, cpu 30, gpu 25, browser 190, power-loss 2600), scaled
+to this host by `H = sum(c_i * t_i) / sum(c_i^2)`, fitted from the measured
+runtimes `t_i` and scores `c_i`; before the first measurement `H` is `1`. An
+unmeasured class or module fixture counts like one test of its part. When any
+selected test lacks a real measurement, the run starts with a note naming how
+many of the scored tests are estimated.
+
+- `--dry-run` prints the selection without running it: the tests per group
+  and part and the predicted time. With `-v` it lists each test with its
+  part and estimate; `*` marks an estimate without a measurement.
+- `--full` runs the parts `power-loss` and `browser` in their full profile,
+  the one a release check takes; without it they run their small profile.
+  The power loss check then moves 96 MiB instead of 14 MiB with the kernel's
+  default writeback and adds time cuts to its event cuts; the browser workflow
+  downloads its models instead of importing them from the test cache. The
+  selection, the suite titles and the `--badges` record name the profile of
+  each such part, such as `power-loss (small)`. The runtimes of a full run are
+  kept under `TEST_ID[full]`, so that each profile estimates with its own.
+  `failed --full` reruns the failed tests in the full profile; `last` repeats
+  the profile it had. [Power loss check](specification/testing.md#power-loss-check)
+
+```bash
+loaf test
+loaf test all -power-loss
+loaf test lotse research
+loaf test docker test_debian
+loaf test --dry-run --max-total-runtime 300s
+loaf test --max-runtime 500ms
+loaf test power-loss browser --full
+loaf test failed
+```
+
 The default report shows one overall counter: progress, outcome counts and
 ETA. `-v` adds each test suite with its own counter and ETA. `-vv` adds each
 test name and result. Both end with a `Total` of the results of all suites. The overall bar moves to the next line when there is
-too little room in the terminal. Tests disabled for the run contribute zero.
+too little room in the terminal. A suite holds the tests of one group in one
+part; the baseline runs first, then the optional parts, each in group order and
+fastest first. Tests that the selection leaves out are not run and not counted.
 Non-verbose runs save timings in `tests/runtime_measurements.json` under the
-system data directory or in `data/tests/` for a checkout or portable project. Each new run
-contributes a quarter of the moving average. Skipped tests keep their
-previous timing, and removed cases are dropped.
-
-Each test group has a capability score, its rough runtime in seconds on the
-reference host. The host factor `H = sum(c_i * t_i) / sum(c_i^2)` is fitted
-from the measured runtimes `t_i` and scores `c_i`; an unmeasured test is
-estimated as `c_i * H`. Before the first measurement `H` is `1`. When any
-test lacks a real measurement, the run starts with a note naming how many of
-the scored tests are estimated.
+system data directory or in `data/tests/` for a checkout or portable project,
+also of the class and module fixtures. Each new run
+contributes a quarter of the moving average. Skipped and unselected tests keep their
+previous timing, and removed cases are dropped. After the run, a note names each
+baseline test whose moving mean is above 1 s and each slow test below 0.25 s, so
+that its `@optional("slow")` decorator can move. `failed.json` and `last.json`
+beside the timings keep what `failed` and `last` repeat.
 
 Each non-verbose run replaces its log. The Debian default is `tests/test.log`
 under the system data directory, and the default of a checkout or portable project is
@@ -884,28 +979,29 @@ under the system data directory, and the default of a checkout or portable proje
 output, and failure tracebacks. The terminal prints the log path.
 [Configure the test log](configuration.md#test-log)
 
-If an enabled suite declares prerequisites, `Test Precondition` runs first.
+If a selected test declares prerequisites, `Test Precondition` runs first.
 Checks cover the Docker and Compose requirements, local images, GPU access,
 scratch space, and the pinned dependencies for the Open Terminal runner API
 as needed by the selected tests. A failed check reports what to fix and
 stops the run before the test suites start.
 
-Functional suites run before the opt-in end-to-end suites, each the shortest first.
-Independent end-to-end suites run concurrently with `[tests] jobs` workers
-(default 2; `LOAF_TEST_JOBS` overrides it); groups with class or module
+Independent tests of the `docker`, `network`, `cpu`, `gpu`, `browser` and
+`power-loss` parts run concurrently with `[tests] jobs` workers
+(default 2; `LOAF_TEST_JOBS` overrides it); classes with class or module
 fixtures, fixed-order classes, and asyncio tests stay sequential. Use `-vv`
 to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.
 Set `NO_COLOR` for plain output.
 
-- `--badges` records the run and refreshes the badges whose suites ran.
-  In a checkout, it updates the [test run record](records/testing.md) and
-  README links. The bundled suite writes reports and badges under
-  `tests/docs/` in the deployment data directory.
-- `--cpu` enables Docker checks and runs the model workflows only with CPU inference,
-  also when `RUN_GPU_TESTS` is set.
-- `--check-deps` reports every suite's readiness (tools, Python packages,
-  Docker and Compose, GPU access, network and images) without running tests.
-  It exits nonzero only when the default CLI baseline is incomplete.
+In a plain `python -m unittest` run, a test of a part that needs more than
+the host skips and names the command that runs it, such as
+`Run: loaf test docker test_docker.DockerTests`; a `slow` test runs.
+
+- `--badges` records the run and refreshes the badge of each part that ran.
+  It counts whole parts, so it takes part words only, without groups, test
+  names, runtime options, `last` or `failed`; it takes `--full`. In a checkout, it updates the
+  [test run record](records/testing.md), with a table of the groups and
+  parts, and the README links. The bundled suite writes reports and badges
+  under `tests/docs/` in the deployment data directory.
 
 [Verification guide](specification/testing.md)

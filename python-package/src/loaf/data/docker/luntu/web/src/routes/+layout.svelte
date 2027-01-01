@@ -56,7 +56,7 @@
 	const TITLES: Record<string, string> = {
 		'/datasets': 'Datasets', '/checkpoints': 'Checkpoints', '/presets': 'Presets', '/jobs': 'Jobs', '/jobs/[id]': 'Job', '/evaluation': 'Evaluation',
 		'/models': 'Publish to Chat', '/trainings': 'Trainings', '/trainings/[id]': 'Training', '/compare': 'Compare',
-		'/about/guide': 'Guide', '/about/licenses': 'Licenses', '/about/dataset-file-support': 'Dataset file support'
+		'/about/guide': 'Guide', '/about/architecture': 'Architecture', '/about/licenses': 'Licenses', '/about/dataset-file-support': 'Dataset file support'
 	};
 	const title = $derived.by(() => {
 		const id = page.route.id ?? '';

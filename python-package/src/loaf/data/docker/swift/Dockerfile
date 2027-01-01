@@ -1,5 +1,7 @@
 # Dockerfile - loaf/swift, the offline research worker, in variants that share the worker scripts and the pinned
-# llama.cpp tools (MIT): MS-SWIFT 4.6.2 (Apache-2.0) trains, evaluates and exports a research model to GGUF.
+# llama.cpp tools (MIT): MS-SWIFT 4.6.2 (Apache-2.0) trains, evaluates and exports a research model to GGUF. The GPU
+# targets also carry Liger-Kernel 0.8.7 (BSD-2-Clause) for Lotse's fused RMSNorm, RoPE and SwiGLU; its Triton kernels
+# need a GPU, so the CPU target leaves it out.
 # VLLM_IMAGE ([images] vllm_image) is the base of the GPU target with vLLM preinstalled; SWIFT_IMAGE ([images]
 # swift_image) is the Python base of the targets that install their own packages:
 #   --target loaf-swift-cuda  (the last stage) vLLM 0.34.0 (Apache-2.0), on VLLM_IMAGE, for GPUs
@@ -94,6 +96,11 @@ RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: --
     && pip install --no-cache-dir --no-deps --no-index /tmp/wheels/*.whl \
     && rm -r /tmp/requirements.txt /tmp/wheels \
     && python3 -c 'import swift, peft, trl, datasets, torch, aiohttp, evalscope.run, vllm, vllm_gguf_plugin'
+# Liger-Kernel for Lotse's fused kernels, in a layer of its own so that the pinned set above stays cached.
+COPY requirements-liger.txt /tmp/requirements-liger.txt
+RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: --requirement /tmp/requirements-liger.txt \
+    && rm /tmp/requirements-liger.txt \
+    && python3 -c 'import liger_kernel'
 COPY --from=worker-files / /
 # Bake the argument schema once at build time so Luntu's advanced drawer does not import MS-SWIFT at runtime.
 RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /opt/loaf-swift/schema.py > /opt/loaf-swift/schema.tmp && mv /opt/loaf-swift/schema.tmp /opt/loaf-swift/schema.json && chmod 0644 /opt/loaf-swift/schema.json
@@ -117,6 +124,11 @@ COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes --requirement /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
     && python3 -c 'import swift, peft, trl, datasets, aiohttp, evalscope.run, vllm_gguf_plugin'
+# Liger-Kernel for Lotse's fused kernels, in a layer of its own so that the pinned set above stays cached.
+COPY requirements-liger.txt /tmp/requirements-liger.txt
+RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: --requirement /tmp/requirements-liger.txt \
+    && rm /tmp/requirements-liger.txt \
+    && python3 -c 'import liger_kernel'
 COPY --from=worker-files / /
 # Bake the argument schema once at build time so Luntu's advanced drawer does not import MS-SWIFT at runtime.
 RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /opt/loaf-swift/schema.py > /opt/loaf-swift/schema.tmp && mv /opt/loaf-swift/schema.tmp /opt/loaf-swift/schema.json && chmod 0644 /opt/loaf-swift/schema.json

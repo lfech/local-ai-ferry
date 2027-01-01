@@ -1,0 +1,1213 @@
+{
+ "version": 1,
+ "title": "One training with MS-SWIFT and Lotse",
+ "as_of": "2026-12-31 22:00 CET",
+ "context": "Plain training is MS-SWIFT 4.6.2 with LoRA on all linear layers (no Lotse module). Results come from Lotse's confirmation rounds on Qwen3-0.6B-Base, LoRA r16, 1 epoch of corpus-v2 (188 steps), seeds 1 to 3, rates 1e-4, 2e-4, 4e-4, KL on 20 000 tokens each of the reference test part and wikitext-103 test.",
+ "intro": "Think of the base model as a large, stable library that we may not edit. It is an autocomplete: given text, it scores every possible next word piece. Training adds a thin patch layer on top of every function and improves it in a fast test-and-fix loop: run a batch of example texts, measure how wrong the guesses were, work out which patch values to blame, nudge them, repeat. Forgetting is a regression elsewhere in the library: behaviour on general text drifts. Most Lotse modules guard against those regressions; a few make the loop cheaper.",
+ "provenance": "Module formulas read from the Lotse code (lotse/modules/*.py, lean.py, factors.py, post.py, pre.py, statistics.py, manifest.py defaults). MS-SWIFT defaults (r 8, α 32, dropout 0.05, cosine, AdamW β₁ 0.9, β₂ 0.95, ε 1e-8, weight decay 0.1, max_grad_norm 1.0) read from SftArguments of MS-SWIFT 4.6.2 in loaf/swift:latest. Anything inferred says so in its text.",
+ "sources": [
+  {
+   "label": "Confirmation rounds C1 and C2",
+   "path": "/prj/lotse/docs/reports/c1.md"
+  },
+  {
+   "label": "Development record, 20:05 and 21:55 entries",
+   "path": "/prj/lotse/docs/records/development.md"
+  },
+  {
+   "label": "Evaluation of the evaluation (wiki axis)",
+   "path": "/prj/lotse/docs/reports/next-steps/evaluation.md"
+  },
+  {
+   "label": "Evidence",
+   "path": "/prj/lotse/docs/reports/evidence.md"
+  },
+  {
+   "label": "Triage 1",
+   "path": "/prj/lotse/docs/reports/triage-1.md"
+  },
+  {
+   "label": "Retest R1",
+   "path": "/prj/lotse/docs/reports/r1.md"
+  }
+ ],
+ "phases": [
+  {
+   "id": "before",
+   "title": "Before training",
+   "runs": "once: Lotse's launcher (Python), then MS-SWIFT's setup",
+   "analogy": "The build and setup step: resolve the config, turn the data into test cases, install an empty patch layer and, if a module needs it, profile the library on everyday text first. Runs once."
+  },
+  {
+   "id": "step",
+   "title": "Every step",
+   "runs": "T times, in MS-SWIFT's trainer",
+   "analogy": "The inner test-and-fix loop, run T times: take a batch of examples, run them, score the errors, trace the blame back, nudge the patch, then log, save or stop."
+  },
+  {
+   "id": "end",
+   "title": "End of training",
+   "runs": "once, in MS-SWIFT's trainer",
+   "analogy": "The loop has stopped. What remains is the patch as it stood after the last fix, saved like a tagged release candidate."
+  },
+  {
+   "id": "after",
+   "title": "After training",
+   "runs": "Lotse's post hooks (Python), then Luntu",
+   "analogy": "Post-processing and shipping: a module may rewrite the patch, then the patch is merged into the library and packed into a compact build for serving."
+  },
+  {
+   "id": "eval",
+   "title": "Evaluation",
+   "runs": "Lotse's research harness (lotse.evaluate, lotse.triage)",
+   "analogy": "Acceptance testing: how much better the new tests got, how much the old behaviour regressed on two regression suites, and whether the trade beats what plain training could get anyway."
+  }
+ ],
+ "layout": {
+  "columns": 4,
+  "bands": [
+   {
+    "id": "band-before",
+    "phases": [
+     "before"
+    ],
+    "rows": 1
+   },
+   {
+    "id": "band-step",
+    "phases": [
+     "step"
+    ],
+    "rows": 2,
+    "loop": {
+     "from": "step.end",
+     "to": "step.batch",
+     "pos": [
+      2,
+      1
+     ],
+     "label": "next step",
+     "repeat": "T times"
+    }
+   },
+   {
+    "id": "band-end-after",
+    "phases": [
+     "end",
+     "after"
+    ],
+    "rows": 1
+   },
+   {
+    "id": "band-eval",
+    "phases": [
+     "eval"
+    ],
+    "rows": 1
+   }
+  ],
+  "note": "pos is [row, column] inside the band, 1-based. DOM order is the node order below (the flow order); the step band's second row is placed right to left so that the eight cells draw a loop."
+ },
+ "nodes": [
+  {
+   "id": "pre.args",
+   "phase": "before",
+   "pos": [
+    1,
+    1
+   ],
+   "title": "Arguments and plan",
+   "formula": "T = ⌈N·E / (b·k·P)⌉ steps,  s = α / r",
+   "inputs": [
+    {
+     "node": null,
+     "data": "the training step of Luntu: model, recipe, datasets, settings"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "pre.data",
+     "data": "template, max_length"
+    },
+    {
+     "node": "pre.adapter",
+     "data": "r, α, target modules"
+    },
+    {
+     "node": "step.batch",
+     "data": "b, k"
+    },
+    {
+     "node": "step.optimizer",
+     "data": "η, schedule, T"
+    }
+   ],
+   "details": "Luntu hands the step to Lotse's launcher, whose pre hooks may change MS-SWIFT's arguments before MS-SWIFT starts. The arguments fix the steps T from the rows N, epochs E, batch b per device, accumulation k and devices P, and the LoRA scale s = α/r. MS-SWIFT 4.6.2 defaults: r = 8, α = 32, LoRA dropout 0.05. Lotse's C1 runs: Qwen3-0.6B-Base, pt, r = 16, α = 32 (s = 2), b = 16, k = 1, max_length 256, 1 epoch = 188 steps, bf16.",
+   "analogy": "Config resolution before the job starts. Lotse's hooks may rewrite MS-SWIFT's settings, and the step count follows from the sizes: rows times epochs, divided by rows per step. s sets how loud the patch is relative to the library."
+  },
+  {
+   "id": "pre.data",
+   "phase": "before",
+   "pos": [
+    1,
+    2
+   ],
+   "title": "Rows to tokens",
+   "formula": "x = tok(template(row)),  yₜ = xₜ₊₁  (−100: not trained)",
+   "inputs": [
+    {
+     "node": null,
+     "data": "training datasets (JSONL)"
+    },
+    {
+     "node": "pre.args",
+     "data": "template, max_length"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.batch",
+     "data": "token rows x with labels y"
+    }
+   ],
+   "details": "Every row is rendered with the model's chat template and tokenized. In continued pre-training (pt) every token is a target; in SFT the prompt positions get the label −100 and only the answer is trained. Rows longer than max_length are dropped by MS-SWIFT's length filter unless truncation_strategy is right (issue 7: it silently removed most replay rows in triage 1). The rows that remain are N.",
+   "analogy": "Each text row is rendered through a fixed template and split into word pieces, like a lexer. Every position becomes a test case: given the pieces so far, predict the next one. Positions marked −100, such as the prompt in chat data, are not graded.",
+   "caveat": "Rows longer than max_length are dropped silently unless truncation is switched on."
+  },
+  {
+   "id": "pre.adapter",
+   "phase": "before",
+   "pos": [
+    1,
+    3
+   ],
+   "title": "LoRA adapters and their start",
+   "formula": "W′ = W₀ + s·B·A,  A₀ ~ Kaiming-uniform,  B₀ = 0",
+   "inputs": [
+    {
+     "node": "pre.args",
+     "data": "r, α, target modules"
+    },
+    {
+     "node": "before.statistics",
+     "data": "Σ, G",
+     "module": "curvature-init"
+    },
+    {
+     "node": "before.statistics",
+     "data": "Q from Σ",
+     "module": "input-projection"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.forward",
+     "data": "adapted layers W′"
+    },
+    {
+     "node": "step.optimizer",
+     "data": "trainable A, B"
+    }
+   ],
+   "details": "Every linear layer of the blocks (all-linear) gets a pair A (r × in) and B (out × r); the base weight W₀ stays frozen. PEFT starts A with Kaiming-uniform noise (row norm about √(1/3)) and B at zero, so W′ = W₀ at step 0 and training starts exactly at the base model. Only A and B train. In full training this node falls away and W itself trains.",
+   "analogy": "Every linear layer of the library gets a small patch: two thin matrices whose product is the change. One starts at zero, so the patch is a no-op at step 0 and training starts at exactly the base model. Only the patch is writable; the library stays read-only.",
+   "caveat": "The patch is low rank: it can change each layer along at most r directions."
+  },
+  {
+   "id": "before.statistics",
+   "phase": "before",
+   "pos": [
+    1,
+    4
+   ],
+   "title": "Reference statistics Σ, G",
+   "module": "statistics",
+   "formula": "Σ = E[x xᵀ],  G = E[g gᵀ]  per linear layer",
+   "inputs": [
+    {
+     "node": null,
+     "data": "reference text, fit part (about 9 rows in 10)"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "pre.adapter",
+     "data": "Σ, G",
+     "module": "curvature-init"
+    },
+    {
+     "node": "pre.adapter",
+     "data": "Q from Σ",
+     "module": "input-projection"
+    },
+    {
+     "node": "step.optimizer",
+     "data": "Q from Σ",
+     "module": "input-projection"
+    },
+    {
+     "node": "after.change",
+     "data": "Σ, G",
+     "module": "fisher-pullback"
+    }
+   ],
+   "details": "Exists only when a module needs it (M0, added automatically for M3, M11 and M5). On 200 000 tokens of general reference text each linear layer records its input second moment Σ and, with labels drawn from the model itself (true Fisher), its output-gradient second moment G. Each is kept as its top 256 eigen-directions plus a diagonal, F ≈ U diag(e) Uᵀ + diag(d), cached by model, text and settings. Together they price a change: cost(ΔW) ≈ ½ tr(G ΔW Σ ΔWᵀ) nats per token (K-FAC form).",
+   "analogy": "A profiling run of the library on everyday text before training: which input patterns are common in each layer, and where the outputs are sensitive. Together they form a cached price list that estimates how much regression a given change would cause.",
+   "caveat": "The price is a second-order estimate, good for small changes, not a measurement."
+  },
+  {
+   "id": "step.batch",
+   "phase": "step",
+   "pos": [
+    1,
+    1
+   ],
+   "title": "Batch",
+   "formula": "b·k rows per step from shuffle(D), padded",
+   "inputs": [
+    {
+     "node": "pre.data",
+     "data": "token rows"
+    },
+    {
+     "node": "pre.args",
+     "data": "b, k"
+    },
+    {
+     "node": "step.end",
+     "data": "next step"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.forward",
+     "data": "input ids, attention mask"
+    },
+    {
+     "node": "step.loss",
+     "data": "labels y"
+    }
+   ],
+   "details": "The sampler shuffles the dataset D once per epoch and gives each device b rows per micro-batch; k micro-batches accumulate into one optimizer step. Rows are padded to the longest in the batch. The supervised tokens N of the whole step are counted here, for the loss mean.",
+   "analogy": "The loop pulls a few rows from a shuffled queue, reshuffled every epoch, and pads them to equal length like fixed-width records. Several micro-batches can make up one step, to fit memory. It also counts how many positions are graded, for the average."
+  },
+  {
+   "id": "step.forward",
+   "phase": "step",
+   "pos": [
+    1,
+    2
+   ],
+   "title": "Forward pass",
+   "formula": "y = W₀x + s·B·A·x,   zₜ = W_head·hₜ",
+   "inputs": [
+    {
+     "node": "step.batch",
+     "data": "input ids"
+    },
+    {
+     "node": "pre.adapter",
+     "data": "W′"
+    },
+    {
+     "node": "step.optimizer",
+     "data": "A, B of the last step"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.loss",
+     "data": "logits z (positions × vocabulary)"
+    }
+   ],
+   "details": "Each adapted layer adds the low-rank path s·B(A·dropout(x)) to the frozen base path W₀x (LoRA dropout 0.05 while training). The final hidden states hₜ are multiplied by the output head into logits over the whole vocabulary (about 150 000 tokens for Qwen3, an estimate) at every position: the largest activation of a small model. With gradient checkpointing the block activations are recomputed in the backward pass instead of stored.",
+   "analogy": "Run the patched library on the batch. Each layer computes the library's answer plus the patch's small correction. At the end every position gets a score for each of about 150 000 word pieces, the largest table in memory. Dropout randomly mutes 5 % of the patch's inputs, for robustness."
+  },
+  {
+   "id": "step.loss",
+   "phase": "step",
+   "pos": [
+    1,
+    3
+   ],
+   "title": "Loss",
+   "formula": "L = −(1/N) Σₜ log softmax(zₜ)[yₜ]",
+   "inputs": [
+    {
+     "node": "step.forward",
+     "data": "logits z"
+    },
+    {
+     "node": "step.batch",
+     "data": "labels y"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.backward",
+     "data": "L"
+    }
+   ],
+   "details": "The cross-entropy of the next token at every supervised position (label ≠ −100), summed over the step's micro-batches and divided by N, the supervised tokens of the whole step (MS-SWIFT's default reduction with num_items_in_batch). Every token counts alike. The token accuracy, argmax zₜ = yₜ, is logged beside it.",
+   "analogy": "The test score: at every graded position, how low a chance the model gave the right next piece, averaged over the step. Confident wrong guesses cost the most. One number for the whole batch, so the loop has something to minimise.",
+   "caveat": "It is a smooth score, not pass or fail: a right guess with low confidence still costs something."
+  },
+  {
+   "id": "step.backward",
+   "phase": "step",
+   "pos": [
+    1,
+    4
+   ],
+   "title": "Backward pass",
+   "formula": "∇B = s·Σₜ gₜ (A xₜ)ᵀ,   ∇A = s·Bᵀ Σₜ gₜ xₜᵀ",
+   "inputs": [
+    {
+     "node": "step.loss",
+     "data": "L"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.gradient",
+     "data": "∇A, ∇B of every layer"
+    }
+   ],
+   "details": "Autograd sends gₜ = ∂L/∂yₜ back through the blocks; W₀ gets no gradient. For an adapted layer with input xₜ the factors get the products above. Because B₀ = 0, ∇A is zero in the first step and B moves first. xₜ and gₜ are the same quantities that M0 averages into Σ and G on reference text, so forgetting is priced in the coordinates the gradient lives in.",
+   "analogy": "Blame assignment. Starting from the score, each layer passes its share of the blame back to its inputs, like tracing an error back up the call stack. Every patch value ends up with a number: which way and how strongly moving it would lower the score. The library itself gets no blame."
+  },
+  {
+   "id": "step.gradient",
+   "phase": "step",
+   "pos": [
+    2,
+    4
+   ],
+   "title": "Gradient: accumulate and clip",
+   "formula": "ĝ = g · min(1, c / ‖g‖₂),  c = 1",
+   "inputs": [
+    {
+     "node": "step.backward",
+     "data": "∇A, ∇B"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.optimizer",
+     "data": "clipped gradient ĝ"
+    }
+   ],
+   "details": "The gradients of the k micro-batches add up. Before the optimizer step the trainer scales the global norm over all trained parameters down to max_grad_norm (1.0, MS-SWIFT's default) and logs it as grad_norm.",
+   "analogy": "The blame of the micro-batches is added up, then rate-limited: if the total push is larger than a cap, the whole push is scaled down to the cap, keeping its direction. This stops one odd batch from making a huge, wild fix."
+  },
+  {
+   "id": "step.optimizer",
+   "phase": "step",
+   "pos": [
+    2,
+    3
+   ],
+   "title": "Optimizer update (AdamW)",
+   "formula": "θ ← θ − ηₜ·( m̂ / (√v̂ + ε) + λ·θ )",
+   "more": [
+    "m ← β₁m + (1−β₁)ĝ,   v ← β₂v + (1−β₂)ĝ²,   m̂ = m/(1−β₁ᵗ), v̂ = v/(1−β₂ᵗ)",
+    "ηₜ = η·t/w  (t < w),   then ½η·(1 + cos(π(t−w)/(T−w)))"
+   ],
+   "inputs": [
+    {
+     "node": "step.gradient",
+     "data": "ĝ"
+    },
+    {
+     "node": "pre.args",
+     "data": "η, schedule, T"
+    },
+    {
+     "node": "pre.adapter",
+     "data": "trainable A, B"
+    },
+    {
+     "node": "before.statistics",
+     "data": "Q from Σ",
+     "module": "input-projection"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.end",
+     "data": "θₜ"
+    },
+    {
+     "node": "step.forward",
+     "data": "A, B for the next step"
+    }
+   ],
+   "details": "Fused AdamW with MS-SWIFT's defaults β₁ = 0.9, β₂ = 0.95, ε = 1e-8 and decoupled weight decay λ = 0.1; θ are the trained parameters only (A and B), each with its own m and v. The learning rate warms up over w steps, then decays to zero on a cosine (C1: warm-up 5 % of 188 steps).",
+   "analogy": "Apply the fix. Each patch value steps the way that lowers the score: its recent average blame, divided by that blame's typical size, so loud and quiet values take similar steps. A slight pull toward zero keeps the patch small. The step size ramps up, then winds down to zero."
+  },
+  {
+   "id": "step.end",
+   "phase": "step",
+   "pos": [
+    2,
+    2
+   ],
+   "title": "Step end: log, save, stop",
+   "formula": "t ← t + 1;  log every n steps;  stop at t = T",
+   "inputs": [
+    {
+     "node": "step.optimizer",
+     "data": "θₜ"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "step.batch",
+     "data": "next step (t < T)"
+    },
+    {
+     "node": "end.final",
+     "data": "θ_T (t = T)"
+    }
+   ],
+   "details": "Trainer callbacks run after every optimizer step: logs every logging_steps (10 in C1), checkpoints by save_strategy (C1: once per epoch) and the stop test t = T. Lotse's callback module settle-stop hooks in here; plain training does nothing more.",
+   "analogy": "Post-iteration hooks: write a log line every few steps, save a checkpoint when due, and test the stop condition. Lotse's stopping module hooks in here. Plain training just goes on to the next batch until step T."
+  },
+  {
+   "id": "end.final",
+   "phase": "end",
+   "pos": [
+    1,
+    1
+   ],
+   "title": "Final weights",
+   "formula": "θ̂ = θ_T",
+   "inputs": [
+    {
+     "node": "step.end",
+     "data": "θ_T"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "after.change",
+     "data": "final checkpoint"
+    }
+   ],
+   "details": "When the last step ends, MS-SWIFT saves the final checkpoint: for LoRA the adapter (A, B and its configuration, a few MiB), else the whole model. Plain training returns the weights of the last step, with no averaging of earlier steps.",
+   "analogy": "The release candidate: the patch as it stands after the last step, saved as a file of a few MiB next to the untouched library, like a small diff against a huge repository. Plain training takes the last state as is."
+  },
+  {
+   "id": "after.change",
+   "phase": "after",
+   "pos": [
+    1,
+    2
+   ],
+   "title": "The learned change",
+   "formula": "ΔW = s·B_T·A_T  (kept as trained)",
+   "inputs": [
+    {
+     "node": "end.final",
+     "data": "final checkpoint"
+    },
+    {
+     "node": "before.statistics",
+     "data": "Σ, G",
+     "module": "fisher-pullback"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "after.export",
+     "data": "checkpoint"
+    },
+    {
+     "node": "eval.gain",
+     "data": "trained model"
+    },
+    {
+     "node": "eval.kl_ref",
+     "data": "trained model"
+    },
+    {
+     "node": "eval.kl_wiki",
+     "data": "trained model"
+    }
+   ],
+   "details": "Lotse's post hooks work on the final checkpoint, in Python, outside MS-SWIFT. Each adapted layer's change is the low-rank product above; plain training keeps it unchanged. A module that rewrites it keeps the raw weights in lotse-raw/ and records what it did in the checkpoint's lotse.json.",
+   "analogy": "The patch viewed as what it really is: one change per layer of the library. Lotse's post hooks may rewrite it here, outside the training loop. A module that does keeps the original in lotse-raw/, like a backup before a migration, and records what it did."
+  },
+  {
+   "id": "after.export",
+   "phase": "after",
+   "pos": [
+    1,
+    3
+   ],
+   "title": "Merge and export",
+   "formula": "W = W₀ + ΔW  →  GGUF Q8_0",
+   "inputs": [
+    {
+     "node": "after.change",
+     "data": "checkpoint"
+    }
+   ],
+   "outputs": [
+    {
+     "node": null,
+     "data": "Ollama model for Open WebUI"
+    }
+   ],
+   "details": "On Release, Luntu merges the adapter into the base weights and converts the model to GGUF for Ollama, Q8_0 by default (Q6_K, Q5_K_M, Q4_K_M and F16 can be chosen). Inferred, not read from Luntu's code: Q8_0 stores blocks of 32 weights as 8-bit integers with one scale d = max|w|/127 each, so it is close to the original.",
+   "analogy": "On Release the patch is merged into the library, like squashing a branch, then packed into a compact build for Ollama. The default packing stores weights as 8-bit numbers with one scale per block of 32, a lossy but close compression.",
+   "caveat": "Smaller packings than the default lose more quality."
+  },
+  {
+   "id": "eval.gain",
+   "phase": "eval",
+   "pos": [
+    1,
+    1
+   ],
+   "title": "Gain",
+   "formula": "gain = L̄_start − L̄_trained  (nats per token, held-out)",
+   "inputs": [
+    {
+     "node": "after.change",
+     "data": "trained model"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "eval.gate",
+     "data": "cloze gain"
+    }
+   ],
+   "details": "The drop of the next-token loss on held-out rows from the start model to the trained one: on cloze rows of the corpus (cloze gain, which the gate uses) and on question-answer rows scored on the answer only (QA gain, reported). An adapter is evaluated on its base model with the adapter switched on and off, so one copy of the weights is loaded.",
+   "analogy": "The new-feature test suite: held-out rows of the training corpus that the loop never saw. Gain is how much less surprised the trained model is by them than the start model was. The patch is toggled like a feature flag, so one copy of the library serves both runs."
+  },
+  {
+   "id": "eval.kl_ref",
+   "phase": "eval",
+   "pos": [
+    1,
+    2
+   ],
+   "title": "Forgetting: reference KL",
+   "formula": "KL = (1/n) Σₜ Σᵥ p_start log(p_start / p_trained)",
+   "inputs": [
+    {
+     "node": "after.change",
+     "data": "trained model"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "eval.gate",
+     "data": "log KL (reference axis)"
+    }
+   ],
+   "details": "KL(start ‖ trained) per token on 20 000 tokens of the reference text's test part (a hash split of about 1 row in 10 that no arm trains on). Caveat: M0 statistics and replay read the fit part of the same source, so modules built on them are partly judged on what they were fitted to (evaluation.md §1.2).",
+   "analogy": "The regression test: replay general text through the old and the new model and diff their predictions, position by position. Zero means identical behaviour; bigger means more drift. It uses a part of the reference text that no training reads.",
+   "caveat": "Some modules learn from another part of the same source, so they are partly tested on familiar ground."
+  },
+  {
+   "id": "eval.kl_wiki",
+   "phase": "eval",
+   "pos": [
+    1,
+    3
+   ],
+   "title": "Forgetting: wiki KL",
+   "formula": "the same KL on wikitext-103 test",
+   "inputs": [
+    {
+     "node": "after.change",
+     "data": "trained model"
+    }
+   ],
+   "outputs": [
+    {
+     "node": "eval.gate",
+     "data": "log KL (wiki axis)"
+    }
+   ],
+   "details": "The same KL on 20 000 tokens of wikitext-103 test (about 5 articles), text that no module reads: the clean axis for modules that use the reference text. It changes the verdicts of M11 and M5. Which axis decides is still open to the author (evaluation.md §5).",
+   "analogy": "The same regression diff on an independent suite, Wikipedia articles that no module ever reads. Like a test suite from another team that nobody tuned against, it is the clean check for modules that learn from the reference text."
+  },
+  {
+   "id": "eval.gate",
+   "phase": "eval",
+   "pos": [
+    1,
+    4
+   ],
+   "title": "Δg against the plain envelope",
+   "formula": "Δg = gain − env(log KL);  pass: 95 % CI > 0 at 2 of 3 rates",
+   "inputs": [
+    {
+     "node": "eval.gain",
+     "data": "cloze gain"
+    },
+    {
+     "node": "eval.kl_ref",
+     "data": "log KL"
+    },
+    {
+     "node": "eval.kl_wiki",
+     "data": "log KL"
+    }
+   ],
+   "outputs": [
+    {
+     "node": null,
+     "data": "verdict per module: ready, pair kept, or withdrawn"
+    }
+   ],
+   "details": "env is the upper hull of cloze gain over log KL of plain runs and of plain runs scaled toward the start (ΔW × F), per seed. Δg is the arm's gain minus the hull at the arm's own KL, paired by seed over seeds 1 to 3, at the rates 1e-4, 2e-4 and 4e-4. Noise band b = 0.05 nats (plain seed SD 0.032). Unscaled plain scores −0.26 at 1e-4, so Δg > 0 beats plain and plain scaled back.",
+   "analogy": "A fair comparison at equal regression. Plain training at several strengths, and scaled back, gives a frontier of the best gain for each amount of drift. A module passes only if it beats that frontier at its own drift, reliably over three seeds, at two of three learning rates.",
+   "caveat": "Which regression suite decides, reference or wiki, is still open."
+  }
+ ],
+ "modules": [
+  {
+   "id": "lean-loss",
+   "number": "M22",
+   "title": "Lean cross-entropy",
+   "status": "kept",
+   "status_note": "part of plain since triage 1",
+   "requires": [],
+   "code": "lotse/modules/lean_loss.py, lotse/lean.py",
+   "summary": "The same cross-entropy without ever holding the positions × vocabulary logits, so a run needs no gradient checkpointing.",
+   "changes": [
+    {
+     "node": "pre.args",
+     "kind": "maths",
+     "formula": "gradient_checkpointing = false",
+     "text": "Switches checkpointing off, which the saved logit memory pays for. Refuses weighted loss scales, DFT and channel loss, a head trained by an adapter and ZeRO-3."
+    },
+    {
+     "node": "step.forward",
+     "kind": "maths",
+     "formula": "head(h) = h  while training (no logits)",
+     "text": "The output head returns its input, the final hidden states, while the model trains with gradients on; evaluation and generation keep the normal head."
+    },
+    {
+     "node": "step.loss",
+     "kind": "maths",
+     "formula": "L = −(1/N) Σ_chunks Σ_{t∈c} log softmax(W_head·hₜ)[yₜ]",
+     "text": "The same loss, a chunk of positions at a time (a chunk's logits fit an eighth of the free GPU memory, at most 1 GiB), in MS-SWIFT's layout and dtypes. Token accuracy is reported as lotse_token_acc."
+    },
+    {
+     "node": "step.backward",
+     "kind": "maths",
+     "formula": "each chunk's logits recomputed (activation checkpointing)",
+     "text": "Neither pass holds more than one chunk of logits."
+    }
+   ],
+   "result": "C1 lean check, paired at 1e-4, 3 seeds: cloze −0.005 (95 % CI −0.032 to +0.021, within ±0.05), 0.71× the step time, peak memory 10.2 against 7.3 GiB. Stays part of plain.",
+   "sources": [
+    {
+     "label": "Cut Cross-Entropy, arXiv 2411.09009",
+     "url": "https://arxiv.org/abs/2411.09009"
+    },
+    {
+     "label": "Liger fused linear cross-entropy",
+     "url": "https://github.com/linkedin/Liger-Kernel"
+    }
+   ],
+   "scale": {
+    "helps": "2B, memory (Gemma 2); speed only on large multi-GPU setups",
+    "tested": "0.6B LoRA: passes, same loss, 0.71× step time (C1)",
+    "rating": "strong",
+    "source": "https://arxiv.org/abs/2411.09009"
+   },
+   "analogy": "The same score, computed in chunks instead of materialising the whole table of next-piece scores at once, like streaming an aggregate instead of loading the full result set. With that memory saved, the run can stop recomputing other layers and gets faster.",
+   "caveat": "It changes speed and memory, not what is learned."
+  },
+  {
+   "id": "statistics",
+   "number": "M0",
+   "title": "Reference statistics",
+   "status": "kept",
+   "status_note": "instrument, ready",
+   "requires": [],
+   "code": "lotse/modules/statistics.py, lotse/statistics.py, lotse/factors.py",
+   "summary": "Measures Σ and G of every linear layer on general reference text: the price list of side effects that M3, M11 and M5 read.",
+   "changes": [
+    {
+     "node": "before.statistics",
+     "kind": "adds",
+     "formula": "Σ = E[x xᵀ],  G = E[g gᵀ]",
+     "text": "Adds the reference statistics before training (cached). Changes no weights itself."
+    }
+   ],
+   "result": "An instrument with no gain of its own; stage ready. Its fit-part reading makes the reference-KL axis leaky for the modules that use it (evaluation.md §1.2).",
+   "sources": [
+    {
+     "label": "Forgetting follows the K-FAC form, arXiv 2612.02912",
+     "url": "https://arxiv.org/abs/2612.02912"
+    }
+   ],
+   "scale": {
+    "helps": "no outside evidence (an instrument)",
+    "tested": "0.6B LoRA: serves M3, M5, M11 (C1)",
+    "rating": "none",
+    "source": "https://arxiv.org/abs/2612.02912"
+   },
+   "analogy": "The profiler: it measures how everyday text flows through each layer and prices side effects from that. It changes nothing itself; it is the price list that four other modules read. Added automatically when they need it."
+  },
+  {
+   "id": "input-projection",
+   "number": "M3",
+   "title": "Protected input directions",
+   "status": "kept",
+   "status_note": "passed C1, robust on both axes",
+   "requires": [
+    "statistics"
+   ],
+   "code": "lotse/modules/input_projection.py",
+   "summary": "Keeps the adapter blind to the main input directions of general text, so ordinary inputs pass it unchanged.",
+   "changes": [
+    {
+     "node": "pre.adapter",
+     "kind": "maths",
+     "formula": "A₀ ← A₀·(I − Q Qᵀ)",
+     "text": "Q: the top eigenvectors of Σ that hold 90 % of its energy (at most 512, and at most the 256 stored). Before the first step A loses its parts along them."
+    },
+    {
+     "node": "step.optimizer",
+     "kind": "maths",
+     "formula": "after each step: A ← A·(I − Q Qᵀ)  ⇒  ΔW·Q = 0",
+     "text": "After every optimizer step A is projected again, so ΔW = s·B·A never acts on span(Q). Full training projects the step's update instead, W ← W − (W − W_before)·Q Qᵀ (Lotse's extrapolation)."
+    },
+    {
+     "node": "eval.gate",
+     "kind": "result",
+     "formula": "Δg ref +0.82 / +0.89 / +0.80,  wiki +0.11 / +0.26 / +0.26",
+     "text": "At 1e-4 / 2e-4 / 4e-4, C1 and evaluation.md §1.2."
+    },
+    {
+     "node": "eval.kl_ref",
+     "kind": "result",
+     "formula": "KL ratio 0.13",
+     "text": "Pooled over seeds, against plain."
+    },
+    {
+     "node": "eval.kl_wiki",
+     "kind": "result",
+     "formula": "KL ratio 0.56",
+     "text": "Pooled over seeds, against plain."
+    },
+    {
+     "node": "eval.gain",
+     "kind": "result",
+     "formula": "ΔQA −1.22",
+     "text": "Against the QA envelope; mostly an operating-point effect (evaluation.md §1.4)."
+    }
+   ],
+   "result": "C1: passes at 3 of 3 rates, Δg +0.80 to +0.89 (reference), +0.11 to +0.26 (wiki); KL ratio 0.13 reference, 0.56 wiki; 1.04× time.",
+   "sources": [
+    {
+     "label": "arXiv 2612.02912",
+     "url": "https://arxiv.org/abs/2612.02912"
+    },
+    {
+     "label": "arXiv 2606.31092",
+     "url": "https://arxiv.org/abs/2606.31092"
+    },
+    {
+     "label": "lineage: GPM, arXiv 2103.09762",
+     "url": "https://arxiv.org/abs/2103.09762"
+    }
+   ],
+   "scale": {
+    "helps": "1B LoRA (Llama-3.2, authors only)",
+    "tested": "0.6B LoRA: passes (C1)",
+    "rating": "medium",
+    "source": "https://arxiv.org/abs/2612.02912"
+   },
+   "analogy": "The patch is blocked from reacting to the most common input patterns of everyday text, and that rule is enforced again after every fix. Ordinary traffic then passes the patch untouched, while new kinds of input can still trigger it.",
+   "caveat": "Real inputs only partly follow those patterns, so drift drops a lot but not to zero."
+  },
+  {
+   "id": "curvature-init",
+   "number": "M11",
+   "title": "Curvature-whitened adapter start",
+   "status": "kept",
+   "status_note": "passed C1 on the reference axis; within noise on wiki",
+   "requires": [
+    "statistics"
+   ],
+   "code": "lotse/modules/curvature_init.py, lotse/pre.py",
+   "summary": "Starts A along the training gradient whitened by the reference curvature (ULoRA), B at zero.",
+   "changes": [
+    {
+     "node": "pre.adapter",
+     "kind": "maths",
+     "formula": "P = G^(−α/2)·∇W·Σ^(−α/2),  A₀ = V_rᵀ/√3,  B₀ = 0",
+     "text": "Before training Lotse takes the mean next-token gradient ∇W of 64 training rows per layer, whitens it with the damped reference curvature (α = 1, damping 1 % of the mean eigenvalue) and starts A along the top r right singular vectors V_r of P. B stays 0, so training still starts at the base model. Deviation: the paper also sets B, a start step that these statistics made about 440 times too large."
+    },
+    {
+     "node": "eval.gate",
+     "kind": "result",
+     "formula": "Δg ref +0.48 / +0.34 / +0.19,  wiki +0.03 / +0.03 / +0.04",
+     "text": "Falls with the rate; on wiki within the noise band."
+    },
+    {
+     "node": "eval.kl_ref",
+     "kind": "result",
+     "formula": "KL ratio 0.30",
+     "text": "Pooled over seeds."
+    },
+    {
+     "node": "eval.kl_wiki",
+     "kind": "result",
+     "formula": "KL ratio 0.87",
+     "text": "Pooled over seeds."
+    },
+    {
+     "node": "eval.gain",
+     "kind": "result",
+     "formula": "ΔQA −1.03",
+     "text": "Against the QA envelope."
+    }
+   ],
+   "result": "C1: passes at 3 of 3 rates on the reference axis, Δg +0.48 falling to +0.19 with the rate; wiki +0.03 to +0.04 (noise); KL ratio 0.30 reference, 0.87 wiki; 1.26× time.",
+   "sources": [
+    {
+     "label": "ULoRA, arXiv 2607.26247",
+     "url": "https://arxiv.org/abs/2607.26247"
+    },
+    {
+     "label": "relative: LoRA-One, arXiv 2502.01235",
+     "url": "https://arxiv.org/abs/2502.01235"
+    }
+   ],
+   "scale": {
+    "helps": "size not stated (ULoRA, preprint)",
+    "tested": "0.6B LoRA: passes (C1)",
+    "rating": "weak",
+    "source": "https://arxiv.org/abs/2607.26247"
+   },
+   "analogy": "Instead of random patch directions, the patch starts aimed where a quick look at the training data asks for change, discounted where the price list says everyday text is sensitive. It still starts as a no-op; only the aim is chosen.",
+   "caveat": "It sets only the start; training can steer away afterwards."
+  },
+  {
+   "id": "fisher-pullback",
+   "number": "M5",
+   "title": "Fisher pull-back",
+   "status": "kept",
+   "status_note": "passed C1 on the reference axis; fails on wiki",
+   "requires": [
+    "statistics"
+   ],
+   "code": "lotse/modules/fisher_pullback.py, lotse/post.py",
+   "summary": "Pulls the learned change back where the reference text is sensitive, in closed form, keeping half its size.",
+   "changes": [
+    {
+     "node": "after.change",
+     "kind": "maths",
+     "formula": "B ← (I + aG)⁻¹·B,  A ← A·(I + aΣ)⁻¹,  a = √c",
+     "text": "c is found by bisection so that the change keeps the share keep = 0.5 of its Frobenius norm; the solves use the stored factors (Woodbury). Full training uses the paper's diagonal form, ΔWᵢⱼ ← ΔWᵢⱼ / (1 + c·Gᵢᵢ·Σⱼⱼ). The LoRA form is Lotse's heuristic and keeps the rank."
+    },
+    {
+     "node": "eval.gate",
+     "kind": "result",
+     "formula": "Δg ref +0.52 / +0.56 / +0.58,  wiki −0.10 / −0.07 / −0.05",
+     "text": "On wiki below uniform scaling, the control evidence.md names for it."
+    },
+    {
+     "node": "eval.kl_ref",
+     "kind": "result",
+     "formula": "KL ratio 0.30",
+     "text": "Pooled over seeds."
+    },
+    {
+     "node": "eval.kl_wiki",
+     "kind": "result",
+     "formula": "KL ratio 1.18",
+     "text": "Forgets more on wiki than plain."
+    },
+    {
+     "node": "eval.gain",
+     "kind": "result",
+     "formula": "ΔQA +0.55",
+     "text": "Against the QA envelope."
+    }
+   ],
+   "result": "C1: passes at 3 of 3 rates on the reference axis (Δg +0.52 to +0.58), negative on wiki (−0.10 to −0.05); KL ratio 0.30 reference but 1.18 wiki; 1.56× time.",
+   "sources": [
+    {
+     "label": "arXiv 2612.44069",
+     "url": "https://arxiv.org/abs/2612.44069"
+    },
+    {
+     "label": "lineage: WiSE-FT, arXiv 2109.01903",
+     "url": "https://arxiv.org/abs/2109.01903"
+    }
+   ],
+   "scale": {
+    "helps": "1B, full training (authors only)",
+    "tested": "0.6B LoRA: passes (C1)",
+    "rating": "weak",
+    "source": "https://arxiv.org/abs/2612.44069"
+   },
+   "analogy": "After training, shrink the patch to half its size, backing off hardest where the price list says everyday text is sensitive, like trimming risky hunks of a diff more than safe ones. It is solved in one go, not by more training.",
+   "caveat": "On the independent wiki suite it does worse than shrinking the patch evenly."
+  },
+  {
+   "id": "replay",
+   "number": "M20",
+   "title": "Replay of general text",
+   "status": "kept",
+   "status_note": "passed retest R1b",
+   "requires": [],
+   "code": "lotse/modules/replay.py",
+   "summary": "Mixes rows of general reference text into the training data: the published cure for forgetting and the baseline every module must beat.",
+   "changes": [
+    {
+     "node": "pre.data",
+     "kind": "maths",
+     "formula": "D′ = D ∪ R,  |R| = share·|D|",
+     "text": "Before training, share × the training rows of the reference text's fit part are written to replay.jsonl and added as another MS-SWIFT dataset (pt only). Default share 0.1; R1b tested 5 % and 25 % with truncation_strategy right, so no row was dropped."
+    },
+    {
+     "node": "step.batch",
+     "kind": "maths",
+     "formula": "P(row from R) = share / (1 + share)",
+     "text": "The shuffled batches mix both sources and the loss treats replay tokens like the others; more rows mean more steps (197 and 235 instead of 188). The share per row is derived from the row counts, not logged."
+    },
+    {
+     "node": "eval.gate",
+     "kind": "result",
+     "formula": "Δg ref +0.75 / +0.97 / +1.06 (5 %),  +0.97 / +1.09 / +1.09 (25 %)",
+     "text": "R1b, at 1e-4 / 2e-4 / 4e-4. Wiki Δg at 25 % (preliminary): +0.58 at 2e-4, +0.70 at 4e-4, the best wiki points measured."
+    },
+    {
+     "node": "eval.kl_ref",
+     "kind": "result",
+     "formula": "KL 4–8 % of plain's",
+     "text": "Leaky: replay trains on the fit part of the same source."
+    },
+    {
+     "node": "eval.kl_wiki",
+     "kind": "result",
+     "formula": "KL 11–31 % of plain's",
+     "text": "Against plain at the same rate and seed."
+    },
+    {
+     "node": "eval.gain",
+     "kind": "result",
+     "formula": "cloze −0.07 to +0.01,  ΔQA +0.54 to +1.37",
+     "text": "Against plain at the same rate and seed."
+    }
+   ],
+   "result": "R1b: passes at 3 of 3 rates at both shares (Δg +0.75 to +1.09); wiki KL 11–31 % of plain's at about equal cloze; time 0.94–1.11× (5 %), 1.27–1.37× (25 %).",
+   "sources": [
+    {
+     "label": "Ibrahim et al., arXiv 2403.08763",
+     "url": "https://arxiv.org/abs/2403.08763"
+    }
+   ],
+   "scale": {
+    "helps": "405M–9.6B, full training",
+    "tested": "0.6B LoRA: passes (R1)",
+    "rating": "strong",
+    "source": "https://arxiv.org/abs/2403.08763"
+   },
+   "analogy": "Mix rows of everyday text into the training data, so the fix loop must keep the old behaviour while it learns the new, like keeping old cases in the suite you optimise against. The standard cure for forgetting, and the baseline every module must beat."
+  },
+  {
+   "id": "settle-stop",
+   "number": "M21",
+   "title": "Stop settled matrices",
+   "status": "option",
+   "status_note": "kept as an unproven option for 8B and larger",
+   "requires": [],
+   "code": "lotse/modules/settle_stop.py",
+   "summary": "Freezes each trained matrix once its gradient has settled and ends the run when all have (GradES).",
+   "changes": [
+    {
+     "node": "step.gradient",
+     "kind": "maths",
+     "formula": "m̄ ← 0.9·m̄ + 0.1·‖∇W‖₁ / |W|   per matrix",
+     "text": "Just before each optimizer step, the mean absolute gradient of every trained matrix (an adapted layer's A and B together) is smoothed on the device."
+    },
+    {
+     "node": "step.optimizer",
+     "kind": "maths",
+     "formula": "frozen W: no update",
+     "text": "A frozen matrix gets requires_grad off, so AdamW skips it; it still passes gradients to earlier layers."
+    },
+    {
+     "node": "step.end",
+     "kind": "maths",
+     "formula": "freeze if t ≥ 0.55·T and m̄ ≤ 0.1·max m̄;  stop when all are frozen",
+     "text": "Decided every logging_steps; a scale-free variant of the paper's absolute threshold."
+    }
+   ],
+   "result": "R1 (constant rate, 2 epochs): did not act at 0.6B LoRA (frozen share 0 in 8 of 9 cells), 1.04 to 1.11× plain's time. GradES's authors saved about 10 % of the time with LoRA at 8B to 14B.",
+   "sources": [
+    {
+     "label": "GradES, arXiv 2509.01842",
+     "url": "https://arxiv.org/abs/2509.01842"
+    }
+   ],
+   "scale": {
+    "helps": "8B–14B LoRA, about 10 % less time (authors only)",
+    "tested": "0.6B LoRA: did not act (R1)",
+    "rating": "weak",
+    "source": "https://arxiv.org/abs/2509.01842"
+   },
+   "analogy": "A code freeze per matrix: once a matrix's fixes have quieted down, late in the run, it is frozen, and the run ends when all are frozen."
+  },
+  {
+   "id": "head-epsilon",
+   "number": "M2",
+   "title": "Damped output head",
+   "status": "untested",
+   "status_note": "not tested yet: needs T3 (full training)",
+   "requires": [],
+   "code": "lotse/modules/head_epsilon.py",
+   "summary": "A higher Adam epsilon for the output projection only; full training only.",
+   "changes": [
+    {
+     "node": "step.optimizer",
+     "kind": "maths",
+     "formula": "ε_head = 1e-4  (other parameters 1e-8)",
+     "text": "The output projection (with tied embeddings the shared table) gets its own AdamW group, so rows of tokens the new data never uses get no amplified noise updates. With LoRA and a frozen head it does nothing."
+    }
+   ],
+   "result": "Not measured: T3 needs harness changes (triage-1.md).",
+   "sources": [
+    {
+     "label": "arXiv 2610.09835",
+     "url": "https://arxiv.org/abs/2610.09835"
+    }
+   ],
+   "scale": {
+    "helps": "160M–12B, full training (authors only)",
+    "tested": "not tested yet (T3)",
+    "rating": "weak",
+    "source": "https://arxiv.org/abs/2610.09835"
+   },
+   "analogy": "The output layer gets a higher floor in the divider of its step size, like a minimum denominator that stops a rate from blowing up. Word pieces the new data never uses then get no amplified noise fixes. Only for full training, where that layer is writable."
+  },
+  {
+   "id": "graft",
+   "number": "M4",
+   "title": "Grafting onto the instruct model",
+   "status": "untested",
+   "status_note": "not tested yet: needs T4 (instruct model)",
+   "requires": [],
+   "code": "lotse/modules/graft.py, lotse/post.py",
+   "summary": "Adds the change learned on a base model, scaled, to its instruct sibling.",
+   "changes": [
+    {
+     "node": "after.export",
+     "kind": "maths",
+     "formula": "θ_out = θ_instruct + λ·(θ_trained − θ_start),  λ = 1",
+     "text": "Written next to the final checkpoint as graft-<step>; for LoRA the change is s·B·A."
+    }
+   ],
+   "result": "Not measured: T4 needs harness changes (triage-1.md).",
+   "sources": [
+    {
+     "label": "Grafting, arXiv 2610.05872",
+     "url": "https://arxiv.org/abs/2610.05872"
+    },
+    {
+     "label": "Shadow-FT, arXiv 2505.12716",
+     "url": "https://arxiv.org/abs/2505.12716"
+    }
+   ],
+   "scale": {
+    "helps": "4B and up; small or none at 1B (Shadow-FT)",
+    "tested": "not tested yet (T4)",
+    "rating": "strong",
+    "source": "https://arxiv.org/abs/2505.12716"
+   },
+   "analogy": "Take the change learned on the base model and apply it to its instruct sibling, like cherry-picking a patch onto a sibling branch that shares the same ancestor. It works only because both models start from the same weights.",
+   "caveat": "Not tested yet: whether the change carries over cleanly is the open question."
+  }
+ ],
+ "combinations": [
+  {
+   "modules": [
+    "input-projection",
+    "curvature-init"
+   ],
+   "verdict": "kept",
+   "text": "C2 at 1e-4: Δg +1.03 against M3's +0.82 (difference +0.21, CI +0.03 to +0.39); KL 0.6 of M3's; 1.19× M3's time. Not robust: M3 alone at 4e-4, scaled, matches it on reference and beats it on wiki (+0.45 against +0.31).",
+   "analogy": "Aiming the patch well at the start and blocking it on common input patterns work together: more gain at less drift than M3 alone at the lowest rate. But M3 alone at a higher rate, scaled back, matches it and beats it on wiki: not robust."
+  },
+  {
+   "modules": [
+    "curvature-init",
+    "fisher-pullback"
+   ],
+   "verdict": "kept",
+   "text": "C2 at 1e-4: Δg +0.64 against M5's +0.52 (+0.12, CI +0.04 to +0.21); KL 0.77 of M5's; wiki −0.18.",
+   "analogy": "A well-aimed start plus trimming afterwards beats the trim alone on the reference suite, a small but clear gain. The independent wiki suite does not confirm it."
+  },
+  {
+   "modules": [
+    "input-projection",
+    "fisher-pullback"
+   ],
+   "verdict": "worse",
+   "text": "C2 at 2e-4: Δg +0.72 against M3's +0.89 (−0.16, CI −0.24 to −0.09): the pull-back undoes part of M3's gain. Use M3 alone.",
+   "analogy": "Two guards that get in each other's way: trimming the patch afterwards takes back part of what M3's blocking earned. Use M3 alone."
+  }
+ ],
+ "statuses": {
+  "kept": {
+   "label": "kept",
+   "tone": "ok"
+  },
+  "option": {
+   "label": "option for 8B and larger, unproven",
+   "tone": "muted"
+  },
+  "untested": {
+   "label": "not tested yet",
+   "tone": "muted"
+  }
+ },
+ "glossary": [
+  {
+   "symbol": "W₀, W′",
+   "meaning": "frozen base weight of a linear layer; the adapted weight"
+  },
+  {
+   "symbol": "A, B, r, α, s",
+   "meaning": "LoRA factors (r × in, out × r), rank, alpha, scale s = α/r"
+  },
+  {
+   "symbol": "xₜ, gₜ",
+   "meaning": "a layer's input and output gradient at position t"
+  },
+  {
+   "symbol": "Σ, G",
+   "meaning": "reference second moments of xₜ and gₜ per layer (M0)"
+  },
+  {
+   "symbol": "Q",
+   "meaning": "top eigenvectors of Σ (M3)"
+  },
+  {
+   "symbol": "η, ηₜ, T",
+   "meaning": "peak learning rate, rate at step t, number of steps"
+  },
+  {
+   "symbol": "Δg",
+   "meaning": "gain above the plain envelope at equal forgetting, nats per token"
+  },
+  {
+   "symbol": "KL ratio",
+   "meaning": "the module's KL divergence divided by plain's (below 1: forgets less)"
+  }
+ ]
+}

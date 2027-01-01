@@ -20,7 +20,7 @@ Configuration pages. There is no user-facing settings file to edit and no
 CLI configuration write or sync. `loaf config list` only prints the settings
 and their source.
 
-Two internal files carry the packaged defaults:
+Two packaged files carry the defaults:
 
 - `luntu.ini` is the initial seed of Luntu's settings database and holds every
   deployment setting. Setup does not copy it into a project; the packaged
@@ -188,7 +188,7 @@ Compose project builds the selected recipe for both the downloader and the infer
 | `ollama_mode` | Runtime |
 | --- | --- |
 | `cuda13` | CPU and CUDA 13 (the code default). GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
-| `cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579 (the shipped setting). GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
+| `cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579. GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
 | `cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
 | `full` | The upstream image unchanged as the runtime base, with CUDA 12 and 13 and the same driver requirements. |
 | `rocm` | AMD ROCm, experimental: the ROCm recipe and ROCm serving. Needs the `-rocm` tag below. |
@@ -252,14 +252,11 @@ store fails before it changes any model.
   is on, Compose can also read `CUDA_VISIBLE_DEVICES` from `.env`. Use
   comma-separated NVIDIA device IDs or UUIDs. `ROCR_VISIBLE_DEVICES` and
   `rocr_visible_devices` work the same way for AMD GPUs.
-- For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
-  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`, `RUN_BROWSER_TESTS`,
-  `RUN_RESEARCH_TESTS`,
-  `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
+- For `loaf test`, an exported `ALLOW_LEGACY_TERMINAL_BRIDGE` or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. `LOAF_TEST_JOBS` overrides
-  `[tests] jobs` with a positive worker count. The
-  CPU and GPU model workflows also require the Docker check; with both enabled, the model
-  workflow runs on CPU and then on GPU. The legacy bridge option runs the
+  `[tests] jobs` with a positive worker count. Words of `loaf test` select the optional tests, such as
+  `loaf test docker` or `loaf test cpu gpu`; no setting or variable does ([loaf test](cli-help.md#test)).
+  The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
 
 [Modelfile checks](transfer.md#check-saved-modelfiles-during-export) ·
@@ -475,15 +472,7 @@ a file for you to check and save. The internal
 | `[openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
-| `[tests] jobs` | `2` | Independent end-to-end suites that run at once; `1` runs sequentially. |
-| `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
-| `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
-| `[tests] run_cpu_tests` | `false` | Opt-in: downloads and runs a model on the CPU. |
-| `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
-| `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
-| `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
-| `[tests] run_browser_tests` | `false` | Opt-in: needs Docker, an NVIDIA GPU and internet access, and trains two small models. |
-| `[tests] run_research_tests` | `false` | Opt-in: Luntu's research and training without Docker, about a minute. |
+| `[tests] jobs` | `2` | Independent tests of the Docker, network, CPU, GPU, browser and power-loss parts that run at once; `1` runs them one after the other. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |
@@ -549,3 +538,24 @@ model with its `loaf-model.json`. The disposable import containers of `loaf down
 separate volume names such as `loaf-v1-2-3-models` with the same mount paths.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) · [Docker resources](cli-help.md#docker)
+
+### GPU kernel cache
+
+The CUDA 13 build of Ollama 0.40.18 carries its GPU kernels only as PTX, which the NVIDIA driver compiles for the GPU
+when a model first uses them. Both serving services keep the compiled kernels in `cache/cuda/` of the `models` volume
+(`CUDA_CACHE_PATH=/ollama/cache/cuda`, `CUDA_CACHE_MAXSIZE=4294967296`, the driver's limit), so only the first start
+on a host waits for the compilation. On an RTX 4070 Ti SUPER the first answer of a new container took about 100 s
+without the cache and under 3 s with it; the cache of one model is about 25 MB.
+
+The driver does not check its cache: an entry that a crash or power loss left short fails every model load with
+`device kernel image is invalid`. The startup wrapper therefore marks the cache in use and removes the mark only after
+a requested stop. A start that finds the mark, after a crash, a kill or a power loss, clears the cache and compiles
+again.
+
+The cache belongs to this host's GPU and driver: no export or backup carries `cache/`, and an import keeps the
+destination's. By NVIDIA's documentation the driver compiles again after a driver upgrade. `loaf docker prune --cache`
+clears the cache while Ollama is stopped; `loaf docker rm volumes` removes it with the volume. ROCm serving sets no
+cache: HIP builds carry code objects compiled for each supported GPU.
+
+[CUDA just-in-time compilation](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#just-in-time-compilation) ·
+[CUDA environment variables](https://docs.nvidia.com/cuda/cuda-c-programming-guide/index.html#cuda-environment-variables)

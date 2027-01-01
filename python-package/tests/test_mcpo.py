@@ -5,7 +5,6 @@ import importlib.util
 from contextlib import asynccontextmanager, closing, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 import json
-import os
 from pathlib import Path
 import sqlite3
 import subprocess
@@ -19,8 +18,11 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from loaf import cli, config, mcpo, transfer
+from loaf.testgroups import optional
 from tests import DATA, ROOT, StockDefaultsTestCase
-from tests.docker_support import DOCKER_COMPOSE, DOCKER_ENGINE_26, command, compose_command
+from tests.docker_support import (
+    DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, command, compose_command, local_image_precondition,
+)
 
 
 # The hardware example definition used across the tests.
@@ -725,10 +727,10 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             self.assertEqual(mcpo.read(target / "config/mcpo.json"), example())
 
 
-# Network and Docker workflow, opt-in through RUN_MCPO_TESTS.
-@unittest.skipUnless(os.getenv("RUN_MCPO_TESTS") == "1", "Set RUN_MCPO_TESTS=1 for network and Docker MCPO checks.")
+# Network and Docker workflow: loaf test network test_mcpo.
+@optional("network")
 class McpoWorkflowTests(unittest.TestCase):
-    preconditions = (DOCKER_COMPOSE, DOCKER_ENGINE_26)
+    preconditions = (DOCKER_COMPOSE, DOCKER_ENGINE_26, local_image_precondition(DEFAULT_IMAGES[2]))
 
     # Prepare, serve, back up and restore the tools without a registry.
     def test_prepare_serve_and_restore_without_a_registry(self):
@@ -755,7 +757,8 @@ class McpoWorkflowTests(unittest.TestCase):
             compose_command(compose, cli.Step(("mcpo",), ("build", "mcpo")), timeout=240)
             command(["docker", "build", "-t", helper, "-"], input=f"FROM {image}\nUSER 0\n")
             command(["docker", "tag", helper, backend])
-            compose_command(compose, cli.Step(("offline",), ("build", "open-webui")), timeout=240)
+            # The WebUI image of the namespace is the built one of the default deployment, as after loaf build.
+            command(["docker", "tag", DEFAULT_IMAGES[2], webui_image])
             # Select the example plus an extra uvx module definition.
             config_dir = project / "config"
             config_dir.mkdir()

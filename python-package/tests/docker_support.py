@@ -12,10 +12,6 @@ from loaf.testing import Precondition
 from tests import DATA, ROOT
 
 
-# Docker and accelerator suites stay opt-in so default discovery needs no daemon.
-DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
-CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
-GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 # The downloader, serving and WebUI images of the default deployment. LOAF_TEST_TAG selects other ones, so that new images
 # are tested before they get the tag that a running deployment uses.
 TEST_TAG = os.environ.get("LOAF_TEST_TAG", "latest")

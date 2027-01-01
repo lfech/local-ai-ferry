@@ -3,10 +3,10 @@
   "name": "lotse",
   "version": "0.1.0",
   "swift": "4.6.2",
-  "sha256": "a42bd9d0bbb8e96a8bc3a9d3382b18713ff35e94f7d0f39bd8f20d035d58ab25",
+  "sha256": "adca79b69dc6a4da68d28cd0d29a1ff23d2780f91b66656038e9e3741dd23f18",
   "files": 38,
   "source": {
-    "commit": "d9f6ecf5beae365685381413e67b5923bbae7665",
-    "modified": true
+    "commit": null,
+    "modified": null
   }
 }

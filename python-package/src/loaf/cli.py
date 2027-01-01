@@ -26,7 +26,7 @@ import zlib
 
 from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight, installcache,
                integrations, interrupts, inventory, lotse, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, services, setup, snapshots,
-               statusline, store, testdeps, training, transfer, websearch)
+               statusline, store, testdeps, testgroups, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -73,8 +73,12 @@ sys.path.insert(0, sys.argv[1])
 from loaf.testing import run
 sys.path.pop(0)
 sys.exit(run(sys.argv[2], verbose=int(sys.argv[3]), write_badges=sys.argv[4] == "1",
-             runtime_dir=sys.argv[5], badges_dir=sys.argv[6], log_file=sys.argv[7]))
+             runtime_dir=sys.argv[5], badges_dir=sys.argv[6], log_file=sys.argv[7], selection=sys.argv[8]))
 """
+# What loaf test repeats or reruns instead of a selection of its own.
+TEST_LAST, TEST_FAILED = "last", "failed"
+TEST_PARTS = ("all", *testgroups.PART_NAMES)
+TEST_RUNTIME_OPTIONS = ("min_runtime", "max_runtime", "max_total_runtime")
 
 
 # --- Input parsing and human-readable command output ---
@@ -804,6 +808,7 @@ SELECTABLE_PARTS = {
     "download": DOWNLOAD_PARTS,
     **{command: (*transfer.TYPES, *transfer.ALIASES) for command in TRANSFER_MODES},
     "docker rm": resources.SELECTABLE,
+    "test": TEST_PARTS,
 }
 PART_NAMES = set().union(*SELECTABLE_PARTS.values())
 PART_SELECTION_HELP = ("Use PART or +PART to add to an empty selection, or start with -PART to exclude from the default set. "
@@ -970,9 +975,21 @@ COMMAND_HELP = {
         "need it. 'remove NAME' forgets such a former export password."),
     "test": CommandHelp(
         "Run the verification suite from the checkout or Debian package.",
-        ("--config-dir", "--cpu", "--badges", "--check-deps"),
-        "Use --cpu to run the Docker and model workflow tests with CPU inference. "
-        "--check-deps reports which suites have every dependency.",
+        ("--config-dir", "--dry-run", "--max-runtime", "--min-runtime", "--max-total-runtime", "--full", "--badges",
+         "--check-deps"),
+        "Without words, loaf test runs the baseline: the tests that need only the host and take at most "
+        f"{testgroups.BASELINE_LIMIT:g} s.\n"
+        f"Parts add optional tests: {', '.join(testgroups.PART_NAMES)}; all is every part.\n"
+        f"Groups narrow the selection: {', '.join(testgroups.GROUP_IDS)}.\n"
+        "TEST names a test module, class or method, such as test_config or test_config.ConfigTests; a named test\n"
+        "runs whatever its part. 'last' repeats the most recent selection with words or runtime options, 'failed'\n"
+        "runs the tests that failed in the most recent run.\n"
+        "The runtime options filter the selection by the measured runtimes; without a part word they start from every\n"
+        "part whose prerequisites this host has. DURATION is a number with ms, s, min or h, such as 500ms or 5min.\n"
+        f"The parts {' and '.join(testgroups.PROFILED_PARTS)} run a small profile; --full runs their full profile, which\n"
+        "a release check takes.\n"
+        "--dry-run lists the selection, with -v each test and its estimate. --check-deps reports which parts have\n"
+        "every dependency.",
     ),
 }
 INTEGRATION_HELP = {
@@ -1005,7 +1022,8 @@ DOCKER_HELP = {
         "Remove stopped service containers, unused networks and untagged images of the deployment.",
         ("--config-dir", "--namespace", "--dry-run", "--force", "--cache"),
         "prune lists what it found and asks. Chat containers, volumes and tagged images stay.\n"
-        "--cache also cleans Docker's unused build cache, which all projects on this host share."),
+        "--cache also cleans Docker's unused build cache, which all projects on this host share,\n"
+        "and the GPU kernel cache of the deployment's Ollama while Ollama is stopped."),
 }
 COMPLETION_HELP = {
     "install": CommandHelp(
@@ -1169,6 +1187,14 @@ def wait_timeout_option(value: str) -> int:
                                          f"of seconds up to {config.WAIT_TIMEOUT_MAX} (one week)") from exc
 
 
+# argparse type for a duration of loaf test: 500ms, 0.5s, 5min or 1h.
+def duration_option(value: str) -> float:
+    try:
+        return config.duration(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"{value!r}: {exc}") from exc
+
+
 # argparse type for a 64-digit hexadecimal SHA-256 (BAK-3).
 def sha256_option(value: str) -> str:
     if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
@@ -1221,7 +1247,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
              f"{services.LUNTU} is a run without names, {RUN_LAST} repeats the most recent run.")
     add("--allow-root", action="store_true",
         help="Let root change a project that another user owns, which leaves files that user cannot change.")
-    add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
+    add("--badges", action="store_true", help="Record test results and update the badges of the parts that ran.")
     add("--allow-secrets-printing", action="store_true",
         help="With secrets -v, print the secret values without asking.")
     add("--password-stdin", action="store_true",
@@ -1229,8 +1255,16 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
              "it instead of the saved export password; in a terminal loaf asks for it without showing it.")
     add("--encrypt", action=argparse.BooleanOptionalAction, default=None,
         help="Encrypt the export with the export password, or not (default: [transfer] encrypt_exports).")
-    add("--check-deps", action="store_true", help="Report which test suites have every dependency, without running them.")
-    add("--full", action="store_true", help="Also remove generated installation files.")
+    add("--check-deps", action="store_true", help="Report which test parts have every dependency, without running them.")
+    add("--max-runtime", type=duration_option, metavar="DURATION",
+        help="Run only the selected tests whose estimated runtime is at most DURATION, such as 500ms.")
+    add("--min-runtime", type=duration_option, metavar="DURATION",
+        help="Run only the selected tests whose estimated runtime is above DURATION.")
+    add("--max-total-runtime", type=duration_option, metavar="DURATION",
+        help="Run the selected tests fastest first while their estimated runtimes add up to at most DURATION, such as 300s.")
+    add("--full", action="store_true",
+        help="clean: also remove generated installation files. test: run the full profile of the parts "
+             f"{' and '.join(testgroups.PROFILED_PARTS)}, as a release check does.")
     add("--full-licenses", action="store_true",
         help="Include full bundled notice texts in the standalone's LICENSE.txt.")
     add("--default-config-dir", type=Path, metavar="DIR",
@@ -1246,7 +1280,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Override the service readiness wait. 0 waits without a limit.")
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
     add("--no-cache", action="store_true", help="Build every step again instead of taking it from Docker's build cache.")
-    add("--cache", action="store_true", help="Also clean the unused build cache of all projects on this host.")
+    add("--cache", action="store_true",
+        help="Also clean the unused build cache of all projects on this host and Ollama's GPU kernel cache.")
     add("--replace", action="store_true",
         help="Replace the current data of the imported types; chat models are still added. The data of volumes is put back if "
              "the import fails.")
@@ -1314,6 +1349,8 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
         return "[OPTIONS] [SERVICE ...]"
     if command in ("build", "upgrade"):
         return "[OPTIONS] [IMAGE ...]"
+    if command == "test":
+        return f"[OPTIONS] [{TEST_LAST}|{TEST_FAILED}|PART|GROUP|TEST ...]"
     if command == "secrets":
         return "[OPTIONS] [encrypt|derive|renew NAME|remove NAME]"
     if command == "docs":
@@ -1695,20 +1732,27 @@ def prune_resources(namespace: str, project: Path, *, cache: bool, dry_run: bool
         found = resources.leftovers(namespace)
         total = sum(map(len, found.values()))
         print(resources.report(namespace, found, title="Leftovers of deployment"), flush=True)
+        kernels = resources.kernel_cache(namespace) if cache else None
         if cache:
             print("\nBuild cache: the unused cache of every project on this host, not only of loaf. The next builds take longer.",
                   flush=True)
+        if kernels == "idle":
+            print(f"GPU kernel cache of Ollama in {namespace}-models: the first answer of each model after the next start "
+                  "takes longer.", flush=True)
+        elif kernels == "running":
+            print(f"GPU kernel cache of Ollama in {namespace}-models: stays, because Ollama runs.", flush=True)
         if not total and not cache:
             print("\nNothing to remove.")
             return 0
         if dry_run:
             return 0
         question = " and ".join([*([resources.quantity(total, "leftover")] if total else []),
-                                 *(["this host's unused build cache"] if cache else [])])
+                                 *(["this host's unused build cache"] if cache else []),
+                                 *(["Ollama's GPU kernel cache"] if kernels == "idle" else [])])
         if not confirm_removal(f"Remove {question}?", force):
             return 1
         status = statusline.Steps(setup.data_path(project, Path("dist/logs/docker-rm.log")), verbose=verbose)
-        resources.prune(namespace, found, cache=cache, verbose=verbose, status=status)
+        resources.prune(namespace, found, cache=cache, verbose=verbose, status=status, kernel_cache=kernels == "idle")
     print(f"Removed the leftovers of deployment {namespace}" + (" and the unused build cache." if cache else "."))
     return 0
 
@@ -3850,6 +3894,8 @@ class Operands:
     docs_name: str | None = None
     removes_export: bool = False
     editor_integration: bool = False
+    # What loaf test runs, as test_selection() parses it.
+    test_selection: TestWords | None = None
 
     # The subcommand whose help --help shows.
     def subcommand(self) -> str | None:
@@ -3981,6 +4027,8 @@ def parse_operands(parser, args, requested_mode: str | None) -> Operands:
         operands.completion_command = words[0]
     elif args.mode in ("run", "stop", "restart") and words:
         operands.names = service_names(parser, args.mode, words)
+    elif args.mode == "test":
+        operands.test_selection = test_selection(parser, args, words)
     elif args.mode in ("build", "upgrade") and words:
         operands.names = tuple(dict.fromkeys(words))
         if unknown := [name for name in operands.names if name not in services.IMAGE]:
@@ -4049,6 +4097,65 @@ def parse_docker_operands(parser, operands: Operands, words: Sequence[str]) -> N
         types = parsed_selection(parser, types, resources.KINDS, "resource type", ("all",)).resolve(
             resources.KINDS, aliases={"all": resources.KINDS})
     operands.docker_command, operands.docker_types = command, types
+
+
+# The words and runtime options of loaf test, sorted into parts, groups and test names.
+@dataclass(frozen=True)
+class TestWords:
+    words: tuple[str, ...] = ()
+    parts: Selection | None = None
+    groups: tuple[str, ...] = ()
+    names: tuple[str, ...] = ()
+    last: bool = False
+    failed: bool = False
+    options: Mapping[str, float | None] = field(default_factory=dict)
+    # --full: the full profile of the parts that have one.
+    full: bool = False
+
+    # A selection that loaf test last can repeat.
+    @property
+    def repeatable(self) -> bool:
+        return bool(self.words or any(value is not None for value in self.options.values()) or self.full) \
+            and not (self.last or self.failed)
+
+
+# A test name, from the test module on: test_MODULE[.CLASS[.METHOD]]; tests. in front is left out.
+TEST_NAME = re.compile(r"(?:tests\.)?(test_\w+(?:\.\w+){0,2})")
+
+
+def test_selection(parser, args, words: Sequence[str]) -> TestWords:
+    """Sort the words of loaf test into parts, groups and test names, and refuse what does not fit together."""
+    options = {name: getattr(args, name) for name in TEST_RUNTIME_OPTIONS}
+    full = bool(getattr(args, "full", False))
+    words = tuple(words)
+    if TEST_LAST in words or TEST_FAILED in words:
+        word = TEST_LAST if TEST_LAST in words else TEST_FAILED
+        # failed reruns the failed tests in the profile that --full names; last repeats the profile it stored.
+        if len(words) > 1 or any(value is not None for value in options.values()) or (full and word == TEST_LAST):
+            parser.error(f"{word} stands alone: loaf test {word}.")
+        if args.badges:
+            parser.error(f"--badges counts whole parts, so it does not take {word}.")
+        return TestWords(words, last=word == TEST_LAST, failed=word == TEST_FAILED, options=options, full=full)
+
+    part_words, groups, names = [], [], []
+    for word in words:
+        if word.lstrip("+-") in TEST_PARTS:
+            part_words.append(word)
+        elif word in testgroups.GROUP_IDS:
+            groups.append(word)
+        elif match := TEST_NAME.fullmatch(word):
+            names.append(match[1])
+        else:
+            parser.error(f"loaf test knows no part, group or test {word!r}. Parts: {', '.join(TEST_PARTS)}; groups: "
+                         f"{', '.join(testgroups.GROUP_IDS)}; tests start with test_.")
+    parts = parsed_selection(parser, part_words, testgroups.PART_NAMES, "test part", ("all",)) if part_words else None
+    if args.badges and (groups or names or any(value is not None for value in options.values())):
+        parser.error("--badges counts whole parts, so it takes only part words, without groups, test names or "
+                     "runtime options.")
+    if args.check_deps and (words or full or any(value is not None for value in options.values())):
+        parser.error("--check-deps reports every part; it takes no words, --full or runtime options.")
+    return TestWords(words, parts, tuple(dict.fromkeys(groups)), tuple(dict.fromkeys(names)), options=options,
+                     full=full)
 
 
 # The services that run, stop and restart name, or the mode that run switches to.
@@ -4231,8 +4338,9 @@ def check_transfer_options(parser, args, operands: Operands) -> None:
 # Refuse the serving, test, clean, package and file options of other commands.
 def check_other_options(parser, args, operands: Operands) -> None:
     integration = operands.integration
-    if args.cpu and args.mode not in ("run", "restart", "status", "test") and integration != "systemd":
-        parser.error("--cpu is only supported by run, restart, status, test and integration systemd.")
+    if args.cpu and args.mode not in ("run", "restart", "status") and integration != "systemd":
+        parser.error("--cpu is only supported by run, restart, status and integration systemd."
+                     + (" loaf test cpu runs the CPU workflows." if args.mode == "test" else ""))
     if args.boot_mode is not None and integration != "systemd":
         parser.error("--mode is only supported by integration systemd.")
     if args.with_apt_repos and args.mode not in ("build", "upgrade"):
@@ -4244,9 +4352,14 @@ def check_other_options(parser, args, operands: Operands) -> None:
         parser.error("--check-deps is only supported by test.")
     if args.check_deps and args.badges:
         parser.error("--check-deps does not run tests, so it cannot update badges.")
+    if args.mode == "test" and args.dry_run and args.badges:
+        parser.error("--dry-run runs no tests, so it cannot update badges.")
+    for name in TEST_RUNTIME_OPTIONS:
+        if getattr(args, name) is not None and args.mode != "test":
+            parser.error(f"--{name.replace('_', '-')} is only supported by test.")
 
-    if args.full and args.mode != "clean":
-        parser.error("--full is only supported by clean.")
+    if args.full and args.mode not in ("clean", "test"):
+        parser.error("--full is only supported by clean and test.")
     if args.full_licenses and args.mode != "package":
         parser.error("--full-licenses is only supported by package.")
     if args.default_config_dir is not None and args.mode != "package":
@@ -4281,8 +4394,9 @@ def select_project_option(parser, args) -> bool:
 
 # The folder whose tests loaf test runs, or the exit status of the launcher that ran them instead.
 def tests_folder(parser, args, argv: Sequence[str] | None, system_mode: bool) -> Path | int:
-    if args.dry_run or args.namespace_name is not None:
-        parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu, --badges and --check-deps.")
+    if args.namespace_name is not None:
+        parser.error("test supports --system, --project-dir, --config-dir, -v, --dry-run, the runtime options, --badges "
+                     "and --check-deps.")
     if args.system and not assets.debian_package() and assets.system_deployment_installed():
         arguments = sys.argv[1:] if argv is None else argv
         try:
@@ -4605,18 +4719,56 @@ def run_docker_command(args, operands: Operands, target: Target, namespace: str,
         return 130
 
 
-# loaf test: report the test dependencies, or run the suites in a child process.
-def run_tests(parser, args, target: Target, settings: config.Settings, tests_project: Path) -> int:
+# loaf test: report the test dependencies, or run the selected tests in a child process.
+def run_tests(parser, args, target: Target, settings: config.Settings, tests_project: Path,
+              selection: TestWords | None = None) -> int:
     project_dir, system_mode = target.project_dir, target.system_mode
+    namespace = config.namespace(settings.namespace_name)
+    deps_python = testdeps.test_python(project_dir, system_mode)
     if args.check_deps:
-        namespace = config.namespace(settings.namespace_name)
-        python = testdeps.test_python(project_dir, system_mode)
-        return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=python),
+        return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=deps_python),
                                           verbose=args.verbose) else 1
+    runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
+    from . import testing
+
+    selection = selection or TestWords()
+    if selection.last:
+        stored = testing.load_last(runtime_dir)
+        if stored is None:
+            parser.error("There is no earlier loaf test with words or runtime options to repeat.")
+        repeated = {name: stored[name] for name in TEST_RUNTIME_OPTIONS}
+        print("Repeating loaf test " + " ".join(
+            [*stored["words"], *(f"--{name.replace('_', '-')} {value:g}s"
+                                 for name, value in repeated.items() if value is not None),
+             *(("--full",) if stored["full"] else ())]), file=sys.stderr)
+        selection = test_selection(parser, argparse.Namespace(**repeated, full=stored["full"], badges=args.badges,
+                                                              check_deps=False), stored["words"])
+    options = selection.options
+    runtime_limited = any(value is not None for value in options.values())
+    if selection.parts is not None:
+        parts = selection.parts.resolve(testgroups.PART_NAMES, aliases={"all": testgroups.PART_NAMES})
+    elif runtime_limited:
+        # Runtime limits alone take as much of every part as this host can run; the parts of the host always stay.
+        available = {testgroups.BASELINE, "slow",
+                     *testdeps.available_parts(testdeps.check(namespace, settings, python=deps_python))}
+        parts = tuple(part for part in testgroups.PART_NAMES if part in available)
+        if left_out := [part for part in testgroups.PART_NAMES if part not in available]:
+            print(f"Leaving out the parts {', '.join(left_out)}, whose prerequisites are missing here; "
+                  "'loaf test --check-deps' names them.", file=sys.stderr)
+    elif selection.names or selection.failed:
+        parts = testgroups.PART_NAMES
+    else:
+        parts = (testgroups.BASELINE,)
+    if not parts and not args.dry_run:
+        parser.error("No test part is selected.")
+    runner_selection = json.dumps({
+        "parts": list(parts), "groups": list(selection.groups), "names": list(selection.names),
+        "failed": selection.failed, "dry_run": bool(args.dry_run), "full": selection.full, **options,
+    })
+
     # A child isolates suite imports. Require a nonempty suite on every
     # supported Python version.
     tests_dir = tests_project / TESTS_DIR
-    runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
     log_file = runtime_dir / "test.log" if settings.log_file is None else assets.storage_dir(project_dir) / settings.log_file
     python = Path(sys.executable)
     if system_mode and setup.system_test_environment(project_dir).exists():
@@ -4628,7 +4780,7 @@ def run_tests(parser, args, target: Target, settings: config.Settings, tests_pro
             print(f"Using system Python for the tests. {exc}", file=sys.stderr)
     command = [str(python), "-IB", "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]), str(tests_dir),
                str(int(args.verbose)), str(int(args.badges)), str(runtime_dir),
-               str(runtime_dir if system_mode else project_dir), str(log_file)]
+               str(runtime_dir if system_mode else project_dir), str(log_file), runner_selection]
     env = dict(os.environ)
     jobs = env.get("LOAF_TEST_JOBS")
     if jobs is not None:
@@ -4645,8 +4797,11 @@ def run_tests(parser, args, target: Target, settings: config.Settings, tests_pro
     for variable, value in (("GPU_BACKEND", settings.gpu_backend), ("GPU_PLATFORM", settings.gpu_platform),
                             ("ROCDXG_DIR", str(settings.rocdxg_dir))):
         env.setdefault(variable, value)
-    if args.cpu:
-        env.update(RUN_DOCKER_TESTS="1", RUN_CPU_TESTS="1", RUN_GPU_TESTS="0")
+    if selection.repeatable:
+        try:
+            testing.save_last(runtime_dir, selection.words, dict(options), selection.full)
+        except OSError as exc:
+            print(f"Could not remember the selection for loaf test last: {failure_text(exc)}", file=sys.stderr)
     try:
         # Tests never read the caller's terminal: a confirmation prompt would wait unseen behind captured output.
         return subprocess.run(command, cwd=tests_project, stdin=subprocess.DEVNULL,
@@ -4827,7 +4982,7 @@ def run_command(argv: Sequence[str] | None, journal: activity.Journal, verify_co
     if args.mode == "docker":
         return run_docker_command(args, operands, target, loaded.namespace, journal)
     if isinstance(tests_project, Path):
-        return run_tests(parser, args, target, loaded.settings, tests_project)
+        return run_tests(parser, args, target, loaded.settings, tests_project, operands.test_selection)
     if (code := print_integration(parser, args, operands.integration, loaded.settings)) is not None:
         return code
 

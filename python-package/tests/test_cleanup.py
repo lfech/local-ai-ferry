@@ -133,6 +133,34 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertTrue(editable.is_file())
         self.assertTrue(cache.is_file())
 
+    # The test cache goes with the power-loss image that it names; other image names in a record stay.
+    def test_clean_removes_the_test_cache_and_its_image(self):
+        model = self.put(self.project / "data/tests/cache/browser/chat/granite.gguf")
+        self.put(self.project / "data/tests/cache/power-loss.image", b"loaf-power-loss:0123456789ab\n")
+        self.put(self.project / "data/tests/cache/browser.image", b"loaf-workflow-browser:ba9876543210\n")
+        self.put(self.project / "data/tests/cache/other.image", b"loaf/luntu:latest\n")
+        kept = self.put(self.project / "data/tests/runtime_measurements.json", b"{}")
+        docker = []
+        real = subprocess.run
+
+        def run(command, *args, **kwargs):
+            if command[0] != "docker":
+                return real(command, *args, **kwargs)
+            docker.append(command)
+            return subprocess.CompletedProcess(command, 0)
+
+        with patch("loaf.cleanup.subprocess.run", run):
+            code, output = self.invoke("--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn("Would remove the Docker image loaf-power-loss:0123456789ab", output)
+            self.assertEqual(docker, [])
+            code, output = self.invoke()
+        self.assertEqual(code, 0, output)
+        self.assertEqual(docker, [["docker", "image", "rm", "loaf-workflow-browser:ba9876543210"],
+                                  ["docker", "image", "rm", "loaf-power-loss:0123456789ab"]])
+        self.assertFalse(model.exists())
+        self.assertTrue(kept.is_file())
+
     # A full clean preserves user data, config, credentials, backups and git state.
     def test_full_keeps_git_config_credentials_and_backups(self):
         overrides = b"[openwebui]\nport = 8819\n[open_terminal]\nsecret_file = python-package/dist/private\n"

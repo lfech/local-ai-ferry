@@ -16,6 +16,7 @@ from pathlib import Path
 from unittest import mock
 
 from loaf import accounts, actor, commands, interrupts, luntu, services, store, system, transfer
+from loaf.testgroups import optional
 from tests import stock_defaults
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
@@ -169,6 +170,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.fail(f"command {identifier} stayed {entry['status']}")
             await asyncio.sleep(0.02)
 
+    @optional("slow")
     async def test_health_gate_authentication_and_blocked_accounts(self):
         response = await self.client.get("/health")
         self.assertEqual(response.status, 200)
@@ -244,6 +246,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         renewed = {**base, actor.ACTOR_HEADER: actor.issue(b"renewed-actor-key", "admin", accounts.ALL)}
         self.assertEqual((await self.client.get("/me", headers=renewed)).status, 200)
 
+    @optional("slow")
     async def test_me_permissions_and_password(self):
         me = await self.call("GET", "/me")
         self.assertEqual(me, {"account": "admin", "name": "admin", "permissions": list(me["permissions"]),
@@ -276,6 +279,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account["revision"], 2)
         self.assertNotIn(accounts.FIRST_PASSWORD, self.store.secrets())
 
+    @optional("slow")
     async def test_accounts_api_permissions_and_rules(self):
         listed = await self.call("GET", "/accounts", account="viewer")
         self.assertEqual({entry["id"] for entry in listed}, set(PERMISSIONS))
@@ -370,6 +374,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         await self.call("DELETE", "/accounts/admin")
         self.assertIsNone(self.store.account("admin"))
 
+    @optional("slow")
     async def test_system_views_permissions_and_secrets(self):
         summary = await self.call("GET", "/system/summary", account="nobody")
         self.assertTrue(summary["guard"])
@@ -484,6 +489,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.call("GET", "/system/exports", account="nobody", expect=403)
             self.assertEqual(denied["error"], 'This account lacks the permission "r.publish".')
 
+    @optional("slow")
     async def test_audit_trail_records_actions_without_secrets(self):
         await self.sign_in("admin", "wrong-password-123", expect=401)
         created = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",

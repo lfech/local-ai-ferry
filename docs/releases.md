@@ -211,7 +211,7 @@ Berkeley DB license.
 ## Push a version tag
 
 1. Set the release version in [`python-package/pyproject.toml`](../python-package/pyproject.toml).
-   Commit it, run `RUN_RESEARCH_TESTS=1 loaf test`, and push the release commit through your usual
+   Commit it, run `loaf test baseline slow`, and push the release commit through your usual
    branch workflow.
 2. From the checkout, run the release helper with Python 3.11 or newer and
    the Git remote you want to release to. It reads the package version from

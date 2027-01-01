@@ -262,6 +262,12 @@
         "Only as good as the reference text: skills it does not cover may stay unprotected"
       ],
       "cost": "Once per model and reference text, then cached",
+      "scale": {
+        "helps": "no outside evidence (an instrument)",
+        "tested": "0.6B LoRA: serves M3, M5, M11 (C1)",
+        "rating": "none",
+        "source": "https://arxiv.org/abs/2612.02912"
+      },
       "reads_reference": true,
       "needs": [],
       "backends": [
@@ -270,76 +276,6 @@
         "lotse"
       ],
       "lacks": {},
-      "sets": []
-    },
-    {
-      "id": "monitor",
-      "number": "M7",
-      "slot": null,
-      "title": "Side-effect monitor",
-      "stage": "experimental",
-      "summary": "Logs the predicted side effects per layer and the measured KL divergence to the start model on reference text, so that a run shows what it costs while it trains.",
-      "commands": [
-        "pt",
-        "sft",
-        "rlhf"
-      ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [
-        "statistics"
-      ],
-      "hooks": [
-        "callback"
-      ],
-      "papers": [
-        "2612.02912",
-        "2610.37719"
-      ],
-      "params": [
-        {
-          "name": "every",
-          "type": "int",
-          "default": 0,
-          "label": "Every N steps",
-          "help": "How often to measure; 0 follows logging_steps.",
-          "min": 0,
-          "max": 100000
-        },
-        {
-          "name": "kl_tokens",
-          "type": "int",
-          "default": 1024,
-          "label": "KL tokens",
-          "help": "Reference tokens for the measured KL divergence.",
-          "min": 64,
-          "max": 65536
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May show side effects while a run trains, so a bad run can be stopped early",
-        "In our null test the result matched the plain run exactly"
-      ],
-      "cons": [
-        "KL checks and statistics cost extra time",
-        "Low KL on the reference text does not prove that other skills are intact"
-      ],
-      "cost": "Forward passes over the reference chunks on every log step",
-      "reads_reference": true,
-      "needs": [
-        "model_forward"
-      ],
-      "backends": [
-        "swift",
-        "trl"
-      ],
-      "lacks": {
-        "lotse": "runs the model inside a training step"
-      },
       "sets": []
     },
     {
@@ -399,6 +335,12 @@
         "Not for weighted loss scales or ZeRO-3; token_acc becomes lotse_token_acc"
       ],
       "cost": "The head's matrix product once more per step; no gradient checkpointing",
+      "scale": {
+        "helps": "2B, memory (Gemma 2); speed only on large multi-GPU setups",
+        "tested": "0.6B LoRA: passes, same loss, 0.71× step time (C1)",
+        "rating": "strong",
+        "source": "https://arxiv.org/abs/2411.09009"
+      },
       "reads_reference": false,
       "needs": [
         "autograd_loss"
@@ -487,6 +429,12 @@
         "Paper targets task accuracy, not forgetting; not yet measured by us"
       ],
       "cost": "A gradient pass before training",
+      "scale": {
+        "helps": "size not stated (ULoRA, preprint)",
+        "tested": "0.6B LoRA: passes (C1)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2607.26247"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -540,6 +488,12 @@
         "Only for continued pre-training so far"
       ],
       "cost": "More training rows: the share longer",
+      "scale": {
+        "helps": "405M–9.6B, full training",
+        "tested": "0.6B LoRA: passes (R1)",
+        "rating": "strong",
+        "source": "https://arxiv.org/abs/2403.08763"
+      },
       "reads_reference": true,
       "needs": [],
       "backends": [
@@ -585,6 +539,12 @@
         "Needs replay data and per-row bookkeeping"
       ],
       "cost": "Bookkeeping per replayed row",
+      "scale": {
+        "helps": "size not stated",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2608.17530"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -628,6 +588,12 @@
         "Scores extra candidates each step and needs a specialist model trained first"
       ],
       "cost": "Scores extra candidates every step",
+      "scale": {
+        "helps": "size not stated",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2609.40089"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -695,6 +661,12 @@
         "For full training it is an untested extrapolation"
       ],
       "cost": "A small projection after every step",
+      "scale": {
+        "helps": "1B LoRA (Llama-3.2, authors only)",
+        "tested": "0.6B LoRA: passes (C1)",
+        "rating": "medium",
+        "source": "https://arxiv.org/abs/2612.02912"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -736,6 +708,12 @@
         "Restricting updates may limit learning; tested on few datasets"
       ],
       "cost": "Projections every step",
+      "scale": {
+        "helps": "1.7B–3B, instruct-model safety only",
+        "tested": "not built (planned)",
+        "rating": "medium",
+        "source": "https://arxiv.org/abs/2612.25563"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -788,6 +766,12 @@
         "May do little if the new data adds no new vocabulary"
       ],
       "cost": "Negligible",
+      "scale": {
+        "helps": "160M–12B, full training (authors only)",
+        "tested": "not tested yet (T3)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2610.09835"
+      },
       "reads_reference": false,
       "needs": [
         "full",
@@ -835,6 +819,12 @@
         "Needs a teacher pass and an information budget to tune"
       ],
       "cost": "A teacher pass every step",
+      "scale": {
+        "helps": "size not stated; doubtful at 0.6B",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2609.24646"
+      },
       "reads_reference": false,
       "needs": [
         "autograd_loss"
@@ -880,6 +870,12 @@
         "Needs source documents and text generation during training"
       ],
       "cost": "Text generation during training",
+      "scale": {
+        "helps": "size not stated; doubtful at 0.6B",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2611.12016"
+      },
       "reads_reference": false,
       "needs": [
         "autograd_loss"
@@ -899,7 +895,7 @@
       "slot": "stopping",
       "title": "Stop settled matrices",
       "stage": "experimental",
-      "summary": "Freezes each trained matrix once its gradient has settled and ends the run when all have (GradES, 2509.01842, with a scale-free threshold); with the monitor it also ends the run when the measured forgetting passes a budget.",
+      "summary": "Freezes each trained matrix once its gradient has settled and ends the run when all have (GradES, 2509.01842, with a scale-free threshold).",
       "commands": [
         "pt",
         "sft",
@@ -912,7 +908,6 @@
       ],
       "requires": [],
       "hooks": [
-        "pre",
         "callback"
       ],
       "papers": [
@@ -954,15 +949,6 @@
           "help": "How often to decide; 0 follows logging_steps.",
           "min": 0,
           "max": 100000
-        },
-        {
-          "name": "kl_budget",
-          "type": "float",
-          "default": 0.0,
-          "label": "Forgetting budget",
-          "help": "End the run when the monitor's measured KL passes this many nats per token; 0 is off. Needs the monitor.",
-          "min": 0.0,
-          "max": 100.0
         }
       ],
       "source": "lotse",
@@ -975,79 +961,12 @@
         "Not for runs across several GPUs"
       ],
       "cost": "Negligible: one norm per matrix every step",
-      "reads_reference": false,
-      "needs": [],
-      "backends": [
-        "swift",
-        "trl",
-        "lotse"
-      ],
-      "lacks": {},
-      "sets": []
-    },
-    {
-      "id": "terminal-averaging",
-      "number": "M17",
-      "slot": "estimator",
-      "title": "Terminal shrinkage averaging",
-      "stage": "experimental",
-      "summary": "Returns a blend of the last weights and the average of the last snapshots instead of the raw last step.",
-      "commands": [
-        "pt",
-        "sft",
-        "rlhf"
-      ],
-      "methods": [
-        "lora",
-        "qlora",
-        "full"
-      ],
-      "requires": [],
-      "hooks": [
-        "callback"
-      ],
-      "papers": [
-        "2609.25482"
-      ],
-      "params": [
-        {
-          "name": "blend",
-          "type": "float",
-          "default": 0.55,
-          "label": "Blend",
-          "help": "0 keeps the last weights, 1 returns the snapshot average; the paper used 0.4 to 0.7.",
-          "min": 0.0,
-          "max": 1.0
-        },
-        {
-          "name": "snapshots",
-          "type": "int",
-          "default": 8,
-          "label": "Snapshots",
-          "help": "How many snapshots are averaged, the last weights included.",
-          "min": 1,
-          "max": 64
-        },
-        {
-          "name": "spacing",
-          "type": "float",
-          "default": 0.01,
-          "label": "Spacing",
-          "help": "Steps between snapshots as a share of the run.",
-          "min": 0.001,
-          "max": 0.2
-        }
-      ],
-      "source": "lotse",
-      "pros": [
-        "May smooth out noise from the last training steps",
-        "Cheap: no extra passes"
-      ],
-      "cons": [
-        "No measurable effect in our pilot",
-        "Keeps extra weight snapshots in memory"
-      ],
-      "cost": "Negligible",
+      "scale": {
+        "helps": "8B–14B LoRA, about 10 % less time (authors only)",
+        "tested": "0.6B LoRA: did not act (R1)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2509.01842"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -1117,6 +1036,12 @@
         "The LoRA form is our own heuristic; the weak pilot result may not repeat"
       ],
       "cost": "A closed-form step after training, seconds on a GPU",
+      "scale": {
+        "helps": "1B, full training (authors only)",
+        "tested": "0.6B LoRA: passes (C1)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2612.44069"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -1177,6 +1102,12 @@
         "Paper used full training and an optional mask we lack; LoRA is untested"
       ],
       "cost": "Writes a complete model after training",
+      "scale": {
+        "helps": "4B and up; small or none at 1B (Shadow-FT)",
+        "tested": "not tested yet (T4)",
+        "rating": "strong",
+        "source": "https://arxiv.org/abs/2505.12716"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -1221,6 +1152,12 @@
         "Needs several comparable runs; shown for large-scale pre-training only"
       ],
       "cost": "Several complete runs",
+      "scale": {
+        "helps": "large scale only, size not stated",
+        "tested": "not built (planned)",
+        "rating": "weak",
+        "source": "https://arxiv.org/abs/2612.34421"
+      },
       "reads_reference": false,
       "needs": [],
       "backends": [
@@ -1281,6 +1218,12 @@
         "freeze_parameters_regex",
         "target_regex"
       ],
+      "scale": {
+        "helps": "not stated by the plugin",
+        "tested": "not tested by Lotse",
+        "rating": "none",
+        "source": ""
+      },
       "backends": [
         "swift",
         "trl",
@@ -1290,29 +1233,11 @@
     }
   ],
   "metrics": {
-    "lotse_kl": {
-      "label": "Forgetting, measured",
-      "unit": "nats per token",
-      "module": "monitor",
-      "help": "KL divergence from the start model on the test part of the reference text"
-    },
-    "lotse_predicted_kl": {
-      "label": "Forgetting, predicted",
-      "unit": "nats per token",
-      "module": "monitor",
-      "help": "Predicted from the reference statistics: ½ tr(G ΔW Σ ΔWᵀ), summed over the layers"
-    },
     "lotse_token_acc": {
       "label": "Token accuracy",
       "unit": "share",
       "module": "lean-loss",
       "help": "Next tokens the model ranks first, as MS-SWIFT's token_acc"
-    },
-    "lotse_averaged_snapshots": {
-      "label": "Averaged snapshots",
-      "unit": "count",
-      "module": "terminal-averaging",
-      "help": "Snapshots in the final average"
     },
     "lotse_frozen_share": {
       "label": "Settled matrices",

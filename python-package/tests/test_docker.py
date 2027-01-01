@@ -15,9 +15,10 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from loaf import cli, config, proxypolicies, transfer
+from loaf.testgroups import optional
 from tests import DATA, TESTS_DIR, test_docker_gpu
 from tests.docker_support import (
-    DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_TESTS, PROJECT_IMAGES, command, compose_command, compose_config,
+    DEFAULT_IMAGES, DOCKER_COMPOSE, PROJECT_IMAGES, command, compose_command, compose_config,
 )
 
 
@@ -53,6 +54,38 @@ class ModelScratchTests(unittest.TestCase):
                         self.assertIn("mount -o remount,size=1844M /tmp", warning)
                     else:
                         self.assertNotIn("mount -o", warning)
+
+    # The shared Granite download outlives the CPU group, whose end runs the module cleanups, for the GPU group.
+    def test_shared_download_outlives_each_group_of_the_run(self):
+        def download(model, folder):
+            (folder / "model.gguf").write_bytes(b"GGUF")
+            return model
+
+        def group():
+            # One group of loaf test: a top-level suite whose end tears down its modules.
+            class User(unittest.TestCase):
+                def test_import(self):
+                    folder, _ = test_docker_gpu.download_granite()
+                    self.assertTrue((folder / "model.gguf").is_file())
+
+            result = unittest.TestResult()
+            unittest.TestSuite([User("test_import")]).run(result)
+            self.assertEqual(result.errors + result.failures, [])
+
+        exits = []
+        with (patch.dict(test_docker_gpu.DOWNLOADS, clear=True),
+              patch.object(test_docker_gpu.models, "download_chat", side_effect=download) as fetch,
+              patch.object(test_docker_gpu.atexit, "register", side_effect=exits.append)):
+            self.addCleanup(lambda: [cleanup() for cleanup in exits])
+            group()
+            group()
+            folder, _ = test_docker_gpu.download_granite()
+        fetch.assert_called_once()
+        # The process's exit removes it.
+        self.assertTrue(folder.is_dir())
+        for cleanup in exits:
+            cleanup()
+        self.assertFalse(folder.exists())
 
 
 class CommandRunnerTests(unittest.TestCase):
@@ -99,7 +132,7 @@ class CommandRunnerTests(unittest.TestCase):
 
 
 # SRV-1, SRV-4, LCH-6, SYS-6, NET-1, NET-2, NET-3, NET-4
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+@optional("docker")
 class ComposeContractTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE,)
 
@@ -194,6 +227,9 @@ class ComposeContractTests(unittest.TestCase):
                 self.assertIn({"driver": "nvidia", "count": -1, "capabilities": ["gpu"]}, devices)
                 self.assertEqual(service["environment"]["OLLAMA_CONTEXT_LENGTH"], "16384")
                 self.assertIn("ollama-imports-complete", service["healthcheck"]["test"][1])
+                # The driver's compiled kernels outlive the container in the model volume, beside the store.
+                self.assertEqual(service["environment"]["CUDA_CACHE_PATH"], "/ollama/cache/cuda")
+                self.assertEqual(service["environment"]["CUDA_CACHE_MAXSIZE"], "4294967296")
 
     # The CPU overlay removes all GPU requests but keeps storage and health checks.
     def test_cpu_override_removes_device_requests_from_both_backends(self):
@@ -336,7 +372,7 @@ class ComposeContractTests(unittest.TestCase):
 
 
 # The Compose configuration of the services that a deployment can switch on (TRM-1, MCP-1, WEB-1, INS-2).
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+@optional("docker")
 class OptionalServiceContractTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE,)
 
@@ -428,7 +464,7 @@ class OptionalServiceContractTests(unittest.TestCase):
         self.assertEqual(self.secret_mounts(services["ollama-offline"]), [])
 
 
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+@optional("docker")
 class BuiltImageTests(unittest.TestCase):
     preconditions = PROJECT_IMAGES
 
@@ -463,7 +499,7 @@ class BuiltImageTests(unittest.TestCase):
 
 
 # OLL-1
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+@optional("docker")
 class ShellHelperTests(unittest.TestCase):
     preconditions = PROJECT_IMAGES[:1]
 
@@ -542,8 +578,12 @@ class ShellHelperTests(unittest.TestCase):
     def test_server_failure_after_readiness_propagates_exit_status(self):
         self.check_script("startup-server-error")
 
+    # Only a requested stop keeps the GPU kernel cache; a crashed or killed run leaves a mark that clears it.
+    def test_the_gpu_kernel_cache_survives_only_a_requested_stop(self):
+        self.check_script("startup-kernel-cache")
 
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+
+@optional("docker")
 class DockerTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES)
 

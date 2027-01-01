@@ -1,0 +1,6 @@
+# Liger-Kernel 0.8.7 (BSD-2-Clause) for the GPU targets: Lotse's fused RMSNorm, RoPE and SwiGLU kernels (LOTSE_LIGER,
+# on by default on a GPU; https://github.com/linkedin/Liger-Kernel). Pure Python with Triton kernels, it needs only the
+# torch and triton that the image already has, so it is installed with --no-deps in a layer of its own after the
+# pinned set, which it leaves unchanged. Only the py3-none-any wheel is pinned (install with --only-binary :all:).
+liger-kernel==0.8.7 \
+    --hash=sha256:2948150687e9525420bb2bff81a26732e7b41f86979d501141a5092491cedbdc

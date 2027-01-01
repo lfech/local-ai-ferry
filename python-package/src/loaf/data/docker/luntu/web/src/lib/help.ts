@@ -420,7 +420,7 @@ const operate = {
 	},
 	'page.about': {
 		title: 'About',
-		text: 'This guide, the dataset formats that Luntu reads, and the licenses of its parts.'
+		text: 'This guide, the architecture of a training, the dataset formats that Luntu reads, and the licenses of its parts.'
 	}
 } satisfies Record<string, Topic>;
 

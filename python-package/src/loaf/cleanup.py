@@ -2,6 +2,7 @@
 
 from contextlib import ExitStack
 import os
+import re
 from typing import Callable
 from pathlib import Path
 import shutil
@@ -23,6 +24,10 @@ PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env"}
 # Staged archive members inside backup and restore directories.
 STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar")
+# What the end-to-end tests keep between runs: the browser workflow's models and, in NAME.image, the Docker images of the
+# power-loss machine and of the browser, which clean removes with the folder.
+TEST_CACHE = Path("dist/tests/cache")
+TEST_IMAGE = re.compile(r"loaf-(power-loss|workflow-browser):[0-9a-f]{12}")
 
 
 # A directory that is its own real path, not a symlink through it.
@@ -40,7 +45,7 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
     if not (system or source or settings or transfer.is_bundle(project)):
         return set()
 
-    targets = {project / ".test-artifacts", project / "__pycache__"}
+    targets = {project / ".test-artifacts", project / "__pycache__", setup.data_path(project, TEST_CACHE)}
 
     # Also remove staging directories left in each known location.
     checkout_cache = setup.data_path(project, setup.INSTALL_CACHE)
@@ -197,6 +202,26 @@ def contains_saved_data(path: Path, runtime: Path, downloads: Path | None = None
     return False
 
 
+# The Docker images that the test cache names; a missing Docker or image leaves nothing to do.
+def remove_test_images(cache: Path, *, dry_run: bool) -> None:
+    for record in sorted(cache.glob("*.image")):
+        try:
+            image = record.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeError):
+            continue
+        if not TEST_IMAGE.fullmatch(image):
+            continue
+        if dry_run:
+            print(f"Would remove the Docker image {image}")
+            continue
+        try:
+            removed = subprocess.run(["docker", "image", "rm", image], capture_output=True).returncode == 0
+        except OSError:
+            removed = False
+        if removed:
+            print(f"Removed the Docker image {image}")
+
+
 # Remove regenerable state after confirming the target is a real project (CLN-1).
 def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path], bool] = lambda path: False,
           system_config: Path | None = None) -> None:
@@ -251,6 +276,8 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
             planned.append(path)
 
         for path in planned:
+            if path == setup.data_path(project, TEST_CACHE):
+                remove_test_images(path, dry_run=dry_run)
             # Only report on a dry run; otherwise unlink files and symlinks, remove directories.
             if dry_run:
                 print(f"Would remove {path}")

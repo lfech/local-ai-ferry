@@ -23,6 +23,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import assets, badges, cli, config, models, testgroups, testing, transfer
+from loaf.testgroups import optional
 from tests import DATA, ROOT, TESTS_DIR
 
 PIN = 'a' * 40
@@ -159,7 +160,64 @@ class PackageTests(ProjectCase):
             with self.subTest(kind=kind):
                 self.assertEqual(sorted(ending for group in page[kind] for ending in group["types"]), sorted(accepted))
 
+    # The Architecture page (About > Architecture) draws the flow from its data alone: every edge is listed at both ends,
+    # every node and module that is named exists, no two cells of a band share a place, every module has its status,
+    # its result, https sources and the model sizes it helps at, and the Analogy level has a text for the whole,
+    # every phase, node, module and pair.
+    def test_luntu_architecture_flow_is_consistent(self):
+        flow = json.loads((DATA / "docker/luntu/web/src/lib/maths-flow.json").read_text(encoding="utf-8"))
+        nodes = {n["id"]: n for n in flow["nodes"]}
+        modules = {m["id"]: m for m in flow["modules"]}
+        phases = {p["id"] for p in flow["phases"]}
+        self.assertEqual(len(nodes), len(flow["nodes"]))
+        self.assertEqual(len(modules), len(flow["modules"]))
+        for n in flow["nodes"]:
+            with self.subTest(node=n["id"]):
+                self.assertIn(n["phase"], phases)
+                self.assertTrue(n["title"] and n["formula"] and n["details"])
+                self.assertIn(n.get("module", "statistics"), modules)
+                for side, other in (("inputs", "outputs"), ("outputs", "inputs")):
+                    for e in n[side]:
+                        self.assertIn(e.get("module", "statistics"), modules)
+                        if e["node"] is None:
+                            continue
+                        self.assertIn(e["node"], nodes)
+                        self.assertTrue(any(x["node"] == n["id"] and x.get("module") == e.get("module")
+                                            for x in nodes[e["node"]][other]), f"{side} {e} has no other end")
+        band_of = {p: b for b in flow["layout"]["bands"] for p in b["phases"]}
+        self.assertEqual(set(band_of), phases)
+        places = [(band_of[n["phase"]]["id"], tuple(n["pos"])) for n in flow["nodes"]]
+        for band in flow["layout"]["bands"]:
+            if "loop" in band:
+                self.assertIn(band["loop"]["from"], nodes)
+                self.assertIn(band["loop"]["to"], nodes)
+                places.append((band["id"], tuple(band["loop"]["pos"])))
+        self.assertEqual(len(places), len(set(places)), "two cells share a place")
+        for band_id, (row, col) in places:
+            band = next(b for b in flow["layout"]["bands"] if b["id"] == band_id)
+            self.assertTrue(1 <= row <= band["rows"] and 1 <= col <= flow["layout"]["columns"], (band_id, row, col))
+        for m in flow["modules"]:
+            with self.subTest(module=m["id"]):
+                self.assertIn(m["status"], flow["statuses"])
+                self.assertTrue(set(m["requires"]) <= set(modules))
+                self.assertTrue(m["result"].strip() and m["number"] and m["title"])
+                self.assertTrue(all(c["node"] in nodes and c["kind"] in ("maths", "adds", "result") for c in m["changes"]))
+                self.assertTrue(all(s["url"].startswith("https://") for s in m["sources"]))
+                self.assertEqual(set(m["scale"]), {"helps", "tested", "rating", "source"})
+                self.assertIn(m["scale"]["rating"], ("strong", "medium", "weak", "contradicted", "none"))
+                self.assertTrue(m["scale"]["helps"].strip() and m["scale"]["source"].startswith("https://"))
+        for c in flow["combinations"]:
+            self.assertTrue(set(c["modules"]) <= set(modules) and c["verdict"] in ("kept", "worse"))
+        self.assertEqual({s["tone"] for s in flow["statuses"].values()} - {"ok", "warn", "muted"}, set())
+        self.assertTrue(flow["intro"].strip())
+        for group in ("phases", "nodes", "modules", "combinations"):
+            for x in flow[group]:
+                with self.subTest(analogy=x.get("id") or "+".join(x["modules"])):
+                    self.assertTrue(x["analogy"].strip())
+                    self.assertTrue(x.get("caveat", "-").strip())
+
     # Console and module entry points print the same help outside a checkout.
+    @optional("slow")
     def test_console_and_module_help_match_outside_checkout(self):
         with tempfile.TemporaryDirectory() as folder:
             console = self.invoke(folder, '--help')
@@ -189,6 +247,7 @@ class PackageTests(ProjectCase):
             self.assertFalse((root / 'data/.run.lock').exists())
 
     # An explicit project directory works from another directory.
+    @optional("slow")
     def test_explicit_project_directory_works_from_another_directory(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -197,6 +256,7 @@ class PackageTests(ProjectCase):
             self.assertIn(b'hf.co/test/cwd-selected:Q4_K_M', result.stdout)
 
     # Part selection accepts signed names with options interspersed.
+    @optional("slow")
     def test_part_selection_accepts_signed_names_with_interspersed_options(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -214,6 +274,7 @@ class PackageTests(ProjectCase):
             self.assertIn(b"Write the guides", result.stdout)
 
     # An explicit models file replaces the project default.
+    @optional("slow")
     def test_explicit_model_ini_replaces_the_project_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -230,6 +291,7 @@ class PackageTests(ProjectCase):
             self.assertNotIn(b'hf.co/test/default', alternate.stdout)
 
     # An unusable ini fails before any step runs.
+    @optional("slow")
     def test_unusable_ini_fails_before_any_steps(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -283,6 +345,7 @@ class PackageTests(ProjectCase):
                           result.stdout)
 
     # The old Docker project link command no longer exists.
+    @optional("slow")
     def test_there_is_no_docker_project_link_to_create(self):
         with tempfile.TemporaryDirectory() as folder:
             for arguments in (('setup', 'link-docker-project'), ('setup', '--link-docker-project')):
@@ -305,7 +368,7 @@ class PackageTests(ProjectCase):
         self.assertIn(b'OK (skipped=1)', result.stderr)
         self.assertIn(b'Note: real runtime measurements do not exist for 1/1 test cases.', result.stderr)
         self.assertIn(b'Total [##########] 2/2 | 1 ok  1 skipped  0 failed', result.stderr)
-        self.assertNotIn(b'Other checkout tests', result.stderr)
+        self.assertNotIn(b'Unregistered tests', result.stderr)
         self.assertNotIn(b'test_example', result.stderr)
         self.assertEqual(result.stdout, b'')
         self.assertNotIn(b'fixture stderr', result.stderr)
@@ -318,6 +381,7 @@ class PackageTests(ProjectCase):
         self.assertNotIn("Total [", log)
 
     # -v and -vv end with the total over all suites, also of suites that ran side by side.
+    @optional("slow")
     def test_verbose_reports_end_with_a_total(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
@@ -334,6 +398,8 @@ class PackageTests(ProjectCase):
                 patch.object(testing, "parallel_groups", return_value=[(title, list(group)) for title, group in groups]):
             (Path(folder) / "tests").mkdir()
             (Path(folder) / "tests/__init__.py").touch()
+            (Path(folder) / "tests/test_total.py").write_text(
+                "import unittest\nclass TotalTests(unittest.TestCase):\n    def test_a(self): pass\n", encoding="utf-8")
             self.assertEqual(testing.run_suite(Path(folder) / "tests", verbose=1, write_badges=False, runtime_dir=folder,
                                                badges_dir=folder, output=testing.TestOutput(output, None), jobs=2), 0)
         # The counter ends its line before the summaries, each of which names its suite.
@@ -341,6 +407,7 @@ class PackageTests(ProjectCase):
                                             r"\nTotal\n  OK \(4 passed\)\n")
 
     # The test log path is configurable.
+    @optional("slow")
     def test_test_log_path_can_be_configured(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve() / "project"
@@ -358,6 +425,7 @@ class PackageTests(ProjectCase):
                     self.assertFalse((root / "data/tests/test.log").exists())
 
     # The test worker override must be a positive integer.
+    @optional("slow")
     def test_test_jobs_environment_must_be_positive(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
@@ -368,6 +436,7 @@ class PackageTests(ProjectCase):
                     self.assertIn(b"LOAF_TEST_JOBS", result.stderr)
 
     # Non-verbose runs reuse timings, keep skips and prune removed cases.
+    @optional("slow")
     def test_non_verbose_testing_reuses_timings_keeps_skips_and_prunes_removed_cases(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
@@ -400,14 +469,15 @@ class PackageTests(ProjectCase):
             self.assertIn(case + "new", json.loads(timing.read_text()))
 
     # Unmeasured tests get a host-scaled estimate.
+    @optional("slow")
     def test_unmeasured_tests_get_a_host_scaled_estimate(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
             (tests / "test_catalog.py").write_text(dedent('''\
-                import os
                 import unittest
+                from loaf.testgroups import optional
 
-                @unittest.skipUnless(os.environ.get("RUN_CATALOG_TESTS") == "1", "Fixture disabled")
+                @optional("network")
                 class CatalogTests(unittest.TestCase):
                     def test_manifest(self): pass
                 '''), encoding="utf-8")
@@ -417,18 +487,17 @@ class PackageTests(ProjectCase):
             optional = "tests.test_catalog.CatalogTests.test_manifest"
             timing.write_text(json.dumps({measured: 8, optional: None}), encoding="utf-8")
 
-            with patch.dict(environ, RUN_CATALOG_TESTS="0"):
-                disabled = self.invoke_project(folder, "test")
+            # The default run leaves the network part out: its test is neither run nor counted, and keeps its entry.
+            disabled = self.invoke_project(folder, "test")
             self.assertEqual(disabled.returncode, 0, disabled.stderr)
-            self.assertIn(b"Total [----------] 0/3 | 0 ok  0 skipped  0 failed | ETA 8s", disabled.stderr)
+            self.assertIn(b"Total [----------] 0/2 | 0 ok  0 skipped  0 failed | ETA 8s", disabled.stderr)
             self.assertIsNone(json.loads(timing.read_text(encoding="utf-8"))[optional])
 
-            with patch.dict(environ, RUN_CATALOG_TESTS="1"):
-                enabled = self.invoke_project(folder, "test", "-v")
-                repeated = self.invoke_project(folder, "test")
+            enabled = self.invoke_project(folder, "test", "baseline", "network", "-v")
+            repeated = self.invoke_project(folder, "test", "last")
             self.assertEqual(enabled.returncode, 0, enabled.stderr)
             self.assertIn(b"Note: real runtime measurements do not exist for 1/2 test cases.", enabled.stderr)
-            self.assertRegex(enabled.stderr, rb"Model catalog\n  Suite \[-{10}\] 0/1 .* \| ETA \d+s")
+            self.assertRegex(enabled.stderr, rb"Models and inference \(network\)\n  Suite \[-{10}\] 0/1 .* \| ETA \d+h\d+m")
             self.assertRegex(enabled.stderr, rb"Total \[#{10}\] 3/3 \| 2 ok  1 skipped  0 failed \| ETA 0s")
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
             self.assertNotIn(b"Note: real runtime measurements", repeated.stderr)
@@ -514,12 +583,13 @@ class PackageTests(ProjectCase):
         self.assertIn("Interrupted.", output.getvalue())
 
     # Verbose levels show suites first, then test names.
+    @optional("slow")
     def test_verbose_levels_show_suites_then_test_names(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
             suites = self.invoke_project(folder, 'test', '-v')
             self.assertEqual(suites.returncode, 0, suites.stderr)
-            self.assertIn(b'Other checkout tests', suites.stderr)
+            self.assertIn(b'Unregistered tests', suites.stderr)
             self.assertNotIn(b'test_example ...', suites.stderr)
             self.assertIn(b'OK (1 passed, 1 skipped)', suites.stderr)
             for flag in ('-vv', '-vvv'):
@@ -534,6 +604,7 @@ class PackageTests(ProjectCase):
             self.assertFalse((Path(folder) / "data/tests/test.log").exists())
 
     # Test failures keep their status, traceback and log details.
+    @optional("slow")
     def test_test_command_preserves_failure_status_and_traceback(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder, fails=True)
@@ -561,6 +632,7 @@ class PackageTests(ProjectCase):
                         self.assertNotRegex(trace, rb'\[[#-]{10}\]')
 
     # Preconditions gate only the workflows that are enabled.
+    @optional("slow")
     def test_test_preconditions_gate_only_enabled_workflows(self):
         for enabled, broken in ((False, True), (True, True), (True, False)):
             with self.subTest(enabled=enabled, broken=broken), tempfile.TemporaryDirectory() as folder:
@@ -568,6 +640,7 @@ class PackageTests(ProjectCase):
                 (tests / "test_opt_in.py").write_text(dedent('''\
                     import os
                     import unittest
+                    from loaf.testgroups import optional
                     from loaf.testing import Precondition
 
                     def check_engine():
@@ -578,15 +651,16 @@ class PackageTests(ProjectCase):
                     image = Precondition('Fixture image', lambda: None, (engine,))
                     compose = Precondition('Fixture Compose', lambda: None)
 
-                    @unittest.skipUnless(os.environ['RUN_DOCKER_TESTS'] == '1', 'Disabled')
+                    @optional('docker')
                     class OptIn(unittest.TestCase):
                         preconditions = (image, compose)
 
                         def test_first(self): pass
                         def test_second(self): pass
                     '''), encoding="utf-8")
-                with patch.dict(environ, RUN_DOCKER_TESTS=str(int(enabled)), BROKEN_TEST_ENGINE=str(int(broken))):
-                    result = self.invoke_project(folder, "test", "-vv", "--badges")
+                parts = ("baseline", "docker") if enabled else ()
+                with patch.dict(environ, BROKEN_TEST_ENGINE=str(int(broken))):
+                    result = self.invoke_project(folder, "test", "-vv", "--badges", *parts)
                 output = result.stderr.decode()
                 record = Path(folder) / "docs/records/testing.md"
                 if enabled and broken:
@@ -595,12 +669,12 @@ class PackageTests(ProjectCase):
                     self.assertIn("Start the fixture engine.", output)
                     self.assertIn("Fixture image ... SKIP (Requires Fixture engine.)", output)
                     self.assertIn("Fixture Compose ... PASS", output)
-                    self.assertNotIn("Other checkout tests", output)
+                    self.assertNotIn("Unregistered tests", output)
                     self.assertFalse(record.exists())
                 else:
                     self.assertEqual(result.returncode, 0, output)
                     self.assertIn("FixtureTests.test_example ... PASS", output)
-                    self.assertIn(f"| Other checkout tests | {3 if enabled else 1}/{3 if enabled else 1} |",
+                    self.assertIn("| Unregistered tests | 1/1 | 2/2 |" if enabled else "| Unregistered tests | 1/1 |",
                                   record.read_text(encoding="utf-8"))
                 if enabled:
                     self.assertEqual(output.count("Fixture engine ..."), 1)
@@ -608,11 +682,11 @@ class PackageTests(ProjectCase):
                 else:
                     self.assertNotIn("Test Precondition", output)
                 if enabled and not broken:
-                    self.assertLess(output.index("Test Precondition"), output.index("Other checkout tests"))
+                    self.assertLess(output.index("Test Precondition"), output.index("Unregistered tests"))
                     self.assertIn("OptIn.test_first ... PASS", output)
 
-    # The groups run in the order of testgroups.py, the opt-in ones last. In a group the fastest test runs first and a
-    # skipped one last; a class with a fixture or a fixed order stays together.
+    # The baseline runs first, then the optional parts, each in the group order of testgroups.py. In a group the fastest
+    # test runs first and a skipped one last; a class with a fixture or a fixed order stays together.
     def test_groups_keep_their_order_and_run_the_fastest_test_first(self):
         def case(module, name, *methods, **attributes):
             return type(name, (unittest.TestCase,), {
@@ -621,12 +695,12 @@ class PackageTests(ProjectCase):
         seconds = {}
         suite = unittest.TestSuite()
         for kind, runtimes in (
-            (case("test_browser_workflow", "Steps", "test_1", "test_2", fixed_order=True), (0.2, 0.1)),
+            (case("test_browser_workflow", "Steps", "test_1", "test_2", fixed_order=True, loaf_part="browser"), (0.2, 0.1)),
             (case("test_transfer", "Mixed", "test_a", "test_b"), (6, 2)),
             (case("test_transfer", "Quick", "test_a", "test_b"), (3, 1)),
             (case("test_transfer", "Fixture", "test_a", "test_b", setUpClass=classmethod(lambda cls: None)), (4, 1)),
             (case("test_transfer", "Skipped", "test_a", __unittest_skip__=True), (0.1,)),
-            (case("test_catalog", "Catalog", "test_a", __unittest_skip__=True), (0.5,)),
+            (case("test_catalog", "Catalog", "test_a", __unittest_skip__=True, loaf_part="network"), (0.5,)),
             (case("test_config", "Config", "test_a"), (9,)),
         ):
             for test, runtime in zip(unittest.defaultTestLoader.loadTestsFromTestCase(kind), runtimes):
@@ -635,45 +709,27 @@ class PackageTests(ProjectCase):
         self.assertEqual([(title, [test.id().removeprefix("tests.") for test in tests])
                           for title, tests in testing.grouped_suites(suite, seconds)], [
             ("Configuration and credentials", ["test_config.Config.test_a"]),
-            ("Archives and resources", ["test_transfer.Quick.test_b", "test_transfer.Mixed.test_b", "test_transfer.Quick.test_a",
+            ("Archives, export and import", ["test_transfer.Quick.test_b", "test_transfer.Mixed.test_b", "test_transfer.Quick.test_a",
                                         "test_transfer.Fixture.test_b", "test_transfer.Fixture.test_a",
                                         "test_transfer.Mixed.test_a", "test_transfer.Skipped.test_a"]),
-            ("Model catalog", ["test_catalog.Catalog.test_a"]),
-            ("Browser workflow", ["test_browser_workflow.Steps.test_1", "test_browser_workflow.Steps.test_2"]),
+            ("Models and inference (network)", ["test_catalog.Catalog.test_a"]),
+            ("User workflow in a browser (browser, small)", ["test_browser_workflow.Steps.test_1",
+                                                             "test_browser_workflow.Steps.test_2"]),
         ])
 
-    # Every test of the checkout has a group, and the tests behind a RUN_* switch are in the end-to-end groups.
-    def test_every_test_belongs_to_a_group_of_its_kind(self):
-        opt_in = {group.title for group in testgroups.END_TO_END_GROUPS}
-        flags = [flag.upper() for flag in config.TEST_FLAGS]
-        for path in sorted((ROOT / "python-package/tests").glob("test_*.py")):
-            module = importlib.import_module(f"tests.{path.stem}")
-            for test in testing.test_cases(unittest.defaultTestLoader.loadTestsFromModule(module)):
-                with self.subTest(test=test.id()):
-                    group, _ = testgroups.find_group(type(test))
-                    self.assertTrue(group.selectors, "Name the suite in testgroups.py.")
-                    method = getattr(type(test), test._testMethodName)
-                    reason = getattr(type(test), "__unittest_skip_why__", "") + getattr(method, "__unittest_skip_why__", "")
-                    if any(flag in reason for flag in flags):
-                        self.assertIn(group.title, opt_in)
-        # A badge counts either tests that always run or opt-in tests.
-        badges_of = [{group.badge for group in table} for table in (testgroups.FUNCTIONAL_GROUPS, testgroups.END_TO_END_GROUPS)]
-        self.assertFalse(badges_of[0] & badges_of[1])
-        self.assertEqual(badges_of[0] | badges_of[1], set(badges.BADGES))
-
-    # A run of every suite updates each badge of the README in place, and a default run only the first.
+    # A run of every part updates each badge of the README in place, and a default run only the baseline's.
     def test_badge_runs_update_the_links_of_the_readme(self):
         shipped = (ROOT / "README.md").read_text(encoding="utf-8")
         found = badges.BADGE_LINK.findall(shipped)
         self.assertEqual(found, list(badges.BADGES))
         self.assertEqual(shipped.count("](docs/badges/"), len(found))
 
-        # A passing run of one test for each suite of the tables.
-        def run(groups):
+        # A passing run of one test for each of the parts.
+        def run(parts):
             suite = unittest.TestSuite()
-            for group in groups:
-                module, _, name = group.selectors[0].partition(".") if group.selectors else ("test_other", "", "")
-                case = type(name or "Case", (unittest.TestCase,), {"test": lambda self: None, "__module__": module})
+            for part in parts:
+                case = type("Case", (unittest.TestCase,), {"test": lambda self: None, "__module__": "tests.test_config",
+                                                           "loaf_part": part})
                 suite.addTest(case("test"))
             return unittest.TextTestRunner(stream=StringIO(), resultclass=badges.BadgeResult).run(suite)
 
@@ -681,27 +737,30 @@ class PackageTests(ProjectCase):
             project = Path(folder)
             readme = project / "README.md"
             readme.write_text(shipped, encoding="utf-8")
-            badges.update_badges(project, run((*testgroups.FUNCTIONAL_GROUPS, *testgroups.END_TO_END_GROUPS)))
+            badges.update_badges(project, run(testgroups.PART_NAMES))
             full = readme.read_text(encoding="utf-8").splitlines()
             self.assertEqual([badge for badge in badges.BADGES if (project / f"docs/badges/{badge}.svg").is_file()], found)
             self.assertEqual(len(full), len(shipped.splitlines()))
             for badge, label in badges.BADGES.items():
-                total = sum(group.badge == badge for group in (*testgroups.FUNCTIONAL_GROUPS, *testgroups.END_TO_END_GROUPS))
+                total = 1
                 line, = [line for line in full if f"docs/badges/{badge}.svg" in line]
                 self.assertTrue(line.startswith(f"[![{label} · "), line)
                 self.assertIn(f"{total}/{total} passed]", line)
                 self.assertIn("docs/records/testing.md#", line)
-            badges.update_badges(project, run(testgroups.FUNCTIONAL_GROUPS))
+            badges.update_badges(project, run([testgroups.BASELINE]))
             changed = [line for line, before in zip(readme.read_text(encoding="utf-8").splitlines(), full) if line != before]
             self.assertEqual(len(changed), 1)
-            self.assertIn("docs/badges/cli.svg", changed[0])
+            self.assertIn("docs/badges/baseline.svg", changed[0])
 
     # Badges refresh only groups that executed tests and keep other files intact.
+    @optional("slow")
     def test_badges_refresh_only_groups_with_executed_tests(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
             (tests / "test_docker.py").write_text(
                 "import sys, unittest\n"
+                "from loaf.testgroups import optional\n"
+                "@optional('docker')\n"
                 "class DockerTests(unittest.TestCase):\n"
                 "    @classmethod\n"
                 "    def setUpClass(cls): print('setup Docker fixture', file=sys.__stderr__)\n"
@@ -713,9 +772,12 @@ class PackageTests(ProjectCase):
             )
             (tests / "test_docker_gpu.py").write_text(
                 "import unittest\n"
+                "from loaf.testgroups import optional\n"
+                "@optional('gpu')\n"
                 "@unittest.skip('no GPU')\n"
                 "class GpuModelWorkflowTests(unittest.TestCase):\n"
                 "    def test_inference(self): pass\n"
+                "@optional('cpu')\n"
                 "class CpuModelWorkflowTests(unittest.TestCase):\n"
                 "    cpu = True\n"
                 "    def test_inference(self): pass\n",
@@ -737,28 +799,28 @@ class PackageTests(ProjectCase):
             old_browser = "[![Previous browser](docs/badges/browser.svg)](docs/records/testing.md#initial-run)"
             readme.write_text(
                 "# Fixture\n\n"
-                "[![Previous baseline](docs/badges/cli.svg)](docs/records/verification.md#initial-run)\n"
-                "[![Previous containers](docs/badges/core.svg)](docs/records/testing.md#initial-run)\n"
+                "[![Previous baseline](docs/badges/baseline.svg)](docs/records/verification.md#initial-run)\n"
+                "[![Previous containers](docs/badges/docker.svg)](docs/records/testing.md#initial-run)\n"
                 f"{old_browser}\n",
                 encoding="utf-8",
             )
 
-            result = self.invoke(ROOT, "test", "-v", "--badges", "--project-dir", folder)
+            result = self.invoke(ROOT, "test", "all", "-v", "--badges", "--project-dir", folder)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"Ran 6 tests", result.stderr)
             self.assertIn(b"OK (skipped=3)", result.stderr)
-            self.assertLess(result.stderr.index(b"Other checkout tests"),
-                            result.stderr.index(b"Docker and Debian package workflows"))
-            self.assertLess(result.stderr.index(b"Docker and Debian package workflows"),
+            self.assertLess(result.stderr.index(b"Unregistered tests"),
+                            result.stderr.index(b"Setup and deployment (docker)"))
+            self.assertLess(result.stderr.index(b"Setup and deployment (docker)"),
                             result.stderr.index(b"setup Docker fixture"))
             self.assertLess(result.stderr.index(b"teardown Docker fixture"),
-                            result.stderr.index(b"Model serving and transfer on CPU"))
-            self.assertLess(result.stderr.index(b"Model serving and transfer on CPU"),
-                            result.stderr.index(b"Model serving and transfer on GPU"))
+                            result.stderr.index(b"Models and inference (cpu)"))
+            self.assertLess(result.stderr.index(b"Models and inference (cpu)"),
+                            result.stderr.index(b"Models and inference (gpu)"))
             self.assertEqual(result.stderr.count(b"teardown Docker fixture"), 1)
-            self.assertIn(b"Updated test badges for CLI baseline, GPU/CPU inference, Core services.", result.stdout)
-            self.assertCountEqual([path.name for path in badges.iterdir()], ["cli.svg", "core.svg", "inference.svg", "browser.svg"])
-            for name in ("cli", "core", "inference"):
+            self.assertIn(b"Updated test badges for Baseline, Docker, CPU workflows.", result.stdout)
+            self.assertCountEqual([path.name for path in badges.iterdir()], ["baseline.svg", "docker.svg", "cpu.svg", "browser.svg"])
+            for name in ("baseline", "docker", "cpu"):
                 self.assertIn("1/1 passed", (badges / f"{name}.svg").read_text(encoding="utf-8"))
             self.assertEqual(browser.read_bytes(), b"<svg>previous browser badge</svg>")
             links = readme.read_text(encoding="utf-8")
@@ -768,8 +830,9 @@ class PackageTests(ProjectCase):
             self.assertNotIn("records/verification.md", links)
             self.assertEqual(links.count("docs/records/testing.md#"), 3)
             entry = report.read_text(encoding="utf-8")
-            self.assertIn("| Other checkout tests | 1/1 |\n| Docker and Debian package workflows | 1/1 |\n"
-                          "| Model serving and transfer on CPU | 1/1 |", entry)
+            self.assertIn("| Group | baseline | docker | cpu |\n| --- | ---: | ---: | ---: |\n"
+                          "| Setup and deployment | – | 1/1 | – |\n| Models and inference | – | – | 1/1 |\n"
+                          "| Unregistered tests | 1/1 | – | – |\n| **Total** | 1/1 | 1/1 | 1/1 |", entry)
             self.assertTrue(entry.endswith(history.split("\n\n", 1)[1]))
             self.assertEqual(verification.read_text(encoding="utf-8"), findings)
 
@@ -799,7 +862,7 @@ class PackageTests(ProjectCase):
             self.assertIn("Traceback (most recent call last):", log)
             # unittest can include stdout in the indented traceback or a separate log block.
             self.assertRegex(log, r"(?m)^[ \t]*(?:\|[ \t]*)?Stdout:\n[ \t]*(?:\|[ \t]*)?output after a failure$")
-            badge = Path(folder) / "docs/badges/cli.svg"
+            badge = Path(folder) / "docs/badges/baseline.svg"
             svg = badge.read_text(encoding="utf-8")
             self.assertIn("1/2 passed", svg)
             self.assertIn("#b42318", svg)
@@ -818,8 +881,8 @@ class PackageTests(ProjectCase):
         ):
             project = Path(folder)
             readme = project / "README.md"
-            readme.write_text("[![CLI](docs/badges/cli.svg)](docs/records/verification.md)\n", encoding="utf-8")
-            svg = project / "docs/badges/cli.svg"
+            readme.write_text("[![Baseline](docs/badges/baseline.svg)](docs/records/verification.md)\n", encoding="utf-8")
+            svg = project / "docs/badges/baseline.svg"
             for minute, suffix in ((2, ""), (3, ""), (3, " #2")):
                 with self.subTest(minute=minute, suffix=suffix):
                     now = datetime(2026, 11, 23, 16, minute, tzinfo=timezone.utc)
@@ -853,6 +916,7 @@ class PackageTests(ProjectCase):
         self.assertIn(b'No tests directory', result.stderr)
 
     # An empty suite is reported as unsuccessful.
+    @optional("slow")
     def test_empty_suite_is_reported_as_unsuccessful(self):
         with tempfile.TemporaryDirectory() as folder:
             suite = Path(folder) / "python-package/tests"
@@ -862,18 +926,18 @@ class PackageTests(ProjectCase):
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertIn(b"No tests discovered", result.stderr)
 
-    # The test command rejects workflow options such as --dry-run.
+    # The test command rejects workflow options such as --namespace.
     def test_test_command_rejects_workflow_options(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
-            result = self.invoke(folder, 'test', '--dry-run')
+            result = self.invoke(folder, 'test', '--namespace', 'other')
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'test supports', result.stderr)
 
 
 # Each of these launches the installed loaf as an end-to-end run would, about a dozen processes in all, so they run
 # with the Docker and Debian package workflows.
-@unittest.skipUnless(environ.get('RUN_DOCKER_TESTS') == '1', 'Set RUN_DOCKER_TESTS=1 to enable Docker tests.')
+@optional("docker")
 class WorkflowPreviewTests(ProjectCase):
     # Every Compose workflow and the export accept the current directory as their project. The export reviews small
     # example data only: the project's three settings files (cli.ini, luntu.ini, models.ini) and the empty volumes of an unused namespace.

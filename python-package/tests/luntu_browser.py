@@ -1039,7 +1039,7 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     # Browsers allow copying only as the direct answer to the click: the copy starts before the server has answered.
     page.evaluate("() => { const c = navigator.clipboard, write = c.write.bind(c); window.copies = 0; c.write = (x) => { window.copies++; return write(x); }; }")
     held = []
-    page.route("**/openlit-password/show", held.append)
+    page.route("**/openlit-password/show", lambda route: held.append(route))
     row.get_by_test_id("secret-copy").click()
     page.get_by_test_id("secret-password").fill("right-one")
     page.get_by_test_id("secret-unlock-go").click()
@@ -1153,7 +1153,7 @@ def yaml_editor(page, url: str, theme: str, out: pathlib.Path, failures: list[st
         step.get_by_test_id("step-advanced").click()
         page.get_by_test_id("drawer-tab-yaml").click()
     # No plan yet: the page was just loaded.
-    page.route(plans, held.append)
+    page.route(plans, lambda route: held.append(route))
     page.reload()
     step.wait_for()
     open_yaml()
@@ -1167,7 +1167,7 @@ def yaml_editor(page, url: str, theme: str, out: pathlib.Path, failures: list[st
           "the YAML names every setting, the global batch included", failures)
     page.get_by_test_id("drawer-done").click()
     # An older plan: the field was edited a moment ago.
-    page.route(plans, held.append)
+    page.route(plans, lambda route: held.append(route))
     fill("max_length", "3000")
     fill("learning_rate", "0.0000005")
     open_yaml()
@@ -2778,6 +2778,20 @@ def lotse_backends(page, url: str, theme: str, out: pathlib.Path, failures: list
           "the name of a backend opens it in the right sidebar with the same sentence", failures)
     page.screenshot(path=str(out / f"{theme}-lotse-backends-planned.png"))
     page.keyboard.press("Escape")
+    # Every tile says in one line for which model sizes it helps; the sidebar gives the full entry with its source.
+    tiles, lines_ = panel.get_by_test_id("lotse-module"), panel.get_by_test_id("lotse-scale")
+    m3 = panel.locator("[data-testid=lotse-module][data-module=input-projection]").first
+    brief = " ".join(m3.get_by_test_id("lotse-scale").inner_text().split())
+    m3.get_by_test_id("lotse-tile-open").click()
+    full = side.get_by_test_id("lotse-scale-full")
+    check(page, tiles.count() == lines_.count() and "Helps: 1B LoRA" in brief and "tested 0.6B" in brief and "✓" in brief
+          and "1B LoRA (Llama-3.2, authors only)" in full.inner_text() and "0.6B LoRA: passes (C1)" in full.inner_text()
+          and side.get_by_test_id("lotse-scale-rating").inner_text() == "medium"
+          and full.get_by_role("link").get_attribute("href") == "https://arxiv.org/abs/2612.02912",
+          f"each tile tells the model sizes it helps at ({brief}); the sidebar gives range, test, rating and source", failures)
+    full.scroll_into_view_if_needed()
+    page.screenshot(path=str(out / f"{theme}-lotse-scale.png"))
+    page.keyboard.press("Escape")
     page.keyboard.press("Escape")
     panel.wait_for(state="detached")
 
@@ -2805,7 +2819,7 @@ def lotse_backends(page, url: str, theme: str, out: pathlib.Path, failures: list
     data = manifest()
     open_panel(0)
     backend("swift").get_by_test_id("lotse-backend-radio").check()
-    for module in ("monitor", "input-projection"):
+    for module in ("lean-loss", "input-projection"):
         panel.get_by_test_id(f"lotse-switch-{module}").first.check()
     backend("lotse").get_by_test_id("lotse-backend-radio").check()
     shown = {t.get_attribute("data-module") for t in panel.get_by_test_id("lotse-module").all()}
@@ -2813,14 +2827,14 @@ def lotse_backends(page, url: str, theme: str, out: pathlib.Path, failures: list
     fits = lambda m: "sft" in m["commands"] and "lora" in m["methods"]
     expected = {m["id"] for m in data["modules"] if m["id"] in shown and ("lotse" in m.get("lacks", {}) or not fits(m))}
     notice = panel.get_by_test_id("lotse-panel-notice").inner_text()
-    check(page, greyed == expected and "Not on Lotse engine" in panel.locator("[data-module=monitor] .sub").first.inner_text(),
+    check(page, greyed == expected and "Not on Lotse engine" in panel.locator("[data-module=lean-loss] .sub").first.inner_text(),
           f"the engine greys exactly the modules that it lacks or that do not fit ({sorted(greyed ^ expected)})", failures)
-    check(page, "Side-effect monitor" in notice or "monitor" in notice.lower(), f"the switched-off module is named ({notice})", failures)
+    check(page, "Lean cross-entropy" in notice, f"the switched-off module is named ({notice})", failures)
     check(page, [w.inner_text() for w in panel.get_by_test_id("lotse-stage-where").all()].count("on Lotse engine") == 1,
           "each stage says where it runs, the loop on the chosen backend", failures)
     page.screenshot(path=str(out / f"{theme}-lotse-backends-engine.png"))
     backend("swift").get_by_test_id("lotse-backend-radio").check()
-    check(page, panel.get_by_test_id("lotse-switch-monitor").first.is_checked() and panel.get_by_test_id("lotse-switch-input-projection").first.is_checked(),
+    check(page, panel.get_by_test_id("lotse-switch-lean-loss").first.is_checked() and panel.get_by_test_id("lotse-switch-input-projection").first.is_checked(),
           "choosing MS-SWIFT again switches the module back on", failures)
     backend("lotse").get_by_test_id("lotse-backend-radio").check()
     panel.get_by_test_id("lotse-apply").click()
@@ -3065,6 +3079,210 @@ def hub_downloads(page, url: str, theme: str, out: pathlib.Path, failures: list[
 STEP_FLOW = ["step.batch", "step.forward", "step.loss", "step.backward", "step.gradient", "step.optimizer", "step.end"]
 
 
+def architecture(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """About > Architecture: the maths of one training in four bands, four detail levels (an engineering analogy among
+    them), a drawer per node that the keyboard opens and closes, the Lotse modules laid over the flow with their tested
+    combinations, the state in the link, and one column on a phone."""
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.goto(url + "#/system/overview")
+    page.wait_for_selector("main h1")
+    if page.get_by_test_id("side-about").get_attribute("aria-expanded") == "false":
+        page.get_by_test_id("side-about").click()
+    page.get_by_test_id("side-architecture").click()
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    node = lambda id: page.locator(f"[data-testid=mf-node][data-node='{id}']")
+    head = lambda id: node(id).locator("button.head")
+    chip = lambda id: page.locator(f"[data-testid=mf-chip][data-module='{id}']")
+    drawer = lambda id: page.locator(f"[data-testid=mf-drawer][data-node='{id}']")
+    focused = lambda: page.evaluate("document.activeElement?.id")
+    check(page, page.title() == "Architecture · Luntu" and "/about/architecture" in page.url
+          and page.get_by_test_id("side-architecture").get_attribute("class").count("on") == 1,
+          "Sidebar > About > Architecture opens the page, its tab says Architecture · Luntu", failures)
+    bands = page.get_by_test_id("mf-band")
+    step = page.locator("[data-testid=mf-band][data-band=band-step] [data-testid=mf-node]")
+    order = step.evaluate_all("(all) => all.map((x) => x.dataset.node)")
+    check(page, page.get_by_test_id("mf-node").count() == 18 and bands.count() == 4 and order == STEP_FLOW
+          and page.locator("[data-band=band-step] [data-testid=mf-loop]").count() == 1,
+          f"18 nodes in 4 bands; the step band holds its 7 nodes in flow order and the loop ({order})", failures)
+
+    # The levels: Flow fits the window whole, Maths down to the end of the evaluation.
+    page.locator("[data-testid=mf-level] [data-level=flow]").click()
+    settle(page, 150)
+    bottom = lambda sel: page.evaluate(f"document.querySelector({sel!r}).getBoundingClientRect().bottom")
+    flow_bottom = bottom("[data-testid=mf-diagram]")
+    check(page, flow_bottom <= 800 and not page.locator("[data-testid=mf-node] .f").count(),
+          f"Flow: titles only, the whole flow fits 1280 x 800 (ends at {flow_bottom:.0f} px)", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-flow.png"))
+    page.locator("[data-testid=mf-level] [data-level=maths]").click()
+    settle(page, 150)
+    maths_bottom = bottom("[data-band=band-eval]")
+    check(page, maths_bottom <= 800 and page.locator("[data-testid=mf-node] .f").count() == 18 and no_overflow(page),
+          f"Maths: the formulas, the evaluation band whole at 1280 x 800 (ends at {maths_bottom:.0f} px), nothing wider than the window", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-overview.png"))
+    height = page.evaluate("document.querySelector('main').scrollHeight")
+    page.set_viewport_size({"width": 1280, "height": height})
+    settle(page, 150)
+    page.screenshot(path=str(out / f"{theme}-architecture-overview-full.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+
+    # A drawer by the keyboard: Enter opens it, its links focus other nodes, Escape closes it and gives the focus back.
+    head("step.loss").focus()
+    page.keyboard.press("Enter")
+    loss = drawer("step.loss")
+    loss.wait_for()
+    text = loss.inner_text()
+    check(page, head("step.loss").get_attribute("aria-expanded") == "true" and "cross-entropy" in text
+          and "Reads ←" in text and "Feeds →" in text and loss.locator("[data-testid=mf-goto]").count() >= 3,
+          "Enter on Loss opens its drawer with the details and the Reads and Feeds links", failures)
+    check(page, node("step.forward").evaluate("(x) => x.classList.contains('related')"),
+          "while the drawer is open, the nodes Loss reads from are outlined", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-expanded.png"))
+    loss.locator("[data-testid=mf-goto][data-node='step.backward']").click()
+    settle(page, 200)
+    check(page, focused() == "mf-h-step-backward", f"Feeds > Backward pass focuses Backward pass ({focused()})", failures)
+    loss.locator("[data-testid=mf-goto]").first.focus()
+    page.keyboard.press("Escape")
+    settle(page, 100)
+    check(page, loss.count() == 0 and head("step.loss").get_attribute("aria-expanded") == "false" and focused() == "mf-h-step-loss",
+          f"Escape in the drawer closes it and the focus returns to Loss ({focused()})", failures)
+
+    # The module overlay: M3 changes two nodes, brings M0 along and puts its results on the evaluation.
+    chip("input-projection").click()
+    settle(page, 150)
+    status = page.get_by_test_id("mf-status").inner_text()
+    changed = page.locator("[data-testid=mf-node][data-changed]").evaluate_all("(all) => all.map((x) => x.dataset.node)")
+    gate = node("eval.gate").inner_text()
+    check(page, chip("input-projection").get_attribute("aria-pressed") == "true"
+          and chip("statistics").get_attribute("aria-pressed") == "false" and "auto" in chip("statistics").inner_text(),
+          "chip M3 is pressed; M0 is on as auto, not pressed", failures)
+    check(page, {"pre.adapter", "step.optimizer"} <= set(changed) and "A₀ ← A₀·(I − Q Qᵀ)" in node("pre.adapter").inner_text()
+          and "M3" in node("step.optimizer").inner_text() and "+0.82" in gate and "M3" in gate,
+          f"LoRA start and Optimizer show M3 and its formula; the evaluation shows M3's results ({changed})", failures)
+    check(page, "Protected input directions changes" in status and "evaluation" in status,
+          f"the live region names the change: {status[:110]}", failures)
+    check(page, "only" not in node("before.statistics").inner_text() and node("before.statistics").get_attribute("data-changed") == "true",
+          "with M0 on, Reference statistics takes its full style", failures)
+    chip("curvature-init").click()
+    settle(page, 150)
+    combo = page.get_by_test_id("mf-combination")
+    check(page, combo.count() == 1 and combo.get_attribute("data-verdict") == "kept" and "kept" in combo.inner_text(),
+          "M3 + M11 shows the C2 combination: kept", failures)
+    head("step.optimizer").click()
+    drawer("step.optimizer").wait_for()
+    first = drawer("step.optimizer").locator("[data-testid=mf-drawer-change]").first.get_attribute("data-module")
+    check(page, first == "input-projection", f"the drawer lists the chosen module's change first ({first})", failures)
+    page.set_viewport_size({"width": 1280, "height": 1180})
+    page.locator("main").evaluate("(m) => m.scrollTo(0, 0)")
+    settle(page, 150)
+    page.screenshot(path=str(out / f"{theme}-architecture-overlay.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    head("step.optimizer").click()
+    chip("curvature-init").click()
+    chip("fisher-pullback").click()
+    settle(page, 150)
+    worse = combo.locator("strong")
+    warn = page.evaluate("""() => { const p = document.createElement('span'); p.style.color = 'var(--warn)'; document.body.append(p);
+        const c = getComputedStyle(p).color; p.remove(); return c; }""")
+    check(page, combo.count() == 1 and combo.get_attribute("data-verdict") == "worse" and worse.evaluate("(x) => getComputedStyle(x).color") == warn,
+          "M3 + M5 shows the combination as worse, in the warning tone", failures)
+
+    # Details opens every drawer, Maths closes them; the link keeps the state over a reload.
+    page.locator("[data-testid=mf-level] [data-level=details]").click()
+    settle(page, 200)
+    all_open = page.get_by_test_id("mf-drawer").count()
+    page.locator("[data-testid=mf-level] [data-level=maths]").click()
+    settle(page, 150)
+    check(page, all_open == 18 and page.get_by_test_id("mf-drawer").count() == 0, f"Details opens all 18 drawers ({all_open}), Maths closes them", failures)
+    sizes = page.get_by_test_id("mf-scale")
+    check(page, sizes.count() == 9 and "helps 405M–9.6B, full training" in page.locator("[data-testid=mf-row][data-module=replay]").inner_text()
+          and "Helps:" in (chip("input-projection").get_attribute("title") or ""),
+          "the results table and the chips tell for which model sizes each module helps", failures)
+
+    # The Analogy level tells the training as software engineering: an intro, the phases, every step, the modules.
+    levels = page.locator("[data-testid=mf-level] button").all_inner_texts()
+    maths_notice = combo.inner_text()
+    page.locator("[data-testid=mf-level] [data-level=analogy]").click()
+    settle(page, 150)
+    told = lambda testid: page.get_by_test_id(testid).count()
+    check(page, levels == ["Flow", "Analogy", "Maths", "Details"] and told("mf-intro") == 1 and told("mf-phase-analogy") == 5
+          and page.locator("[data-testid=mf-node] .an").count() == 18 and page.locator("[data-testid=mf-node] .f").count() == 0
+          and "z=analogy" in page.evaluate("location.hash"),
+          f"Analogy, between Flow and Maths ({levels}): an intro, the 5 phases and all 18 steps in plain words, no formula", failures)
+    check(page, "M3" in node("pre.adapter").locator("[data-testid=mf-module-analogy]").inner_text()
+          and told("mf-row-analogy") == 9 and combo.inner_text() != maths_notice,
+          "the chosen modules tell their analogy on the steps they change, in the table and in the combination notice", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-analogy.png"))
+    chip("fisher-pullback").click()
+    head("pre.adapter").click()
+    page.set_viewport_size({"width": 1280, "height": 1180})
+    page.locator("main").evaluate("(m) => m.scrollTo(0, 0)")
+    settle(page, 150)
+    first_analogy = drawer("pre.adapter").evaluate("""(d) => { const a = d.querySelector('[data-testid=mf-drawer-analogy]'), f = d.querySelector('.formula');
+        return !!a && !!(a.compareDocumentPosition(f) & Node.DOCUMENT_POSITION_FOLLOWING); }""")
+    check(page, first_analogy, "a drawer tells the analogy above the formula", failures)
+    page.screenshot(path=str(out / f"{theme}-architecture-analogy-overlay.png"))
+    page.set_viewport_size({"width": 1280, "height": 800})
+    page.locator("[data-testid=mf-level] [data-level=details]").click()
+    settle(page, 200)
+    check(page, page.get_by_test_id("mf-drawer-analogy").count() == 18, "Details: every drawer has its analogy above the formula", failures)
+    page.locator("[data-testid=mf-level] [data-level=maths]").click()
+    chip("fisher-pullback").click()
+    settle(page, 150)
+    chip("fisher-pullback").click()
+    chip("curvature-init").click()
+    head("step.loss").click()
+    settle(page, 150)
+    link = page.evaluate("location.hash")
+    page.reload()
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    pressed = page.locator("[data-testid=mf-chip][aria-pressed=true]").evaluate_all("(all) => all.map((x) => x.dataset.module)")
+    check(page, "m=input-projection,curvature-init" in link and "open=step.loss" in link and sorted(pressed) == ["curvature-init", "input-projection"]
+          and drawer("step.loss").count() == 1 and page.evaluate("location.hash") == link,
+          f"the hash query keeps level, modules and drawers over a reload ({link})", failures)
+
+    # The theme: the module-only node is dashed, the accent stays readable on the cards.
+    page.goto(url + "?as=anna#/about/architecture")  # another query: a fresh load
+    page.get_by_test_id("maths-flow").wait_for()
+    look = page.evaluate("""() => {
+        const lum = (c) => { const [r, g, b] = c.match(/[\\d.]+/g).slice(0, 3).map((v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; });
+            return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+        const n = document.querySelector('[data-node="before.statistics"]'), card = document.querySelector('[data-node="step.loss"]');
+        const p = document.createElement('span'); p.style.color = 'var(--accent)'; document.body.append(p);
+        const a = lum(getComputedStyle(p).color), b = lum(getComputedStyle(card).backgroundColor); p.remove();
+        return { dashed: getComputedStyle(n).borderTopStyle, bg: getComputedStyle(document.body).backgroundColor,
+                 contrast: (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) };
+    }""")
+    dark = look["bg"] != "rgb(255, 255, 255)"
+    check(page, look["dashed"] == "dashed" and dark == (theme == "dark") and look["contrast"] >= 3,
+          f"{theme}: the background follows the theme, the accent is readable ({look['contrast']:.1f}:1), Reference statistics is dashed", failures)
+
+    # A phone: one column, each drawer under its node, nothing wider than the window.
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.goto(url + "#/about/architecture?open=step.batch")  # another query again
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    lefts = set(page.get_by_test_id("mf-node").evaluate_all("(all) => all.map((x) => Math.round(x.getBoundingClientRect().left))"))
+    under = drawer("step.batch").evaluate("""(d) => { const n = d.previousElementSibling, a = n.getBoundingClientRect(), b = d.getBoundingClientRect();
+        return n.dataset.node === 'step.batch' && b.top >= a.bottom && b.top - a.bottom < 30; }""")
+    check(page, len(lefts) == 1 and under and no_overflow(page), f"390 px: one column ({lefts}), the drawer right under Batch, no sideways scrolling", failures)
+    node("step.batch").evaluate("(n) => n.scrollIntoView({ block: 'start' })")
+    page.locator("main").evaluate("(m) => m.scrollBy(0, -110)")
+    page.screenshot(path=str(out / f"{theme}-architecture-narrow.png"))
+    page.goto(url + "?as=anna#/about/architecture?z=analogy&open=step.loss")  # another query: a fresh load
+    page.get_by_test_id("maths-flow").wait_for()
+    settle(page, 300)
+    pressed = page.locator("[data-testid=mf-level] [aria-pressed=true]").get_attribute("data-level")
+    check(page, pressed == "analogy" and page.get_by_test_id("mf-intro").count() == 1 and drawer("step.loss").count() == 1 and no_overflow(page),
+          f"390 px: the link opens the Analogy level ({pressed}) with the Loss drawer, no sideways scrolling", failures)
+    page.locator("main").evaluate("(m) => m.scrollTo(0, 0)")
+    page.screenshot(path=str(out / f"{theme}-architecture-narrow-analogy.png"))
+    page.set_viewport_size({"width": 1280, "height": 860})
+    page.goto(url + "#/system/overview")
+    page.wait_for_selector("main h1")
+
+
 def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: list[str], only: str | None = None) -> None:
     context = browser.new_context(viewport={"width": 1280, "height": 860}, color_scheme="light")
     context.add_init_script(f"localStorage.setItem('luntu-theme', '{theme}')")
@@ -3077,7 +3295,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     steps = (sidebar_and_dialogs, audit_events, sorting, worker_variants, settings_file, setup_images, locked_research, configuration, secrets, account_panel, image_versions, backups,
-             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, lotse_backends, hub_downloads)
+             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, lotse_backends, hub_downloads, architecture)
     if theme == "light":
         steps = (parity_controls,) + steps
     if only:
@@ -3121,7 +3339,7 @@ PAGES = {
     "jobs": "page.jobs", "jobs/rs1x1": "page.job", "compare": "page.compare", "evaluation": "page.evaluation", "models": "page.publish",
     "system/overview": "page.overview", "system/config": "page.config", "system/models": "page.models", "system/secrets": "page.secrets",
     "system/images": "page.images", "system/volumes": "page.volumes", "system/backups": "page.backups", "system/activity": "page.activity",
-    "about/guide": "page.about",
+    "about/guide": "page.about", "about/architecture": "page.about",
 }
 
 

@@ -249,5 +249,40 @@ case "${1:-}" in
         test ! -f /tmp/ollama-imports-complete
         assert_server_stopped
         ;;
+    startup-kernel-cache)
+        # A requested stop keeps the GPU kernel cache; any other end of the run discards it at the next start.
+        export FAKE_REQUIRE_SERVER=1 CUDA_CACHE_PATH=/ollama/cache/cuda
+        mkdir -p "$CUDA_CACHE_PATH"
+        echo kernels > "$CUDA_CACHE_PATH/entry"
+        /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1 & launcher_pid=$!
+        wait_ready
+        test -f "$CUDA_CACHE_PATH.in-use"
+        kill -TERM "$launcher_pid"
+        status=0
+        wait "$launcher_pid" || status=$?
+        test "$status" = 143
+        assert_server_stopped
+        test ! -e "$CUDA_CACHE_PATH.in-use"
+        test "$(cat "$CUDA_CACHE_PATH/entry")" = kernels
+
+        # The server ends on its own, as after a crash: the mark stays.
+        /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1 & launcher_pid=$!
+        wait_ready
+        touch "$FAKE_STATE/stop"
+        wait "$launcher_pid"
+        test -f "$CUDA_CACHE_PATH.in-use"
+        test -f "$CUDA_CACHE_PATH/entry"
+
+        # The next start finds the mark and starts with an empty cache.
+        rm "$FAKE_STATE/stop"
+        /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1 & launcher_pid=$!
+        wait_ready
+        grep -q 'did not stop cleanly' "$FAKE_STATE/log"
+        test -d "$CUDA_CACHE_PATH"
+        test ! -e "$CUDA_CACHE_PATH/entry"
+        kill -TERM "$launcher_pid"
+        wait "$launcher_pid" || true
+        test ! -e "$CUDA_CACHE_PATH.in-use"
+        ;;
     *) fail "unknown fixture case ${1:-<missing>}" ;;
 esac

@@ -286,6 +286,7 @@
 		</button>
 		<div class="fold" class:open={fold.about || here('/about')} inert={!(fold.about || here('/about'))} id="fold-about"><div class="tree">
 			<a class="item" class:on={here('/about/guide')} data-testid="side-guide" href="#/about/guide" onclick={onnavigate}><Icon name="search" /> Guide</a>
+			<a class="item" class:on={here('/about/architecture')} data-testid="side-architecture" href="#/about/architecture" onclick={onnavigate}><Icon name="model" /> Architecture</a>
 			<a class="item" class:on={here('/about/dataset-file-support')} data-testid="side-dataset-support" href="#/about/dataset-file-support" onclick={onnavigate}><Icon name="data" /> Dataset file support</a>
 			<a class="item" class:on={here('/about/licenses')} data-testid="side-licenses" href="#/about/licenses" onclick={onnavigate}><Icon name="check" /> Licenses</a>
 		</div></div>

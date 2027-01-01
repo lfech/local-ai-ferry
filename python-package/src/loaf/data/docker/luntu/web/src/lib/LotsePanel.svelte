@@ -4,8 +4,8 @@
 	import {
 		OFF_BAND, PHASES, STATISTICS, backendFit, backendLack, backendMethods, backendView, commandName, crossProblems, defaultBackend,
 		explainLotse, fitReason, instrumentPhase, listed, paperLink, lotseOn, lotseView, methodName, paramProblem, phaseChoices, phasesOf,
-		readsReference, showExperimental, stageRuns, trainingBackends, valueOf,
-		type LotseBackendView, type LotseChoice, type LotseManifest, type LotseModule, type LotseParam
+		readsReference, RATING_TONE, scaleBrief, showExperimental, stageRuns, trainingBackends, valueOf,
+		type LotseBackendView, type LotseChoice, type LotseManifest, type LotseModule, type LotseParam, type LotseScale
 	} from './lotse.svelte';
 	import { helping } from './help.svelte';
 	import Icon from './Icon.svelte';
@@ -198,6 +198,8 @@
 		return fitReason(m, command, method) || (lack ? `not on ${backendNow.title}: ${lack}` : '');
 	};
 	const cap = (t: string) => t[0].toUpperCase() + t.slice(1);
+	/** A source link's text: the arXiv id, else the host. */
+	const sourceLabel = (url: string) => /arxiv\.org\/abs\/([\w.]+)/.exec(url)?.[1]?.replace(/^/, 'arXiv ') ?? url.replace(/^https?:\/\/([^/]+).*$/, '$1');
 	// The modules that a backend is measured against: every listed one that can be chosen (not the automatic helpers).
 	const countable = $derived(manifest.modules.filter((m) => shown(m) && !(m.slot === null && support.has(m.id))));
 	const lacking = (b: LotseBackendView) => countable.filter((m) => backendLack(m, b.id, manifest));
@@ -269,10 +271,17 @@
 			aria-describedby="why-{m.id}" onclick={() => openTile(m.id)}>
 			<span class="head"><span class="no">{m.number}</span> <span class="t">{m.title}</span></span>
 			<span class="marks">{@render marks(m)}</span>
+			{#if m.scale}{@render scaleLine(m.scale)}{/if}
 			<span class="sub small" id="why-{m.id}">{sub(m)}</span>
 		</button>
 		{@render switcher(m, '')}
 	</div>
+{/snippet}
+
+{#snippet scaleLine(sc: LotseScale)}
+	{@const b = scaleBrief(sc)}
+	<span class="scale" data-testid="lotse-scale" title="Helps: {sc.helps}. Lotse tested: {sc.tested}.">Helps: {b.helps} · {#if b.size}tested {b.size}{#if b.mark}
+		<span class="mark" class:fails={b.mark === 'fails'} aria-hidden="true">{b.mark === 'passes' ? '✓' : '✗'}</span><span class="sr">, {b.mark}</span>{/if}{:else}not tested{/if}</span>
 {/snippet}
 
 {#snippet slotGroup(s: (typeof manifest.slots)[number])}
@@ -373,6 +382,15 @@
 				</ul>
 			{/if}
 			{#if m.cost}<p class="small"><strong>Extra work:</strong> {m.cost}</p>{/if}
+			{#if m.scale}
+				<h4>Model size</h4>
+				<dl class="scale-full small" data-testid="lotse-scale-full">
+					<dt>Helps</dt><dd>{m.scale.helps}</dd>
+					<dt>Lotse tested</dt><dd>{m.scale.tested}</dd>
+					<dt>Evidence</dt><dd><span class="pill {RATING_TONE[m.scale.rating] ?? ''}" data-testid="lotse-scale-rating">{m.scale.rating === 'none' ? 'not rated' : m.scale.rating}</span>
+						{#if m.scale.source}<a href={m.scale.source} target="_blank" rel="noopener noreferrer">{sourceLabel(m.scale.source)} <Icon name="external" size={12} /></a>{/if}</dd>
+				</dl>
+			{/if}
 			{#if m.requires.length}<p class="small"><strong>Needs:</strong> {m.requires.map((id) => byId.get(id)?.title.toLowerCase() ?? id).join(', ')}, added automatically.</p>{/if}
 			<p class="small muted">Fits {m.commands.map(commandName).join(', ')} with {m.methods.map(methodName).join(', ')}.</p>
 			{#if m.papers.length}
@@ -559,6 +577,13 @@
 	.tile.on .t { font-weight: 600; }
 	.marks { display: flex; flex-wrap: wrap; gap: 4px; }
 	.marks:empty { display: none; }
+	/* For which model sizes a module helps: one line on the tile, the full entry in the sidebar. */
+	.scale { position: relative; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; min-width: 0; overflow: hidden; color: var(--muted); font-size: 11.5px; }
+	.mark { color: var(--ok); font-weight: 700; }
+	.mark.fails { color: var(--bad); }
+	.scale-full { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0; }
+	.scale-full dt { color: var(--muted); }
+	.scale-full dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
 	.sub { color: var(--muted); display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 11.5px; }
 	.tile.off .sub { font-style: italic; }
 	/* The switch is a real checkbox drawn as a track. */

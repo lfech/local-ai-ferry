@@ -354,6 +354,29 @@ class NamedResourceTests(HostCase):
             self.assertNotIn(kept, str(self.calls))
         self.assertEqual(self.invoke("docker", "rm", "volumes", "--cache")[0], 2)
 
+    # --cache clears Ollama's GPU kernel cache in the model volume, but only while no Ollama uses the volume.
+    def test_prune_cache_clears_the_gpu_kernel_cache_only_while_ollama_is_stopped(self):
+        for running, volume, cleared in (("", "loaf-models\n", True), ("0123abcd\n", "loaf-models\n", False),
+                                         ("", "loaf-models-research\n", False)):
+            answers = {"volume": volume, "image": "4567ef\n", "ps": running}
+            with self.subTest(running=bool(running), volume=volume.strip()), \
+                    patch.object(resources, "leftovers", return_value={"containers": [], "images": [], "networks": []}), \
+                    patch.object(resources, "docker_output", side_effect=lambda command: answers[command[0]]):
+                self.calls.clear()
+                code, output, _ = self.invoke("docker", "prune", "--dry-run", "--cache")
+                self.assertEqual((code, self.calls), (0, []))
+                self.assertIn("GPU kernel cache" if volume == "loaf-models\n" else "", output)
+                self.assertEqual("stays, because Ollama runs" in output, bool(running))
+                self.assertEqual(self.invoke("docker", "prune", "--cache", "--force")[0], 0)
+                helpers = [call for call in self.calls if call[0] == "run"]
+                self.assertEqual(bool(helpers), cleared)
+                if cleared:
+                    helper, = helpers
+                    self.assertIn("type=volume,source=loaf-models,target=/ollama,volume-nocopy", helper)
+                    self.assertEqual(helper[-3:], ["-rf", "--", "/ollama/cache"])
+                    self.assertEqual(helper[helper.index("--network") + 1], "none")
+                self.assertIn(["builder", "prune", "--force"], self.calls)
+
 
 # What releases before v0.13 left behind (GEN-4).
 class FormerReleaseTests(HostCase):

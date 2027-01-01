@@ -16,9 +16,10 @@ from uuid import uuid4
 
 from loaf import cli, config, insight, luntu, transfer
 from loaf.testing import Precondition
+from loaf.testgroups import optional
 from tests import DATA
 from tests.docker_support import (
-    DOCKER_COMPOSE, DOCKER_TESTS, TEST_TAG, command, compose_command, local_image_precondition,
+    DOCKER_COMPOSE, TEST_TAG, command, compose_command, local_image_precondition,
 )
 from tests.webui_chat import WebUIChat
 
@@ -70,7 +71,7 @@ def write_openlit_secrets(compose):
 
 
 # WUI-1, WUI-5, WUI-6
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 for native Open WebUI account integration.")
+@optional("docker")
 class WebUINativeAccountsTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, WEBUI_IMAGE)
 
@@ -141,7 +142,7 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 for native OpenLIT authentication integration.")
+@optional("docker")
 class OpenLITNativeAdministratorTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, *OPENLIT_IMAGES)
 

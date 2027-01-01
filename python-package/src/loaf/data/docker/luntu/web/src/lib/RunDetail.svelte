@@ -65,15 +65,14 @@
 			const v = pick(m);
 			return typeof v === 'number' && isFinite(v) ? [{ step: m.step, value: v }] : [];
 		});
-	// Lotse (LTS-8): forgetting second, after the loss; every other lotse_* value of the log after the built-in charts.
+	// Lotse (LTS-8): every lotse_* value of the log, after the built-in charts.
 	$effect(() => void loadLotse());
 	const lotse = $derived(run ? runLotse(run, lotseState.manifest) : null);
-	const lotseKeys = $derived([...new Set(metrics.flatMap((m) => Object.keys(m).filter((k) => k.startsWith('lotse_') && k !== 'lotse_kl' && k !== 'lotse_predicted_kl')))]);
+	const lotseKeys = $derived([...new Set(metrics.flatMap((m) => Object.keys(m).filter((k) => k.startsWith('lotse_'))))]);
 	const lotseValue = (k: string) => (m: Metric) => (m as unknown as Record<string, number | undefined>)[k];
 	const charts = $derived(
 		[
 			{ title: 'Loss', points: series((m) => m.loss), marks: series((m) => m.eval?.loss), markLabel: 'eval loss' },
-			{ title: 'Forgetting: KL to the start model on the reference text', points: series((m) => m.lotse_kl), marks: series((m) => m.lotse_predicted_kl), markLabel: 'predicted', zero: true },
 			{ title: 'Token accuracy', points: series((m) => m.token_acc), marks: series((m) => m.eval?.token_acc), markLabel: 'eval accuracy', format: (v: number) => `${num(v * 100)} %`, zero: true },
 			{ title: 'Learning rate', points: series((m) => m.lr), format: (v: number) => (v === 0 ? '0' : v.toExponential(1)) },
 			{ title: 'Gradient norm', points: series((m) => m.grad_norm) },
@@ -331,7 +330,6 @@
 			{@const byId = new Map((m?.modules ?? []).map((x) => [x.id, x]))}
 			{@const auto = m ? supportIds(m) : new Set<string>()}
 			{@const changed = (run.checkpoints ?? []).filter((c) => c.lotse?.modules?.length)}
-			{@const lastKl = [...metrics].reverse().find((x) => x.lotse_kl !== undefined)}
 			<div class="card lotse-card" data-testid="run-lotse">
 				<div class="row wrap"><h2 class="grow">Lotse {lotse.version ?? ''}</h2>
 					{#if lotse.versionNote}<span class="small warn">{lotse.versionNote}</span>{/if}</div>
@@ -351,7 +349,7 @@
 					{/each}
 					{#if Object.keys(run.lotse.modules).some((id) => !byId.get(id)?.slot)}
 						<dt>Instruments</dt>
-						<dd>{Object.keys(run.lotse.modules).filter((id) => !byId.get(id)?.slot).map((id) => `${byId.get(id)?.number ?? ''} ${byId.get(id)?.title ?? id}${auto.has(id) ? ' (auto)' : ''}${id === 'monitor' && lastKl ? ` (last KL ${num(lastKl.lotse_kl!)}${lastKl.lotse_predicted_kl !== undefined ? `, predicted ${num(lastKl.lotse_predicted_kl)}` : ''})` : ''}`).join(' · ')}</dd>
+						<dd>{Object.keys(run.lotse.modules).filter((id) => !byId.get(id)?.slot).map((id) => `${byId.get(id)?.number ?? ''} ${byId.get(id)?.title ?? id}${auto.has(id) ? ' (auto)' : ''}`).join(' · ')}</dd>
 					{/if}
 				</dl>
 			</div>

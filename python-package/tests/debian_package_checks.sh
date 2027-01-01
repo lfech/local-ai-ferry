@@ -4,9 +4,15 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 
-# Prepare the minimal runtime dependencies used by the installed package.
+# Prepare the minimal runtime dependencies used by the installed package. test_debian.py runs this in an image that
+# installed them with the same apt-get line, cached between runs; a plain Debian container installs them here.
+for tool in python3 git rsync groff openssl; do
+    command -v "$tool" >/dev/null || missing=yes
+done
+if [ -n "${missing:-}" ]; then
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends python3 git rsync groff-base openssl >/dev/null
+fi
 # A locally installed Python package or launcher can take precedence on a host with both channels.
 local_site=$(/usr/bin/python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
 mkdir -p "$local_site/loaf" /usr/local/bin

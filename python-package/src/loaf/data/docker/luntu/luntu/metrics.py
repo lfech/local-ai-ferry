@@ -59,7 +59,7 @@ def parse_metric(line: str) -> dict | None:
     evaluation = evaluation_of(raw)
     if evaluation:
         metric["eval"] = evaluation
-    # Lotse's own metrics (lotse_kl, lotse_predicted_kl and every other lotse_* key), unchanged (LTS-8).
+    # Lotse's own metrics (every lotse_* key, such as lean-loss's lotse_token_acc), unchanged (LTS-8).
     for key, value in raw.items():
         if isinstance(key, str) and key.startswith("lotse_") and (value := number(value)) is not None:
             metric[key] = value
@@ -131,10 +131,6 @@ def checkpoint_summary(trainer_state: str) -> dict:
         "eval_samples_per_second": timing.get("eval_samples_per_second"),
         "eval_steps_per_second": timing.get("eval_steps_per_second"),
     }
-    # Lotse's measured KL to the start model on the reference text, as last logged up to this checkpoint.
-    measured = [value for entry in history if (value := number(entry.get("lotse_kl"))) is not None]
-    if measured:
-        summary["lotse_kl"] = measured[-1]
     if summary["epoch"] is None and (epoch := number(state.get("epoch"))) is not None:
         summary["epoch"] = epoch
     # T9: the trainer names its best checkpoint so far (MS-SWIFT tracks the eval loss by default) and its metric value.

@@ -307,8 +307,24 @@ def leftovers(namespace: str) -> dict[str, list[Resource]]:
             "networks": unused_networks(namespace, [resource.name for resource in stopped])}
 
 
+# Ollama's GPU kernel cache: the folder of the model volume that compose.yml names in CUDA_CACHE_PATH. It belongs to
+# this host's GPU and driver, so no archive carries it (transfer.volume_sources), and docker prune --cache clears it.
+KERNEL_CACHE = "/ollama/cache"
+
+
+def kernel_cache(namespace: str) -> str | None:
+    """Whether docker prune --cache can clear the GPU kernel cache: "idle", "running" while Ollama uses the model volume,
+    or None without a model volume or Ollama image."""
+    volume = f"{namespace}-models"
+    if volume not in docker_output(["volume", "ls", "--quiet", "--filter", f"name={volume}"]).split() \
+            or not docker_output(["image", "ls", "--quiet", transfer.image_names(namespace)[0]]).strip():
+        return None
+    return "running" if docker_output(["ps", "--quiet", "--filter", f"volume={volume}"]).strip() else "idle"
+
+
 # Remove the listed leftovers. Docker keeps an image that a container or another image still needs, and says so.
-def prune(namespace: str, found: Mapping[str, Sequence[Resource]], *, cache: bool, verbose: bool, status: statusline.Steps) -> None:
+def prune(namespace: str, found: Mapping[str, Sequence[Resource]], *, cache: bool, verbose: bool, status: statusline.Steps,
+          kernel_cache: bool = False) -> None:
     for kind, noun in (("containers", "container"), ("networks", "network")):
         if names := [resource.name for resource in found[kind]]:
             status.run(f"Remove {quantity(len(names), noun)}", partial(run, [noun, "rm", *names], verbose=verbose))
@@ -317,6 +333,12 @@ def prune(namespace: str, found: Mapping[str, Sequence[Resource]], *, cache: boo
             ["image", "prune", "--force", "--filter", f"label={transfer.COMPOSE_PROJECT_LABEL}={namespace}"], verbose=verbose))
     if cache:
         status.run("Clean Docker's build cache", lambda: run(["builder", "prune", "--force"], verbose=verbose))
+    if kernel_cache:
+        # The transfer image's shell, offline and read-only but for the volume, as transfer's helpers run it.
+        status.run("Clear Ollama's GPU kernel cache", lambda: run([
+            *transfer.HELPER_RUN[1:], "--read-only", "--mount",
+            f"type=volume,source={namespace}-models,target=/ollama,volume-nocopy",
+            "--entrypoint", "rm", transfer.image_names(namespace)[0], "-rf", "--", KERNEL_CACHE], verbose=verbose))
 
 
 # --- Single resources by name: docker rm NAME ---

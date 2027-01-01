@@ -100,7 +100,8 @@ flowchart LR
   Ollama defaults to a 16,384-token context.
 - **GPU:** NVIDIA by default (CUDA 13 needs driver 580+, CUDA 12 needs 550+). `--cpu` adds `compose.cpu.yml`.
   `[images] ollama_mode = rocm` (experimental) maps `/dev/kfd` and `/dev/dri`, or `/dev/dxg` in WSL2, and fails
-  unless Ollama discovers a ROCm device. Vulkan is not implemented.
+  unless Ollama discovers a ROCm device. Vulkan is not implemented. The driver's compiled CUDA kernels stay in
+  `cache/cuda/` of the `models` volume, in no archive. [GPU kernel cache](configuration.md#gpu-kernel-cache)
 
 [Models](models.md) · [CPU serving](launcher.md#serve-on-cpu) ·
 [Ollama build selection](configuration.md#select-an-ollama-build-recipe)

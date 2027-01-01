@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from loaf import assets, cli, config, luntu, training, transfer
 from loaf.testing import Precondition
+from loaf.testgroups import optional
 from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
     DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, FixtureCompose, PROJECT_IMAGES, TEST_TAG,
@@ -1220,7 +1221,7 @@ def check_terminal_scripts():
 
 
 # Docker-backed tests for the real terminal image and its chat workspaces.
-@unittest.skipUnless(os.environ.get("RUN_TERMINAL_SERVER_TESTS") == "1", "Set RUN_TERMINAL_SERVER_TESTS=1 for terminal-server Docker tests.")
+@optional("docker")
 class TerminalServerDockerTests(unittest.TestCase):
     image = TEST_TERMINAL_IMAGE
     preconditions = (
@@ -1972,6 +1973,7 @@ def check_runner_api_dependencies():
 
 # Real runner API tests that exercise the pinned Open Terminal package (TRM-5).
 @unittest.skipUnless(importlib.util.find_spec("open_terminal"), "Install the pinned Open Terminal for API tests.")
+@optional("slow")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     preconditions = (Precondition("Open Terminal runner API dependencies", check_runner_api_dependencies),)
 

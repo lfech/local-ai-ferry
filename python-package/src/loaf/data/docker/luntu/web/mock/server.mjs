@@ -142,8 +142,8 @@ const BUILTIN = [
 	['NEFTune', { neftune_noise_alpha: 5 }, 'Noisy embeddings during fine-tuning (alpha 5): can improve chat answers on small datasets.'],
 	// A built-in bundle of Lotse modules (no MS-SWIFT arguments of its own), as the Lotse proposal suggests.
 	// Built-in presets carry no reference text, and only modules marked ready: with today's manifest it is not listed.
-	['Protect knowledge', {}, 'Lotse: protected input directions, Fisher pull-back and the side-effect monitor.',
-		{ modules: { 'input-projection': {}, 'fisher-pullback': {}, monitor: {}, statistics: {} }, reference: null }]];
+	['Protect knowledge', {}, 'Lotse: protected input directions and Fisher pull-back, both from the reference statistics.',
+		{ modules: { 'input-projection': {}, 'fisher-pullback': {}, statistics: {} }, reference: null }]];
 // As luntu/recipes.py builtin_presets: rsLoRA's alpha differs for pt; without a command, those of every command.
 const builtins = (command) => command ? BUILTIN.filter(([name, , , lotse]) => (name !== 'NEFTune' || command === 'sft') && (!lotse || (lotseRoute('GET', 'lotse', 'manifest')?.[0] === 200 && !notReady(lotse).length))).map(([name, overrides, description, lotse]) =>
 	({ name, command, builtin: true, overrides: name === 'rsLoRA' && command === 'pt' ? { ...overrides, lora_alpha: 8 } : overrides, description, ...(lotse ? { lotse } : {}) })) : ['pt', 'sft', 'rlhf'].flatMap(builtins);
@@ -304,10 +304,10 @@ function events(req, res, id) {
 	const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
 	// r2 exceeds its 24 GiB card after step 20, as WSL does when the driver falls back to system memory.
 	const metric = (s) => ({ step: s * 5, max_steps: 750, epoch: +(s / 100).toFixed(2), grad_norm: +(1.4 * Math.exp(-s / 60) + 0.5 + Math.cos(s * 1.3) * 0.08).toFixed(3), token_acc: +(0.82 - 0.4 * Math.exp(-s / 30) + Math.sin(s) * 0.01).toFixed(4), speed: +(0.16 + Math.sin(s / 7) * 0.01).toFixed(4), ...(String(run?.id) === 'r2' ? {} : { memory_gib: 14.2 + Math.min(s, 10) * 0.05 }), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(String(run?.id) === 'r2' ? { memory_gib: s >= 20 ? 25.5 : 12.0 } : {}), ...(s % 20 === 0 && s ? { eval: { token_acc: +(0.8 - 0.4 * Math.exp(-s / 30)).toFixed(4), loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
-	// A step with the Lotse monitor logs the measured and the predicted KL to the start model on the reference text.
-	const watched = !!run?.lotse?.modules?.monitor;
+	// A step with protected input directions logs how many it keeps per layer (a lotse_* metric of the manifest).
+	const protecting = !!run?.lotse?.modules?.['input-projection'];
 	const plainMetric = metric;
-	const withLotse = (s) => ({ ...plainMetric(s), ...(watched && s % 5 === 0 ? { lotse_kl: +(0.004 + 0.03 * (1 - Math.exp(-s / 50)) + Math.sin(s) * 0.001).toFixed(4), lotse_predicted_kl: +(0.0035 + 0.026 * (1 - Math.exp(-s / 50))).toFixed(4), lotse_protected_share: +(0.95 - 0.1 * Math.exp(-s / 40)).toFixed(3) } : {}) });
+	const withLotse = (s) => ({ ...plainMetric(s), ...(protecting && s % 5 === 0 ? { lotse_protected_directions: +(48 - 6 * Math.exp(-s / 40)).toFixed(1) } : {}) });
 	const logLine = (s) => `{'loss': ${metric(s).loss}, 'grad_norm': 0.9, 'learning_rate': ${metric(s).lr.toExponential(3)}, 'epoch': ${metric(s).epoch}, 'global_step/max_steps': '${s * 5}/${150 * 5}', 'train_speed(s/it)': ${(1 / metric(s).speed).toFixed(3)}}`;
 	if (!run) return res.end();
 	if (run.type === 'export') {

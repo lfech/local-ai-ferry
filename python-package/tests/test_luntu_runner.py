@@ -1,7 +1,7 @@
 # tests/test_luntu_runner.py - Luntu's runner: typed jobs, the worker template, the worker scripts, queue and retries.
 """Job validation, the worker template and the in-worker scripts run everywhere; the runner's queue, out-of-memory
 retries, cancellation and HTTP interface run against a scripted Docker and need aiohttp, which the loaf/luntu image has.
-An opt-in test (RUN_DOCKER_TESTS=1, RUN_CPU_TESTS=1) trains a tiny model through the real app and runner containers
+An optional test (loaf test cpu) trains a tiny model through the real app and runner containers
 with the CPU worker of loaf/swift."""
 
 import asyncio
@@ -24,6 +24,7 @@ import urllib.error
 from unittest import mock
 
 from loaf import actor
+from loaf.testgroups import optional
 from tests import DATA
 
 LUNTU = DATA / "docker" / "luntu"
@@ -458,6 +459,7 @@ class SchemaClassificationTests(unittest.TestCase):
         self.assertTrue({"local_repo_path", "extra_eval_args", "external_plugins", "hub_token"} <= names)
         self.assertTrue(all(jobs.is_refused(name) for name in ("local_repo_path", "extra_eval_args")))
 
+    @optional("slow")
     def test_the_fixture_matches_the_schema_of_the_worker_image(self):
         import subprocess
         docker = shutil.which("docker")
@@ -2035,6 +2037,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("out of memory", job.autobatch["reason"])
 
     # RUI-11: a training attempt whose logged memory exceeds the GPU limit is stopped and retried with a smaller batch.
+    @optional("slow")
     async def test_a_memory_guard_stops_a_spilling_attempt_and_halves_the_batch(self):
         gpus = [{"index": 0, "name": "t", "total_mib": 80 * 1024, "free_mib": 80 * 1024}]
         docker = SpillingDocker(hold=True, gpus=gpus)
@@ -3170,6 +3173,7 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
+@optional("slow")
 class DockerClientTests(unittest.IsolatedAsyncioTestCase):
     """The Docker API client's limits: a request has the session's limit, but waiting for a container has none."""
 
@@ -3217,9 +3221,6 @@ def parse_event_stream(text):
 
 
 
-DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
-CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
-GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 
 
 class LuntuEndToEndCase:
@@ -3373,7 +3374,7 @@ class LuntuEndToEndCase:
                     return
             except OSError:  # the port is published before the app listens
                 pass
-            time.sleep(1)
+            time.sleep(0.2)
         raise AssertionError("Luntu did not start:\n" + cls.docker("logs", cls.app_name, check=False)[-2000:])
 
     # Luntu asks the command guard for the account of every request. This one knows two researchers and no deployment.
@@ -3447,11 +3448,12 @@ class LuntuEndToEndCase:
 
     def wait_for_detection(self):
         """MS-SWIFT's registry detects the model in the runner's detection worker; the plan then names type and template."""
-        for _ in range(120):
+        deadline = time.monotonic() + 240
+        while time.monotonic() < deadline:
             models_answer = self.api("GET", "models")
             if models_answer["models"] and models_answer["models"][0]["model_type"] == "qwen3":
                 return
-            time.sleep(2)
+            time.sleep(0.5)
 
     def wait_for_run(self, run, seconds=900):
         deadline = time.monotonic() + seconds
@@ -3459,7 +3461,7 @@ class LuntuEndToEndCase:
             current = self.api("GET", f"runs/{run['id']}")
             if current["status"] not in ("queued", "running", "retrying"):
                 return current
-            time.sleep(3)
+            time.sleep(0.5)
         return current
 
     def test_a_researcher_trains_a_model_through_luntu(self):
@@ -3544,12 +3546,12 @@ class LuntuEndToEndCase:
         self.assertNotIn("'0'", runner)
 
 
-@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 to train through the Luntu containers.")
+@optional("cpu")
 class LuntuCpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
     pass
 
 
-@unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 to train through the Luntu containers on a GPU.")
+@optional("gpu")
 class LuntuGpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
     """The same training with the CUDA worker on the host's GPUs, the GPU probe, and the out-of-memory retries (RUI-11)."""
     TARGET, VARIANT, GPUS = "loaf-swift-cuda", "cuda", "all"

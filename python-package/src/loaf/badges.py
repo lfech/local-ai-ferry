@@ -1,9 +1,8 @@
-"""Publish test results and refresh the README badges whose suites ran."""
+"""Publish test results and refresh the README badges of the parts that ran."""
 
 from collections import Counter
 from datetime import datetime
 from itertools import count
-import os
 from pathlib import Path
 import platform
 import re
@@ -12,19 +11,13 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from . import assets
-from .config import TEST_FLAGS
-from .testgroups import END_TO_END_GROUPS, FUNCTIONAL_GROUPS, find_group
+from .testgroups import GROUPS, PARTS, find_group, part_of, profile
 
 
-# The label of each badge of testgroups.py: one for all tests that always run, and the others for the opt-in suites.
-BADGES = {
-    "cli": "CLI baseline",
-    "inference": "GPU/CPU inference",
-    "core": "Core services",
-    "optional": "Optional services",
-    "research": "Research",
-    "browser": "Browser Workflow",
-}
+# One badge for each part of testgroups.py, by the part's name.
+BADGES = {part.name: part.title for part in PARTS}
+# The row of the tests that no group of testgroups.py names.
+UNREGISTERED = "Unregistered tests"
 TEST_RECORD = "docs/records/testing.md"
 BADGE_LINK = re.compile(
     r"(?m)^\[!\[[^\]\n]*\]\(docs/badges/([a-z-]+)\.svg\)\]"
@@ -58,8 +51,8 @@ class BadgeResult(unittest.TextTestResult):
         if err is None:
             self.passed.add(test)
 
-    def suite_counts(self) -> dict[str, tuple[int, int]]:
-        """The passed and executed tests of each suite that ran, by its title."""
+    def suite_counts(self) -> dict[tuple[str, str], tuple[int, int]]:
+        """The passed and executed tests of each group and part that ran, by the group's title and the part's name."""
         # unittest reports subtest outcomes separately. Count each test
         # method once and include it if any of its subtests ran.
         failed = {
@@ -71,19 +64,24 @@ class BadgeResult(unittest.TextTestResult):
         skipped_subtests = {getattr(test, "test_case", test) for test, _ in self.skipped}
         unattempted = skipped | (skipped_subtests - self.passed)
         ran = self.started - (unattempted - failed)
-        totals = Counter(find_group(type(test))[0].title for test in ran)
-        passes = Counter(find_group(type(test))[0].title for test in (ran & self.passed) - failed)
 
-        return {group.title: (passes[group.title], totals[group.title])
-                for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS) if totals[group.title]}
+        def key(test):
+            found = find_group(type(test))
+            return found[0].title if found else UNREGISTERED, part_of(test)
+
+        totals = Counter(map(key, ran))
+        passes = Counter(map(key, (ran & self.passed) - failed))
+        order = [(title, part.name) for part in PARTS for title in (*(group.title for group in GROUPS), UNREGISTERED)]
+        return {cell: (passes[cell], totals[cell]) for cell in order if totals[cell]}
 
 
 # Render one two-cell SVG badge. The wider of label and timestamp sets the left width.
-def badge_svg(label: str, timestamp: str, text: str, *, passed: bool) -> str:
+def badge_svg(label: str, timestamp: str, text: str, *, passed: bool | None) -> str:
+    """passed is None for a part that has not run yet."""
     left = max(6 * len(timestamp), 7 * len(label)) + 12
     right = 7 * len(text) + 10
     width = left + right
-    color = "#1a7f37" if passed else "#b42318"
+    color = "#6e7781" if passed is None else "#1a7f37" if passed else "#b42318"
 
     return f"""\
 <svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="32" viewBox="0 0 {width} 32" role="img" aria-labelledby="title">
@@ -132,30 +130,36 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             timestamp += f" #{number}"
         anchor = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")
         outcome = "passed" if result.wasSuccessful() else "failed"
-        flags = ", ".join(f"`{name}=1`" for name in map(str.upper, TEST_FLAGS) if os.environ.get(name) == "1")
+        parts = [part.name for part in PARTS if any(cell[1] == part.name for cell in suites)]
+        titles = [title for title in (*(group.title for group in GROUPS), UNREGISTERED)
+                  if any(cell[0] == title for cell in suites)]
+        totals = {part: tuple(map(sum, zip(*(counts for (_, name), counts in suites.items() if name == part))))
+                  for part in parts}
         entry = [
             f"## {heading}", "",
             f"`loaf test --badges` {outcome} on {platform.system()} with Python {platform.python_version()}.",
             f"Unittest reported {result.testsRun} cases and {len(result.skipped)} skips.",
-            f"Enabled test options were {flags}." if flags else "All opt-in test options were disabled.", "",
-            "| Suite | Passed / executed |", "| --- | ---: |",
-            *(f"| {title} | {passed}/{total} |" for title, (passed, total) in suites.items()),
+            # A part with profiles names the one that ran: `power-loss` (small).
+            "Parts: " + ", ".join(f"`{part}`" + (f" ({name})" if (name := profile(part)) else "") for part in parts)
+            + ".", "",
+            "| Group | " + " | ".join(parts) + " |", "| --- |" + " ---: |" * len(parts),
+            *("| " + title + " | " + " | ".join(
+                "{}/{}".format(*suites[title, part]) if (title, part) in suites else "–" for part in parts) + " |"
+              for title in titles),
+            "| **Total** | " + " | ".join("{}/{}".format(*totals[part]) for part in parts) + " |",
         ]
 
         contents = {}
         links = {}
 
-        # Build one badge file and one README link per badge whose suites ran.
-        for badge, label in BADGES.items():
-            counts = [suites[group.title] for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS)
-                      if group.badge == badge and group.title in suites]
-            if not counts:
-                continue
-            passed, total = map(sum, zip(*counts))
+        # Build one badge file and one README link per part that ran.
+        for part in parts:
+            passed, total = totals[part]
             text = f"{passed}/{total} passed"
-            contents[directory / f"{badge}.svg"] = badge_svg(label, timestamp, text, passed=passed == total)
+            label = BADGES[part]
+            contents[directory / f"{part}.svg"] = badge_svg(label, timestamp, text, passed=passed == total)
             alt = f"{label} · {timestamp} — {text}"
-            links[badge] = f"[![{alt}](docs/badges/{badge}.svg)]({TEST_RECORD}#{anchor})"
+            links[part] = f"[![{alt}](docs/badges/{part}.svg)]({TEST_RECORD}#{anchor})"
 
         # Insert the new entry above the newest existing one.
         first_entry = re.search(r"(?m)^## ", record)

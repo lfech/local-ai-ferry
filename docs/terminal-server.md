@@ -579,7 +579,7 @@ on each host after disconnecting its internet access once the images and
 test dependencies are available locally.
 
 ```bash
-RUN_TERMINAL_SERVER_TESTS=1 loaf test -v
+loaf test docker test_terminal_server -v
 ```
 
 The serving checks use production isolation by default, including addressless internal

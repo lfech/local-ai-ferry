@@ -20,6 +20,7 @@ import threading
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
+from loaf.testgroups import optional
 
 from tests import DATA
 
@@ -389,6 +390,7 @@ class FakeOllama:
 
 
 # EXP-5, EXP-9, RUI-6
+@optional("slow")
 class RegisterScriptTests(unittest.TestCase):
     """register.py checks and registers exports through a local HTTP stand-in for Ollama, without Docker."""
 

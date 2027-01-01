@@ -62,7 +62,7 @@ class BlockCheckTests(unittest.TestCase):
         ({"component-lr": {}}, "sft", "full"),
         ({"fisher-pullback": {"form": "diagonal"}}, "sft", "lora"),
         ({"graft": {}}, "sft", "lora"),
-        ({"head-epsilon": {}, "terminal-averaging": {}}, "rlhf", "qlora"),
+        ({"head-epsilon": {}, "settle-stop": {}}, "rlhf", "qlora"),
         ({"step-search": {"bound": 0}}, "pt", "lora"),
     ]
 
@@ -98,10 +98,10 @@ class BlockCheckTests(unittest.TestCase):
     def test_a_block_is_read_and_an_empty_one_is_plain_ms_swift(self):
         self.assertEqual(lotse.read_block(None), (None, []))
         self.assertEqual(lotse.read_block({"modules": {}, "reference": None}), (None, []))
-        self.assertEqual(lotse.read_block({"modules": {"monitor": None}, "reference": "samples:alpaca-de.jsonl"}),
-                         ({"modules": {"monitor": {}}, "reference": "samples:alpaca-de.jsonl"}, []))
-        for bad in ([], {"modules": []}, {"modules": {"Bad Id": {}}}, {"modules": {"monitor": 3}}, {"extra": 1},
-                    {"modules": {"monitor": {}}, "reference": 5}, {"modules": {"monitor": {"x": "a" * 30000}}}):
+        self.assertEqual(lotse.read_block({"modules": {"statistics": None}, "reference": "samples:alpaca-de.jsonl"}),
+                         ({"modules": {"statistics": {}}, "reference": "samples:alpaca-de.jsonl"}, []))
+        for bad in ([], {"modules": []}, {"modules": {"Bad Id": {}}}, {"modules": {"statistics": 3}}, {"extra": 1},
+                    {"modules": {"statistics": {}}, "reference": 5}, {"modules": {"statistics": {"x": "a" * 30000}}}):
             self.assertTrue(lotse.read_block(bad)[1], bad)
 
     def test_the_reference_text_is_needed_present_and_not_one_of_the_steps_own(self):
@@ -128,20 +128,20 @@ class BlockCheckTests(unittest.TestCase):
         self.assertIsNone(lotse.plan_text(None, MANIFEST))
 
     def test_a_preset_files_block_carries_no_reference_and_only_offered_modules(self):
-        block, problems = lotse.file_block({"modules": {"monitor": {}}}, "sft", MANIFEST)
-        self.assertEqual((block, problems), ({"modules": {"monitor": {}}, "reference": None}, []))
-        _, problems = lotse.file_block({"modules": {"monitor": {}}, "reference": "d1"}, "sft", MANIFEST)
+        block, problems = lotse.file_block({"modules": {"statistics": {}}}, "sft", MANIFEST)
+        self.assertEqual((block, problems), ({"modules": {"statistics": {}}, "reference": None}, []))
+        _, problems = lotse.file_block({"modules": {"statistics": {}}, "reference": "d1"}, "sft", MANIFEST)
         self.assertEqual(problems, ["sft: a preset file carries no reference text"])
         _, problems = lotse.file_block({"modules": {"mix-merge": {}, "nope": {}}}, "pt", MANIFEST)
         self.assertEqual(len(problems), 2)
-        _, problems = lotse.file_block({"modules": {"monitor": {}}}, "sft", None)
+        _, problems = lotse.file_block({"modules": {"statistics": {}}}, "sft", None)
         self.assertIn("manifest is not available", problems[0])
 
     def test_built_in_presets_with_lotse_are_listed_only_with_ready_modules(self):
         names = lambda manifest: {p["name"] for p in recipes.builtin_presets("sft", manifest)}  # noqa: E731
         self.assertNotIn("Protect knowledge", names(None))
         self.assertNotIn("Protect knowledge", names(MANIFEST))
-        ready = with_stage(MANIFEST, "ready", "input-projection", "fisher-pullback", "monitor", "statistics")
+        ready = with_stage(MANIFEST, "ready", "input-projection", "fisher-pullback", "statistics")
         self.assertIn("Protect knowledge", names(ready))
         self.assertTrue(recipes.is_builtin_preset("protect knowledge"))
 
@@ -158,18 +158,18 @@ class JobCheckTests(unittest.TestCase):
         self.assertEqual(lotse.job_errors(train_job(), None, enabled=False, swift_version=None), [])
 
     def test_off_an_unreadable_manifest_and_another_ms_swift_refuse(self):
-        self.assertEqual(self.errors(lotse_job({"monitor": {}}), enabled=False), [lotse.OFF_ERROR])
-        self.assertIn("probe failed", lotse.job_errors(lotse_job({"monitor": {}}), None, enabled=True, swift_version=None,
+        self.assertEqual(self.errors(lotse_job({"statistics": {}}), enabled=False), [lotse.OFF_ERROR])
+        self.assertIn("probe failed", lotse.job_errors(lotse_job({"statistics": {}}), None, enabled=True, swift_version=None,
                                                        manifest_error="probe failed")[0])
-        self.assertIn("MS-SWIFT 4.6.2", self.errors(lotse_job({"monitor": {}}), swift_version="4.7.0")[0])
+        self.assertIn("MS-SWIFT 4.6.2", self.errors(lotse_job({"statistics": {}}), swift_version="4.7.0")[0])
 
     def test_the_reference_path_must_be_a_dataset_and_not_the_jobs_own(self):
-        self.assertIn("reference statistics need", self.errors(lotse_job({"monitor": {}}, reference=None, path=None))[0])
-        self.assertIn("must lie below", self.errors(lotse_job({"monitor": {}}, path="/etc/passwd"))[0])
+        self.assertIn("reference statistics need", self.errors(lotse_job({"statistics": {}}, reference=None, path=None))[0])
+        self.assertIn("must lie below", self.errors(lotse_job({"statistics": {}}, path="/etc/passwd"))[0])
         own = train_job()["datasets"][0]
-        self.assertIn("cannot be its reference text", self.errors(lotse_job({"monitor": {}}, path=own))[0])
-        self.assertIn("no chosen module reads it", self.errors(lotse_job({"terminal-averaging": {}}))[0])
-        self.assertIn("lotse has no field", self.errors(train_job(lotse={"modules": {"monitor": {}}, "x": 1}))[0])
+        self.assertIn("cannot be its reference text", self.errors(lotse_job({"statistics": {}}, path=own))[0])
+        self.assertIn("no chosen module reads it", self.errors(lotse_job({"settle-stop": {}}))[0])
+        self.assertIn("lotse has no field", self.errors(train_job(lotse={"modules": {"statistics": {}}, "x": 1}))[0])
 
     def test_the_module_problems_name_every_reason(self):
         # Two modules of one slot: the gradient slot with the planned dual-null made available.
@@ -206,7 +206,7 @@ class WorkerTests(unittest.TestCase):
         return template.train_body(self.config, {**job, "id": "r0123456789ab"}, self.batch, 1, [], "sha256:x")
 
     def test_a_job_with_modules_mounts_the_release_read_only_and_the_cache_writable(self):
-        body = self.body(lotse_job({"monitor": {}}))
+        body = self.body(lotse_job({"statistics": {}}))
         mounts = {m["Target"]: m for m in body["HostConfig"]["Mounts"]}
         self.assertEqual((mounts["/opt/lotse"]["VolumeOptions"]["Subpath"], mounts["/opt/lotse"]["ReadOnly"]),
                          ("lotse", True))
@@ -216,7 +216,7 @@ class WorkerTests(unittest.TestCase):
         env = dict(item.split("=", 1) for item in body["Env"])
         self.assertEqual((env["PYTHONPATH"], env["LOTSE_PLUGINS"]), ("/opt/lotse/release", "/opt/lotse/plugins"))
         spec = json.loads(env["LOAF_LUNTU_JOB"])["lotse"]
-        self.assertEqual(spec["config"], {"format": 1, "modules": {"monitor": {}},
+        self.assertEqual(spec["config"], {"format": 1, "modules": {"statistics": {}},
                                           "reference": {"dataset": REFERENCE, "cache": "/lotse-cache"}})
 
     def test_a_plain_job_has_nothing_of_lotse(self):
@@ -240,14 +240,14 @@ class WorkerTests(unittest.TestCase):
         (folder / "lotse" / "plan.json").write_text(json.dumps({"plugins": {"my-loss": {"file": "/p/my_loss.py",
                                                                                          "sha256": "ab" * 32}},
                                                                "added": ["statistics"]}))
-        job["lotse"] = {"config": {"format": 1, "modules": {"monitor": {}}}, "modules": {"monitor": {}},
+        job["lotse"] = {"config": {"format": 1, "modules": {"input-projection": {}}}, "modules": {"input-projection": {}},
                         "reference": "d1", "reference_path": str(folder / "ref.jsonl"), "reference_name": "general",
                         "config_path": str(folder / "config.json"), "release_file": str(folder / "release.json")}
         self.assertEqual(worker.command_line(job)[1:7], ["-m", "lotse", "train", "sft", "--config",
                                                          str(folder / "config.json")])
         self.assertEqual(worker.command_line(job)[7:], ["--", "--model", "/models/tiny"])
         worker.write_lotse_config(job)
-        self.assertEqual(json.loads((folder / "config.json").read_text())["modules"], {"monitor": {}})
+        self.assertEqual(json.loads((folder / "config.json").read_text())["modules"], {"input-projection": {}})
         with mock.patch.object(worker, "OUT", str(folder)):
             record = worker.lotse_record(job)
         self.assertEqual((record["version"], record["sha256"]), (RELEASE["version"], RELEASE["sha256"]))
@@ -258,18 +258,14 @@ class WorkerTests(unittest.TestCase):
 # LTS-8: what the log and the checkpoints tell.
 class MetricTests(unittest.TestCase):
     def test_lotse_metrics_phases_and_statistics_come_from_the_log(self):
-        line = "{'loss': '1.5', 'lotse_kl': '0.012', 'lotse_predicted_kl': 0.01, 'global_step/max_steps': '2/8'}"
+        line = "{'loss': '1.5', 'lotse_token_acc': '0.62', 'lotse_frozen_share': 0.25, 'global_step/max_steps': '2/8'}"
         metric = metrics.parse_metric(line)
-        self.assertEqual((metric["lotse_kl"], metric["lotse_predicted_kl"]), (0.012, 0.01))
+        self.assertEqual((metric["lotse_token_acc"], metric["lotse_frozen_share"]), (0.62, 0.25))
         self.assertIsNone(metrics.lotse_phase(["starting"]))
         self.assertEqual(metrics.lotse_phase(["lotse statistics: group 1/2"]), metrics.LOTSE_STATISTICS_PHASE)
         self.assertEqual(metrics.lotse_phase(["lotse statistics: group 1/2", line]), "training")
         self.assertEqual(metrics.lotse_statistics("lotse statistics: cached /c/s.pt"), "cache")
         self.assertEqual(metrics.lotse_statistics("lotse statistics: group 1/2"), "measured")
-        state = {"global_step": 4, "log_history": [{"loss": 1.0, "step": 2, "lotse_kl": 0.01},
-                                                   {"loss": 0.9, "step": 4, "lotse_kl": 0.02}]}
-        self.assertEqual(metrics.checkpoint_summary(json.dumps(state))["lotse_kl"], 0.02)
-        self.assertNotIn("lotse_kl", metrics.checkpoint_summary(json.dumps({"global_step": 1, "log_history": []})))
 
     def test_a_checkpoint_that_lotse_changed_is_marked(self):
         from luntu import backend
@@ -288,8 +284,8 @@ class MetricTests(unittest.TestCase):
         self.addCleanup(store.close)
         store.db.execute("CREATE TABLE run_meta (run TEXT PRIMARY KEY, account TEXT NOT NULL, notes TEXT NOT NULL "
                          "DEFAULT '', origin TEXT, after TEXT, result TEXT, request TEXT)")
-        runmeta.put(store, "r1", "alice", lotse={"modules": {"monitor": {}}, "reference": "d1"})
-        self.assertEqual(runmeta.get(store, "r1")["lotse"]["modules"], {"monitor": {}})
+        runmeta.put(store, "r1", "alice", lotse={"modules": {"statistics": {}}, "reference": "d1"})
+        self.assertEqual(runmeta.get(store, "r1")["lotse"]["modules"], {"statistics": {}})
         self.assertIsNone(runmeta.get(store, "r2")["lotse"])
 
 
@@ -345,7 +341,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(docker.probes, 1)
 
     async def test_submit_refuses_a_job_with_modules_while_lotse_is_off_and_runs_it_when_on(self):
-        job = lotse_job({"monitor": {}})
+        job = lotse_job({"statistics": {}})
         runner = make_runner(LotseDocker(), lotse=False)
         accepted, errors = await runner.submit(job)
         self.assertEqual((accepted, errors), (None, [lotse.OFF_ERROR]))
@@ -401,7 +397,7 @@ class ResultProbeTests(unittest.TestCase):
         self.assertIsNone(answer()["lotse"])  # a mark without a module changed nothing
         for step in (4, 2):
             (folder / f"checkpoint-{step}" / "lotse.json").write_text(
-                json.dumps({"format": 1, "changes": [{"module": "terminal-averaging"}]}))
+                json.dumps({"format": 1, "changes": [{"module": "graft"}]}))
         self.assertEqual((answer()["lotse"], answer()["best"], answer()["last"]),
                          ("checkpoint-4", "checkpoint-2", "checkpoint-6"))
 
@@ -472,7 +468,7 @@ class LotseApiTests(ApiTestCase):
     async def test_off_a_step_with_modules_is_refused_and_an_empty_block_is_not(self):
         project, train, general = await self.step()
         self.luntu.settings.lotse = False
-        block = {"modules": {"monitor": {}}, "reference": general}
+        block = {"modules": {"statistics": {}}, "reference": general}
         plan = await self.post("runs/plan", self.plan_body(project, train, lotse=block), expect=200)
         self.assertEqual(plan["errors"], [lotse.OFF_ERROR])
         await self.api("POST", "runs", json_body=self.plan_body(project, train, lotse=block), expect=400)
@@ -480,20 +476,20 @@ class LotseApiTests(ApiTestCase):
 
     async def test_a_run_records_its_block_and_a_repeat_carries_it_or_is_refused_while_off(self):
         project, train, general = await self.step()
-        block = {"modules": {"monitor": {}}, "reference": general}
+        block = {"modules": {"statistics": {}}, "reference": general}
         run = await self.post("runs", self.plan_body(project, train, lotse=block), expect=201)
         job = self.runner.jobs[-1]
         self.assertEqual((job["lotse"]["modules"], job["lotse"]["reference"], job["lotse"]["reference_name"]),
-                         ({"monitor": {}}, general, "general"))
+                         ({"statistics": {}}, general, "general"))
         self.assertTrue(job["lotse"]["reference_path"].endswith(f"/{general}/data.jsonl"))
         self.assertTrue((Path(self.luntu.settings.runs) / "lotse-cache" / "alice").is_dir())
         shown = (await self.get(f"runs/{run['id']}"))["lotse"]
         self.assertEqual((shown["modules"], shown["reference"], shown["version"], shown["reference_name"]),
-                         ({"monitor": {}}, general, RELEASE["version"], "general"))
+                         ({"statistics": {}}, general, RELEASE["version"], "general"))
         self.finish_run(run)
         repeated = await self.post(f"runs/{run['id']}/repeat", {}, expect=201)
-        self.assertEqual(self.runner.jobs[-1]["lotse"]["modules"], {"monitor": {}})
-        self.assertEqual((await self.get(f"runs/{repeated['id']}"))["lotse"]["modules"], {"monitor": {}})
+        self.assertEqual(self.runner.jobs[-1]["lotse"]["modules"], {"statistics": {}})
+        self.assertEqual((await self.get(f"runs/{repeated['id']}"))["lotse"]["modules"], {"statistics": {}})
         self.luntu.settings.lotse = False
         answer = await self.api("POST", f"runs/{run['id']}/repeat", json_body={}, expect=409)
         self.assertEqual((await answer.json())["error"], lotse.OFF_ERROR)
@@ -555,7 +551,7 @@ class LotseApiTests(ApiTestCase):
         self.assertIn("has no training backend deepspeed", (await answer.json())["error"])
 
     async def test_presets_keep_store_and_export_their_block(self):
-        block = {"modules": {"monitor": {}}, "reference": "samples:alpaca-de.jsonl"}
+        block = {"modules": {"statistics": {}}, "reference": "samples:alpaca-de.jsonl"}
         saved = await self.post("presets", {"command": "sft", "name": "mine", "overrides": {}, "lotse": block}, expect=201)
         self.assertEqual(saved["lotse"], block)
         kept = await self.post("presets", {"command": "sft", "name": "mine", "overrides": {"max_length": 64}}, expect=201)
@@ -565,10 +561,10 @@ class LotseApiTests(ApiTestCase):
         self.assertEqual(emptied["lotse"]["modules"], {})
         await self.post("presets", {"command": "sft", "name": "mine", "overrides": {}, "lotse": block}, expect=201)
         document = await self.get("presets/file?name=mine")
-        self.assertEqual(document["lotse"], {"sft": {"modules": {"monitor": {}}}})
+        self.assertEqual(document["lotse"], {"sft": {"modules": {"statistics": {}}}})
         imported = await self.post("presets/import", {"file": {**document, "name": "copy"}, "save": True}, expect=201)
-        self.assertEqual(imported["presets"][0]["lotse"], {"modules": {"monitor": {}}, "reference": None})
-        refused = {**document, "name": "other", "lotse": {"sft": {"modules": {"monitor": {}}, "reference": "d1"}}}
+        self.assertEqual(imported["presets"][0]["lotse"], {"modules": {"statistics": {}}, "reference": None})
+        refused = {**document, "name": "other", "lotse": {"sft": {"modules": {"statistics": {}}, "reference": "d1"}}}
         answer = await self.api("POST", "presets/import", json_body={"file": refused}, expect=400)
         self.assertIn("carries no reference text", (await answer.json())["error"])
 
@@ -639,7 +635,7 @@ class BackendTests(unittest.TestCase):
         self.assertIsNone(json.loads(env["LOAF_LUNTU_JOB"])["lotse"])
         self.assertEqual(self.worker().command_line({"command": "sft", "argv": ["--model", "/m"], "lotse": None}),
                          ["swift", "sft", "--model", "/m"])
-        with_modules = json.loads(dict(item.split("=", 1) for item in self.body(lotse_job({"monitor": {}}))["Env"])["LOAF_LUNTU_JOB"])
+        with_modules = json.loads(dict(item.split("=", 1) for item in self.body(lotse_job({"statistics": {}}))["Env"])["LOAF_LUNTU_JOB"])
         self.assertNotIn("--backend", self.worker().command_line({**with_modules, "argv": []}))
 
     def test_each_of_the_six_checks_refuses_with_its_sentence(self):
@@ -655,13 +651,13 @@ class BackendTests(unittest.TestCase):
              "TRL does not take stopping early."),
             (engine, "sft", SFT, ready(), {"start_adapter": {"use_dora": True}},
              "Lotse engine continues plain LoRA only; the start checkpoint uses DoRA."),
-            ({**engine, "modules": {"monitor": {}}}, "sft", SFT, ready(), {},
-             "Lotse: Side-effect monitor: not on Lotse engine: runs the model inside a training step."),
+            ({**engine, "modules": {"lean-loss": {}}}, "sft", SFT, ready(), {},
+             "Lotse: Lean cross-entropy: not on Lotse engine: computes its loss through autograd."),
         ]
         for block, command, arguments, manifest, options, sentence in cases:
             with self.subTest(sentence):
                 self.assertIn(sentence, lotse.backend_problems(block, command, arguments, manifest, **options))
-        everything = lotse.backend_problems({**engine, "modules": {"monitor": {}}}, "sft", FULL, ready(engine=None),
+        everything = lotse.backend_problems({**engine, "modules": {"lean-loss": {}}}, "sft", FULL, ready(engine=None),
                                             model_type="gemma3")
         self.assertEqual(len(everything), 4, everything)  # every problem is named at once
         self.assertIn("there is no training backend vllm", lotse.backend_problems({**trl, "backend": "vllm"}, "sft", SFT, ready())[0])
@@ -692,7 +688,7 @@ class BackendTests(unittest.TestCase):
         with mock.patch.object(worker, "OUT", str(folder)):
             record = worker.lotse_record({"lotse": spec})
         self.assertEqual((record["backend"], record["engine_sha256"]), ("lotse", worker.sha256(folder / "engine.json")))
-        self.assertEqual(lotse.backend_of({"modules": {"monitor": {}}, "reference": None}), "swift")  # the default
+        self.assertEqual(lotse.backend_of({"modules": {"statistics": {}}, "reference": None}), "swift")  # the default
         self.assertEqual(lotse.backend_of(None), "swift")
 
 
