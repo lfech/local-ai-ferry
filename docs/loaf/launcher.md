@@ -6,7 +6,7 @@ Run commands from the project directory unless a step says otherwise.
 
 ## Quick Setup
 
-The [README's Quick Setup](../../README.md#quick-setup) lists the steps.
+The [quick start](quick-start.md) lists the steps.
 
 [Installation](installation.md) · [Host prerequisites](debian.md)
 

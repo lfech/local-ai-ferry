@@ -489,13 +489,20 @@ columns give the free GPU memory in GiB from which a model of 0.6 / 1.7 / 8 bill
 
 | Phase and method | What it does | Data | QLoRA | LoRA | Full |
 | --- | --- | --- | --- | --- | --- |
-| 1. Continued pre-training, optional | reads your documents, to learn a subject | `text` or `messages` | 7.3 / 8.7 / 15 | 8 / 11 / 27 | 15 / 30 / 117 |
+| 1. Continued pre-training, optional | reads your documents, to learn their wording and style | `text` or `messages` | 7.3 / 8.7 / 15 | 8 / 11 / 27 | 15 / 30 / 117 |
 | 2. Fine-tuning (SFT), the core step | learns from examples how to answer | `messages` or query and response | 7.2 / 8.5 / 14 | 8 / 11 / 26 | 15 / 30 / 117 |
 | 3. Preference tuning (DPO), optional | prefers the better of two answers and stays close to the start model | preference pairs | 7.2 / 8.5 / 14 | 8 / 11 / 26 | 17 / 34 / 135 |
 | 3. ORPO | like DPO without a reference model; also learns the better answers | preference pairs | – | 8 / 11 / 26 | – |
 | 3. SimPO | without a reference model; asks for a clear margin (gamma 0.5, CPO alpha 0) | preference pairs | – | 8 / 11 / 26 | – |
 | 3. CPO | SimPO without the margin; also learns the better answers (CPO alpha 1) | preference pairs | – | 8 / 11 / 26 | – |
 | 3. KTO | single answers marked good or bad, no pairs | `label` rows | – | 8 / 11 / 26 | – |
+
+**Training on your documents mainly teaches style and format, not facts.** In Lotse's
+[rescoring of its checkpoints](../lotse/reports/rescore-light.md), training added essentially no knowledge of facts on the
+test corpus: the measured gain was the format of the answers. Facts come from document search, which looks them up when a
+question is asked. loaf's own [knowledge base](../proposals/knowledge-base.md) for that is planned and not yet available;
+Open WebUI's built-in one needs further services on the [default slim image](../loaf/open-webui.md#select-the-webui-image).
+Check what a trained model knows with [your own questions](#tell-knowledge-from-style).
 
 These are Luntu's own estimates for one GPU with batch 1 and the default max length, not measurements. QLoRA trains an
 adapter on a 4-bit base, LoRA an adapter, and Full every weight; full training also saves the whole model in each
@@ -790,7 +797,7 @@ shows the new model to its administrator, who grants access to users (REL-1).
 
 ### Downloads
 
-With `[online] enabled = true` (shipped `false`), Luntu's Downloads box starts a download of a Hugging Face repository by its
+With `[online] enabled = true`, the shipped value, Luntu's Downloads box starts a download of a Hugging Face repository by its
 `OWNER/NAME`, optionally at a revision (`main` by default). With `enabled = false`, the box says "Downloads are off" and
 Luntu refuses the request with 403. Changing the setting recreates Luntu.
 

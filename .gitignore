@@ -12,3 +12,6 @@ __pycache__/
 # User files: Compose environment overrides
 .env
 .env.*
+
+# Package locks that `loaf build` writes for a non-shipped release (GEN-6)
+/config/*.lock

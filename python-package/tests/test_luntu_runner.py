@@ -526,6 +526,49 @@ class SchemaClassificationTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(jobs.argument_vector(typed)[:3], ["--seed", "-1", "--target_modules"])
 
+    def test_non_finite_numbers_are_refused_everywhere(self):
+        """v0.19.0 item 3: NaN and infinity are refused in lists and JSON values, nested too; finite values pass."""
+        fields = {"target_modules": field("target_modules", "list"), "learning_rate": field("learning_rate", "float"),
+                  "eval_generation_config": field("eval_generation_config", "json"),
+                  "lr_scheduler_kwargs": field("lr_scheduler_kwargs", "json")}
+        for arguments in ({"eval_generation_config": {"temperature": float("nan")}},
+                          {"eval_generation_config": {"max_tokens": float("inf")}},
+                          {"target_modules": ["q_proj", float("inf")]}, {"target_modules": [float("-inf")]},
+                          {"lr_scheduler_kwargs": {"warmup": {"factors": [1.0, float("nan")]}}},
+                          {"learning_rate": float("nan")},
+                          {"eval_generation_config": '{"temperature": NaN}'},
+                          {"lr_scheduler_kwargs": '{"factor": 1e999}'}):
+            _, errors = jobs.validate_arguments(arguments, fields)
+            self.assertTrue(errors, arguments)
+            self.assertTrue(any("finite" in e or "must be a number" in e for e in errors), errors)
+        self.assertEqual(jobs.validate_arguments({"lr_scheduler_kwargs": '{"factor": 0.5}'}, fields)[1], [])
+        self.assertEqual(jobs.validate_arguments({"lr_scheduler_kwargs": "not json"}, fields)[1], [])
+        typed, errors = jobs.validate_arguments({"eval_generation_config": {"temperature": 0.7, "max_tokens": 256},
+                                                 "target_modules": ["q_proj", 1.5, -2],
+                                                 "lr_scheduler_kwargs": {"warmup": {"factors": [1.0, 2.5]}}}, fields)
+        self.assertEqual(errors, [])
+        self.assertEqual(typed["target_modules"], ["q_proj", 1.5, -2])
+
+    def test_request_bodies_refuse_the_non_finite_constants(self):
+        """v0.19.0 item 3: `NaN`, `Infinity` and `-Infinity` are no JSON; a finite body still parses."""
+        from luntu import jsonbody
+
+        class Request:
+            def __init__(self, text):
+                self._text = text
+
+            async def text(self):
+                return self._text
+
+        for text in ('{"arguments": {"temperature": NaN}}', '{"x": [Infinity]}', '{"x": {"y": -Infinity}}', "NaN"):
+            with self.assertRaises(ValueError, msg=text) as raised:
+                asyncio.run(jsonbody.read(Request(text)))
+            self.assertIn("NaN", str(raised.exception))
+        with self.assertRaises(ValueError) as raised:
+            asyncio.run(jsonbody.read(Request("{nope")))
+        self.assertEqual(str(raised.exception), "the body is not JSON")
+        self.assertEqual(asyncio.run(jsonbody.read(Request('{"t": 0.7, "l": [1e308, -2]}'))), {"t": 0.7, "l": [1e308, -2]})
+
     def test_refused_and_restricted_fields_are_never_accepted(self):
         schema = {"swift_version": "x", "groups": [{"name": "All", "fields": [
             field(name, kind) for name, kind, cls in SCHEMA_FIXTURE["fields"]]}]}

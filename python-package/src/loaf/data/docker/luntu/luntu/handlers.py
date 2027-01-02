@@ -7,7 +7,7 @@ from aiohttp import web
 
 from loaf.typed import present
 
-from . import control, lotse, runmeta
+from . import control, jsonbody, lotse, runmeta
 from .backend import Luntu
 from .common import fail, RunnerUnavailable
 
@@ -45,9 +45,9 @@ def refuse_export(checked: dict, name: str) -> None:
 
 async def body(request) -> dict:
     try:
-        data = await request.json()
-    except ValueError:
-        fail("the body is not JSON")
+        data = await jsonbody.read(request)
+    except ValueError as error:
+        fail(str(error))
     if not isinstance(data, dict):
         fail("the body must be an object")
     return data

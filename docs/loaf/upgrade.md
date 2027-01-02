@@ -22,6 +22,31 @@ as its upgrade guide describes, and then upgrade to this release. Otherwise the 
 files stay where they are, unused and in plain text: delete them. The `secret_file` and `accounts_file` settings are no
 longer read. [OpenLIT sign-in](insight.md#openlit)
 
+## Export before you upgrade
+
+Before every upgrade, save the deployment **with the release that you have now**:
+
+```bash
+loaf export backup
+```
+
+The Debian system deployment takes `loaf --system export backup`, the standalone executable `./loaf export backup`.
+Keep the export folder until the new release works. It also holds the `loaf` executable of the release that made it.
+
+**The way back:** install the earlier release again, as the section of your channel below describes, and import that
+export with it:
+
+```bash
+loaf import --replace --archive data/exports/YYYYMMDD-HHMM_local-ai-ferry
+```
+
+`--replace` puts the export's data in place of the current data of its parts. Chat models, research models and
+downloaded datasets are only added, and accounts are merged. [Import options](cli-help.md#import)
+
+What cannot go back: some services convert their data at the first start of a new version, such as the chat database of
+Open WebUI and the ClickHouse database of OpenLIT. The earlier release gets their state from the export, so whatever was
+added after the export is lost.
+
 ## Upgrade to v0.18
 
 The settings database keeps the image versions that its first start stored (`[images]` `*_image`, `*_image_hash` and
@@ -248,11 +273,15 @@ for as long as recovery is required.
 
 ## Upgrade a source checkout
 
-After updating an older checkout, run the source setup command to install
-`loaf`. Deployments created before v1.0.0 are not migrated, so no
+First [export](#export-before-you-upgrade) with `loaf export backup`. After updating an older checkout, run the source setup command to install
+`loaf`. To go back, check out the earlier release's tag, run the source setup command again and
+import the export. Deployments created before v1.0.0 are not migrated, so no
 `docker-project` link or old `[launcher] version` name is read.
 
 ## Upgrade the standalone executable
+
+First [export](#export-before-you-upgrade) with `./loaf export backup`. To go back, put the earlier `loaf` file in place
+again (the export folder holds a copy) and import the export.
 
 Replace the `loaf` file, then run `./loaf setup docs --force` in the
 deployment to replace the exported guides with those of the new release.
@@ -261,6 +290,10 @@ Build the images while connected with `./loaf build`, or load newer images
 from an export. `./loaf version` shows the release in use.
 
 ## Upgrade the Debian package
+
+First [export](#export-before-you-upgrade) with `loaf --system export backup`. To go back, install the earlier package with
+`sudo apt install --allow-downgrades ./loaf_<version>_all.deb` and run
+`sudo /usr/bin/loaf --system import --replace --archive PATH` with the export folder.
 
 Install the new release's package with apt, as for the
 [first installation](installation.md#debian-package). The package no longer

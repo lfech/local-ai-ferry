@@ -11,7 +11,7 @@ from aiohttp import web
 
 from loaf import actor
 
-from . import jobs
+from . import jobs, jsonbody
 from .dockerapi import DockerError
 
 if TYPE_CHECKING:
@@ -47,9 +47,9 @@ def research_model_path(value) -> str | None:
 
 async def json_object(request) -> dict:
     try:
-        data = await request.json()
-    except ValueError:
-        raise Refused("the body is not JSON") from None
+        data = await jsonbody.read(request)
+    except ValueError as error:
+        raise Refused(str(error)) from None
     if not isinstance(data, dict):
         raise Refused("the body must be an object")
     return data
@@ -135,9 +135,9 @@ class RunnerApi:
 
     async def post_job(self, request):
         try:
-            spec = await request.json()
-        except ValueError:
-            raise Refused("the body is not JSON", errors=["the body is not JSON"]) from None
+            spec = await jsonbody.read(request)
+        except ValueError as error:
+            raise Refused(str(error), errors=[str(error)]) from None
         if not isinstance(spec, dict):
             raise Refused("the job must be an object", errors=["the job must be an object"])
         kind = spec.get("type")
@@ -173,7 +173,7 @@ class RunnerApi:
         the runner key is enough; the route ends nothing that has started."""
         job = self.find(request)
         try:
-            reason = (await request.json()).get("reason")
+            reason = (await jsonbody.read(request)).get("reason")
         except (ValueError, AttributeError):
             raise Refused("the body must be an object") from None
         if job.status != "waiting":

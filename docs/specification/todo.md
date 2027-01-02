@@ -32,15 +32,13 @@ Findings of an outside code review of v0.18.0 (2027-01-02), each checked against
    `path` or `restricted`, refuse unclassified ones with a reason, and make the image check use the kept MS-SWIFT
    worker of the Test images step (`test_docker_swift.py`) instead of skipping. The classification then ships in the
    package, while RUI-12 names the test fixture as its place.
-3. Non-finite numbers in job arguments: `coerce()` in `jobs.py` refuses NaN and infinity for `float` fields, but its
-   `list` branch and the `json` check of `eval_generation_config` accept them; `{"temperature": NaN}` passes
-   `validate_arguments()`, and so does `[Infinity]` in a list field. Refuse non-finite numbers recursively in lists
-   and JSON values, and the constants `NaN` and `Infinity` when the request body is parsed (`await request.json()` in
-   `handlers.py` and `runner_api.py` takes them).
+3. Non-finite numbers in job arguments: done 2027-01-02 (`jobs.finite`, `luntu/jsonbody.py`; tests in
+   `test_luntu_runner.SchemaClassificationTests`).
 4. Plain exports by default: `[transfer] encrypt_exports` is off, and an export that leaves the host can hold chats,
    the password hashes of Open WebUI's accounts (in its database, part of `chats`), datasets and terminals; the
    Luntu accounts' hashes are in `secrets`, which only an encrypted export holds. Author decision 2027-01-02
-   (Issue 36): encrypt exports by default, after the Luntu secrets are encrypted (CFG-5, BAK-4).
+   (Issue 36): encrypt exports by default only on hosts whose secrets are encrypted
+   (`loaf secrets encrypt`); a host with plain secrets keeps plain exports by default (CFG-5, BAK-4).
 5. Release artifacts: the badge run tests the release commit's working tree with locally built images; the Release
    workflow only rehearses an offline handoff with the executable and the Debian package. Run the docker part, at
    least, against the installed wheel, executable and Debian package of the draft before it is published, and record
@@ -58,10 +56,7 @@ Findings of a second outside review of v0.18.0 (2027-01-02, reading only), check
 7. Long documents give one example (checked): `build_rows` makes one row per document, and `generate.py` writes one
    question and answer per row from its first `MAX_CHARS = 12000` characters; no guide, help text or job report names
    the limit. Split documents into sections before generating, and report per document how much of it was used.
-8. Training promise in the guide (checked): Luntu's guide (`about/guide/+page.svelte`) offers "Teach a model the
-   content of my documents" through continued pre-training, while `docs/lotse/reports/rescore-light.md` measured
-   essentially no fact gain and `docs/proposals/next-milestone.md` a drop of general ability (0.51 to 0.34). Say in
-   the guide and the research guide that training mainly teaches style and format until K1 shows otherwise.
+8. Training promise in the guide: done 2027-01-02 (Luntu's guide and `docs/luntu/research.md`).
 9. Container logs (checked): no compose file sets `logging:`, so Docker's default keeps the logs of the services
    without a limit; only the terminal provisioner sets `max-size` for its containers, and the runner's workers
    (`template.py`) set none. Set a size and file count for every service and worker, and test that each has one.
@@ -71,9 +66,7 @@ Findings of a second outside review of v0.18.0 (2027-01-02, reading only), check
 10. Restore of chats deletes terminal folders (checked): the terminal guide says that folders of accounts missing
     from replaced Open WebUI data are removed, but neither `loaf import` nor Luntu's restore dialog warns. Warn in the
     confirmation and name the accounts whose folders would go.
-11. README corrections (checked): "The checkout enables Open Terminal" contradicts `[open_terminal] enabled = false`
-    in the defaults (`config.py`, the checkout's `config/luntu.ini`); and the README does not say that document search
-    (knowledge) needs external embeddings and PostgreSQL on the default slim image (`open-webui.md`).
+11. README corrections: done 2027-01-02 with the quick start.
 12. Large files (checked): split `cli.py` (5,264 lines) and `transfer.py` (4,501 lines) into smaller modules without
     changing behaviour; the tests patch names of both modules (about 240 `mock.patch.object(cli|transfer, ...)`),
     which move with the code. Plan:
@@ -142,8 +135,8 @@ item 29.
     `docker_support.compose_config(profiles=cli.PROFILES)`: the set of published services, loopback for each, and no
     setting for the gate's address; it fails when a new published service appears. Wording: Issue 49.
 21. [V-4] Generated locks in the checkout: `git status` shows an untracked `config/datajuicer.lock` (Data-Juicer 1.6.4;
-    shipped 1.6.5, `config.py:657`), and `.gitignore` has no `config/*.lock`, so `git add -A` commits it; this
-    deployment's `loaf/dataprep` is not the shipped one either. Add the rule; where locks belong is Issue 51. Test: `git
+    shipped 1.6.5, `config.py:657`), and `.gitignore` had no `config/*.lock`; this deployment's `loaf/dataprep` is not the shipped one
+    either. The rule is added (2027-01-02); where locks belong is Issue 51. Test: `git
     status` stays clean after `loaf build dataprep` with another version in a disposable namespace.
 22. [V-7] Luntu frontend checks: `tests/luntu_browser.py` is "not a unittest; run it by hand", and no part,
     `testing.md` or `verify.yml` runs it, `svelte-check` or `npm run build`; the hand runs used Node 24.24.0, the image
@@ -263,26 +256,20 @@ From the quick-start writer (d1 to d7; d4 and d6 are Issues 49 and 55) and verif
     385), which fails until v0.19.0 is published, and no release step updates the versions in the guides
     (`docs/loaf/releases.md` still names v0.18.0). Add the step to *Quick release*, and a documentation test that each
     `VERSION=` of the guides equals the package version.
-43. [d2] `docs/loaf/debian.md:32` says the packaged settings select the CUDA 12 Ollama build; the default is `cuda13`
-    (`config.py:556`, `config/luntu.ini:28`). Correct it and the driver sentences that follow; `test_documentation`
-    passes.
-44. [d3] `docs/luntu/research.md:793` says `[online] enabled` ships `false`; it ships `true` (`config/luntu.ini:89`,
-    `config.py:596`). Correct it; `test_documentation` passes.
-45. [d5] The README's "Stats" line (`README.md:25`, "19k lines of docs") was not updated with this cycle's guides.
-    Recount in the release step of item 42, or generate it with a script.
+43. [d2] done 2027-01-02 (`docs/loaf/debian.md`).
+44. [d3] done 2027-01-02 (`docs/luntu/research.md`).
+45. [d5] done 2027-01-02 (README Stats, counted with `git ls-files` and `wc -l`; recount at release with the same
+    method).
 46. [d7] Not checked on a live host: Luntu's first-run flow of the quick start, and the Debian 13 `apt install` of the
     `docker.io` dependencies. Run both on native Debian 13 (or the power-loss VM) and record them in the verification
     record.
 47. [V-12] Upgrade guide: "Export before you upgrade" and the way back appear only under "Upgrade to v0.17"
     (`docs/loaf/upgrade.md:52-56`); "Upgrade to v0.18" (lines 25-38) and the channel sections (249-278) have neither,
     though v0.18.0 changed every image and ClickHouse's schema setup. Add a first `loaf export backup` with the old
-    release and a rollback paragraph (reinstall, `loaf import --replace`, what cannot go back), and extend the PKG-5
+    release and a rollback paragraph (reinstall, `loaf import --replace`, what cannot go back) (guide done 2027-01-02), and extend the PKG-5
     test (`test_requirements.py:186`) to require the export step in each channel section.
-48. [V-18] `docs/records/verification.md` has 1027 lines, above the limit of 1000 (`development.md:101`): move the
-    oldest entries whole into `yyyymmdd-verification.md` in `docs/records/archive.tar.gz`. Check: `wc -l` gives at most
-    1000 and `test_documentation` passes.
-49. [V-19] The v0.18.0 release notes (`docs/records/releases.md:5-6`) offer TRL per step, while LTS-9 says its image is
-    not built (`luntu/lotse.py:327`): add "TRL is shown, not yet built".
+48. [V-18] done 2027-01-02 (40 entries archived; 682 lines).
+49. [V-19] done 2027-01-02 (`docs/records/releases.md`).
 
 Author decisions of 2027-01-02 on the issues:
 

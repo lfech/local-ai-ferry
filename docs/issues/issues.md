@@ -31,8 +31,8 @@
   plain export holds such parts.
 - Recommendation: the review names both options and leaves the choice to the author.
 - Waits: todo item 4.
-- Author decision 2027-01-02: encrypt exports by default (option a), after the Luntu secrets are encrypted. Todo
-  item 4.
+- Author decision 2027-01-02: encrypt exports by default (option a) on hosts whose secrets are
+  encrypted (`loaf secrets encrypt`); hosts with plain secrets keep plain exports by default. Todo item 4.
 
 ### Issue 37: Lifetime of an actor token at the runner (2027-01-02)
 

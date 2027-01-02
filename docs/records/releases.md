@@ -4,6 +4,7 @@
 
 Lotse arrives in Luntu as an optional training backend, off by default: a module panel in the training step and a
 "Trained by" row choose MS-SWIFT, TRL or the Lotse engine per step, and checks refuse a step that its backend cannot run.
+TRL is shown, not yet built.
 Every image moves to its latest official release, among them Ollama 0.40.26, Open Terminal 0.19.5 and ClickHouse 26.12,
 and the vulnerability check fails on every finding that an update fixes. After an upgrade, Luntu asks which new image
 versions to adopt, at sign-in and on the Images and Configuration pages, and the CLI names them. Ollama keeps its GPU

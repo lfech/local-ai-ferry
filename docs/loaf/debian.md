@@ -29,10 +29,10 @@ applies to a bare-metal Debian host.
 
 ## Prepare Debian before disconnecting it
 
-The CUDA 12 Ollama build, which the packaged settings select, needs NVIDIA
-driver 550 or newer, and the CUDA 13 build needs 580 or newer. Debian 13's own driver package, version
-550, works with the CUDA 12 build. Debian 12's package, version 535, is older
-than Ollama supports, so use NVIDIA's repository there.
+The CUDA 13 Ollama build (`[images] ollama_mode = cuda13`), which the packaged settings select, needs NVIDIA
+driver 580 or newer, and the CUDA 12 build (`cuda12`) needs 550 or newer. Debian 13's own driver package, version
+550, works only with the CUDA 12 build: set `ollama_mode = cuda12` with it, or install a newer driver from NVIDIA's
+repository. Debian 12's package, version 535, is older than Ollama supports, so use NVIDIA's repository there.
 
 For GPU inference on native Debian, first install the driver using the
 [NVIDIA Debian driver guide](https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/debian.html),

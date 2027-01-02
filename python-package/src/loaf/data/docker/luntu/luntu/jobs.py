@@ -217,6 +217,25 @@ def flag_like(value) -> bool:
     return isinstance(value, str) and value.startswith("-") and not NUMBER.fullmatch(value)
 
 
+def finite(value) -> bool:
+    """False when a number anywhere in the value, in nested lists and objects too, is NaN or infinite."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    if isinstance(value, dict):
+        return all(finite(item) for item in value.values())
+    if isinstance(value, list):
+        return all(finite(item) for item in value)
+    return True
+
+
+def finite_text(text: str) -> bool:
+    """False when the text is JSON, as MS-SWIFT reads it, with a number that is NaN or infinite (also `1e999`)."""
+    try:
+        return finite(json.loads(text))
+    except ValueError:
+        return True
+
+
 def coerce(field: dict, value):
     """`(typed value, None)` or `(None, reason)` for a value of the schema field's type."""
     kind, name = field.get("type", "str"), field["name"]
@@ -240,12 +259,16 @@ def coerce(field: dict, value):
         if not isinstance(value, list) or not all(isinstance(i, (str, int, float)) and not isinstance(i, bool)
                                                    for i in value):
             return None, f"{name} must be a list of strings or numbers"
+        if not finite(value):
+            return None, f"{name} must hold finite numbers only, no NaN or infinity"
         if any(flag_like(i) for i in value):
             return None, f"{name} must not hold an item that starts with -"
         return [str(i) if isinstance(i, str) else i for i in value], None
     if kind == "json":
         if isinstance(value, str) and flag_like(value):
             return None, f"{name} must not start with -"
+        if isinstance(value, dict) and not finite(value) or isinstance(value, str) and not finite_text(value):
+            return None, f"{name} must hold finite numbers only, no NaN or infinity"
         if isinstance(value, (dict, str)):
             return value, None
         return None, f"{name} must be an object or a string"

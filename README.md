@@ -22,7 +22,7 @@
 </div>
 
 <p align="center">
-  <sub><b>Stats:</b> ~111k lines of code — 86k Python (46k source, 40k tests) · 21k web · 2k shell · 2k config — and 19k lines of docs</sub>
+  <sub><b>Stats:</b> ~139k lines of code — 107k Python (59k source, 48k tests) · 22k web · 2k shell · 7k config — and 27k lines of docs</sub>
 </p>
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to

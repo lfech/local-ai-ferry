@@ -18,7 +18,7 @@
 	const TASKS: { want: string; how: string; href: string; link: string; page?: string }[] = [
 		{ want: 'Chat with a ready model', how: 'Download a chat model, then open Chat in the sidebar.', href: '#/system/models', link: 'Models', page: 'models' },
 		{ want: 'Teach a model how to answer', how: 'Upload questions with answers as JSONL and run a fine-tuning step.', href: '#/trainings', link: 'Trainings' },
-		{ want: 'Teach a model the content of my documents', how: 'Upload them as an archive, prepare it, and run a continued pre-training step. Fine-tune afterwards, so that it answers questions.', href: '#/datasets', link: 'Datasets' },
+		{ want: 'Teach a model the content of my documents', how: 'Upload them as an archive, prepare it, and run a continued pre-training step. Fine-tune afterwards, so that it answers questions. Training mainly teaches style and format; facts come from document search (a knowledge base, once available).', href: '#/datasets', link: 'Datasets' },
 		{ want: 'Make examples from documents', how: 'Prepare the documents, then let a teacher model write questions and answers.', href: '#/datasets', link: 'Datasets' },
 		{ want: 'See whether training helped', how: 'Compare the base model with the trained one on questions that it has not seen.', href: '#/evaluation', link: 'Evaluation' },
 		{ want: 'Train on from an earlier result', how: 'Choose its checkpoint as the base model of a new step.', href: '#/checkpoints', link: 'Checkpoints' },
