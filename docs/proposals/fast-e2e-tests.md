@@ -1,7 +1,7 @@
 # Fast end-to-end tests: power loss and browser workflow
 
 [Project overview](../../README.md) · [Test selection](test-selection.md) · [Verification guide](../specification/testing.md) ·
-[What a failure leaves](../transfer.md#what-a-failure-leaves) · [Quality assurance P0-03](../records/quality-assurance.md)
+[What a failure leaves](../loaf/transfer.md#what-a-failure-leaves) · [Quality assurance P0-03](../records/quality-assurance.md)
 
 2027-01-01 · **System engineer decision, approved by the author on 2027-01-01** ("Blanko approval for fast test proposal
 hereby given"), which covers the `testing.md` wording of [step 9](#developer-steps). The questions below take the system
@@ -34,7 +34,7 @@ with the default being a small export in power loss, that takes only max ~ 5 min
 
 | Test | Requirement it verifies | Smallest case that still proves it |
 | --- | --- | --- |
-| `test_an_import_leaves_the_old_or_the_new_files` | [What a failure leaves](../transfer.md#what-a-failure-leaves), rows *Import with `--replace`* and *new volumes*; RST-3 (each model or dataset as a whole); P0-03/P0-04 | one volume on the *add* path (`models-research`: `S.add` → `S.added`) and one on the *replace* path (`datasets-own`: `S.part` → `S` → `S.done`); at least 3 files per folder so that a cut in the unpack leaves some whole, one torn, some absent; a cut after every state change; the next import must work |
+| `test_an_import_leaves_the_old_or_the_new_files` | [What a failure leaves](../loaf/transfer.md#what-a-failure-leaves), rows *Import with `--replace`* and *new volumes*; RST-3 (each model or dataset as a whole); P0-03/P0-04 | one volume on the *add* path (`models-research`: `S.add` → `S.added`) and one on the *replace* path (`datasets-own`: `S.part` → `S` → `S.done`); at least 3 files per folder so that a cut in the unpack leaves some whole, one torn, some absent; a cut after every state change; the next import must work |
 | `test_a_finished_export_is_complete` | same table, row *Export, any phase*; BAK-1 (a folder per *successful* run), BAK-2 | a cut while the archive is written, after the launcher is flushed, right after the folder gets its final name, and right after the command returned; every folder with a final name verifies; the volume is unchanged; the next export works |
 | `test_1_deployment_starts` | IMG-1, SRV-2 (`run online`, `run chat`), RES-1 | one start of a deployment with Luntu and chat |
 | `test_2_chat_uses_terminal_and_web_search` | WUI-1 (first sign-up), TRM-1, WEB-1 | one chat, one terminal call, one web search |
@@ -205,7 +205,7 @@ fails the test, and `loaf test browser` passes 3 runs in a row.
    the pool schedule with a fake machine.
 9. **Documentation** (after the author's approval for `testing.md`): a *Power loss check* section in `testing.md`
    (what it proves, the two profiles, `/dev/kvm`), the browser section's runtime and profiles, `--full` in
-   `docs/cli-help.md#test`, P0-03 in `quality-assurance.md`, and the test module docstrings.
+   `docs/loaf/cli-help.md#test`, P0-03 in `quality-assurance.md`, and the test module docstrings.
 10. **Verification.** `loaf test power-loss` three times and `--full` once, `loaf test browser` three times and `--full`
     once, in disposable namespaces; the verification record gets the measured times.
 

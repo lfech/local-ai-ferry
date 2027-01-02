@@ -47,7 +47,7 @@
 		{:else}
 			<p class="muted">No component matches.</p>
 		{/each}
-		<p class="small muted">The full inventory is <span class="mono">THIRD_PARTY_NOTICES.txt</span>, which ships with loaf; <span class="mono">loaf --license</span> prints it for the standalone executable. Read <span class="mono">docs/commercial-use.md</span> before you use or redistribute a deployment commercially.</p>
+		<p class="small muted">The full inventory is <span class="mono">THIRD_PARTY_NOTICES.txt</span>, which ships with loaf; <span class="mono">loaf --license</span> prints it for the standalone executable. Read <span class="mono">docs/loaf/commercial-use.md</span> before you use or redistribute a deployment commercially.</p>
 	</section>
 </div>
 

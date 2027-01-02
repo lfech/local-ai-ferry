@@ -165,8 +165,8 @@ rather than relying on WebUI's seed-only behaviour.
 6. `transfer.py`: image name, `web-search` type, default backup set, restore
    cleanup.
 7. `data/docker/open-webui/mcpo_connections.py`: web search model capability.
-8. Docs: a `docs/web-search.md` owning topic, plus `docs/configuration.md`,
-   `docs/cli-help.md`, `docs/transfer.md`; tests for the config validators,
+8. Docs: a `docs/loaf/web-search.md` owning topic, plus `docs/loaf/configuration.md`,
+   `docs/loaf/cli-help.md`, `docs/loaf/transfer.md`; tests for the config validators,
    Compose profiles, WebUI sync and transfer type.
 
 ## Open questions for the author

@@ -5,6 +5,31 @@
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-02 02:10:55 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.2.
+Unittest reported 1879 cases and 2 skips.
+The 2 failed Docker tests were fixed and rerun on 2027-01-02 with the tests that the fixes touch (`loaf test`, 225 tests, all passed); this table and the Docker badge were updated by hand to count them as passed:
+`test_docker_native_accounts.OpenLITNativeAdministratorTests` (ClickHouse 26.12 has no shell: schema as SQL, health check through `clickhouse local`, `system_log` block removed) and
+`test_restore_destinations.OfflineWheelRestoreTests` (backs up the checkout instead of the tests folder).
+After the `loaf test` change of 2027-01-02 (the Test images group, [test-images.md](../proposals/test-images.md)), the tests that it touches were rerun, all passed: `loaf test baseline extended` of the 19 changed and runner modules (488 passed, 1 skipped), `loaf test docker test_debian` (3 passed, with 2 test images), `loaf test network test_mcpo` (1 passed, with its warm-up) and `test_terminal_server.TerminalServerDockerTests.test_restart_applies_both_apt_settings_to_new_chat_containers` (passed). The baseline column and badge were updated by hand to count its 11 new tests (`test_testing_runner`, `test_runtimes`, `test_testgroups`); the other counts are unchanged.
+Parts: `baseline`, `extended`, `docker`, `network`, `cpu`, `gpu`, `browser` (small), `power-loss` (small).
+
+| Group | baseline | extended | docker | network | cpu | gpu | browser | power-loss |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Configuration and credentials | 112/112 | 4/4 | – | – | – | – | – | – |
+| Setup and deployment | 136/136 | 1/1 | 38/38 | – | – | – | – | – |
+| Command line | 98/98 | – | – | – | – | – | – | – |
+| Models and inference | 70/70 | – | 1/1 | 1/1 | 6/6 | 6/6 | – | – |
+| Chat services and tools | 115/115 | 1/1 | 14/14 | 1/1 | – | – | – | – |
+| Luntu gate and operations | 269/269 | 13/13 | – | – | – | – | – | – |
+| Research and training | 568/568 | 20/20 | – | – | 6/6 | 6/6 | – | – |
+| Lotse | 57/57 | – | – | – | – | – | – | – |
+| Archives, export and import | 157/157 | 8/8 | 10/10 | – | – | – | – | 2/2 |
+| Packaging, release and documentation | 127/127 | 16/16 | 4/4 | – | – | – | – | – |
+| User workflow in a browser | – | – | – | – | – | – | 6/6 | – |
+| **Total** | 1709/1709 | 63/63 | 67/67 | 2/2 | 12/12 | 12/12 | 6/6 | 2/2 |
+
 ## 2026-12-29 01:38:23 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.2.

@@ -10,7 +10,7 @@ reach the plan, a wrong export check or chart line, steps that do not move while
 does not hide and return, or a theme that does not change the page.
 The control center is walked too, as several accounts (?as=NAME on the fixture server): the sidebar and its folding, locked
 entries, the confirmation dialog, sorting, configuration edits, secrets, the account panel, a Viewer without changing buttons,
-a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, a chain of
+a Researcher without System, a missing worker image and a narrow window. Further steps cover the encrypted secrets, the new image pins of a release, a chain of
 training steps with resume, notes and the comparison, the audit events, load errors, row errors and notes, the Presets
 page with its preset file, the training backend of a step (Lotse panel), and the Hugging Face fields (links, suggestions with sizes, deleting a download). --only NAME runs one.
 A deployment as after a year of work (POST api/mock/scale) checks that every page stays short, with its lists below its work,
@@ -949,6 +949,11 @@ def audit_events(page, url: str, theme: str, out: pathlib.Path, failures: list[s
     page.wait_for_selector("main h1")
 
 
+def keep_pins(page, url: str) -> None:
+    """Keeps the new image pins of the fixtures, whose dialog would otherwise follow each sign-in (see pin_notice)."""
+    page.request.post(url + "api/system/images/pins/keep", data={})
+
+
 def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
     """The secrets of the deployment are encrypted with the Luntu password: asked after a sign-in and on Configuration."""
     page.goto(url + "?as=lea&signed-in")
@@ -957,6 +962,7 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, page.get_by_test_id("seal-dialog").count() == 0, "an account that is no administrator is not asked", failures)
     page.goto(url + "?as=anna")
     page.wait_for_selector("main h1")
+    keep_pins(page, url)
     settle(page)
     check(page, page.get_by_test_id("seal-dialog").count() == 0, "a visit without a sign-in does not open the dialog", failures)
     page.goto(url + "?signed-in")
@@ -1006,6 +1012,7 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.get_by_test_id("seal-done-close").click()
     check(page, page.get_by_test_id("seal-banner-done").count() == 0, "its confirmation closes", failures)
     page.request.post(url + "api/mock/reset")
+    keep_pins(page, url)
     open_page(page, url, "secrets")
     page.reload()
     page.get_by_test_id("secret-row").first.wait_for()
@@ -1108,6 +1115,7 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.request.post(url + "api/mock/reset")
     # While the account admin can encrypt them, no other administrator is asked.
     page.goto(url + "?as=anna")
+    keep_pins(page, url)
     everything = page.request.get(url + "api/me").json()["permissions"]
     page.request.post(url + "api/accounts", data={"name": "admin", "permissions": everything})
     page.goto(url + "?signed-in")
@@ -1123,6 +1131,82 @@ def sealing(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.goto(url + "?as=admin&signed-in")
     page.get_by_test_id("seal-dialog").wait_for()
     check(page, "of admin" in page.get_by_test_id("seal-dialog").inner_text(), "admin is asked", failures)
+    page.request.post(url + "api/mock/reset")
+    page.goto(url + "?as=anna")
+    page.wait_for_selector("main h1")
+
+
+def pin_notice(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) -> None:
+    """New image pins of a release: asked after a sign-in like the encryption, a banner on Images and Configuration, and a
+    short hint in the image rows. Keep current and Adopt and rebuild end the notice."""
+    page.request.post(url + "api/mock/reset")
+    page.goto(url + "?as=lea&signed-in")
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, page.get_by_test_id("pin-dialog").count() == 0, "an account without the images permission is not asked", failures)
+    open_page(page, url, "images")
+    hint = page.locator("[data-image=swift]").get_by_test_id("image-new-pin")
+    check(page, page.get_by_test_id("pin-banner").count() == 0 and hint.count() == 1
+          and hint.evaluate("e => e.tagName") == "SPAN", "but sees the new pin in its row as plain text", failures)
+    page.goto(url + "?as=anna&signed-in")
+    page.get_by_test_id("seal-dialog").wait_for()
+    page.get_by_test_id("seal-later").click()
+    dialog = page.get_by_test_id("pin-dialog")
+    dialog.wait_for()
+    text = dialog.inner_text()
+    check(page, "New image versions with loaf 0.18.0" in text and "MS-SWIFT worker" in text and "Docling 2.150.0 → 2.159.1" in text
+          and "2 images" in text and "Open WebUI" not in text, "the pin dialog follows the seal dialog and lists both images", failures)
+    page.screenshot(path=str(out / f"{theme}-pin-dialog.png"))
+    dialog.get_by_test_id("pin-later").click()
+    check(page, dialog.count() == 0, "Later closes the pin dialog", failures)
+    open_page(page, url, "images")
+    banner = page.get_by_test_id("pin-banner")
+    swift = page.locator("[data-image=swift]")
+    hint = swift.get_by_test_id("image-new-pin")
+    check(page, banner.count() == 1 and "MS-SWIFT worker, Document preparation" in banner.inner_text() and banner.get_by_test_id("pin-review").count() == 0,
+          "Images shows the banner without the way to itself", failures)
+    check(page, hint.inner_text() == "New pin: 3.15-slim-trixie" and len(hint.evaluate("e => [...e.getClientRects()].map(r => r.top)")) == 1
+          and hint.evaluate("e => e.tagName") == "BUTTON", "the row hint names the new tag on one line and is a link", failures)
+    check(page, "New pin: Docling 2.159.1" in page.locator("[data-image=prep]").inner_text()
+          and "Shipped: open-webui/open-webui:v0.14.3-slim" in page.locator("[data-image=webui]").get_by_test_id("image-own-pin").inner_text(),
+          "a release is named with its label, and an own pin shows the shipped one", failures)
+    page.screenshot(path=str(out / f"{theme}-image-new-pin.png"))
+    hint.click()
+    box = page.get_by_test_id("pin-box")
+    box.wait_for()
+    check(page, box.get_by_test_id("pin-unpin").inner_text() == "Use the new pin", "the hint opens Version, which offers the new pin", failures)
+    box.get_by_test_id("pin-close").click()
+    page.screenshot(path=str(out / f"{theme}-pin-banner.png"))
+    banner.get_by_test_id("pin-banner-close").click()
+    page.reload()
+    page.wait_for_selector("main h1")
+    settle(page)
+    check(page, banner.count() == 0, "a closed pin banner stays closed", failures)
+    page.goto(url + "?signed-in")
+    page.get_by_test_id("seal-later").click()
+    dialog.get_by_test_id("pin-later").click()
+    open_page(page, url, "config")
+    check(page, banner.count() == 1, "the next sign-in brings the pin banner back, on Configuration too", failures)
+    banner.get_by_test_id("pin-review").click()
+    page.wait_for_function("() => location.hash.startsWith('#/system/images')")
+    page.wait_for_selector("[data-testid=image-row]")
+    check(page, "Images" in page.locator("main h1").inner_text(), "Review on the Images page goes there", failures)
+    banner.get_by_test_id("pin-keep").click()
+    banner.wait_for(state="detached")
+    check(page, "Kept · loaf ships 3.15-slim-trixie" in swift.get_by_test_id("image-kept-pin").inner_text() and hint.count() == 0,
+          "Keep current ends the notice, and the row says what was kept", failures)
+    page.request.post(url + "api/mock/reset")
+    page.reload()
+    page.wait_for_selector("[data-testid=image-row]")
+    banner.get_by_test_id("pin-adopt").click()
+    page.get_by_test_id("confirm").wait_for()
+    asked = page.get_by_test_id("confirm").inner_text()
+    check(page, "MS-SWIFT worker" in asked and "Document preparation, Docling" in asked and "Adopt and rebuild" in asked,
+          "Adopt and rebuild confirms first, naming both images", failures)
+    confirm(page)
+    page.wait_for_selector("[data-testid=command-bar]", state="detached", timeout=10000)
+    page.wait_for_function("() => !document.querySelector('[data-testid=pin-banner]') && !document.querySelector('[data-testid=image-new-pin]')")
+    check(page, banner.count() == 0 and page.get_by_test_id("image-new-pin").count() == 0, "after adopting no banner and no hint are left", failures)
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     page.wait_for_selector("main h1")
@@ -3298,7 +3382,7 @@ def control_center(browser, url: str, theme: str, out: pathlib.Path, failures: l
     page.request.post(url + "api/mock/reset")
     page.goto(url + "?as=anna")
     steps = (sidebar_and_dialogs, audit_events, sorting, worker_variants, settings_file, setup_images, locked_research, configuration, secrets, account_panel, image_versions, backups,
-             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, presets_page, lotse_backends, hub_downloads, architecture)
+             stop_luntu, yaml_editor, training_chain, notes_and_compare, feedback, sealing, pin_notice, presets_page, lotse_backends, hub_downloads, architecture)
     if theme == "light":
         steps = (parity_controls,) + steps
     if only:

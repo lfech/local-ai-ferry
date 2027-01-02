@@ -1,6 +1,7 @@
 """Check terminal-server options, per-account lifecycle and the terminal proxy."""
 
 import asyncio
+import atexit
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing, redirect_stderr, redirect_stdout
 from functools import partial
@@ -1529,8 +1530,13 @@ with urlopen(request, timeout=45) as response:
         name = f"test-apt-restart-{uuid4().hex}"
         namespace = config.namespace(name)
         *images, image = transfer.image_names(namespace, include_terminal=True)
-        for original, tag in (*zip(DEFAULT_IMAGES, images), (self.image, image),
-                              (TEST_LUNTU_IMAGE, f"loaf/luntu:{config.namespace_name(namespace)}")):
+        tags = (*zip(DEFAULT_IMAGES, images), (self.image, image),
+                (TEST_LUNTU_IMAGE, f"loaf/luntu:{config.namespace_name(namespace)}"))
+        # An interrupted run skips the cleanups, so the interpreter's exit removes the tags then (VER-1).
+        leftover = partial(subprocess.run, ["docker", "image", "rm", *(tag for _, tag in tags)], capture_output=True)
+        atexit.register(leftover)
+        self.addCleanup(atexit.unregister, leftover)
+        for original, tag in tags:
             command(["docker", "image", "tag", original, tag])
             self.addCleanup(command, ["docker", "image", "rm", tag])
         # loaf creates the network of the download workers itself, so no Compose command removes it.
@@ -1973,7 +1979,7 @@ def check_runner_api_dependencies():
 
 # Real runner API tests that exercise the pinned Open Terminal package (TRM-5).
 @unittest.skipUnless(importlib.util.find_spec("open_terminal"), "Install the pinned Open Terminal for API tests.")
-@optional("slow")
+@optional("extended")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     preconditions = (Precondition("Open Terminal runner API dependencies", check_runner_api_dependencies),)
 

@@ -219,7 +219,7 @@ class InterruptedImportTests(VolumeCase):
     def hidden(self) -> list[str]:
         return [path.name for path in self.volume.iterdir() if path.name.startswith(transfer.STASH_PREFIX)]
 
-    @optional("slow")
+    @optional("extended")
     def test_a_signal_after_the_new_data_was_written_puts_the_old_data_back(self):
         for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             with self.subTest(signal=number.name):
@@ -237,7 +237,7 @@ class InterruptedImportTests(VolumeCase):
         code, output = self.finish(self.start())
         self.assertEqual((code, self.content(), self.hidden()), (0, {"webui.db": "new"}, []), output)
 
-    @optional("slow")
+    @optional("extended")
     def test_a_closed_terminal_puts_the_old_data_back(self):
         terminal, inner = os.openpty()
         process = subprocess.Popen([sys.executable, "-c", IMPORT, str(self.project), str(self.root / "chats.tar")],
@@ -254,7 +254,7 @@ class InterruptedImportTests(VolumeCase):
         self.assertEqual((self.content(), self.hidden(), self.note.exists()), (self.old, [], False))
 
     @unittest.skipUnless(importlib.util.find_spec("aiohttp"), "needs aiohttp")
-    @optional("slow")
+    @optional("extended")
     def test_the_stop_of_the_guard_puts_the_old_data_back(self):
         process = self.start("guard")
         self.wait_for("wrote", process)
@@ -265,7 +265,7 @@ class InterruptedImportTests(VolumeCase):
         self.assertIn("Luntu was stopped. What the command had replaced is back.", output)
         self.assertEqual((self.content(), self.hidden(), self.note.exists()), (self.old, [], False))
 
-    @optional("slow")
+    @optional("extended")
     def test_a_kill_leaves_the_old_data_for_the_next_attempt(self):
         process = self.start()
         self.wait_for("wrote", process)

@@ -52,10 +52,11 @@ def disposable_project(case, settings, images, tag, profile):
     return compose
 
 
-# Write files into the Luntu volume, their values on standard input.
+# Write files into the Luntu volume, their values on standard input. The OpenLIT image has a shell; the ClickHouse base
+# image has none since 26.12.
 def write_luntu_files(compose, files):
     command(["docker", "run", "--rm", "--interactive", "--pull", "never", "--network", "none",
-             "--volume", f"{compose.project_name}-luntu:/luntu", "--entrypoint", "sh", f"{OPENLIT.images[0]}:{OPENLIT_TAG}", "-c",
+             "--volume", f"{compose.project_name}-luntu:/luntu", "--entrypoint", "sh", f"loaf/insight-openlit:{OPENLIT_TAG}", "-c",
              'mkdir -p /luntu/secrets/openlit /luntu/secrets/clickhouse; '
              'while read -r name value; do printf %s "$value" > "/luntu/secrets/$name"; done'],
             input="".join(f"{name} {value}\n" for name, value in files.items()))
@@ -192,11 +193,13 @@ class OpenLITNativeAdministratorTests(unittest.TestCase):
             fetch("http://127.0.0.1:4318/v1/traces", {method: "POST", headers: {"content-type": "application/json"},
                 body: JSON.stringify(body)}).then(async r => { if (!r.ok) throw new Error(r.status + await r.text()); });
         '""")
-        count = """clickhouse-client --host=insight-openlit-clickhouse --user=default \
-            --password="$(cat /run/secrets/openlit-clickhouse)" \
-            --query="SELECT count() FROM openlit.otel_traces WHERE SpanName = 'loaf-test-span'" """
+        # The ClickHouse image has no shell, so clickhouse local reads the password file.
+        clickhouse = ["docker", "exec", f"{compose.project_name}-insight-openlit-clickhouse-1", "clickhouse"]
+        key = command([*clickhouse, "local", "--query", "SELECT file('/run/secrets/openlit-clickhouse')"]).strip()
+        count = [*clickhouse, "client", "--user=default", f"--password={key}",
+                 "--query=SELECT count() FROM openlit.otel_traces WHERE SpanName = 'loaf-test-span'"]
         for _ in range(30):
-            found = command(["docker", "exec", f"{compose.project_name}-insight-openlit-clickhouse-1", "sh", "-c", count])
+            found = command(count)
             if found.strip() == "1":
                 break
             time.sleep(1)

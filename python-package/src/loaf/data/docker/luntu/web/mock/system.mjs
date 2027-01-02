@@ -288,6 +288,14 @@ export function createSystem(getFx, later) {
 		const ready = now === 'ready';
 		return { id, note, active: id === active && now !== 'missing', state: now, ready, size: ready ? size : null, time: ready ? iso() : null, delete: ready, reason: null };
 	});
+	// The image pins that differ from those that loaf ships (pins.py): offered (new), own or kept. An own pin of the
+	// Version dialog replaces a group, and the shipped version ends it.
+	const pinGroups = () => (sys().pinGroups ??= []);
+	const pinGroupsOf = (id) => pinGroups().filter((g) => g.image === id && !(g.label === 'base' && sys().pins?.[id]));
+	const pinState = (me) => {
+		const offered = can(me, 's.view') ? pinGroups().filter((g) => g.state === 'offered' && !(g.label === 'base' && sys().pins?.[g.image])).map(({ state, ...g }) => g) : [];
+		return { release: '0.18.0', offered, ask: offered.length > 0 && can(me, 's.images') };
+	};
 	const images = () => ({
 		images: sys().images.map(([id, name, ref, size, time]) => {
 			const state = imageState(id);
@@ -298,9 +306,14 @@ export function createSystem(getFx, later) {
 			// MCPO is a package release that loaf locks online, not a base image.
 			if (id === 'mcpo') ref = '0.0.21';
 			if (id === 'swift') { const v = VARIANTS.find(([x]) => x === variantState().active); size = v[2]; if (v[0] !== 'cuda') ref = 'python:3.15-slim-trixie'; }
+			// A base that an earlier release pinned (or that the administrator chose or kept) is the reference until adopted.
+			const groups = pinGroupsOf(id);
+			const older = !pin && groups.find((g) => g.label === 'base');
 			return {
-				id, name, reference: pin ?? ref, digest: pin && id !== 'mcpo' ? `sha256:${'ab12'.repeat(16)}` : null, pinnable: ref !== 'shipped with loaf', versioned: id === 'mcpo', changed: !!pin || Object.keys(sys().releases?.[id] ?? {}).length > 0, shipped: ref,
-				...(RELEASES[id] ? { versions: RELEASES[id].map(([key, label, shipped]) => { const value = sys().releases?.[id]?.[key] ?? shipped; return { key, label, value, shipped, changed: value !== shipped }; }) } : {}),
+				id, name, reference: pin ?? (older ? older.current.split('@')[0] : ref), digest: pin && id !== 'mcpo' ? `sha256:${'ab12'.repeat(16)}` : older ? older.current.split('@')[1] ?? null : null,
+				pinnable: ref !== 'shipped with loaf', versioned: id === 'mcpo', changed: !!pin || !!groups.length || Object.keys(sys().releases?.[id] ?? {}).length > 0, shipped: ref,
+				pins: groups.map(({ field, label, current, shipped, state }) => ({ field, label, current, shipped, state })),
+				...(RELEASES[id] ? { versions: RELEASES[id].map(([key, label, shipped]) => { const value = sys().releases?.[id]?.[key] ?? groups.find((g) => g.field === `${key}_version`)?.current ?? shipped; return { key, label, value, shipped, changed: value !== shipped }; }) } : {}),
 				size: state === 'ready' ? size : null, time: state === 'ready' ? (sys().built?.[id] ?? time) : null, state, needed: needed || wanted,
 				delete: state === 'ready' && !needed, reason: needed ? `${users[0]?.name ?? 'Luntu'} runs` : state === 'ready' ? null : 'Not built',
 				...(id === 'swift' ? { variants: variants() } : {})
@@ -405,7 +418,8 @@ export function createSystem(getFx, later) {
 	const cfgCheck = (b) => Object.values(checkConfig(b.changes ?? {}).errors)[0] ?? null;
 	const saveConfig = (changes) => { for (const [k, v] of Object.entries(changes ?? {})) setting(k).value = v; };
 	// The images that a command builds: they show as building while it runs, and are ready when it ends.
-	const builds = (cmd) => (cmd.type === 'images.build' ? [...(sys().missing ?? [])] : /^image\.(build|rebuild|upgrade|pin|unpin)$/.test(cmd.type) ? [cmd.body.image] : []);
+	const builds = (cmd) => (cmd.type === 'images.build' ? [...(sys().missing ?? [])] : cmd.type === 'images.adopt' ? [...new Set(pinGroups().filter((g) => g.state === 'offered').map((g) => g.image))]
+		: /^image\.(build|rebuild|upgrade|pin|unpin)$/.test(cmd.type) ? [cmd.body.image] : []);
 	function buildImage(id) {
 		sys().missing = (sys().missing ?? []).filter((x) => x !== id);
 		(sys().built ??= {})[id] = iso();
@@ -470,9 +484,21 @@ export function createSystem(getFx, later) {
 			preview: (b) => ({ title: 'Upgrade all images?', text: 'loaf pulls the pinned bases again and rebuilds every image.' + (b.with_apt_repos ? ' Configured APT sources are used.' : ''), docker: [`docker compose build --pull${b.no_cache ? ' --no-cache' : ''}`], verb: 'Upgrade all' }), run: () => {}, seconds: 2 },
 		'image.pin': { perm: 's.images', check: (b) => (fx().online ? null : OFFLINE_BUILD) ?? imgCheck(b) ?? (b.version ? (RELEASES[b.image]?.some(([k]) => k === b.version) && /^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 2.159.1.') : b.image === 'mcpo' ? (/^\d+(\.\d+)*$/.test(b.reference ?? '') ? null : 'Use a release number such as 0.0.21.') : /^[\w./-]+:[\w.-]+@sha256:[0-9a-f]{64}$/.test(b.reference ?? '') ? null : 'The reference needs a tag and a digest.'),
 			preview: (b) => ({ title: 'Pin this version and rebuild?', text: 'A version that loaf did not test may not start. You can go back to the shipped one at any time.', docker: [`docker compose build --pull ${b.image}`], verb: 'Pin and rebuild' }),
-			run: (b) => { if (b.version) ((sys().releases ??= {})[b.image] ??= {})[b.version] = b.reference; else (sys().pins ??= {})[b.image] = b.reference.split('@')[0]; buildImage(b.image); }, seconds: 2 },
+			run: (b) => { if (b.version) ((sys().releases ??= {})[b.image] ??= {})[b.version] = b.reference; else (sys().pins ??= {})[b.image] = b.reference.split('@')[0];
+				sys().pinGroups = pinGroups().filter((g) => g.image !== b.image || g.field !== (b.version ? `${b.version}_version` : g.label === 'base' ? g.field : '')); buildImage(b.image); }, seconds: 2 },
 		'image.unpin': { perm: 's.images', check: online(imgCheck), preview: (b) => ({ title: 'Use the shipped version?', text: 'The image is rebuilt from the base that loaf ships.', docker: [`docker compose build ${b.image}`], verb: 'Use shipped version' }),
-			run: (b) => { if (b.version) delete sys().releases?.[b.image]?.[b.version]; else { delete sys().pins?.[b.image]; delete sys().releases?.[b.image]; } buildImage(b.image); }, seconds: 2 },
+			run: (b) => { if (b.version) delete sys().releases?.[b.image]?.[b.version]; else { delete sys().pins?.[b.image]; delete sys().releases?.[b.image]; }
+				sys().pinGroups = pinGroups().filter((g) => g.image !== b.image || (b.version && g.field !== `${b.version}_version`)); buildImage(b.image); }, seconds: 2 },
+		'images.adopt': { perm: 's.images', check: (b) => (fx().online ? null : OFFLINE_BUILD) ?? (pinGroups().some((g) => g.state === 'offered') ? null : 'No new image pin is waiting.'),
+			preview: () => {
+				const offered = pinGroups().filter((g) => g.state === 'offered');
+				const tag = (v) => v.split('@')[0];
+				const built = [...new Set(offered.map((g) => image(g.image)[1]))];
+				return { title: 'Adopt the new image pins and rebuild?', text: 'loaf 0.18.0 was tested with these versions. loaf saves them like a setting, applies them and rebuilds the images that use them.',
+					lists: [{ title: 'New pins', items: offered.map((g) => ({ label: g.name + (g.label === 'base' ? '' : `, ${g.label}`), note: `${tag(g.current)} → ${tag(g.shipped)}` })) }],
+					facts: facts(['Rebuilds', built.join(', ')]), docker: [`docker compose build (${built.join(', ')})`], verb: 'Adopt and rebuild' };
+			},
+			run: () => { const ids = [...new Set(pinGroups().filter((g) => g.state === 'offered').map((g) => g.image))]; sys().pinGroups = pinGroups().filter((g) => g.state !== 'offered'); ids.forEach(buildImage); }, seconds: 2 },
 		'images.clean': { perm: 's.images', preview: () => ({ title: 'Remove untagged images?', text: 'Deletes 3 images left over from earlier builds. About 1.2 GB of disk space is freed. What another image still uses stays.', docker: ['docker image prune'], verb: 'Remove', danger: true }), run: () => { sys().untagged = { count: 0, size: 0 }; } },
 		'cache.clean': { perm: 's.images', preview: () => ({ title: 'Clean the build cache?', text: 'About 4.1 GB of disk space is freed. The next build takes longer.', docker: ['docker builder prune'], verb: 'Clean up', danger: true }), run: () => { sys().cache = { size: 1000000000, reclaimable: 0 }; } },
 		'volume.delete': { perm: 'x.volumes', check: (b) => { const v = volumes().find((x) => x.id === b.volume); return !v ? 'This is not a volume of this deployment.' : v.delete ? null : `In use: ${v.reason}.`; },
@@ -691,7 +717,7 @@ export function createSystem(getFx, later) {
 	// Returns [status, data], or null when the request is not for this module.
 	function handle(m, [a, b, c, d], url, body, me) {
 		const deny = (perm) => [403, { error: `This account lacks the permission "${perm}".` }];
-		if (a === 'me' && !b) return [200, { account: me.id, name: me.name, permissions: me.permissions, role: roleOf(me.permissions), secrets: secretState(me) }];
+		if (a === 'me' && !b) return [200, { account: me.id, name: me.name, permissions: me.permissions, role: roleOf(me.permissions), secrets: secretState(me), pins: pinState(me) }];
 		if (a === 'me' && b === 'password' && m === 'POST') {
 			const problem = passwordProblem(body.current, me.name, (x) => audit('password.change', me.id, x));
 			if (problem) return problem;
@@ -847,6 +873,13 @@ export function createSystem(getFx, later) {
 				{ id: 'k2', type: 'source.local', description: 'local source for context loaf', size: 12000000, shared: false, in_use: false, last_used: '2026-12-21T09:00:00Z', reclaimable: true },
 				{ id: 'k3', type: 'regular', description: 'apt-get install ... (used by loaf/swift)', size: 900000000, shared: true, in_use: true, last_used: '2026-12-21T09:30:00Z', reclaimable: false }];
 			return [200, { images, images_freed: images.reduce((n, i) => n + i.unique, 0), cache, cache_freed: cache.filter((c) => c.reclaimable).reduce((n, c) => n + c.size, 0) }];
+		}
+		if (b === 'images' && c === 'pins' && d === 'keep' && m === 'POST') {
+			if (!can(me, 's.images')) return deny('s.images');
+			const kept = pinGroups().filter((g) => g.state === 'offered');
+			kept.forEach((g) => (g.state = 'kept'));
+			audit('images.pins.keep', me.id, { pins: Object.fromEntries(kept.map((g) => [g.field, g.shipped])) });
+			return [200, { pins: pinState(me) }];
 		}
 		if (b === 'images' && c === 'digest') {
 			if (!can(me, 's.images')) return deny('s.images');

@@ -44,7 +44,7 @@ class SuiteStatus:
 BASELINE_TOOLS = ("git", "rsync", "sh", "tar", "bash", "gpg", "gpgconf")
 SUITES = (
     Suite("baseline", "Baseline", BASELINE_TOOLS, ("aiohttp",), min_python=(3, 11)),
-    Suite("slow", "Slow", BASELINE_TOOLS, ("aiohttp",), min_python=(3, 11)),
+    Suite("extended", "Extended", BASELINE_TOOLS, ("aiohttp",), min_python=(3, 11)),
     Suite("docker", "Docker", ("bash", "openssl", "dpkg-deb", "ip"), ("aiohttp", "httpx", "open_terminal", "yarl"),
           docker=True, min_docker=26, images=("open-terminal", "open-webui")),
     Suite("network", "Network", docker=True,

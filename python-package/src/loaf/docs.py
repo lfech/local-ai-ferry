@@ -29,7 +29,9 @@ def sources() -> dict[PurePosixPath, Path]:
     specification = [DOCS / "specification" / name for name in ("requirements.md", "testing.md")]
     examples = sorted(DOCS.glob("examples/**/*"))
 
-    for path in sorted(DOCS.glob("*.md")) + specification + examples:
+    # loaf's and Luntu's guides; Lotse's pages in docs/lotse/ are development documents and stay in the repository.
+    guides = sorted(DOCS.glob("loaf/*.md")) + sorted(DOCS.glob("luntu/*.md"))
+    for path in guides + specification + examples:
         if path.is_file():
             files[PurePosixPath("docs") / path.relative_to(DOCS).as_posix()] = path
 

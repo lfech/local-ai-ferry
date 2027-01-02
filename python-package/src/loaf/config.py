@@ -40,7 +40,7 @@ TRANSFER_TYPES = ("source", "config", "installers", "datasets-sources", "images"
                   "telemetry")
 TRANSFER_PURPOSES = ("transfer", "local", "backup")
 TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
-# The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
+# The upstream base images that the recipes patch, with the digests loaf is tested with (docs/loaf/configuration.md).
 OLLAMA_IMAGE = "ollama/ollama:0.40.26"
 OLLAMA_IMAGE_HASH = "668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5"
 OLLAMA_MODES = ("cpu", "cuda12", "cuda13", "full", "rocm")

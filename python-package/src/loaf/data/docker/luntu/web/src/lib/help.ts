@@ -400,6 +400,11 @@ const operate = {
 		title: 'Options for building',
 		text: 'No cache builds every part again, which takes longer and helps when a build is broken. APT sources are for the Open Terminal image only.'
 	},
+	'images.pins': {
+		title: 'New image versions',
+		text: 'Each loaf release pins the versions of the images that it was tested with. Your settings keep the versions of the release that first started this deployment, so after an upgrade loaf asks whether to adopt the new ones.',
+		points: ['Adopt and rebuild saves the new versions like a setting, applies them and rebuilds the images; the services that use them restart.', 'Keep current leaves your versions until a release ships other ones. A version that you pinned yourself is never offered again; its row names the shipped one.', 'New pin in a row opens Version, where you adopt one image alone.']
+	},
 	'images.leftovers': {
 		title: 'Leftovers',
 		text: 'Images without a name and the build cache. Removing them frees disk space; the next build then takes longer.'

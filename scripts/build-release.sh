@@ -484,7 +484,7 @@ with (bundle / "LICENSE.txt").open("wb") as output:
 PY
 cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
 
-# Leave out what loaf never runs. docs/releases.md#executable-size explains each part and what stays.
+# Leave out what loaf never runs. docs/loaf/releases.md#executable-size explains each part and what stays.
 (
     cd "$bundle/python"
     # bin/python3.13 links libpython statically, so the shared library is a second copy.

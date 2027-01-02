@@ -184,16 +184,16 @@ class RequirementContractTests(unittest.TestCase):
 
     # PKG-5: the upgrade guide has a section for each channel.
     def test_the_upgrade_guide_covers_every_channel(self):
-        guide = (ROOT / "docs/upgrade.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/loaf/upgrade.md").read_text(encoding="utf-8")
         for heading in ("## Upgrade a source checkout", "## Upgrade the standalone executable", "## Upgrade the Debian package"):
             self.assertIn(heading, guide)
 
     # ACC-1: each remote access route is documented, and publishing on the local network can be removed again.
     def test_remote_access_routes_are_documented(self):
-        webui = (ROOT / "docs/open-webui.md").read_text(encoding="utf-8")
+        webui = (ROOT / "docs/loaf/open-webui.md").read_text(encoding="utf-8")
         for heading in ("### SSH forwarding", "### Reverse proxy for Open WebUI", "### Local network access"):
             self.assertIn(heading, webui)
-        self.assertIn("## Remove local network publishing", (ROOT / "docs/local-network.md").read_text(encoding="utf-8"))
+        self.assertIn("## Remove local network publishing", (ROOT / "docs/loaf/local-network.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

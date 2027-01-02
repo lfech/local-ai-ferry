@@ -26,10 +26,11 @@ import tempfile
 import time
 import unittest
 
-from loaf import models, testgroups
+from loaf import models, testgroups, testing
 from loaf.testgroups import optional
+from loaf.testing import TestImage, images
 from tests import CACHE, KEPT, TESTS_DIR
-from tests.docker_support import DOCKER_COMPOSE, command
+from tests.docker_support import DOCKER_COMPOSE, command, kept_build, remove_namespace_images, warm_up_name
 from tests.test_docker_gpu import MODEL_GPU, MODEL_SCRATCH, model_scratch_directory
 from tests.test_docker_native_accounts import free_port
 from tests.webui_chat import WebUIChat
@@ -77,6 +78,39 @@ revision_gguf = ddc201ef6faff3b04a26f28055fe61cba9a8f9e7
 model_safetensors = hf.co/Qwen/Qwen2.5-0.5B-Instruct
 revision_safetensors = 7ae557604adf67be50417f59c2c2f167def9a775
 """
+
+
+# loaf test exports the checkout's GPU settings, which would override those of the test's project.
+def loaf_environment():
+    return {name: value for name, value in os.environ.items()
+            if name not in ("GPU_BACKEND", "GPU_PLATFORM", "ROCDXG_DIR")}
+
+
+# The images of the deployment, built once before the suites with the same settings in a project and namespace of their
+# own and removed again: test_1's loaf build, the user's workflow, then takes seconds from Docker's build cache.
+def warm_up_deployment(reference):
+    name = warm_up_name()
+    with tempfile.TemporaryDirectory(prefix="loaf-browser-images-") as folder:
+        project, data = Path(folder) / "project", Path(folder) / "data"
+        (project / "config").mkdir(parents=True)
+        data.mkdir()
+        (project / "config/luntu.ini").write_text(SETTINGS.format(webui=free_port(), data=data), encoding="utf-8")
+        (project / "config/cli.ini").write_text(CLI_SETTINGS.format(namespace=name, ui=free_port()), encoding="utf-8")
+        (project / "config/models.ini").write_text(MODELS if testgroups.FULL else "", encoding="utf-8")
+        try:
+            result = subprocess.run([sys.executable, "-m", "loaf", "--project-dir", project, "build"], text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                    env=loaf_environment())
+            if result.returncode:
+                raise AssertionError(result.stdout[-4000:])
+        finally:
+            remove_namespace_images(name)
+
+
+BROWSER = TestImage("Playwright browser", kept_build(
+    "browser", lambda tag: command(["docker", "build", "-q", "-t", tag, "-"], input=DOCKERFILE, timeout=1800)),
+    tag=BROWSER_IMAGE, keep=True)
+DEPLOYMENT = TestImage("Browser workflow deployment", warm_up_deployment)
 
 
 def cached_models():
@@ -131,6 +165,7 @@ def step(test):
 
 
 @optional("browser")
+@images(BROWSER, DEPLOYMENT)
 class BrowserWorkflowTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, MODEL_SCRATCH, MODEL_GPU)
     fixed_order = True
@@ -177,12 +212,10 @@ class BrowserWorkflowTests(unittest.TestCase):
 
     @classmethod
     def loaf(cls, *arguments, check=True):
-        # loaf test exports the checkout's GPU settings, which would override those of this project.
-        env = {name: value for name, value in os.environ.items()
-               if name not in ("GPU_BACKEND", "GPU_PLATFORM", "ROCDXG_DIR")}
         started = time.monotonic()
         result = subprocess.run([sys.executable, "-m", "loaf", "--project-dir", cls.project, *arguments], text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                env=loaf_environment())
         cls.timing(f"$ loaf {' '.join(arguments)}  [{result.returncode}]", started)
         if check and result.returncode:
             raise AssertionError(result.stdout[-4000:])
@@ -200,13 +233,6 @@ class BrowserWorkflowTests(unittest.TestCase):
     @classmethod
     def start_browser(cls):
         started = time.monotonic()
-        if subprocess.run(["docker", "image", "inspect", BROWSER_IMAGE], capture_output=True).returncode:
-            command(["docker", "build", "-q", "-t", BROWSER_IMAGE, "-"], input=DOCKERFILE, timeout=1800)
-            older = command(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "loaf-workflow-browser"])
-            for name in set(older.split()) - {BROWSER_IMAGE}:
-                subprocess.run(["docker", "image", "rm", name], capture_output=True)
-            CACHE.mkdir(parents=True, exist_ok=True)
-            (CACHE / "browser.image").write_text(BROWSER_IMAGE + "\n", encoding="utf-8")
         command(["docker", "run", "-d", "--rm", "--name", cls.browser_container, "--network", "host", "--ipc", "host",
                  "-v", f"{TESTS_DIR / 'workflow_browser.py'}:/step.py:ro", "-v", f"{cls.shots}:/shots",
                  "--entrypoint", "sleep", BROWSER_IMAGE, "infinity"])
@@ -278,8 +304,12 @@ class BrowserWorkflowTests(unittest.TestCase):
     # One loaf run serves the chat and Luntu.
     @step
     def test_1_deployment_starts(self):
+        BROWSER.ensure(self)
         self.start_browser()
+        # The Test images group built the deployment's images before; a build that takes long is noted (VER-4).
+        started = time.monotonic()
         self.loaf("build")
+        testing.note_build(self, time.monotonic() - started)
         if self.full:
             # A dropped connection to Hugging Face fails the download; a user runs the command again.
             if "Cannot fetch" in self.loaf("download", "models", check=False):

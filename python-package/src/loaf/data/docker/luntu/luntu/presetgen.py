@@ -2,7 +2,7 @@
 
 A preset is one intent with values per training command: a shared part and a section per command (pt, sft, rlhf) with
 the values that must differ. The store keeps one row per command under the same name. The rules, in plain words, are in
-docs/research.md (Presets); this module is their only implementation.
+docs/luntu/research.md (Presets); this module is their only implementation.
 """
 
 import json

@@ -2,12 +2,13 @@
 """The command registry runs everywhere: validation and previews use a real system.View over a scripted Docker Engine,
 and the mutating argv commands are recorded without a Docker daemon."""
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import cli, commands, config, controls, luntu, services, store, system, training
+from loaf import cli, commands, config, controls, luntu, pins, services, store, system, training
 from tests import StockDefaultsTestCase
 
 
@@ -110,7 +111,7 @@ class CommandTests(StockDefaultsTestCase):
             "serving.cpu": "s.mode", "resources.clean": "s.services",
             "image.build": "s.images", "image.rebuild": "s.images", "image.upgrade": "s.images",
             "image.delete": "s.images", "image.variant": "s.images", "image.pin": "s.images", "image.unpin": "s.images",
-            "images.build": "s.images", "images.upgrade": "s.images", "images.clean": "s.images",
+            "images.adopt": "s.images", "images.build": "s.images", "images.upgrade": "s.images", "images.clean": "s.images",
             "cache.clean": "s.images", "volume.delete": "x.volumes", "config.save": "s.config",
             "config.apply": "s.config", "secret.renew": "x.secrets", "secret.remove": "x.secrets", "model.download": "m.download",
             "model.delete": "m.edit", "model.rename": "m.edit", "dataset.delete": "m.edit", "model.keep": "r.publish",
@@ -559,6 +560,81 @@ class CommandTests(StockDefaultsTestCase):
             ["docker", "image", "prune", "--force", "--filter", "label=com.docker.compose.project=loaf"],
             ["docker", "builder", "prune", "--force"],
         ])
+
+    # --- New image pins of a release ---
+    OLD_PINS = {"images.swift_image": "python:3.12-slim-bookworm", "images.swift_image_hash": "1a" * 32,
+                "images.docling_version": "2.150.0"}
+
+    def facts(self):
+        found = self.store.facts()
+        return json.loads(found.get(pins.CHOSEN, "[]")), json.loads(found.get(pins.DECLINED, "{}"))
+
+    def test_adopt_is_refused_offline_and_without_offered_pins(self):
+        self.store.save(self.OLD_PINS)
+        with self.assertRaisesRegex(commands.CommandError, "offline"):
+            commands.normalize("images.adopt", {"type": "images.adopt"}, self.offline())
+        self.store.set_facts({pins.CHOSEN: json.dumps(["swift_image", "docling_version"])})
+        with self.assertRaisesRegex(commands.CommandError, "No new image pin is waiting"):
+            commands.normalize("images.adopt", {"type": "images.adopt"}, self.online())
+
+    def test_adopt_previews_the_pins_and_builds_and_saves_tag_and_digest_together(self):
+        self.store.save(self.OLD_PINS)
+        self.store.set_facts({pins.DECLINED: json.dumps({"webui_image": "old"})})
+        self.built("cuda-slim")
+        view = self.online()
+        shipped = view.defaults()
+        preview = commands.build_preview("images.adopt", {"type": "images.adopt"}, view)
+        self.assertEqual(preview["verb"], "Adopt and rebuild")
+        self.assertEqual(preview["lists"][0]["items"], [
+            {"label": "MS-SWIFT worker", "note": f"python:3.12-slim-bookworm → {shipped['images.swift_image']}"},
+            {"label": "Document preparation, Docling", "note": f"2.150.0 → {shipped['images.docling_version']}"}])
+        rebuilds = next(fact["value"] for fact in preview["facts"] if fact["label"] == "Rebuilds")
+        self.assertIn("MS-SWIFT worker", rebuilds)
+        normalized = commands.normalize("images.adopt", {"type": "images.adopt"}, view)
+        self.assertEqual(normalized["changes"], {"images.swift_image": shipped["images.swift_image"],
+                                                 "images.swift_image_hash": shipped["images.swift_image_hash"],
+                                                 "images.docling_version": shipped["images.docling_version"]})
+        recorder = Recorder()
+        with (mock.patch.object(commands.cli, "require_luntu"), mock.patch.object(commands.cli, "apply_settings") as apply,
+              mock.patch.object(commands.cli, "build_command") as build,
+              mock.patch.object(commands.snapshots, "take_or_warn")):
+            commands.run("images.adopt", normalized, self.runtime, recorder)
+        apply.assert_called_once()
+        stored = self.store.settings()
+        for name, value in normalized["changes"].items():
+            self.assertEqual(stored[name], value)
+        # Adopted groups are neither chosen nor kept; the unrelated kept entry of webui goes only with its own save.
+        self.assertEqual(self.facts(), ([], {"webui_image": "old"}))
+        self.assertEqual(pins.offered(self.make_view().pins()["report"]), [])
+        self.assertIn("The new image pins are in use. The Images page shows them.", recorder.lines)
+        # The worker that no enabled service needs but that this host has is rebuilt beside the apply; Document
+        # preparation, neither needed nor built, builds on the new pin when it is first built.
+        self.assertFalse(services.IMAGE["swift"].needed(self.make_view().settings))
+        self.assertEqual(build.call_args.args[3], ["swift"])
+
+    def test_pin_and_unpin_remember_the_choice_and_a_failed_pin_does_not(self):
+        reference = "ghcr.io/open-webui/open-webui:v0.13.0-slim@sha256:" + "cd" * 32
+        self.online()
+        with mock.patch.object(commands.cli, "build_command"):
+            commands.run("image.pin", {"image": "webui", "reference": reference}, self.runtime, Recorder())
+            self.assertEqual(self.facts(), (["webui_image"], {}))
+            self.assertEqual({entry["field"]: entry["state"] for entry in self.make_view().pins()["report"]},
+                             {"webui_image": "own"})
+            commands.run("image.unpin", {"image": "webui"}, self.runtime, Recorder())
+            self.assertEqual(self.facts(), ([], {}))
+        before = self.store.facts()
+        with (mock.patch.object(commands.cli, "build_command", side_effect=RuntimeError("no disk")),
+              self.assertRaisesRegex(RuntimeError, "no disk")):
+            commands.run("image.pin", {"image": "webui", "reference": reference}, self.runtime, Recorder())
+        self.assertEqual(self.store.facts(), before)
+        self.assertEqual(self.make_view().pins()["report"], [])
+
+    def test_a_saved_pin_of_another_value_counts_as_chosen(self):
+        with mock.patch.object(commands.snapshots, "take_or_warn"):
+            commands.run("config.save", {"changes": {"images.gitleaks_version": "8.0.0"}}, self.runtime, Recorder())
+            self.assertEqual(self.facts(), (["gitleaks_version"], {}))
+            commands.run("config.save", {"changes": {"openwebui.port": "3001"}}, self.runtime, Recorder())
+            self.assertEqual(self.facts(), (["gitleaks_version"], {}))
 
     # --- Configuration ---
     def test_config_validation_previews_and_save(self):

@@ -10,7 +10,8 @@
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import Offer from '../../../lib/Offer.svelte';
 	import SetupImages from '../../../lib/SetupImages.svelte';
-	import { dateText, sizeText, system, type ImageRow, type Images, type Leftovers } from '../../../lib/system';
+	import PinBanner from '../../../lib/PinBanner.svelte';
+	import { dateText, pinShort, pinText, sizeText, system, type ImageRow, type Images, type Leftovers } from '../../../lib/system';
 
 	type Key = 'name' | 'size' | 'time';
 	let data = $state<Images | null>(null);
@@ -41,6 +42,9 @@
 	const tone = (r: ImageRow) => (r.state === 'ready' ? 'ok' : r.state === 'missing' && !r.needed ? 'muted' : 'warn');
 	const stateText = (r: ImageRow) => (r.state === 'ready' ? 'Ready' : r.state === 'building' ? 'Building' : r.needed ? 'Not built' : 'Not needed');
 	const short = (r: ImageRow) => (r.digest ? `${r.reference}@${r.digest.slice(0, 19)}...` : r.reference);
+	// The pins of a row that differ from those that loaf ships, by their state (see pins.py).
+	const pinsOf = (r: ImageRow, state: string) => (r.pins ?? []).filter((p) => p.state === state);
+	const offered = (r: ImageRow) => pinsOf(r, 'offered');
 
 	// Pinning another version of the base: look up its digest first, then pin and rebuild.
 	let pin = $state<ImageRow | null>(null);
@@ -92,6 +96,7 @@
 	{/snippet}
 
 	{#if data}
+		<PinBanner />
 		<SetupImages {missing} {building} {online} />
 		{#if !online && !missing.length && !building.length}
 			<div class="card row wrap left" role="status" data-testid="images-offline">
@@ -126,7 +131,15 @@
 					{#each rows as r (r.id)}
 						<tr data-testid="image-row" data-image={r.id}>
 							<th scope="row">{r.name}</th>
-							<td class="mono ref">{short(r)}{#if r.changed}<div class="small muted">Shipped: {r.shipped}</div>{/if}</td>
+							<td class="mono ref">{short(r)}
+								{#if offered(r).length}
+									{@const text = `New pin${offered(r).length > 1 ? 's' : ''}: ${offered(r).map((p) => pinShort(p)).join(', ')}`}
+									{@const title = offered(r).map((p) => `${pinText(p, p.current)} → ${pinText(p, p.shipped)}`).join('\n')}
+									<div class="small">{#if may}<button class="link new-pin" data-testid="image-new-pin" {title} onclick={() => openPin(r)}>{text}</button>{:else}<span class="new-pin" data-testid="image-new-pin" {title}>{text}</span>{/if}</div>
+								{/if}
+								{#if pinsOf(r, 'own').length}<div class="small muted" data-testid="image-own-pin">Shipped: {pinsOf(r, 'own').map((p) => pinText(p, p.shipped)).join(', ')}</div>{/if}
+								{#if pinsOf(r, 'kept').length}<div class="small muted" data-testid="image-kept-pin">Kept · loaf ships {pinsOf(r, 'kept').map((p) => pinShort(p)).join(', ')}</div>{/if}
+							</td>
 							<td class="nowrap">{sizeText(r.size)}</td>
 							<td class="muted small nowrap">{dateText(r.time)}</td>
 							<td class="nowrap tone-{tone(r)}">{stateText(r)}</td>
@@ -203,7 +216,7 @@
 				{#if error}<div class="error small" role="alert">{error}</div>{/if}
 				<div class="row wrap">
 					<button class="btn primary" data-testid="pin-save" disabled={!online || (pin.versioned ? !RELEASE.test(reference.trim()) || reference.trim() === pin.reference : !resolved)} onclick={pinIt}>{pin.versioned ? 'Lock and rebuild' : 'Pin and rebuild'}</button>
-					<button class="btn" disabled={!online || !pin.changed} onclick={unpin}>Use the version loaf ships</button>
+					<button class="btn" data-testid="pin-unpin" disabled={!online || !pin.changed} onclick={unpin}>{offered(pin).length ? 'Use the new pin' : 'Use the version loaf ships'}</button>
 				</div>
 			</div>
 			</Modal>
@@ -262,4 +275,6 @@
 	.end { align-items: flex-end; }
 	.break { overflow-wrap: anywhere; }
 	.left { align-items: center; }
+	.new-pin { color: var(--accent); font: inherit; }
+	button.new-pin:hover, button.new-pin:focus-visible { text-decoration: underline; }
 </style>

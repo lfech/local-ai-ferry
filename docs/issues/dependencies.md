@@ -5,7 +5,7 @@
 Behavior of Docker and of the upstream images that loaf relies on and does not control, as of 2026-12-06, D20 to D26 as of 2026-12-10, D22 and D27 to D30 as of 2026-12-12, and D17, D24 and D25 extended on 2026-12-12, on the
 `llm-research` working tree. The author deferred these findings. Nothing here is scheduled until the author moves it
 to the [active issues](issues.md). The shipped defaults in `[images]` are pinned and tested; users may choose any version or tag of every upstream base image (`<name>_image`, with an optional `<name>_image_hash` digest), and such a choice is not covered by those tests. Until the findings are scheduled, the shipped pins keep the findings that an image update triggers from
-appearing. [Pinned images](../configuration.md#pin-image-versions)
+appearing. [Pinned images](../loaf/configuration.md#pin-image-versions)
 
 ## Scales
 
@@ -34,7 +34,7 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 | [D20](#d20-ollama-model-store) | Ollama's `manifests`, `manifests-v2` and `blobs` layout and its Modelfile text | Import, backup and readiness: [import-models.py](../../python-package/src/loaf/data/docker/ollama/import-models.py), [transfer.py](../../python-package/src/loaf/transfer.py), [readiness.py](../../python-package/src/loaf/readiness.py) | Image update | 3 | 4 | **12** |
 | [D22](#d22-ms-swift-worker) | MS-SWIFT's checkpoint layout, `args.json` keys and `swift export` merge options; EvalScope's `EvalType.SERVICE`; the llama.cpp converter and `llama-quantize` | [export.py](../../python-package/src/loaf/data/docker/swift/export.py), [swift_common.py](../../python-package/src/loaf/data/docker/swift/swift_common.py) | Image update | 3 | 3 | **9** |
 | [D23](#d23-ms-swift-command-line) | MS-SWIFT's `pt` and `sft` argument dataclasses, and the metric line that its training log prints | [schema.py](../../python-package/src/loaf/data/docker/swift/schema.py), [metrics.py](../../python-package/src/loaf/data/docker/luntu/luntu/metrics.py), [runner.py](../../python-package/src/loaf/data/docker/luntu/luntu/runner.py) | Image update | 3 | 4 | **12** |
-| [D24](#d24-openlit) | OpenLIT's sign-in routes, seeded account, `user` table, entrypoint and ClickHouse schema | [gate.js](../../python-package/src/loaf/data/docker/insight-openlit-app/gate.js), [start.sh](../../python-package/src/loaf/data/docker/insight-openlit-app/start.sh), [clickhouse-init.sh](../../python-package/src/loaf/data/docker/insight-openlit/clickhouse-init.sh) | Image update | 4 | 3 | **12** |
+| [D24](#d24-openlit) | OpenLIT's sign-in routes, seeded account, `user` table, entrypoint and ClickHouse schema | [gate.js](../../python-package/src/loaf/data/docker/insight-openlit-app/gate.js), [start.sh](../../python-package/src/loaf/data/docker/insight-openlit-app/start.sh), [clickhouse-init.sql](../../python-package/src/loaf/data/docker/insight-openlit/clickhouse-init.sql) | Image update | 4 | 3 | **12** |
 | [D25](#d25-telemetry-collector) | The collector's configuration keys and metric names; OpenLIT accepts OTLP without a key | [collector.py](../../python-package/src/loaf/data/docker/telemetry/collector.py), [insight.py](../../python-package/src/loaf/insight.py) | Image update | 3 | 3 | **9** |
 | [D26](#d26-mcpo-and-searxng) | MCPO's flags and `MCPO_API_KEY`; SearXNG's settings and entrypoint | [runtime.py](../../python-package/src/loaf/data/docker/mcpo/runtime.py), [settings.yml](../../python-package/src/loaf/data/docker/searxng/settings.yml) | Image update | 3 | 3 | **9** |
 | [D21](#d21-ollama-environment) | Ollama still reads `OLLAMA_MODELS`, `OLLAMA_NOPRUNE`, `OLLAMA_NO_CLOUD` and `OLLAMA_CONTEXT_LENGTH` | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [start-ollama-offline.sh](../../python-package/src/loaf/data/docker/ollama/start-ollama-offline.sh), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 2 | 3 | **6** |
@@ -166,12 +166,13 @@ the Advanced form and a run's loss chart after an MS-SWIFT or transformers updat
 
 The gate hard-codes the seeded `user@openlit.io` and its hash, reads the Prisma `user` table from `/app/client` and
 trusts `isInstanceAdmin` from `/api/auth/session`. Unknown paths need an administrator session, so it fails closed.
-`start.sh` runs the image's entrypoint, which migrates and seeds. ClickHouse runs `clickhouse-init.sh` only on an
+`start.sh` runs the image's entrypoint, which migrates and seeds. ClickHouse runs `clickhouse-init.sql` only on an
 empty volume, so an upgrade that adds tables does not create them. The ClickHouse recipe places its settings in
-`/etc/clickhouse-server/config.d/` and its init script in `/docker-entrypoint-initdb.d/`, and the script needs
-`clickhouse-client` and `CLICKHOUSE_DATABASE`. Base keys: `[images] openlit_image` and `openlit_clickhouse_image`.
+`/etc/clickhouse-server/config.d/` and its schema in `/docker-entrypoint-initdb.d/`. Since 26.12 the image has no
+shell: its `clickhouse docker-init` entrypoint runs `.sql` files only, the health check and tests use `clickhouse local`,
+and the server refuses unknown settings such as OpenLIT's former `system_log` block. Base keys: `[images] openlit_image` and `openlit_clickhouse_image`.
 
-**Checked:** 2.3.0 is pinned. Its seed keeps an existing password; `clickhouse-init.sh` matches
+**Checked:** 2.3.0 is pinned. Its seed keeps an existing password; `clickhouse-init.sql` matches
 upstream's schema. [OpenLIT releases](https://github.com/openlit/openlit/releases)
 
 **Patched** (author approval, 2026-12-28; Node 26 and `libatomic1`, which Node 26 links, 2027-01-01): the recipe replaces what has critical findings with a fix. Node.js 20 becomes 26.15.1

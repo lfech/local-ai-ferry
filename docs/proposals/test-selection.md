@@ -1,7 +1,7 @@
 # Test selection: semantic groups, parts and runtime limits
 
 [Project overview](../../README.md) · [Verification guide](../specification/testing.md) ·
-[CLI reference](../cli-help.md#test) · [Requirements](../specification/requirements.md#12-verification)
+[CLI reference](../loaf/cli-help.md#test) · [Requirements](../specification/requirements.md#12-verification)
 
 2027-01-01 · **System engineer decision and drafted specification wording.** The author approved the wording on
 2027-01-01; it is in `requirements.md` (CFG-8 "the test settings", a new VER-3), `testing.md` (*Run the baseline*,
@@ -224,11 +224,11 @@ baseline tests on this branch.
 8. **CI and scripts.** `verify.yml`: drop the `RUN_*` env block; `loaf test baseline slow -v` (keeps what
    `RUN_RESEARCH_TESTS=1` covered); the Debian step `loaf test test_debian -v`.
 9. **Documentation** (documentation writer; the specification files after the author's approval):
-   `docs/cli-help.md#test` (the only place of the options); `docs/specification/testing.md` (*Run the fast suite*:
+   `docs/loaf/cli-help.md#test` (the only place of the options); `docs/specification/testing.md` (*Run the fast suite*:
    "Every baseline test finishes within 0.5 s on the reference host and needs no Docker"; *Suites and their order*:
    the two tables above; every `RUN_…=1 loaf test` example becomes a part word; *README test badges*: eight badges);
-   `docs/configuration.md` (drop the eight rows), `docs/research.md`, `docs/terminal-server.md`, `docs/launcher.md`,
-   `docs/releases.md`, `docs/upgrade.md`; README badge block; `AGENTS.md` role rules (the fast test command without
+   `docs/loaf/configuration.md` (drop the eight rows), `docs/luntu/research.md`, `docs/loaf/terminal-server.md`, `docs/loaf/launcher.md`,
+   `docs/loaf/releases.md`, `docs/loaf/upgrade.md`; README badge block; `AGENTS.md` role rules (the fast test command without
    `RUN_DOCKER_TESTS=0`, the verification line: `loaf test` baseline under 0.5 s a test, parts instead of the
    variables). `requirements.md`: CFG-8 "the switches for tests" becomes "the test settings"; new
    **VER-3** "A test is *baseline* when it needs only the Docker-free host and takes at most 0.5 s on the reference

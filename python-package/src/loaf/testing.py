@@ -1,5 +1,6 @@
 """Order verification tests and report one result for each case."""
 
+import atexit
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -11,6 +12,7 @@ import os
 from pathlib import Path
 import re
 from shutil import get_terminal_size
+import subprocess
 import sys
 from tempfile import NamedTemporaryFile
 from threading import Event, Lock, RLock, Thread
@@ -18,6 +20,7 @@ from time import monotonic
 from traceback import format_exc
 from typing import Callable
 import unittest
+from uuid import uuid4
 
 from . import runtimes, testgroups
 from .badges import BadgeResult, update_badges
@@ -97,6 +100,218 @@ class PreconditionCase(unittest.FunctionTestCase):
     # Use the prerequisite name itself as the stable test ID.
     def id(self):
         return self.shortDescription()
+
+
+# --- Test images (VER-4) ---
+# loaf test builds the images that the selected tests declare with @images in a group of its own, before the first
+# suite that needs one, so that no build counts as test runtime. The fixtures call the same ensure(), which then
+# returns at once; outside loaf test it builds on first use.
+IMAGE_GROUP = "Test images"
+# The step of runtimes.json under which the image builds keep their durations, apart from the tests.
+IMAGE_STEP = "test-images"
+# A build that was never measured counts with this many seconds.
+IMAGE_SECONDS = 120.0
+# A test or fixture sample with at least this much build time inside is not saved: it would teach a wrong runtime.
+BUILD_NOTE_SECONDS = 30.0
+# The tag of the test images that this process builds and removes again: loaf/luntu:test-1a2b3c4d.
+RUN_TAG = f"test-{uuid4().hex[:8]}"
+
+
+class TestImageError(Exception):
+    """A test image whose build failed earlier in this process: its dependents err at once instead of building again."""
+
+
+# Whether Docker has an image of this reference.
+def image_exists(reference):
+    try:
+        return subprocess.run(["docker", "image", "inspect", reference], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+class TestImage:
+    """An image that tests need, built once per process by build(reference).
+
+    tag is the reference, or a function that computes it: a kept image has a tag from the hash of its recipe and stays
+    until loaf clean; every other tagged image is removed at the end of the run. An image without a tag, a warm-up, only
+    fills Docker's build cache and removes what it built itself. override names an environment variable with a prebuilt
+    image to use instead. available returns False, or raises SkipTest with its reason, on a host where the image cannot
+    be built; its dependents skip.
+    """
+
+    def __init__(self, name, build, *, tag=None, keep=False, override=None, available=None):
+        self.name, self.build, self.tag, self.keep = name, build, tag, keep
+        self.override, self.available = override, available
+        self.lock = RLock()
+        self.reset()
+
+    # Forget the build, as the end of a run does once it removed the image.
+    def reset(self):
+        self.reference, self.ready, self.error = None, False, None
+        # What the Test images group reports beside PASS: kept, or the variable of a prebuilt image.
+        self.note = ""
+        # Whether this process built a tagged image that it removes at the end of the run.
+        self.built = False
+
+    def ensure(self, owner=None):
+        """Build the image once and return its reference (None for a warm-up).
+
+        owner, the test or the class whose fixture asks, has the build time noted when this call built it, so that its
+        runtime sample is not saved. A build that failed raises TestImageError here without a second attempt."""
+        seconds = self.make()
+        if seconds and owner is not None:
+            note_build(owner, seconds)
+        return self.reference
+
+    # Build unless done; return the seconds that this call spent building.
+    def make(self):
+        with self.lock:
+            if self.error is not None:
+                raise TestImageError(f"The test image {self.name} failed to build; see {IMAGE_GROUP}.") from self.error
+            if self.ready:
+                return 0.0
+            if self.available is not None and not self.available():
+                raise unittest.SkipTest(f"The test image {self.name} cannot be built on this host.")
+            if self.override and os.environ.get(self.override):
+                self.reference, self.ready, self.note = os.environ[self.override], True, self.override
+                return 0.0
+            reference = self.tag() if callable(self.tag) else self.tag
+            if self.keep and reference and image_exists(reference):
+                self.reference, self.ready, self.note = reference, True, "kept"
+                track_image(self)
+                return 0.0
+            started = monotonic()
+            try:
+                self.build(reference)
+            except unittest.SkipTest:
+                raise
+            except Exception as exc:
+                # The run forgets the failure when it ends, as it forgets a build.
+                self.error = exc
+                track_image(self)
+                raise
+            self.reference, self.ready = reference, True
+            self.built = reference is not None and not self.keep
+            track_image(self)
+            return monotonic() - started
+
+    # Remove a tagged image that this process built, and forget it.
+    def remove(self):
+        with self.lock:
+            if self.built:
+                try:
+                    subprocess.run(["docker", "image", "rm", self.reference], capture_output=True)
+                except OSError:
+                    pass
+            self.reset()
+
+
+# Declare the images that a test class or method needs: @images(SWIFT_CPU, LUNTU). loaf test builds them first.
+def images(*declared):
+    def mark(target):
+        target.loaf_images = (*vars(target).get("loaf_images", ()), *declared) if isinstance(target, type) \
+            else (*getattr(target, "loaf_images", ()), *declared)
+        return target
+    return mark
+
+
+# The images of a test: those of its method, then those of its class and its bases.
+def test_images(test):
+    method = getattr(type(test), getattr(test, "_testMethodName", ""), None)
+    return (*getattr(method, "loaf_images", ()), *getattr(type(test), "loaf_images", ()))
+
+
+# What one loaf test run keeps of its images: the ones it made ready and the build time noted inside tests.
+class ImageRun:
+    def __init__(self):
+        self.images = []
+        self.notes = Counter()
+        self.lock = Lock()
+
+
+# The run in progress, or None; the images that a plain process made are removed when it exits.
+_image_run: ImageRun | None = None
+_loose_images: list[TestImage] = []
+
+
+def track_image(image):
+    with (_image_run.lock if _image_run else nullcontext()):
+        (_image_run.images if _image_run else _loose_images).append(image)
+
+
+def remove_images(made):
+    for image in reversed(made):
+        image.remove()
+    made.clear()
+
+
+atexit.register(remove_images, _loose_images)
+
+
+def note_build(owner, seconds):
+    """Note that a test (self) or a class fixture (cls) spent seconds building an image, so that its sample is not
+    saved. Outside loaf test it does nothing."""
+    run = _image_run
+    if run is None:
+        return
+    key = f"{owner.__module__}.{owner.__qualname__}.setUpClass" if isinstance(owner, type) else owner.id()
+    with run.lock:
+        run.notes[key] += seconds
+
+
+# Start the images of a run, and end them: remove what it built, also after Ctrl-C, and give an outer run its own back.
+@contextmanager
+def image_run():
+    global _image_run
+    previous, _image_run = _image_run, ImageRun()
+    try:
+        yield _image_run
+    finally:
+        try:
+            remove_images(_image_run.images)
+        finally:
+            _image_run = previous
+
+
+# One image of the Test images group.
+class ImageCase(unittest.FunctionTestCase):
+    record_badge = False
+
+    def __init__(self, image):
+        self.image = image
+
+        def build():
+            image.make()
+            self.loaf_note = image.note
+
+        super().__init__(build, description=image.name)
+        self.loaf_note = ""
+
+    def id(self):
+        return self.shortDescription()
+
+
+# The images that the runnable tests declare, each once, in the order in which the tests need them.
+def image_suite(tests):
+    found = {}
+    for test in tests:
+        if not statically_skipped(test):
+            for image in test_images(test):
+                found.setdefault(id(image), image)
+    return unittest.TestSuite(ImageCase(image) for image in found.values())
+
+
+# The predicted build time of each image from runtimes.json: the last build, else the mean, else IMAGE_SECONDS. A build
+# takes seconds with a warm cache and many minutes with a cold one, and the cache's state usually lasts from one run to
+# the next, so the last build predicts better than a mean.
+def image_estimates(path):
+    stored = runtimes.load_or_empty(path)["steps"].get(IMAGE_STEP, {})
+    return {name: seconds for name, entry in stored.items()
+            if (seconds := entry.get("last", entry.get("mean"))) is not None}
+
+
+def image_prediction(estimates, image):
+    return estimates.get(image.name, IMAGE_SECONDS)
 
 
 # Flatten nested suites into their individual cases.
@@ -227,13 +442,14 @@ def legacy_file(runtime_dir):
     return legacy if legacy.exists() or legacy.is_symlink() else None
 
 
-# Read the mean runtime of each test from the tests of the runtimes file, or from the older file while it has none.
+# Read the estimated runtime of each test from the tests of the runtimes file, or from the older file while it has none:
+# the moving mean, or the last sample of a blended entry (runtimes.stale).
 def load_measurements(path, legacy=None):
     """A test that was found but not measured yet maps to None. Unusable entries are dropped."""
     tests = runtimes.load(path)["tests"]
     if not tests and legacy is not None:
         return load_legacy_measurements(legacy)
-    return {name: runtimes.mean(entry) for name, entry in tests.items()}
+    return {name: runtimes.estimate(entry) for name, entry in tests.items()}
 
 
 # Replace a small JSON file of the runtime folder atomically, so that readers never see a partial file.
@@ -253,9 +469,10 @@ def write_json(path, value):
             temporary.unlink(missing_ok=True)
 
 
-# Merge the current samples into the tests of the runtimes file, keeping the discovered tests; return the new means.
-# fresh: the samples replace the stored moving means instead of entering them (loaf test --fresh-runtimes).
-def save_measurements(path, discovered, samples, legacy=None, fresh=False):
+# Merge the current samples into the tests of the runtimes file, keeping the discovered tests; return the new estimates.
+# fresh: the samples replace the stored moving means instead of entering them (loaf test --fresh-runtimes); a sample
+# replaces a stale mean anyway. images: the build times of the Test images group, for the step test-images.
+def save_measurements(path, discovered, samples, legacy=None, fresh=False, images=None):
     """Raise OSError or AlreadyRunningError when the file cannot be written. A legacy file is removed once its
     values are in the runtimes file."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -273,11 +490,15 @@ def save_measurements(path, discovered, samples, legacy=None, fresh=False):
             # Exponential moving mean with a quarter of the weight on the newest sample.
             # A fresh sample starts the mean again; the run count and range go on.
             entry = tests.get(name)
-            if fresh and entry is not None:
+            if entry is not None and (fresh or runtimes.stale(entry)):
                 entry = {key: value for key, value in entry.items() if key != "mean"}
             tests[name] = runtimes.sample(entry, seconds, runtimes.TEST_WEIGHT)
         document["tests"] = tests
-        saved.update({name: runtimes.mean(entry) for name, entry in tests.items()})
+        if images:
+            builds = document["steps"].setdefault(IMAGE_STEP, {})
+            for name, seconds in images.items():
+                builds[name] = runtimes.sample(builds.get(name), seconds, runtimes.STEP_WEIGHT)
+        saved.update({name: runtimes.estimate(entry) for name, entry in tests.items()})
 
     runtimes.update(path, change)
     if legacy is not None:
@@ -328,7 +549,8 @@ def failed_names(result):
     names = []
     for test in (*(test for test, _ in (*result.errors, *result.failures)), *result.unexpectedSuccesses):
         test = getattr(test, "test_case", test)
-        if isinstance(test, PreconditionCase):
+        # A failed precondition or image is no test; the dependents of an image err themselves and are named.
+        if isinstance(test, (PreconditionCase, ImageCase)):
             continue
         name = test.id()
         if fixture := re.fullmatch(r"\w+ \((.+)\)", name):
@@ -400,7 +622,8 @@ def fit_host_factor(pairs):
 
 # The work score of a test: zero for a static skip, else the score of its part.
 def capability(test):
-    if statically_skipped(test):
+    # An image is predicted from its own builds (image_estimates), never from a part's score.
+    if statically_skipped(test) or isinstance(test, ImageCase):
         return 0
     if isinstance(test, PreconditionCase):
         return PRECONDITION_SCORE
@@ -520,7 +743,7 @@ def format_seconds(seconds):
     return f"{seconds:.1f}s" if seconds < 60 else format_duration(seconds)
 
 
-# Name the baseline tests that became slow and the slow tests that became fast, from their moving means.
+# Name the baseline tests that became slow and the extended tests that became fast, from their moving means.
 def drift_notes(tests, timings, *, verbose=False):
     above, below = [], []
     for test in tests:
@@ -530,13 +753,13 @@ def drift_notes(tests, timings, *, verbose=False):
         part = part_of(test)
         if part == BASELINE and seconds > testgroups.DRIFT_ABOVE:
             above.append((seconds, short_id(test.id())))
-        elif part == "slow" and seconds < testgroups.DRIFT_BELOW:
+        elif part == "extended" and seconds < testgroups.DRIFT_BELOW:
             below.append((seconds, short_id(test.id())))
 
     lines = []
     for items, text in (
-            (above, f'baseline tests take more than {testgroups.DRIFT_ABOVE:g} s; mark them @optional("slow")'),
-            (below, f'slow tests take less than {testgroups.DRIFT_BELOW:g} s; remove their @optional("slow")')):
+            (above, f'baseline tests take more than {testgroups.DRIFT_ABOVE:g} s; mark them @optional("extended")'),
+            (below, f'extended tests take less than {testgroups.DRIFT_BELOW:g} s; remove their @optional("extended")')):
         if not items:
             continue
         lines.append(f"Note: {len(items)} {text}:")
@@ -548,8 +771,9 @@ def drift_notes(tests, timings, *, verbose=False):
     return lines
 
 
-# Print what a selection would run: tests per group and part, the predicted time, and with -v each test.
-def print_selection(selected, discovered, estimates, selection, stream, *, verbose=0):
+# Print what a selection would run: tests per group and part, the predicted time, the test images with their predicted
+# build time, and with -v each image and test. images: (name, predicted seconds, whether a build was measured).
+def print_selection(selected, discovered, estimates, selection, stream, *, verbose=0, images=()):
     parts = [part.name for part in PARTS if any(part_of(test) == part.name for test in selected)]
     rows = {}
     for test in selected:
@@ -575,11 +799,17 @@ def print_selection(selected, discovered, estimates, selection, stream, *, verbo
         times = [predicted_seconds([test for test in selected if part_of(test) == part], estimates) for part in parts]
         print(line("Predicted time", [*map(format_seconds, times), format_seconds(predicted_seconds(selected, estimates))]),
               file=stream)
+    # The builds count apart from the tests, so that a selection by runtime does not depend on the build cache.
+    if images:
+        print(f"{IMAGE_GROUP}: {len(images)}, predicted {format_duration(sum(seconds for _, seconds, _ in images))}",
+              file=stream)
     unmeasured = [test for test in selected if not estimates.measured(test.id())]
     if unmeasured:
         print(f"{len(unmeasured)} tests have no measurement and count with their part's estimate (marked *).",
               file=stream)
     if verbose:
+        for name, seconds, measured in images:
+            print(f"  {seconds:9.3f}s{' ' if measured else '*'} {'image':<10} {name}", file=stream)
         for test in sorted(selected, key=lambda test: (estimates(test.id()), test.id())):
             mark = " " if estimates.measured(test.id()) else "*"
             print(f"  {estimates(test.id()):9.3f}s{mark} {part_of(test):<10} {short_id(test.id())}", file=stream)
@@ -587,16 +817,21 @@ def print_selection(selected, discovered, estimates, selection, stream, *, verbo
         print(note, file=stream)
 
 
-# Time the class and module fixtures of the selected tests under their keys while the run lasts.
+# Time the class and module fixtures of the selected tests under their keys while the run lasts. A fixture that raised,
+# also with a skip, goes into failed: its sample measures no fixture that worked.
 @contextmanager
-def timed_fixtures(tests, samples):
+def timed_fixtures(tests, samples, failed=None):
     restore = []
+    failed = set() if failed is None else failed
 
     def wrap(owner, name, key, call):
         def timed(*args):
             started = monotonic()
             try:
                 return call(*args)
+            except BaseException:
+                failed.add(key(*args))
+                raise
             finally:
                 subject = key(*args)
                 samples[subject] = samples.get(subject, 0.0) + monotonic() - started
@@ -638,8 +873,9 @@ def progress_bar(completed, total):
 
 # Track remaining work, measured and estimated time, and render a live two-line progress display.
 class TestProgress:
-    # Seed counters and derive per-test capability scores from the parts.
-    def __init__(self, groups, measurements, *, show_groups=True):
+    # Seed counters and derive per-test capability scores from the parts. images: the predicted build time of each image
+    # of the Test images group, which counts in the ETA but neither in the host factor nor in the note.
+    def __init__(self, groups, measurements, *, show_groups=True, images=None):
         self.groups = {title: tuple(test.id() for test in group) for title, group in groups}
         self.remaining = {name for names in self.groups.values() for name in names}
         self.discovered = self.remaining.copy()
@@ -663,6 +899,7 @@ class TestProgress:
                              if seconds is not None and name in self.capability}
         self.predictions = {name: 0 if score == 0 else self.measurements.get(name)
                             for name, score in self.capability.items()}
+        self.predictions.update({name: seconds for name, seconds in (images or {}).items() if name in self.capability})
         self.unmeasured = {name for name, seconds in self.predictions.items() if seconds is None}
         self.scored = {name for name, score in self.capability.items() if score > 0}
         self.samples = {}
@@ -729,11 +966,12 @@ class TestProgress:
             self.current = (name, started)
             self.between = None
 
-    # Record a non-skipped sample, clear the current test, and count the outcome.
+    # Record the sample of a test that passed or failed as expected, clear the current test, and count the outcome. A
+    # failed, erred or skipped test keeps its estimate: its runtime says little about a run that works.
     def finish_test(self, name, label):
         with self.lock:
             started = self.running.pop(name, None)
-            if label != "SKIP" and started is not None:
+            if label in ("PASS", "XFAIL") and started is not None:
                 self.samples[name] = monotonic() - started
             self.current = None
             self.between = monotonic()
@@ -1050,7 +1288,8 @@ class GroupedResult(BadgeResult):
             self.show_result(test.id(), label, reasons)
         else:
             label = "PASS"
-            note = f"skipped subtests={len(skipped)}" if skipped else ""
+            # A test image says whether it was kept from an earlier run or came prebuilt.
+            note = f"skipped subtests={len(skipped)}" if skipped else getattr(test, "loaf_note", "")
             self.show_result(test.id(), label, note)
         if self.progress:
             self.progress.finish_test(test.id(), label)
@@ -1234,7 +1473,11 @@ def run_profile(discovered, suite, stored, path, selection, *, verbose, write_ba
         print(f"Error: No test is named {', '.join(unmatched)}.", file=output)
         return 2
     if selection.dry_run:
-        print_selection(selected, discovered, estimates, selection, sys.stdout, verbose=verbose)
+        # The dry run predicts the builds from the last ones; it asks Docker nothing.
+        builds = image_estimates(path)
+        planned = [(case.image.name, image_prediction(builds, case.image), case.image.name in builds)
+                   for case in image_suite(selected)]
+        print_selection(selected, discovered, estimates, selection, sys.stdout, verbose=verbose, images=planned)
         return 0
     if not selected:
         print("No test matches the selection. 'loaf test --dry-run' shows what a selection holds.", file=output)
@@ -1279,9 +1522,25 @@ def run_selected(selected, discovered, suite, measurements, estimates, path, *, 
     eligible = parallel_groups(groups)
     concurrent = jobs > 1 and sum(len(cases) for _, cases in eligible) > 1
 
+    # The images of the selected tests build in a group of their own after the baseline part, right before the first
+    # suite that needs one, or before the parallel batch when a suite in it needs one; never beside a suite (VER-4).
+    image_cases = image_suite(selected)
+    if image_cases.countTestCases():
+        def needs_images(group):
+            return any(test_images(test) for test in test_cases(group) if not statically_skipped(test))
+
+        batch = {title for title, _ in eligible} if concurrent else set()
+        first = next(index for index, (_, group) in enumerate(groups) if needs_images(group))
+        if any(needs_images(group) for title, group in groups if title in batch):
+            first = min(first, next(index for index, (title, _) in enumerate(groups) if title in batch))
+        groups.insert(first, (IMAGE_GROUP, image_cases))
+    builds = image_estimates(path)
+    image_names = {case.id() for case in image_cases}
+
     progress = None
     if verbose < 2:
-        progress = TestProgress(groups, measurements, show_groups=verbose >= 1)
+        progress = TestProgress(groups, measurements, show_groups=verbose >= 1,
+                                images={case.id(): image_prediction(builds, case.image) for case in image_cases})
 
     # Color only on a terminal that did not opt out.
     color = sys.stderr.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
@@ -1388,34 +1647,47 @@ def run_selected(selected, discovered, suite, measurements, estimates, path, *, 
         resultclass=partial(GroupedResult, verbose=verbose, color=color, progress=progress,
                              log_path=log_path),
     )
-    fixture_samples = {}
+    fixture_samples, failed_fixtures = {}, set()
 
-    # Keep the timings of the tests that ran, and of their fixtures, and name the tests that drifted out of their part.
-    def save(notes=True):
+    # Keep the timings of the tests that ran, of their fixtures and of the image builds, and name the tests that drifted
+    # out of their part. A sample with a build inside it is not saved (BUILD_NOTE_SECONDS).
+    def save(built, notes=True):
         if not progress:
             return
+        samples = {name: seconds for name, seconds in {**progress.samples, **fixture_samples}.items()
+                   if name not in failed_fixtures}
+        images = {name: samples.pop(name) for name in image_names if name in samples}
+        dropped = sorted(name for name in samples if built.notes[name] >= BUILD_NOTE_SECONDS)
+        for name in dropped:
+            del samples[name]
         try:
             samples = {name + (testgroups.FULL_SUFFIX if name in full_keys else ""): seconds
-                       for name, seconds in {**progress.samples, **fixture_samples}.items()}
-            timings = save_measurements(path, kept, samples, legacy_file(runtime_dir), fresh=fresh_runtimes)
+                       for name, seconds in samples.items()}
+            timings = save_measurements(path, kept, samples, legacy_file(runtime_dir), fresh=fresh_runtimes,
+                                        images=images)
         except (OSError, AlreadyRunningError) as exc:
             print(f"Could not save test runtimes to {path}: {exc}", file=output)
             return
+        if dropped:
+            print(f"Note: {len(dropped)} runtimes were not saved: images were built inside them: "
+                  f"{', '.join(map(short_id, dropped))}", file=output)
         if notes:
             for note in drift_notes(selected, timings, verbose=verbose >= 1):
                 print(note, file=output)
 
+    built = ImageRun()
     try:
-        with timed_fixtures(selected, fixture_samples):
+        # The run removes the images that it built when it ends, also after Ctrl-C; the kept ones stay.
+        with image_run() as built, timed_fixtures(selected, fixture_samples, failed_fixtures):
             if progress:
                 with progress:
                     result = runner.run(run_all)
             else:
                 result = runner.run(run_all)
-        save()
+            save(built)
     except KeyboardInterrupt:
         # Keep the timings of the tests that finished, then leave without a traceback.
-        save(notes=False)
+        save(built, notes=False)
         print("Interrupted.", file=output)
         return 130
 

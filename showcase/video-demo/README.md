@@ -19,7 +19,7 @@ The final MP4 and poster are always written into the repository-level
 they are not stored in this source folder.
 
 The film has two README-logo stingers built from the elements of
-`docs/luntu-logo.svg`:
+`docs/luntu/luntu-logo.svg`:
 
 1. `intro` → logo elements assemble (sky, sun, waves, ferry deck/hull, chimney,
    windows, front waves, sparkle, wordmark) → `02-terminal`
@@ -167,7 +167,7 @@ Useful environment variables:
 | Path | Role |
 | --- | --- |
 | `stage/index.html`, `stage/stage.css`, `stage/stage.js` | Stage scenes, stinger, zoom and highlight overlays |
-| `stage/assets/luntu-logo.svg` | Copy of `docs/luntu-logo.svg` used as stinger reference |
+| `stage/assets/luntu-logo.svg` | Copy of `docs/luntu/luntu-logo.svg` used as stinger reference |
 | `stage/assets/open-webui/` | Open WebUI logo files and `BRANDING.md`, unaltered from the `loaf/open-webui` image |
 | `timeline.py` | Clip order, minimum lengths and crossfade shared by recording, soundtrack and assembly |
 | `mock/server-demo.mjs`, `mock/fixtures-demo.json`, `mock/system.mjs` | Current Luntu mock with the `DEMO:` changes and demo fixtures |

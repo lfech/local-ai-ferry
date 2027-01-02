@@ -5,9 +5,15 @@ export interface PermissionItem { id: string; label: string; help: string; needs
 export interface PermissionGroup { label: string; items: PermissionItem[] }
 export interface Role { name: string; permissions: string[] | null; note: string }
 export interface Permissions { groups: PermissionGroup[]; roles: Role[] }
-export interface Me { account: string; name: string; permissions: string[]; role: string; secrets?: SecretState }
+export interface Me { account: string; name: string; permissions: string[]; role: string; secrets?: SecretState; pins?: PinState | null }
 /** The other secrets of the deployment are encrypted with the Luntu password of `account` once `sealed`; `ask` prompts for it. */
 export interface SecretState { sealed: boolean; account: string | null; ask: boolean }
+/** One pin group of an image: a base with its digest (`tag@sha256:…`), or a release such as Docling's. */
+export interface PinRow { image: string; name: string; field: string; label: string; current: string; shipped: string }
+/** The pins of `release` that this deployment does not build on yet (`offered`); `ask` prompts to adopt or keep them. */
+export interface PinState { release: string; offered: PinRow[]; ask: boolean }
+/** offered: a new pin of this release; own: the administrator's choice; kept: "Keep current" for this shipped value. */
+export interface ImagePin { field: string; label: string; current: string; shipped: string; state: 'offered' | 'own' | 'kept' }
 export interface Account {
 	id: string;
 	name: string;
@@ -133,6 +139,7 @@ export interface ImageRow {
 	delete: boolean;
 	reason: string | null;
 	variants?: ImageVariant[]; // the MS-SWIFT worker: one is in use, the others keep a tag of their own
+	pins?: ImagePin[]; // its pins that differ from those that loaf ships
 }
 export interface ImageVariant {
 	id: string;
@@ -282,6 +289,8 @@ export const system = {
 	images: () => get<Images>('system/images'),
 	leftovers: () => get<Leftovers>('system/images/leftovers'),
 	digest: (reference: string) => post<{ reference: string }>('system/images/digest', { reference }),
+	/** "Keep current": the offered pins stay until a release ships other ones. */
+	keepPins: () => post<{ pins: PinState }>('system/images/pins/keep', {}),
 	volumes: () => get<VolumeRow[]>('system/volumes'),
 	secrets: () => get<SecretRow[]>('system/secrets'),
 	/** The password is needed once the secrets are encrypted. */
@@ -326,6 +335,21 @@ export const sizeText = (n: number | null | undefined) => {
 	do { v /= 1000; i++; } while (v >= 1000 && i < u.length - 1);
 	return `${v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
 };
+/** A pin as a person reads it: a base by its reference without the digest, a release with its name. */
+export const pinText = (p: { field: string; label: string }, value: string) =>
+	p.field.endsWith('_version') ? `${p.label} ${value}` : value.split('@sha256:')[0];
+const repository = (ref: string) => {
+	const at = ref.lastIndexOf(':');
+	return at > ref.lastIndexOf('/') ? ref.slice(0, at) : ref;
+};
+/** The shipped value of a pin in an image row: only the tag while the repository stays, and the vLLM base named. */
+export function pinShort(p: { field: string; label: string; current: string; shipped: string }, value = p.shipped): string {
+	if (p.field.endsWith('_version')) return pinText(p, value);
+	const [from, to] = [p.current, value].map((v) => v.split('@sha256:')[0]);
+	const shown = repository(from) === repository(to) && to.length > repository(to).length ? to.slice(repository(to).length + 1) : to;
+	return p.label === 'base' ? shown : `${p.label} ${shown}`;
+}
+
 export const dateText = (iso: string | null | undefined) => {
 	if (!iso) return '';
 	const d = new Date(iso);

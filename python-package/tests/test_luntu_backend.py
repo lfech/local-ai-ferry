@@ -1,7 +1,7 @@
 # tests/test_luntu_backend.py - Luntu's web backend: signed accounts, datasets, recipes, plans, runs and events.
 """The pure parts (signing, dataset validation, recipes, models, the ledger, dropping root) run everywhere. The API tests
 need aiohttp, which the loaf/luntu image has, and run the app in-process against a scripted runner: they cover the
-contract of docs/research.md, the privacy of accounts (RUI-8) and refused operations
+contract of docs/luntu/research.md, the privacy of accounts (RUI-8) and refused operations
 that must leave the ledger and the folders unchanged."""
 
 import asyncio
@@ -515,6 +515,10 @@ if HAS_AIOHTTP:
     GUARD_KEY = "guard-key-0123456789abcdef"
     # What the guard says about the encryption of the secrets.
     SECRETS_STATE = {"sealed": False, "account": "alice", "ask": True}
+    # What the guard says about the new image pins of a release.
+    PINS_STATE = {"release": "0.18.0", "offered": [{"image": "swift", "name": "MS-SWIFT worker", "field": "swift_image",
+                                                    "label": "base", "current": "python:3.12", "shipped": "python:3.14"}],
+                  "ask": True}
     ALL_PERMISSIONS = ["r.view", "r.all", "r.run", "r.publish", "s.view", "s.services", "s.mode", "s.images",
                        "s.config", "m.download", "m.edit", "x.volumes", "x.secrets", "x.users"]
 
@@ -590,7 +594,7 @@ if HAS_AIOHTTP:
                     return web.json_response({"error": "This account is blocked."}, status=403)
                 return web.json_response({"account": me["id"], "name": me["name"],
                                            "permissions": list(me["permissions"]), "role": me["role"],
-                                           "secrets": SECRETS_STATE})
+                                           "secrets": SECRETS_STATE, "pins": PINS_STATE})
             if me is None:
                 return web.json_response({"error": "No such account."}, status=404)
             if path == "/research/owners" and method == "GET":
@@ -722,6 +726,8 @@ if HAS_AIOHTTP:
                 if path == "/system/images" and method == "GET":
                     return web.json_response({"images": [], "untagged": {"count": 0, "size": 0},
                                                "cache": {"size": 0, "reclaimable": 0}, "online": False})
+                if path == "/system/images/pins/keep" and method == "POST":
+                    return web.json_response({"pins": {**PINS_STATE, "offered": [], "ask": False}})
                 if path == "/system/images/digest" and method == "POST":
                     reference = body.get("reference") if isinstance(body, dict) else ""
                     return web.json_response({"reference": f"{reference}@sha256:" + "a" * 64})
@@ -1009,11 +1015,11 @@ class ProtocolTests(ApiTestCase):
 
     async def test_me_and_settings(self):
         expected = {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS, "role": "Administrator",
-                    "secrets": SECRETS_STATE}
+                    "secrets": SECRETS_STATE, "pins": PINS_STATE}
         self.assertEqual(await self.get("me"), expected)
         self.assertEqual(await self.get("me", "bob"),
                          {"account": "bob", "name": "bob", "permissions": ALL_PERMISSIONS, "role": "Administrator",
-                          "secrets": SECRETS_STATE})
+                          "secrets": SECRETS_STATE, "pins": PINS_STATE})
         self.assertEqual(await self.get("settings"), {"online": False, "prepare": False, "sources": True})
 
     async def test_static_files_and_the_spa_fallback(self):
@@ -1159,7 +1165,7 @@ class ControlCenterTests(ApiTestCase):
         self.assertEqual(response.status, 200)
         me = await response.json()
         self.assertEqual(me, {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS,
-                              "role": "Administrator", "secrets": SECRETS_STATE})
+                              "role": "Administrator", "secrets": SECRETS_STATE, "pins": PINS_STATE})
         call = next(c for c in self.fake_guard.requests if c["path"] == "/me")
         self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
         self.assertEqual(call["headers"]["Authorization"], f"Bearer {GUARD_KEY}")
@@ -1221,6 +1227,9 @@ class ControlCenterTests(ApiTestCase):
         self.assertEqual((await self.get("system/images"))["images"], [])
         digest = await self.post("system/images/digest", {"reference": "ollama:0.1"}, expect=200)
         self.assertEqual(digest["reference"], "ollama:0.1@sha256:" + "a" * 64)
+        # "Keep current" of the new image pins goes to the guard, which answers with the new state.
+        self.assertEqual(await self.post("system/images/pins/keep", {}, expect=200),
+                         {"pins": {**PINS_STATE, "offered": [], "ask": False}})
         self.assertEqual(await self.get("system/volumes"), [])
         self.assertEqual(await self.get("system/secrets"), [])
         self.assertEqual((await self.get("system/models"))["chat"], [])
@@ -1729,7 +1738,7 @@ class SourceFolderTests(ApiTestCase):
         self.assertEqual(detail["report"]["rows"], 1)
         self.assertEqual((await self.get(f"runs/{answer['id']}"))["status"], "succeeded")
 
-    @optional("slow")
+    @optional("extended")
     async def test_a_running_prepare_shows_its_progress_in_runs_sources_and_events(self):
         answer = await self.post("sources/repo/prepare", {}, expect=201)
         progress = {"prepare_progress": {"phase": "convert", "done": 1, "total": 2}}
@@ -3414,7 +3423,7 @@ class TrainingWorkflowTests(ApiTestCase):
         await self.api("GET", f"runs/compare?a={a['id']}&b=r-dl", expect=400)
 
     # r.all: the detail and the live log of every account's run, read only.
-    @optional("slow")
+    @optional("extended")
     async def test_a_viewer_reads_the_runs_of_other_accounts(self):
         project, dataset = await self.dataset()
         run, _ = await self.lora_run(project, dataset)
@@ -3786,7 +3795,7 @@ def parse_events(text):
 
 
 class EventTests(ApiTestCase):
-    @optional("slow")
+    @optional("extended")
     async def test_a_finished_run_replays_its_log_metrics_and_ends(self):
         project = await self.project()
         _, upload = await self.upload(project)
@@ -3817,7 +3826,7 @@ class EventTests(ApiTestCase):
                               if False else await (await self.api("GET", f"runs/{run['id']}/events")).text())
         self.assertEqual(events, [("status", {"status": "failed"})])
 
-    @optional("slow")
+    @optional("extended")
     async def test_a_running_run_streams_new_lines_until_it_ends(self):
         project = await self.project()
         _, upload = await self.upload(project)
@@ -3914,7 +3923,7 @@ class OnlineDownloadTests(ApiTestCase):
         await self.post("downloads", {"kind": "dataset", "repository": "a/b"}, expect=400)
         self.assertEqual(self.luntu.store.runs("alice"), [])
 
-    @optional("slow")
+    @optional("extended")
     async def test_a_download_streams_the_runners_log(self):
         answer = await self.post("downloads", {"kind": "model", "repository": "a/b"}, expect=201)
         self.runner.statuses[answer["id"]] = job_status("running")

@@ -18,7 +18,7 @@ import threading
 from types import SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
-from . import assets, backups, cli, config, controls, deployment, interrupts, luntu, models, resources, runtimes, services, snapshots, store as storage, system, training, transfer
+from . import assets, backups, cli, config, controls, deployment, interrupts, luntu, models, pins, resources, runtimes, services, snapshots, store as storage, system, training, transfer
 from .engine import Engine
 
 
@@ -760,6 +760,7 @@ def _run_image_pin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     image = services.IMAGE[body["image"]]
     changes = controls.pinned_settings(image, view.settings, body["reference"], body.get("version"))
     _apply_image_changes(runtime, reporter, scope, view, image, changes, pull=True)
+    _note_pins(runtime, scope, changes)
 
 
 def _run_image_unpin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -770,6 +771,71 @@ def _run_image_unpin(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     if not changes:
         raise CommandError(f"loaf's recipe for {image.name} names its base image itself.")
     _apply_image_changes(runtime, reporter, scope, view, image, changes, pull=False)
+    _note_pins(runtime, scope, changes)
+
+
+# After a save that the administrator meant, remember which image pins they chose (pins.note). The rollback of a failed pin
+# restores old values and must not mark them as chosen, so it does not come here.
+def _note_pins(runtime: Runtime, scope, changes: Mapping[str, str]) -> None:
+    with runtime.lock:
+        facts = pins.note(runtime.store.facts(), changes, pins.shipped_texts(scope.system_mode))
+        if facts:
+            runtime.store.set_facts(facts)
+
+
+# --- New image pins of a release (pins.py) ---
+def _check_images_adopt(body: Mapping, view) -> dict:
+    _require_online(view)
+    changes = pins.adopt_changes(view.pins()["report"], view.defaults())
+    if not changes:
+        raise CommandError("No new image pin is waiting.")
+    if errors := view.check(changes).get("errors") or {}:
+        raise CommandError(_first_error(errors))
+    return {"changes": changes}
+
+
+# The adopted images that no enabled service needs but that this host has: apply_settings leaves them, so they would start
+# later on the old base.
+def _adopted_present(view, changes: Mapping[str, str]) -> list[services.Image]:
+    fields = {name.removeprefix("images.") for name in changes}
+    after = view.scope.load({**view.texts, **changes})
+    return [image for image in services.IMAGES if fields & set(image.build_fields)
+            and not image.needed(after) and view.built(image)]
+
+
+def _tag(value: str) -> str:
+    return value.split("@sha256:", 1)[0]
+
+
+def _preview_images_adopt(body: dict, view) -> dict:
+    changes = body["changes"]
+    entries = [entry for entry in pins.offered(view.pins()["report"]) if f"images.{entry['field']}" in changes]
+    result = view.check(changes)
+    builds = [*result.get("builds", []), *(image.name for image in _adopted_present(view, changes))]
+    recreates = result.get("recreates") or []
+    return {"title": "Adopt the new image pins and rebuild?",
+            "text": f"loaf {view.pins()['release']} was tested with these versions. loaf saves them like a setting, applies "
+                    "them and rebuilds the images that use them.",
+            "lists": [{"title": "New pins", "items": [
+                {"label": entry["name"] + ("" if entry["label"] == "base" else f", {entry['label']}"),
+                 "note": f"{_tag(entry['current'])} → {_tag(entry['shipped'])}"} for entry in entries]}],
+            "facts": _facts(("Rebuilds", ", ".join(dict.fromkeys(builds))), ("Restarts", ", ".join(recreates))),
+            "docker": [*(["docker compose build (" + ", ".join(dict.fromkeys(builds)) + ")"] if builds else []),
+                       *(["docker compose up -d --no-build --pull never --wait (changed services)"] if recreates else [])],
+            "verb": "Adopt and rebuild"}
+
+
+def _run_images_adopt(body: dict, runtime: Runtime, reporter: Reporter) -> None:
+    changes = body["changes"]
+    present = _adopted_present(runtime.view(), changes)
+    _run_config_apply({"changes": changes}, runtime, reporter)
+    if present:
+        scope = runtime.scope()
+        identifiers = [image.id for image in present]
+        reporter.set_progress(f"Building {', '.join(image.name for image in present)}")
+        with runtime.building_images(identifiers):
+            cli.build_command(_args(mode="build"), scope, runtime.compose(scope), identifiers)
+    reporter.log("The new image pins are in use. The Images page shows them.")
 
 
 def _run_images_build(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -864,6 +930,7 @@ def _run_config_save(body: dict, runtime: Runtime, reporter: Reporter) -> None:
     scope = runtime.scope()
     reporter.set_progress("Saving settings")
     luntu.save_settings(scope.project_dir, scope.namespace, body["changes"], applied=False)
+    _note_pins(runtime, scope, body["changes"])
     snapshots.take_or_warn(scope, reporter.log)
 
 
@@ -875,6 +942,7 @@ def _run_config_apply(body: dict, runtime: Runtime, reporter: Reporter) -> None:
         cli.require_luntu(scope)
         if changes:
             luntu.save_settings(scope.project_dir, scope.namespace, changes)
+            _note_pins(runtime, scope, changes)
             snapshots.take_or_warn(scope, reporter.log)
         cli.apply_settings(_args(mode="config"), scope, runtime.compose(scope), timeout=scope.settings.wait_timeout)
 
@@ -1552,6 +1620,7 @@ _COMMANDS: tuple[Command, ...] = (
     Command("image.variant", "s.images", _check_image_variant, _preview_image_variant, _run_image_variant),
     Command("image.pin", "s.images", _check_image_pin, _preview_image_pin, _run_image_pin),
     Command("image.unpin", "s.images", _check_image_unpin, _preview_image_unpin, _run_image_unpin),
+    Command("images.adopt", "s.images", _check_images_adopt, _preview_images_adopt, _run_images_adopt),
     Command("images.build", "s.images", _check_images_requests, _preview_images_build, _run_images_build),
     Command("images.upgrade", "s.images", _check_images_requests, _preview_images_upgrade, _run_images_upgrade),
     Command("images.clean", "s.images", lambda body, view: {}, _preview_images_clean, _run_images_clean),

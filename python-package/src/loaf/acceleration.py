@@ -163,5 +163,5 @@ def require_rocm(log: str) -> None:
 
         raise AccelerationError(
             f"{problem} The GPU, its driver or the ROCm runtime does not work in the container. Check "
-            "docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu."
+            "docs/loaf/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu."
             + (f"\nOllama's GPU discovery log:\n{tail}" if tail else ""))

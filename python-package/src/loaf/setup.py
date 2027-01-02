@@ -492,7 +492,7 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
             else:
                 raise PartUnavailable(f"NVIDIA toolkit installers for this host are missing from {cache}."
                                       + (f" {installcache.ACCEPT_HINT}" if refused else ""))
-            print("Toolkit installed. Configure the Docker runtime if needed. See docs/installation.md.")
+            print("Toolkit installed. Configure the Docker runtime if needed. See docs/loaf/installation.md.")
 
         # Collect installers for the installed versions, even when they came from elsewhere.
         files = toolkit_files(project, download_to=staging if allow_downloads else None, cache=trusted)
@@ -522,7 +522,7 @@ def docker_release() -> str:
     suite = release.get("VERSION_CODENAME", "")
     if release.get("ID") != "debian" or suite not in DOCKER_PACKAGES:
         raise PartUnavailable("The Docker packages need Debian 12 (bookworm) or 13 (trixie). "
-                              "See docs/debian.md for other Docker installations.")
+                              "See docs/loaf/debian.md for other Docker installations.")
 
     return suite
 
@@ -1078,7 +1078,7 @@ def prepare_python_wheels(project: Path, python: Path | None = None, *, allow_do
             if not allow_downloads:
                 raise SetupError(
                     "Cannot export Python wheels from the local cache. "
-                    "Prepare them while connected as described in docs/installation.md.\n"
+                    "Prepare them while connected as described in docs/loaf/installation.md.\n"
                     + result.stdout.rstrip()
                 )
             print("Fetch missing Python requirements…", file=sys.stderr, flush=True)

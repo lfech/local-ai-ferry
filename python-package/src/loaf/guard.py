@@ -33,7 +33,7 @@ from typing import Mapping
 
 from aiohttp import web
 
-from . import accounts, actor, backups, cli, commands, config, interrupts, luntu, snapshots, store as storage, training, transfer
+from . import accounts, actor, assets, backups, cli, commands, config, interrupts, luntu, pins, snapshots, store as storage, training, transfer
 from .accounts import AccountError
 from .engine import Engine, EngineError
 
@@ -584,7 +584,42 @@ class Guard:
         return web.json_response({"account": account["id"], "name": account["name"],
                                   "permissions": list(account["permissions"]),
                                   "role": accounts.role(account["permissions"]),
-                                  "secrets": self._secrets_state(account)})
+                                  "secrets": self._secrets_state(account),
+                                  "pins": await self._pins_state(account)})
+
+    # The new image pins of this release that wait for a decision: listed for s.view, asked for s.images, which may adopt
+    # or keep them. A failure leaves them out instead of failing the account's own request.
+    async def _pins_state(self, account: Mapping) -> dict:
+        held = set(account["permissions"])
+        state = {"release": assets.release_version(), "offered": [], "ask": False}
+        if "s.view" not in held:
+            return state
+        try:
+            report = await self._view_call(lambda view: view.pins()["report"])
+        except Exception:
+            LOG.exception("could not compare the image pins")
+            return state
+        offered = [{key: entry[key] for key in ("image", "name", "field", "label", "current", "shipped")}
+                   for entry in pins.offered(report)]
+        return {**state, "offered": offered, "ask": bool(offered) and "s.images" in held}
+
+    # "Keep current": every offered pin stays until a release ships another one. It changes no setting, so it needs no
+    # command and no preview.
+    async def keep_pins(self, request):
+        account = request["account"]
+        self._require(account, "s.view")
+        self._require(account, "s.images")
+
+        def work() -> list[Mapping]:
+            view = self.runtime.view()
+            with self.lock:
+                entries = pins.offered(view.pins()["report"])
+                self.store.set_facts(pins.keep(self.store.facts(), entries))
+            return entries
+
+        kept = await asyncio.to_thread(work)
+        self._audit("images.pins.keep", account["id"], pins={entry["field"]: entry["shipped"] for entry in kept})
+        return web.json_response({"pins": await self._pins_state(account)})
 
     async def permissions(self, request):
         return web.json_response(accounts.catalog())
@@ -1182,6 +1217,7 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/system/images", guard.images)
     app.router.add_get("/system/images/leftovers", guard.image_leftovers)
     app.router.add_post("/system/images/digest", guard.image_digest)
+    app.router.add_post("/system/images/pins/keep", guard.keep_pins)
     app.router.add_get("/system/volumes", guard.volumes)
     app.router.add_get("/system/secrets", guard.secrets)
     app.router.add_get("/system/models", guard.models)

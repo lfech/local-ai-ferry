@@ -12,16 +12,19 @@ import sys
 import tarfile
 from tempfile import TemporaryDirectory
 from threading import Event
+import time
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-from loaf import cli, config, mcpo, transfer
+from loaf import cli, config, mcpo, testing, transfer
 from loaf.testgroups import optional
+from loaf.testing import TestImage, images
 from tests import DATA, ROOT, StockDefaultsTestCase
 from tests.docker_support import (
     DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_ENGINE_26, command, compose_command, local_image_precondition,
+    remove_namespace_images, warm_up_name,
 )
 
 
@@ -727,12 +730,29 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             self.assertEqual(mcpo.read(target / "config/mcpo.json"), example())
 
 
+# The MCPO image of the workflow, built once before the suites in a namespace of its own and removed again: the test's own
+# Compose build then takes seconds from Docker's build cache.
+def warm_up_mcpo(reference):
+    name = warm_up_name()
+    with TemporaryDirectory(prefix="loaf-mcpo-images-") as folder:
+        compose = cli.Compose(Path(folder), namespace=config.namespace(name),
+                              settings=config.Settings(mcpo_enabled=True, port=0))
+        try:
+            compose_command(compose, cli.Step(("mcpo",), ("build", "mcpo")), timeout=1800)
+        finally:
+            remove_namespace_images(name)
+
+
+MCPO_IMAGE = TestImage("MCPO workflow", warm_up_mcpo)
+
+
 # Network and Docker workflow: loaf test network test_mcpo.
 @optional("network")
 class McpoWorkflowTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, DOCKER_ENGINE_26, local_image_precondition(DEFAULT_IMAGES[2]))
 
     # Prepare, serve, back up and restore the tools without a registry.
+    @images(MCPO_IMAGE)
     def test_prepare_serve_and_restore_without_a_registry(self):
         with TemporaryDirectory(prefix="loaf-mcpo-test-") as folder:
             project = Path(folder)
@@ -754,7 +774,10 @@ class McpoWorkflowTests(unittest.TestCase):
                 "mcpo-control", "inference", "web", "terminal-control", "search-control",
             )))
             self.addCleanup(remove, "rm", "-f", f"{namespace}-mcpo-1", f"{namespace}-open-webui-1")
+            # The Test images group built the image before; a build that takes long is noted (VER-4).
+            started = time.monotonic()
             compose_command(compose, cli.Step(("mcpo",), ("build", "mcpo")), timeout=240)
+            testing.note_build(self, time.monotonic() - started)
             command(["docker", "build", "-t", helper, "-"], input=f"FROM {image}\nUSER 0\n")
             command(["docker", "tag", helper, backend])
             # The WebUI image of the namespace is the built one of the default deployment, as after loaf build.

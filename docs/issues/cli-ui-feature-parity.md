@@ -1,7 +1,7 @@
 # CLI and Luntu UI feature parity
 
 [Project overview](../../README.md) · [Issues](issues.md) · [Resolutions](resolutions.md) ·
-[CLI reference](../cli-help.md)
+[CLI reference](../loaf/cli-help.md)
 
 ## Verdict
 

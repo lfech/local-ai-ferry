@@ -1,7 +1,7 @@
 // Shared application state: account, settings, project list, GPU state and theme.
 import { untrack } from 'svelte';
 import { ACTIVE, api, ApiError, type Gpus, type Id, type Project, type Restoring, type Run, type RunStatus } from './api';
-import { system, type SecretState, type Summary } from './system';
+import { system, type PinState, type SecretState, type Summary } from './system';
 import { runDetail, runTitle } from './util';
 
 export type Theme = 'system' | 'light' | 'dark';
@@ -20,6 +20,7 @@ export const app = $state({
 	ended: [] as { id: string; title: string; detail: string; status: RunStatus }[], // own jobs that ended while Luntu was open
 	title: '', // what the open page adds to the tab title (a training's name, a job's progress)
 	secrets: null as SecretState | null, // whether the other secrets are encrypted with a Luntu password
+	pins: null as PinState | null, // the image pins of this release that the deployment does not build on yet
 	edits: {} as Record<string, string>, // unsaved configuration changes: they survive a visit to another page
 	done: 0, // counts finished commands: pages reload their data when it changes
 	online: false,
@@ -33,6 +34,7 @@ export const app = $state({
 	error: '',
 	creating: false, // the New project dialog is wanted
 	sealing: false, // the dialog that encrypts the secrets is open
+	pinning: false, // the dialog about new image pins is open; it follows the one that encrypts the secrets
 	signedOut: false, // the session has ended: every request answers 401
 	panel: false, // the account panel is open
 	theme: 'system' as Theme
@@ -206,16 +208,31 @@ export const sealBanner = $state({
 		try { localStorage.setItem(BANNER, '1'); } catch { /* private mode: it then lasts for this page */ }
 	}
 });
-/** The gate marks the first page after a sign-in with ?signed-in: ask for the password there, then drop the mark. */
+/** The Images and Configuration banner about new image pins. Closing it holds for this browser until the next sign-in. */
+const PIN_BANNER = 'luntu-pins-closed';
+export const pinBanner = $state({
+	closed: false,
+	close: () => {
+		pinBanner.closed = true;
+		try { localStorage.setItem(PIN_BANNER, '1'); } catch { /* private mode: it then lasts for this page */ }
+	}
+});
+/** The gate marks the first page after a sign-in with ?signed-in: ask for the password and about new image pins there,
+ *  then drop the mark. */
 function afterSignIn() {
 	const query = new URLSearchParams(location.search);
 	const fresh = query.has('signed-in');
 	try {
-		if (fresh) localStorage.removeItem(BANNER);
+		if (fresh) {
+			localStorage.removeItem(BANNER);
+			localStorage.removeItem(PIN_BANNER);
+		}
 		sealBanner.closed = localStorage.getItem(BANNER) === '1';
+		pinBanner.closed = localStorage.getItem(PIN_BANNER) === '1';
 	} catch { /* private mode */ }
 	if (!fresh) return;
 	if (app.secrets?.ask) app.sealing = true;
+	app.pinning = !!app.pins?.ask;
 	query.delete('signed-in');
 	const rest = query.toString().replace(/=(?=&|$)/g, '');
 	history.replaceState(history.state, '', location.pathname + (rest ? `?${rest}` : '') + location.hash);
@@ -228,6 +245,7 @@ export async function loadMe() {
 		app.role = m.role;
 		app.permissions = m.permissions;
 		app.secrets = m.secrets ?? null;
+		app.pins = m.pins ?? null;
 		if (!app.loaded) afterSignIn();
 		app.loaded = true;
 	} catch (e) {
@@ -261,6 +279,8 @@ async function finished(id: string) {
 	} catch { /* Luntu is being recreated: nothing to report */ }
 	app.done++;
 	void refreshSettings();
+	// A pin, an unpin or an adoption changes what the pin notice lists.
+	void loadMe();
 }
 
 let timer: ReturnType<typeof setTimeout>;

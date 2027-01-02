@@ -122,7 +122,7 @@ class DocumentationTests(unittest.TestCase):
     def test_command_reference_covers_every_command_and_global_flag(self):
         from loaf import cli
 
-        reference = (ROOT / "docs/cli-help.md").read_text(encoding="utf-8")
+        reference = (ROOT / "docs/loaf/cli-help.md").read_text(encoding="utf-8")
         for command in cli.COMMAND_HELP:
             with self.subTest(command=command):
                 self.assertIn(f"\n### {command}\n", reference)
@@ -139,7 +139,7 @@ class DocumentationTests(unittest.TestCase):
     def test_setup_table_lists_every_part(self):
         from loaf import cli
 
-        section = (ROOT / "docs/cli-help.md").read_text(encoding="utf-8").split("\n### setup\n", 1)[1].split("\n### ", 1)[0]
+        section = (ROOT / "docs/loaf/cli-help.md").read_text(encoding="utf-8").split("\n### setup\n", 1)[1].split("\n### ", 1)[0]
         self.assertEqual(tuple(re.findall(r"(?m)^\| `([\w-]+)` \|", section)), cli.SETUP_PARTS)
 
     # Purge removes the lock and empty folders, and nothing that an administrator made.
@@ -181,7 +181,7 @@ class DocumentationTests(unittest.TestCase):
         shipped = ConfigParser(interpolation=None)
         shipped.read([TESTS_DIR / "fixtures/defaults/luntu.ini", TESTS_DIR / "fixtures/defaults/cli.ini"],
                      encoding="utf-8")
-        guide = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/loaf/configuration.md").read_text(encoding="utf-8")
         section = guide.split("\n## Settings and shipped defaults\n", 1)[1].split("\n## ", 1)[0]
         rows = {(name, key): value.strip()
                 for name, key, value in re.findall(r"^\| `\[([\w.]+)\] (\w+)` \| ([^|]+) \|", section, re.M)}
@@ -197,18 +197,32 @@ class DocumentationTests(unittest.TestCase):
         from loaf import transfer
 
         for name in ("cli-help.md", "architecture.md", "transfer.md"):
-            guide = (ROOT / "docs" / name).read_text(encoding="utf-8")
+            guide = (ROOT / "docs/loaf" / name).read_text(encoding="utf-8")
             for kind in transfer.TYPES:
                 with self.subTest(guide=name, type=kind):
                     self.assertIn(f"`{kind}`", guide)
 
-    # The root README must link every guide under docs/.
+    # The root README must link every guide under docs/, except Lotse's pages, which its own README opens.
     def test_root_readme_links_every_guide(self):
         targets = {unquote(link.path).lstrip("/") for link in markdown_links(ROOT / "README.md")
                    if not (link.scheme or link.netloc)}
         self.assertTrue(guides())
+        lotse = ROOT / "docs/lotse"
         for path in guides():
-            self.assertIn(path.relative_to(ROOT).as_posix(), targets)
+            if not path.is_relative_to(lotse) or path == lotse / "README.md":
+                self.assertIn(path.relative_to(ROOT).as_posix(), targets)
+
+    # Every page of Lotse's documentation is linked from another of its pages.
+    def test_every_lotse_page_is_linked(self):
+        lotse = ROOT / "docs/lotse"
+        pages = [path for path in guides() if path.is_relative_to(lotse)]
+        self.assertTrue(pages)
+        linked = {link_target(page, unquote(link.path)).resolve() for page in pages for link in markdown_links(page)
+                  if link.path and not (link.scheme or link.netloc)}
+        for page in pages:
+            if page != lotse / "README.md":
+                with self.subTest(page=page.relative_to(ROOT).as_posix()):
+                    self.assertIn(page.resolve(), linked)
 
     # The validator itself must catch broken files, headings and line ranges.
     def test_link_validator_finds_broken_files_and_fragments(self):

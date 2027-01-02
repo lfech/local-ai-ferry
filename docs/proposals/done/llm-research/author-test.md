@@ -1,6 +1,6 @@
 # LLM research — author test
 
-[Summary](README.md) · [Research guide](../../../research.md) · [Verification record](../../../records/verification.md)
+[Summary](README.md) · [Research guide](../../../luntu/research.md) · [Verification record](../../../records/verification.md)
 
 ## Author test on the GPU host
 

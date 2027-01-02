@@ -54,7 +54,7 @@ drivers and CUDA components, MCP tools, models, and optional integrations
   artifacts you run or transfer, including their dependencies. Verify
   the full contents of any image, installer or backup you redistribute.
   The project notices below include upstream links for common choices.
-  docs/images.md section 4 lists what a hand-over of images to another
+  docs/loaf/images.md section 4 lists what a hand-over of images to another
   company needs and what to leave out of it.
 
 2. Permissive for commercial use

@@ -19,7 +19,7 @@ jobs:
         # 3.11 and 3.13 are the system Pythons of Debian 12 and 13.
         python: ["3.10", "3.11", "3.13"]
 
-    # The runner has no GPU and no built images: it runs the baseline and the slow tests, which need only the host.
+    # The runner has no GPU and no built images: it runs the baseline and the extended tests, which need only the host.
     # The other parts of loaf test run on a prepared host.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -44,7 +44,7 @@ jobs:
 
       # The checks below are independent: each runs after another one failed, and the job still fails.
       - name: Run the Docker-free suite
-        run: '"$RUNNER_TEMP/test-venv/bin/loaf" test baseline slow -v'
+        run: '"$RUNNER_TEMP/test-venv/bin/loaf" test baseline extended -v'
 
       - name: Build the Debian package and install it on Debian 12 and 13
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.python == '3.13' }}

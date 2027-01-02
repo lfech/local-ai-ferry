@@ -218,7 +218,7 @@ class PackageTests(ProjectCase):
                     self.assertTrue(x.get("caveat", "-").strip())
 
     # Console and module entry points print the same help outside a checkout.
-    @optional("slow")
+    @optional("extended")
     def test_console_and_module_help_match_outside_checkout(self):
         with tempfile.TemporaryDirectory() as folder:
             console = self.invoke(folder, '--help')
@@ -248,7 +248,7 @@ class PackageTests(ProjectCase):
             self.assertFalse((root / 'data/.run.lock').exists())
 
     # An explicit project directory works from another directory.
-    @optional("slow")
+    @optional("extended")
     def test_explicit_project_directory_works_from_another_directory(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -257,7 +257,7 @@ class PackageTests(ProjectCase):
             self.assertIn(b'hf.co/test/cwd-selected:Q4_K_M', result.stdout)
 
     # Part selection accepts signed names with options interspersed.
-    @optional("slow")
+    @optional("extended")
     def test_part_selection_accepts_signed_names_with_interspersed_options(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -275,7 +275,7 @@ class PackageTests(ProjectCase):
             self.assertIn(b"Write the guides", result.stdout)
 
     # An explicit models file replaces the project default.
-    @optional("slow")
+    @optional("extended")
     def test_explicit_model_ini_replaces_the_project_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -292,7 +292,7 @@ class PackageTests(ProjectCase):
             self.assertNotIn(b'hf.co/test/default', alternate.stdout)
 
     # An unusable ini fails before any step runs.
-    @optional("slow")
+    @optional("extended")
     def test_unusable_ini_fails_before_any_steps(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
@@ -346,7 +346,7 @@ class PackageTests(ProjectCase):
                           result.stdout)
 
     # The old Docker project link command no longer exists.
-    @optional("slow")
+    @optional("extended")
     def test_there_is_no_docker_project_link_to_create(self):
         with tempfile.TemporaryDirectory() as folder:
             for arguments in (('setup', 'link-docker-project'), ('setup', '--link-docker-project')):
@@ -382,7 +382,7 @@ class PackageTests(ProjectCase):
         self.assertNotIn("Total [", log)
 
     # -v and -vv end with the total over all suites, also of suites that ran side by side.
-    @optional("slow")
+    @optional("extended")
     def test_verbose_reports_end_with_a_total(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
@@ -408,7 +408,7 @@ class PackageTests(ProjectCase):
                                             r"\nTotal\n  OK \(4 passed\)\n")
 
     # The test log path is configurable.
-    @optional("slow")
+    @optional("extended")
     def test_test_log_path_can_be_configured(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder).resolve() / "project"
@@ -426,7 +426,7 @@ class PackageTests(ProjectCase):
                     self.assertFalse((root / "data/tests/test.log").exists())
 
     # The test worker override must be a positive integer.
-    @optional("slow")
+    @optional("extended")
     def test_test_jobs_environment_must_be_positive(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
@@ -437,7 +437,7 @@ class PackageTests(ProjectCase):
                     self.assertIn(b"LOAF_TEST_JOBS", result.stderr)
 
     # Non-verbose runs reuse timings, keep skips and prune removed cases.
-    @optional("slow")
+    @optional("extended")
     def test_non_verbose_testing_reuses_timings_keeps_skips_and_prunes_removed_cases(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
@@ -473,7 +473,7 @@ class PackageTests(ProjectCase):
             self.assertIn(case + "new", json.loads(timing.read_text())["tests"])
 
     # Unmeasured tests get a host-scaled estimate; the runtimes of an older launcher move to runtimes.json.
-    @optional("slow")
+    @optional("extended")
     def test_unmeasured_tests_get_a_host_scaled_estimate(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
@@ -497,7 +497,13 @@ class PackageTests(ProjectCase):
             self.assertIn(b"Total [----------] 0/2 | 0 ok  0 skipped  0 failed | ETA 8s", disabled.stderr)
             # The launcher before runtimes.json kept the test runtimes in their own file, which the run moves.
             self.assertFalse(timing.exists())
-            self.assertIsNone(json.loads((Path(folder) / "data/runtimes.json").read_text(encoding="utf-8"))["tests"][optional])
+            runtimes_file = Path(folder) / "data/runtimes.json"
+            document = json.loads(runtimes_file.read_text(encoding="utf-8"))
+            self.assertIsNone(document["tests"][optional])
+            # The run replaced the older launcher's bare mean with its own sample. A measured entry of 8 s keeps the
+            # host factor that scales the unmeasured test.
+            document["tests"][measured] = {"mean": 8, "last": 8, "min": 8, "max": 8, "runs": 3}
+            runtimes_file.write_text(json.dumps(document), encoding="utf-8")
 
             enabled = self.invoke_project(folder, "test", "baseline", "network", "-v")
             repeated = self.invoke_project(folder, "test", "last")
@@ -589,7 +595,7 @@ class PackageTests(ProjectCase):
         self.assertIn("Interrupted.", output.getvalue())
 
     # Verbose levels show suites first, then test names.
-    @optional("slow")
+    @optional("extended")
     def test_verbose_levels_show_suites_then_test_names(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
@@ -610,7 +616,7 @@ class PackageTests(ProjectCase):
             self.assertFalse((Path(folder) / "data/tests/test.log").exists())
 
     # Test failures keep their status, traceback and log details.
-    @optional("slow")
+    @optional("extended")
     def test_test_command_preserves_failure_status_and_traceback(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder, fails=True)
@@ -638,7 +644,7 @@ class PackageTests(ProjectCase):
                         self.assertNotRegex(trace, rb'\[[#-]{10}\]')
 
     # Preconditions gate only the workflows that are enabled.
-    @optional("slow")
+    @optional("extended")
     def test_test_preconditions_gate_only_enabled_workflows(self):
         for enabled, broken in ((False, True), (True, True), (True, False)):
             with self.subTest(enabled=enabled, broken=broken), tempfile.TemporaryDirectory() as folder:
@@ -759,7 +765,7 @@ class PackageTests(ProjectCase):
             self.assertIn("docs/badges/baseline.svg", changed[0])
 
     # Badges refresh only groups that executed tests and keep other files intact.
-    @optional("slow")
+    @optional("extended")
     def test_badges_refresh_only_groups_with_executed_tests(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
@@ -922,7 +928,7 @@ class PackageTests(ProjectCase):
         self.assertIn(b'No tests directory', result.stderr)
 
     # An empty suite is reported as unsuccessful.
-    @optional("slow")
+    @optional("extended")
     def test_empty_suite_is_reported_as_unsuccessful(self):
         with tempfile.TemporaryDirectory() as folder:
             suite = Path(folder) / "python-package/tests"

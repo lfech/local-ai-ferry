@@ -72,7 +72,7 @@ class PlanTests(unittest.TestCase):
             with self.subTest(status=status), patch('loaf.cli.subprocess.run', side_effect=[failure, daemon]) as run, \
                     redirect_stderr(io.StringIO()) as stderr, self.assertRaises(subprocess.CalledProcessError):
                 compose.execute(step)
-            self.assertEqual('docs/debian.md' in stderr.getvalue(), hint)
+            self.assertEqual('docs/loaf/debian.md' in stderr.getvalue(), hint)
             self.assertEqual(run.call_args.args[0][:2], ['docker', 'version'])
 
     # A failed command prevents all later commands.

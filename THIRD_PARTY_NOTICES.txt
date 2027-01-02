@@ -11,9 +11,9 @@ index for the bundled runtime, build wheels and shipped examples. Run
 `loaf --license` on the standalone executable to read its embedded copy.
 When building, `--full-licenses` reproduces the indexed texts in that
 document. New or changed notice texts enter the review group until their
-exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
+exact texts have been reviewed. See docs/loaf/releases.md and docs/loaf/commercial-use.md.
 What a hand-over of built images to another company needs, and what to
-leave out of it, is in docs/images.md section 4.
+leave out of it, is in docs/loaf/images.md section 4.
 
 1. Review for commercial applications
 =====================================

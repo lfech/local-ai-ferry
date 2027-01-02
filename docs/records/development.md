@@ -9,6 +9,23 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-02 02:55 CET — Test images built before the suites
+
+- `loaf test` builds the images that the selected tests declare (`@images`, `testing.TestImage`) in a `Test images`
+  group after the baseline part, right before the first suite that needs one (author decision 2), one at a time
+  (VER-4, author-approved). The fixtures ask for the same image and get it at once; their builds no longer count as
+  test runtime. Build times go to `steps["test-images"]` of `runtimes.json` and predict from the last build.
+- Kept between runs (author decision 1): the MS-SWIFT workers (CPU, CUDA) and the document preparation, the images
+  that Luntu can enable, as `loaf-test-*:HASH`, beside the browser and power-loss images; `loaf clean` removes them.
+  Luntu's test image and the Debian and ROCm images go at the end of the run, also after `Ctrl-C`. Warm-ups fill the
+  build cache for the browser workflow's `loaf build` and the MCPO Compose build.
+- Estimate hygiene: a bare mean of an older launcher and a blended mean are replaced by the next sample, a blend
+  estimates with its last sample, and failed tests and fixtures keep their estimate. The `loaf test all` estimate on
+  this host drops from 2h37m to 1h44m. The power-loss score is 105 s (213 s small profile, two tests).
+- System engineer decision (senior): the plan, now [docs/proposals/test-images.md](../proposals/test-images.md).
+  The terminal test `test_restart_applies_both_apt_settings_to_new_chat_containers` also removes its image tags at
+  interpreter exit; 5 leftover `test-apt-restart` tags were removed.
+
 ## 2027-01-01 22:30 CET — Open Terminal 0.19.5
 
 - Open Terminal moves to 0.19.5, its latest release, which the upstream-versions check asked for. Its runners stop a
@@ -359,7 +376,7 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
   starts at 1.7 billion parameters; any number can be typed, and a list holds the usual sizes.
 - The memory comes from the estimate of the batch plan (`recipes.memory`), for `MODEL_SIZES` with shapes between those of Qwen
   models; the page interpolates other sizes. `GET /api/recipes` returns `memory` in place of the hand-written `stats`.
-- [Training steps and recipes](../research.md#training-steps-and-recipes) has the same overview and a shorter table of defaults.
+- [Training steps and recipes](../luntu/research.md#training-steps-and-recipes) has the same overview and a shorter table of defaults.
 
 ## 2026-12-28 11:35 CET — Transfer to filled hosts, passwords in exports, newer upstream images: v0.17.0
 
@@ -369,7 +386,7 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
   projects are parts too: `datasets-own`, `datasets-sources`, `accounts`, `projects`.
 - Passwords and secrets (author request, step 3): the part `secrets`, only in encrypted exports, and in Luntu only for accounts
   that manage accounts. Keys that only the services use among themselves are never exported.
-  [Passwords and secrets](../transfer.md#passwords-and-secrets)
+  [Passwords and secrets](../loaf/transfer.md#passwords-and-secrets)
 - Archive formats 7, and 8 when encrypted. `[transfer] default_export` replaces the three `default_*` lists.
 - Fixed: an import or export that was killed left its unpacked copy in `/var/tmp` for good. The next one now removes it
   (`locks.disk_stage`).
@@ -391,7 +408,7 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
 - Former export passwords (author decision, Issue 35): a replaced export password stays as `export-password-YYYYMMDD` until
   somebody removes it (`store.export_passwords`), and an import tries all of them. Luntu's Secrets page and `loaf secrets` list
   them apart with the day of their creation, which travels in `secrets`. The list of the exports shows an open or a closed
-  padlock for each encrypted export (`GET /system/backups/locks`). [Export passwords](../transfer.md#export-passwords)
+  padlock for each encrypted export (`GET /system/backups/locks`). [Export passwords](../loaf/transfer.md#export-passwords)
 - Read-only research data (Issue 36): while a restore writes research volumes, Luntu's backend answers every change with 503 and
   goes on showing its pages (`Pause.freeze`).
 - Restoring `accounts` in Luntu, also with `projects` or `secrets`, needs the permission *Manage users* (Issue 37).
@@ -404,10 +421,10 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
 - Patched upstream images (author approval): Python in SearXNG; Node.js, the OTLP receiver, GnuTLS and Perl in OpenLIT, whose
   image optimizer the gate now closes. Critical findings with a fix: SearXNG 1 to 0, OpenLIT 15 to 3, which are in Next.js.
   [D24](../issues/dependencies.md#d24-openlit), [D26](../issues/dependencies.md#d26-mcpo-and-searxng)
-- Issue 32 is accepted (author decision) and now part of the [threat model](../threat-model.md#what-a-taken-over-command-guard-can-still-do).
+- Issue 32 is accepted (author decision) and now part of the [threat model](../loaf/threat-model.md#what-a-taken-over-command-guard-can-still-do).
 - New agent roles (author request): `system-engineer-junior` and `system-engineer-senior` answer the hard questions of other agents.
 - Considered and rejected: one Docker socket proxy for all services with roles and tokens.
-  [Why each service has its own proxy](../threat-model.md#why-each-service-has-its-own-proxy)
+  [Why each service has its own proxy](../loaf/threat-model.md#why-each-service-has-its-own-proxy)
 
 ## 2026-12-28 05:49 CET — Shared system deployment, lock and folders for the group: v0.16.1
 
@@ -427,7 +444,7 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
 - Encrypted exports (author request): `[transfer] encrypt_exports` or `loaf export --encrypt` encrypts everything after
   `loaf.json`, which stays readable. `exportcrypt.py` derives the key with scrypt from the export password and the SHA-256
   of `loaf.json`, and authenticates every block and its order, so a changed list or a cut file does not open. Encrypted
-  exports are format 6; plain ones stay format 5. [Encrypted exports](../transfer.md#encrypted-exports)
+  exports are format 6; plain ones stay format 5. [Encrypted exports](../loaf/transfer.md#encrypted-exports)
 - Export password: a secret of its own that no service mounts. It can be derived from an administrator's Luntu password and
   then follows it; Luntu and `loaf secrets derive` warn that both administrators need the same password. Off by default.
 - Default export (author request 2026-12-28): `loaf export` without types and a new export in Luntu take every part, now also
@@ -477,13 +494,13 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
 - Request: a better warning than Docker's raw socket error.
 - Implementation: `dockeraccess.py` tells apart a session older than the group change, an account outside the group
   `docker`, a socket of another group and a daemon that does not run, and names the commands to run. `build` and `docker`
-  stop at this message instead of going on with the shipped defaults. [Troubleshooting](../troubleshooting.md#docker-refuses-the-account)
+  stop at this message instead of going on with the shipped defaults. [Troubleshooting](../loaf/troubleshooting.md#docker-refuses-the-account)
 
 ## 2026-12-27 20:35 CET — Merged accounts, automatic copies, worker variants, research model lists
 
 - Accounts: an import merges Luntu's accounts and never changes an existing administrator (author decision, replaces
   Issue 31). `store.merge_accounts` adds missing accounts blocked, gives existing ordinary accounts the permissions of the
-  export and removes nobody. The held administrators and `NAME.kept` are gone. [Rules](../transfer.md#accounts-in-an-import)
+  export and removes nobody. The held administrators and `NAME.kept` are gone. [Rules](../loaf/transfer.md#accounts-in-an-import)
 - Fixed, in v0.15.0 too: an import into a deployment with a settings database ignored the exported accounts. The check
   looked for the list among the export's members, but it is inside `luntu.tar`.
 - Copies: `snapshots.py` writes the settings and the accounts to `settings-and-accounts/` in the backup folder when they
@@ -524,7 +541,7 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
 
 - Request: implement all steps of `docs/proposals/improvements.md`, with a threat model for a local network service and a
   local host service whose neighbours are not malicious but may run misconfigured software or malware.
-- Threat model: [threat-model.md](../threat-model.md).
+- Threat model: [threat-model.md](../loaf/threat-model.md).
 - Docker socket: the command guard and the terminal provisioner no longer mount the socket. Each has its own proxy, as the
   runner had, with an allow-list per client that fails closed (`dockerproxy.py`, `proxypolicies.py`).
 - Transfers: tests for a full disk, a read-only target, I/O errors, a stopped daemon and a second failure during rollback.
@@ -596,485 +613,3 @@ Design: `docs/proposals/lotse-in-luntu.md`, "Choosing the training backend per s
 - Observed: independent audit findings F1-F9 fixed or recorded (F3 partial, recorded as Issue 32); the full test run
   and badges are recorded in the verification and test run records. Working tree: 66 files changed at the time of
   writing, not yet committed.
-
-## 2026-12-22 10:45 CET — Release v0.13.1 preparation
-
-- Bumped `python-package/pyproject.toml` to `0.13.1` and updated the release guide examples and patch release notes
-  for the older Luntu image compatibility follow-up.
-
-## 2026-12-22 10:40 CET — Older Luntu image settings compatibility
-
-- `luntu.stored_settings` now falls back to the writable `settings()` backend method when a pre-v0.13.0 Luntu
-  image answers `unknown method` for the new read-only `stored` probe. Existing deployments with an older
-  `loaf/luntu:latest` image can run commands such as `loaf build` again without first rebuilding the image.
-- Added a regression test for the fallback and verified `loaf build --dry-run` against the local older image.
-
-## 2026-12-22 10:20 CET — Release v0.13.0 preparation and package checks
-
-- Fixed the first v0.13.0 Verify failure: read-only settings probes now treat a missing Docker CLI as no settings
-  database instead of raising `FileNotFoundError`, so `loaf status --dry-run` works on a Debian slim image without
-  Docker. Added unit coverage for missing Docker in `tests.test_config`.
-- Fixed release packaging: `scripts/build-release.sh` now embeds both `luntu.ini` and `cli.ini` into the wheel,
-  standalone and Debian package, and its standalone smoke check uses a temporary unique namespace so an existing
-  default deployment on the build host cannot be queried.
-- Debian package checks now require both packaged INI files and remove the temporary `/etc/loaf/cli.ini` override
-  before purge. Updated `tests.test_debian` and `tests/debian_package_checks.sh`.
-- Bumped `python-package/pyproject.toml` to `0.13.0` and updated the release guide examples.
-
-## 2026-12-22 09:55 CET — Rename configuration sections
-
-- `luntu.ini`: `[webui]` is now `[openwebui]`, `[terminal_server]` is `[open_terminal]`, and `[web_search]` is
-  `[searxng]`, with their keys unchanged. `[research.training]` and `[research.ui]` merged into `[luntu]`:
-  `enabled` is the training switch, besides `sources_dir`, `prepare` and `gpus`. `[insight.openlit]` and
-  `[insight.telemetry]` merged into `[openlit]`; the telemetry keys are `telemetry_enabled` and
-  `telemetry_retry_seconds`. Python settings fields, environment variables and Compose service names keep their names.
-- `cli.ini`: `[research.ui] port` moved to `[luntu] port` (default 3002).
-- Docs: rebuilt the `docs/configuration.md` settings table from `config.SECTIONS` and the shipped
-  `tests/fixtures/defaults/{luntu,cli}.ini`, and rewrote its prose and INI examples. Renamed section references in the
-  architecture, CLI, insight, launcher, local-network, MCPO, Open WebUI, research, system-requirements, terminal-server,
-  transfer, troubleshooting, upgrade and web-search guides, the dependencies issue record and the testing references.
-  `docs/upgrade.md` gained a table for the rename. Historical development and verification entries keep their names.
-- Settings attributes and environment variables stay backward compatible, so the Luntu backend, runner and Compose
-  templates needed no changes.
-- Moved the two oldest entries into `20261222-development.md` in `docs/records/archive.tar.gz` to keep the record
-  under 1000 lines.
-
-## 2026-12-22 09:20 CET — Configuration moves into Luntu's settings database
-
-- Split the old `config/config.ini` into `config/luntu.ini`, the internal seed of Luntu's settings database with every
-  deployment setting, and `config/cli.ini`, the file-only CLI bootstrap (`[launcher] namespace`/`system_config`,
-  `[package]`, `[research.ui] port`, `[tests]`). Packaged defaults are the symlinks
-  `python-package/src/loaf/data/config/{luntu,cli}.ini`; the test fixtures mirror them under
-  `python-package/tests/fixtures/defaults/`. `config.LUNTU_CONFIG_NAME` and `config.CLI_CONFIG_NAME` replace the old
-  name constants.
-- Deployment settings now change only in Luntu's web UI. `loaf config` keeps only `list`; `set`, `apply`,
-  `ui-2-cli`, `cli-2-ui` and `--save-only` are gone. `loaf setup config` creates only `models.ini` and
-  `models.local.ini`; `setup signature-key` pins into `cli.ini`. The web UI backend saves through
-  `luntu.save_settings` and applies with `apply_settings`.
-- The host `.loaf-settings.ini` mirror is gone. Host commands read the stored settings through a disposable,
-  network-disabled, read-only Luntu backend container (`luntu.stored_settings`/`store.stored`), and no host copy of the
-  database exists. A restore without database access writes the archived settings snapshot as `config/luntu.ini`;
-  exports still carry `config/settings.ini`.
-- CFG-6: the Debian package no longer ships an `/etc/loaf/config.ini` conffile. The packaging README, Debian package
-  checks and release build checks follow the new files and commands.
-- Docs: rewrote `docs/configuration.md` and updated the CLI, installation, launcher, local-network, MCPO, models,
-  Open WebUI, research, terminal-server, transfer, upgrade, troubleshooting, system-requirements, architecture and
-  release guides. Removed the obsolete `docs/examples/config/config.local.ini`, and updated the Luntu proposal link
-  and the testing specification references.
-
-## 2026-12-22 08:44 CET — Hermetic test defaults and release key URL template
-
-- Tests no longer depend on the checkout's `config/` preferences: `CommandTests` and the guard HTTP suite use the
-  stock-defaults fixture context, remaining direct reads of `config/config.ini` or `config/models.ini` use the
-  fixture defaults, subprocess package tests receive `LOAF_PACKAGE_CONFIG_DIR`, and the fixture config is a full copy
-  of the built-in defaults. The old checkout-config symlink test was removed; `LOAF_PACKAGE_CONFIG_DIR` was added as
-  the packaged-defaults test override.
-- `[package] code_signature_key_url` now uses `%RELEASE%`, replaced with the current release number whenever the
-  setting is loaded; the built-in URL template, default config, docs, release guide and config tests follow it.
-
-## 2026-12-22 04:15 CET — CLI/Luntu parity and MS-SWIFT training types
-
-- Luntu recipes `orpo-lora`, `simpo-lora` and `kto-lora` join the picker with recipe `version`, `formats` and
-  `artifact`; KTO rows (`messages` plus a boolean `label`) are classified as `kto`, and dataset format validation
-  follows the recipe and its `rlhf_type` overrides. The recipe ID and version are stored in the job specification, run
-  records (with an old-ledger migration), worker/failure manifests, repeat and reindex.
-- Training-checkpoint exports in Release and Publish to Chat take a quantization and an optional MS-SWIFT template;
-  direct research-model export takes quantization only and rejects a template. `/api/export/options` lists the choices,
-  repeat preserves them, and the runner and templates validate them.
-- Typed guard commands `model.keep`, `model.measure` (optional `dataset_type`), `model.import` and `model.export`
-  (project-contained paths, symlink/NUL refusal), `serving.cpu` (restores the previous fact when a restart fails),
-  `resources.clean` (stopped Compose service containers and unused non-reserved Compose networks only; terminal/worker
-  jobs and reserved networks stay) and `backup.verify` (archive pre-validation). Image `with_apt_repos`/`no_cache`
-  reach `compose.build_apt_sources` and the Compose build variables, per-image Upgrade is exposed, stop removes
-  containers like the CLI, and `/system/exports` filters by owner with read permissions.
-- Ownership is enforced across Luntu export check/start/repeat, the guard commands, runner actor claims (`admin`
-  requires `x.users`) and the worker's `register.py`, including unserved and kept history. Publish, Overview, Images,
-  Models, Exports and Dataset support gained the matching controls; mock fixtures/server/system and the checked-in
-  `luntu_browser.py` `parity_controls` step were updated.
-- Luntu-only workspace operations are reachable from the host through `loaf research api METHOD PATH [JSON]` with
-  `--account`, `--field`, `--file` and `--dry-run`: gate-compatible signed headers, the account's actor token, an
-  isolated helper container on Luntu's internal backend network and multipart fields/files. Updated `docs/research.md`,
-  `docs/cli-help.md`, `docs/configuration.md`, `docs/transfer.md` and `docs/issues/cli-ui-feature-parity.md`.
-- The overseer review of the ui-developer work found no large UI change and no `luntu-changes.md` proposal. Minor
-  findings were fixed: the research-model export form hides the template, Measure/Keep show modal/inline errors, Keep
-  is disabled for unserved exports with tag validation, unserved exports are listed, and the APT label/scope, table
-  overflow, local export hint, template placeholders and browser coverage were corrected.
-
-## 2026-12-22 02:00 CET — Luntu-only first start across channels
-
-- Made the Debian systemd unit, the generated systemd unit and the setup/import/download/export-folder next-step hints
-  use plain `loaf run`, which starts Luntu alone on a deployment without a remembered run and repeats the last
-  explicit run mode afterwards, matching a source checkout's first start. Explicit `loaf run offline|online|all` and
-  `loaf run SERVICE` still start chat and insight as before.
-- `loaf run --attach` follows the Luntu profile when it starts only Luntu, and keeps following the serving profile
-  when chat services start. Updated the Debian package guide, services guide, transfer guide, CLI reference and
-  generated systemd tests to match.
-
-## 2026-12-22 01:35 CET — Removed neorv32 sample dataset
-
-- Removed `config/research/datasets/neorv32-qa.jsonl` from the repository defaults and deleted its installed copy and
-  current `/datasets/samples/neorv32-qa.jsonl` volume entry. Sample datasets are read-only copies of settings-layer
-  `research/datasets/*.jsonl` files, so Luntu cannot delete them from the UI; removing the source file and restarting
-  Luntu updates `samples/` via its digest.
-
-## 2026-12-22 01:30 CET — Local packages use the working config defaults
-
-- `loaf package` and the local `build-release.sh` modes now embed `config/config.ini`, `models.ini` and `mcpo.json`
-  from the working tree, including uncommitted edits; release tag builds still use the tag's config files. Removed the
-  Debian package test's refusal of uncommitted default configs and updated the package-default test and release guide.
-
-## 2026-12-22 01:15 CET — Version references aligned to 0.13.0
-
-- With pyproject at `0.13.0`, the shipped `config.ini` and configuration guide still referenced the `v0.12.1` signing-key
-  URL, failing the packaged-config/default equality test. Updated the key URL and release guide examples to `v0.13.0`.
-
-## 2026-12-22 01:10 CET — Exclusive test-run lock
-
-- `testing.run` now takes an exclusive shared `.test.lock` in the runtime directory before opening the log or running
-  tests. A second `loaf test` from any user reports `Error: Another test run is running. Wait for it to finish.` and exits
-  with code 1 instead of racing the log, runtime measurements and `/tmp` artifacts.
-
-## 2026-12-22 01:00 CET — Repair group-writable test directory on package upgrades
-
-- Debian `postinst` now repairs the ownership and mode of existing system data, exports, tests and dist directories
-  (`3770`/`2770 root:docker`); previously `install -d` left an older `2755` tests directory, so non-root docker-group
-  users could not write test logs or runtime estimates.
-
-## 2026-12-22 00:55 CET — One-shot Modelfile for chat model imports
-
-- `import-models.py` wrote every chat Modelfile to the fixed `/tmp/Modelfile`, which failed with a permission error when
-  an unrelated file of another user already existed there (for example when running `loaf test` as root). It now writes
-  a unique temporary file and removes it after `ollama create`; the fake-Ollama test captures the content from the call.
-
-## 2026-12-22 00:50 CET — Guard/runner security mitigations
-
-- Added a gate-signed actor token (`X-Loaf-Actor`, new secret `luntu-actor-key` held by the gate, guard and runner, never
-  Luntu): the gate mints it from the guard account check with the account id and permissions; Luntu forwards it on guard
-  and runner calls; the guard requires a valid token matching `X-Loaf-Account` on every account request, and the runner
-  requires it for job submission, cancel, model rename/delete, Ollama rename/delete and export check with the matching
-  account and permission. Adopted jobs carry their account label; read-only runner endpoints keep the bearer key.
-- Restricted guard `POST /host/file` to `r.run` and paths resolving inside `training.ui_sources_dir` (no arbitrary host
-  bind-mount helper), and restricted `GET /system/backups/inspect` to the configured backup folder; removed the
-  disposable Docker helper from `backups.inspect_host_path`. Dataset previews skip invalid JSON lines instead of showing
-  raw text.
-- Hardened sign-in: per-account lockout after five failures for 60 seconds before the guard is called (generic 401),
-  stronger password policy (12–256 characters, at least three character classes) and matching UI/mock text.
-- Added a settings-database audit trail (last 5000 events) with guard endpoint `GET /system/audit` (requires `s.view`,
-  optional `limit` 1–500) recording sign-in results, password changes and account create/update/delete/renew without
-  secrets or password hashes.
-- Removed the root research-model helpers: Luntu volume preparation chowns `/models` to 1000:1000, the offline model
-  import container chowns imported research models to 1000:1000 (with `CHOWN` capability beside `DAC_OVERRIDE`), and the
-  model rename probe and promotion helper run as 1000:1000. Runner rename API now accepts only `NAME` or `hub/NAME` in
-  the same root.
-- Not changed by author decision: API keys and service credentials stay plaintext in the settings database and service
-  secret files/environment, as in normal production deployments where apps read API keys from their environment.
-
-## 2026-12-22 00:25 CET — Legacy system sources_dir database value resolves under system data
-
-- A system deployment whose existing Luntu settings database still held the old default
-  `research.ui.sources_dir = data/datasets` resolved it to `/var/lib/loaf/data/datasets` even though the system default
-  folder is `/var/lib/loaf/datasets`, failing prepare with "sources_dir ... is not a folder". `config.load` now maps
-  that stored legacy default to `datasets` when the system files resolve it there.
-
-## 2026-12-22 00:10 CET — Cold handoff nested Docker uses host cgroup namespace
-
-- The release handoff destination container now runs with `--cgroupns=host`: its nested Docker had a private cgroup
-  namespace in threaded mode and runc could not apply Luntu's `mem_limit`/`pids_limit` cgroups, failing the release
-  workflow on GitHub and WSL after the earlier `loaf run offline` fix.
-
-## 2026-12-21 23:58 CET — Guard ignores chmod failure on shared DB
-
-- The guard opens the existing 0660 database as a group member (non-owner) and cannot chmod it; `Store` now ignores
-  EPERM/EACCES from the permission repair so the guard starts cleanly on hosts whose project owner is not UID 1000.
-
-## 2026-12-21 23:50 CET — Code scanning alert fixes
-
-- Mock server passwords/renewed secrets use `node:crypto` random bytes instead of `Math.random`.
-- Test fixture terminal values no longer look like hardcoded credentials; the fake guard in the backend test confines host
-  paths to its upload fixture directory.
-- Generated one-time Luntu passwords are written directly to the terminal instead of through logging/print calls, keeping
-  CodeQL's clear-text logging query clean while preserving the one-time display.
-
-## 2026-12-21 23:40 CET — Shared Luntu volume permissions for non-1000 hosts
-
-- On hosted runners the project owner is UID 1001 while Luntu's volume is owned 1000:1000; the guard (supplementary
-  group 1000) got `readonly database` because `loaf.db` was 0640 and ledger was 0700. Store now creates/repairs the DB
-  as group-writable 0660, Luntu's prepare marks settings and ledger group-writable (2770) and fixes existing DB modes,
-  and both the guard and Luntu app use umask 002. Host-upload staging files/directories are group-writable so Luntu can
-  read and remove them.
-
-## 2026-12-21 23:40 CET — Faster optional test suites and parallel end-to-end runner
-
-- Implemented the plan in the temporary `loaf-test-improve.md`.
-- `loaf test` now runs independent end-to-end groups concurrently with `[tests] jobs` workers (default `2`;
-  `LOAF_TEST_JOBS` overrides it, `1` is sequential), scheduling longer estimated cases first. Functional groups,
-  groups with class or module fixtures, `fixed_order` classes and asyncio test cases stay sequential. Worker
-  outcomes, progress counters, runtimes, detailed logs and badges merge safely; group headings and summaries stay
-  separate while parallel progress shows one overall counter.
-- Added the `[tests] jobs` setting and `LOAF_TEST_JOBS` override to configuration docs and `loaf test` docs; updated
-  the testing specification wording. Updated OpenLIT and MCPO capability scores to 27 s and 75 s.
-- MCPO runtime preparation and offline probing now use bounded 2-way concurrency with deterministic failure ordering.
-  The MCPO workflow test skips the redundant restored-phase Open WebUI start, uses compression level 0 for its
-  disposable archive and short Compose down timeouts.
-- Open Terminal tests: the restart case runs only the terminal profile and `loaf restart terminal`; the cold-restart
-  fixture compiles directly with GCC/G++ instead of CMake/Ninja/CTest while keeping pytest and Sphinx; runtime APT
-  source replacement and provisioner rebuild share one restart; local-network modes run concurrently; teardown-only
-  Compose downs use a 5 s timeout. The OpenLIT fixture cleanup uses a 2 s timeout.
-- Remaining unrelated working-tree change: `config/models.ini` has the Qwen2.5 research entry commented out, so the
-  existing `models_restore` and `guard` expectations fail until that separate change is resolved.
-
-## 2026-12-21 23:20 CET — `loaf run offline`/`online` starts the chat services when none run
-
-- Switching the deployment mode now starts the enabled chat profile when no chat service is running, as after setup
-  or import and as the release handoff expects; previously it only updated running chat services and fresh deployments
-  stayed Luntu-only. Running services are still reconfigured only when the mode changed.
-
-## 2026-12-21 23:10 CET — GPU probe uses NVML memory figures
-
-- On WSL, `torch.cuda.mem_get_info` in the short-lived probe container ignored VRAM used by other processes (the training
-  worker), so Luntu's System resources page showed only the probe's own ~1.3 GB as used (~8 %). `workers/gpu_probe.py`
-  now reads total/used memory and utilization from `nvidia-smi` by GPU UUID, falling back to torch only when nvidia-smi
-  is unavailable; the resource page then reflects the real card usage.
-
-## 2026-12-21 23:00 CET — Cancel controls for jobs and dataset preparation
-
-- The Jobs list shows a Cancel button for every active job (training, export, prepare, generate, download, evaluate,
-  promote) when the account has permission.
-- Dataset source rows in the shared DatasetsPanel show a Cancel button while their preparation run is active, so it is
-  available in Research → Resources → Datasets and the training project Data page; the active generation status line
-  also offers Cancel there.
-
-## 2026-12-21 22:55 CET — Center status pills in dataset tables
-
-- `.pill` is now inline-flex centered with a tight line-height and no wrap, and `.btns` centers its items so a status
-  pill link next to Prepare/Delete buttons no longer stretches to button height with its text stuck at the top.
-
-## 2026-12-21 22:50 CET — Generation runs appear in the training Data section
-
-- `generate` and `prepare` runs are excluded from the training project's Train steps list.
-- The Data section passes the project's runs into the shared DatasetsPanel/DatasetGeneration component, which now shows
-  the latest project generation job persistently with its status, progress, phase, failure counts, Job link and error —
-  the same status line used in Research → Resources → Datasets. The local queued state remains for generation started
-  from a page without project runs.
-
-## 2026-12-21 22:40 CET — Fix host upload staging path into Luntu's /state subpath
-
-- Luntu mounts the `ledger` subpath of the `loaf-luntu` volume at `/state`; the guard now stages host uploads under
-  `/luntu/ledger/host-uploads` (the state root derived from `LOAF_STORE` plus `ledger`) so Luntu finds
-  `/state/host-uploads/<token>`. The helper container writes there too.
-
-## 2026-12-21 22:35 CET — Host-path uploads in the dataset Upload section
-
-- Extended the Luntu Upload card (training Data stage and Research → Resources → Datasets) with an optional Host path
-  field. A JSONL path posts `{path, name?, project?}` to `/api/datasets`; a `.tar/.tar.gz/.tgz` path posts it to
-  `/api/sources`, and the server copies it into the account's dataset or source storage exactly like a browser upload.
-- Luntu asks the guard (`POST /host/file`) to stage the host file into the shared state volume; the guard copies visible
-  paths directly and otherwise bind-mounts the host path read-only into a disposable helper container writing to the
-  `loaf-luntu` volume. Luntu removes the staged copy after the upload finishes.
-
-## 2026-12-21 22:25 CET — Expanded step replaces its card with the dashboard
-
-- An unfolded training step (or release job) now renders only the full run dashboard in place of the summary card, so
-  the title/status information is shown once. Clicking the dashboard title/heading area (outside its links and
-  buttons), the close x or pressing Escape folds it back to the normal step card.
-
-## 2026-12-21 22:20 CET — Training steps expand inline to the run dashboard
-
-- Clicking a training step (or a release export job) now expands its full run dashboard inline directly under that
-  card instead of always above the stage. Clicking the expanded card's title row again, the close x, or Escape folds
-  it back to the normal card height.
-
-## 2026-12-21 22:10 CET — Batch status field alignment
-
-- The Batch field in the training step form now uses the same grid label-over-control layout as the other fields, so
-  its status chip sits at the same height and fills its column instead of floating above the row.
-
-## 2026-12-21 22:05 CET — Running symbol and no halo on outcome boxes
-
-- The current-stage halo ring was removed so a green check mark looks like the other round outcome boxes.
-- Running stages use an accent-colored round box with an ellipsis/working symbol and the moving progress stripes instead
-  of the yellow warning `!`; warning marks remain for warning states such as VRAM spill warnings.
-
-## 2026-12-21 22:00 CET — Stage outcome icons and animated active progress
-
-- Training guide line titles are no longer colored; their round boxes show a green check, a yellow `!` or a red `×` for
-  ok, warning and failed outcomes, with the selected-view underline and current ring unchanged.
-- The progress segment of a running stage gets the moving diagonal-stripe animation of a file-copy progress bar
-  (disabled under reduced motion).
-
-## 2026-12-21 21:45 CET — Switching training stages closes the selected run
-
-- `selectStage` clears `selectedRun` as well as the info field, and the embedded run detail only renders on Train and
-  Release. Clicking Data, Train, Evaluate or Release while a training is running now replaces the page instead of
-  stacking the new stage below the old run detail.
-
-## 2026-12-21 21:10 CET — Adaptive GPU memory guard and improved auto-batch estimate
-
-- `autobatch.plan` now also consumes `quant_bits`/`quant_method` (bitsandbytes quantized frozen base lowers static
-  weights conservatively while keeping embeddings and adapter in the model dtype) and `packing` (packed samples fill
-  `max_length` instead of the shorter longest-row bound); both are passed from Luntu's plan endpoint and runner.
-- The runner derives per-GPU memory fractions with `autobatch.memory_limits` from the same free-memory budget and passes
-  them to the training worker. `workers/train.py` installs a temporary `sitecustomize` that calls
-  `torch.cuda.set_per_process_memory_fraction` in each swift/torchrun process, so an oversized allocation raises CUDA
-  OOM instead of letting the WSL driver spill into system RAM.
-- While a training attempt runs, the runner polls the log's `memory(GiB)` metric; if it exceeds the GPU budget it
-  stops the worker, records the attempt's memory guard and halves the batch/doubles accumulation through
-  `after_oom(cause=...)`. This adapts between attempts; changing batch size inside a running MS-SWIFT process is not
-  possible without restarting it.
-- The run detail labels a retry as out-of-memory or GPU memory limit.
-
-## 2026-12-21 20:55 CET — Training project navigation, title edit and shared datasets page
-
-- Training page title keeps the inline input and adds a pencil button next to it that focuses and selects the title.
-- Extracted the Research → Datasets content into `lib/DatasetsPanel.svelte`; `/datasets` wraps it and the training
-  project Data stage renders the same panel (with uploads, sources, generation and imports attached to the project).
-- Replaced the old `Next:` line below the stage guide with a per-stage status card. Each stage title carries an "i"
-  info trigger that shows the card with the short info and verbose details; the "i" or the card's close x hides the
-  whole card again. Titles are colored green, yellow or red only when work has run or something is ready; idle stages
-  stay uncolored. Each stage now has a guide-line progress bar section from its title to the next (Data→Train,
-  Train→Evaluate, Evaluate→Release). Zero progress shows no color, active jobs fill grey, finished outcomes fill
-  green/yellow/red, and deleting steps, checkpoints or datasets resets the affected progress and later stages. The
-  per-step progress bars on the cards remain.
-- New projects whose project stage is Data start at Train when a usable dataset already exists; the
-  selected stage is still remembered per project in localStorage and the stepper stays clickable.
-- Added Back and Next stage buttons below the stage content, with Back disabled on Data and Next disabled on Release.
-
-## 2026-12-21 20:47 CET — Generalized Luntu offers across pages
-
-- Added `Offer.svelte` and expanded `offers.ts`: service starts (Ollama, job runner, Open WebUI, OpenLIT), going online
-  for offline downloads (`mode.set online=true`), building missing images (`images.build`), and opening Configuration
-  for disabled research/prepare states. `refreshSettings()` keeps `app.online`, `prepare` and `sources` current after
-  commands finish.
-- Wired the offer into the command failure popup, the page error banner, the research-locked and offline states,
-  DownloadBox, System Models/Images, Models, Datasets (page, sources, generation), Evaluation, training steps/release
-  errors and job details. The offer only renders when the user has the needed permission or shows where to ask.
-- Updated records and kept the existing Ollama failure offer through the generic component.
-
-## 2026-12-21 20:40 CET — Friendly failure offer to start Ollama
-
-- Command failures keep their command type in `app.failure`. `offers.ts` maps failure messages naming a stopped service
-  to that service id (`No serving Ollama runs` → `ollama`).
-- New `ServiceStartOffer.svelte` checks the service state through `system.overview()` and offers `service.start` when the
-  service is stopped and the account may start services; if it runs it says so, otherwise it shows the state's reason.
-  The CommandBar failure popup renders it (clearing the failure after the start is queued), and the Models page uses it
-  under inline Ollama errors.
-- Backend extension points remain the typed command validators and previews in `commands.py` (they receive the System
-  `View` with service state) for pre-checks, while page-level remediation belongs in reusable offer components fed by
-  the action's error text.
-
-## 2026-12-21 20:32 CET — Export/backup inspection and command aliases
-
-- Added `backups.inspect_path(selection, minimum)` for any host export folder or archive file: returns parts
-  (restore tree), details (items, files, bytes, image tags, archive size, launcher metadata), created/modified/archive
-  times, namespace and `loaf` version without hashing. `report_inspection()` renders the CLI report.
-- Added `loaf inspect PATH` as a projectless CLI command; `loaf backup` aliases `loaf export` and `loaf restore`
-  aliases `loaf import` through one canonicalization in `main()`.
-- Added guard endpoint `GET /system/backups/inspect?path=...` requiring `s.view` and an absolute host path; it reads
-  visible paths directly and otherwise mounts the host path read-only into a disposable Luntu helper container.
-  Luntu proxies `/api/system/backups/inspect` and the TS client exports `system.inspectBackup(path)`.
-- Updated `docs/cli-help.md`, `docs/transfer.md` and tests for inspection, guard API, CLI, and aliases.
-
-## 2026-12-21 20:21 CET — `loaf config` running check and compact environment header
-
-- `loaf config` now reads the Luntu settings database only while Luntu's containers run (`running_services` contains
-  the Luntu service or the guard itself runs); with no container up it reads the local configuration files even when
-  `.loaf-settings.ini` and the Docker volume remain.
-- Its header now prints `loaf <version> · Python <version> · <source checkout|standalone|Debian package>` above
-  `Settings source: packaged defaults`, with the local file paths aligned below it and an empty line before the
-  settings or action output.
-- Updated CLI help, `docs/cli-help.md`, `docs/configuration.md` and tests for the running check and header layout.
-
-## 2026-12-21 20:17 CET — `loaf config` names its source and sets local files before Luntu's start
-
-- `loaf config list` and the other `loaf config` actions now print `Settings source:` first. With a Luntu settings
-  database the database supplies the settings (with the local files for file-only settings); without one the local
-  configuration files supply them, ignoring a stale `.loaf-settings.ini` copy.
-- Before Luntu's settings database exists, `loaf config set KEY=VALUE` validates the values and edits
-  `config/config.local.ini` (keeping comments and other lines) instead of refusing, so `loaf config` remains the route
-  for users to change settings; `--dry-run` names the target without writing. With the database it keeps saving there
-  and applying to running services; `loaf config cli-2-ui` remains for applying later `config.local.ini` edits.
-- Updated CLI help, `docs/cli-help.md`, `docs/configuration.md`, setup's local-file comment and tests for source
-  reporting and local writes.
-
-## 2026-12-21 19:47 CET — Setup creates local config and model override files
-
-- `loaf setup config` now creates empty `config/config.local.ini` and `config/models.local.ini` files beside the
-  settings and model list, with comments explaining that this deployment's own settings and model entries go there.
-  Existing files stay unless `--force` is given. Luntu's first start already fills a new settings database from the
-  settings layers including `config.local.ini`; the setup comment and configuration guide point to
-  `loaf config cli-2-ui` for applying later file edits.
-- Clarified that `.loaf-settings.ini` (ignored by Git) is the host-side copy of the settings database, not a source
-  settings file.
-
-## 2026-12-21 19:40 CET — Per-release signing key asset and version-pinned key URL
-
-- Release tag builds always generate an Ed25519 key for that one release, sign both the standalone executable and
-  Debian package with it, publish the public half as `loaf-signing-key.pem` in the release assets and `SHA256SUMS`,
-  then destroy the generated private key. The GitHub workflow no longer reads a lasting `LOAF_SIGNING_KEY` secret,
-  and the Gitea release helper uploads the public key too.
-- `[package] code_signature_key_url` now names the running release explicitly
-  (`releases/download/v<version>/loaf-signing-key.pem`) instead of `releases/latest`, both in the built-in default and
-  in the shipped `config.ini`, with a test pinning the versioned URL. `docs/releases.md` and the configuration table
-  describe the per-release key process.
-
-## 2026-12-21 18:55 CET — Browser coverage, audit and optional suite stabilisation
-
-Author request: add browser end-to-end and other tests where needed, remove tests of deprecated functionality, audit
-the recent work (fixing non-design issues), report decisions in issues, run optional suites part by part, then the full
-suite with badges.
-
-- Browser checks added in `tests/luntu_browser.py`: the persistent Luntu brand and hidden/narrow layout, Exports /
-  Backups and Publish / Publish to Chat sidebar labels, folded New export sections with nothing preselected, `all`/`none`
-  meta actions, part sizes, Info popup and restore parts selector, final reminder separating restored parts from the
-  warning, secret copy without showing and two-second check mark, Activity two-line result clipping with `[...]` and the
-  full Result block in the command popup. Mock fixtures gained a multiline result command (`c0`, avoiding collision with
-  generated command IDs), part notes and restore pause timing; control-only run passed 293 checks and the full
-  light/dark mock walk passed.
-- Unit coverage added: restore stage progress with a probe ETA, CLI manifest `client` and version, sized export parts;
-  installed-package launcher/version tests made deterministic with patched package data/launcher resolution.
-- Flake handling: terminal cold-restart test retries the provisioner's documented transient 503 workspace responses and
-  includes terminal-server logs on failure; browser workflow train waits for the run's final status and reports it
-  instead of waiting ten minutes on a failed run.
-- Audit: test expectation `changed buttons` now excludes the read-only Info button; outdated backup/export labels,
-  default-selection, copy-disabled and no-launcher assumptions updated to current behaviour; no deprecated test module
-  remained once the old assumptions were corrected.
-- Decision reported in `docs/issues/issues.md` as Issue 31: restored archived accounts whose IDs match no live admin
-  are added blocked with no password and can lock out Luntu; options await the author.
-
-## 2026-12-21 14:17 CET — Backup info popup and richer backup list
-
-- From the first-member manifest, each backup listing entry now carries `details`: loaf/format version, deployment,
-  archive name and size, launcher record, omitted options, total files and data bytes, and per-type items with file
-  counts, sizes, archive members and saved image tags/IDs/sizes/layers.
-- System → Backups rows show loaf/format version, data size/file count beneath the folder size, and the individual
-  part labels beneath the groups. An Info button opens a Svelte Modal with the full summary and item breakdown
-  (including images and tar members); the popup offers Restore and Close.
-- Mock data supplies matching details for the browser fixtures.
-
-## 2026-12-21 14:09 CET — Backup progress bar, stages and probe-based total ETA
-
-- Backup progress reports overall percentage, stage number and name, the current stage's percentage of processed data
-  size (bytes processed of the stage's expected size) and a total ETA. Stages are Collect project files, Save Docker
-  images, Save Docker volumes and Write export archive; the archive stage size is corrected from the staged member
-  files before compression.
-- The total ETA uses a small probe data set (2 MiB) that is backed up as tar+gzip and extracted before the backup;
-  its combined throughput estimates the remaining time. The export command passes progress to the guard command's
-  progress field, so the Luntu command bar and the running card on Backups show the bar and text.
-- The command bar parses an explicit leading `NN%` (falling back to `step X of N`) and the Backups running card gained
-  a matching progress bar.
-
-## 2026-12-21 13:58 CET — Backup no-space and stuck pause; lock only Luntu's database restore
-
-- Guard staging: `/tmp` in the guard is a 256 MiB tmpfs, so a backup ran out of space while staging. The guard now gets
-  `TMPDIR` at the mounted backup directory, which is on the host disk.
-- Stuck pause and flicker: on the pause ending, `watch_pause` ran `reindex` in a worker thread with the ledger's SQLite
-  connection, which raised `sqlite3.ProgrammingError`; it never cleared `luntu.paused` or acknowledged, leaving the API
-  at 503. The reload then polled guard status `failed` and reloaded immediately in a loop. `reindex` now runs on the
-  event-loop thread, the store reopens and the pause always clears and acknowledges; `reindex` failure is logged and
-  kept. The frontend waits for Luntu's own API to stop answering 503 before reloading.
-- Lock scope: `pauses_luntu` is true only for restoring the `luntu` type. Backups no longer pause Luntu, restoring other
-  research volumes keeps Luntu serving, and `transfer.restore` enters the Luntu pause only around stashing, replacing
-  and rolling back the `luntu` volume and its accounts. `luntu.save_settings` and `luntu.restore_accounts` run under the
-  guard's store write lock (`database_lock`), so no guard request reads the settings database mid-restore.
-- Rebuilt the checkout launcher (`loaf package binary`), rebuilt and restarted `loaf/luntu`; its guard now has
-  `TMPDIR=/prj/local-ai-ferry/exports`, git, buildx and the standalone launcher in `/opt/loaf/loaf/data/standalone/loaf`.

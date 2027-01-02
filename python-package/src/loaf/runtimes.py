@@ -5,6 +5,7 @@ runtimes.json in the data folder keeps three sections:
 - "transfers": per kind of byte transfer (hash, unpack, compress, Docker save or load, ...) its moving-average rate in
   bytes per second, which the transfer bars and the backup stages use before their own rate is known;
 - "tests": per test case its moving-average runtime, or null for a case that was found but not measured yet.
+  loaf test keeps the builds of its test images as the steps of "test-images".
 
 Every measured entry also keeps its last sample, the shortest and longest one, the number of runs and when it last changed.
 Writing is best effort: a read-only project, such as the command guard's, or a busy lock never fails a command.
@@ -107,6 +108,26 @@ def load_or_empty(path: Path | None) -> dict[str, dict]:
 # The moving average of an entry, or None.
 def mean(entry: Any) -> float | None:
     return entry.get("mean") if isinstance(entry, dict) else _number(entry)
+
+
+# Whether an entry's mean is no moving mean of its own samples: the bare mean of an older launcher, which has no run
+# count, or a blend of such a mean with samples, which lies outside the range of the samples (a moving mean of samples
+# stays inside it). Its next sample replaces the mean instead of entering it.
+def stale(entry: Any) -> bool:
+    if not isinstance(entry, dict) or entry.get("mean") is None:
+        return False
+    if "runs" not in entry:
+        return True
+    low, high, value = entry.get("min"), entry.get("max"), entry["mean"]
+    # The rounding of each sample to microseconds may leave the mean just outside the range.
+    return low is not None and high is not None and not low - 1e-5 <= value <= high + 1e-5
+
+
+# The runtime that an entry predicts: its moving mean, or the last sample of a blended one.
+def estimate(entry: Any) -> float | None:
+    if isinstance(entry, dict) and stale(entry) and entry.get("last") is not None:
+        return entry["last"]
+    return mean(entry)
 
 
 def _now() -> str:

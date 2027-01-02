@@ -1,7 +1,7 @@
 # Next milestone: the merge into loaf main (M0), then K1 "knowledge you can measure, on your own data"
 
 [Project overview](../../README.md) · [Lotse in Luntu](lotse-in-luntu.md) · [Advanced training](advanced-training.md) ·
-Lotse's next steps: `docs/proposals/next-steps.md` in the Lotse repository
+[Lotse's next steps](../lotse/proposals/next-steps.md)
 
 2027-01-01 · **System engineer decision (senior), for the author's review.** Every decision below is the senior system
 engineer's, not the author's. None of it changes the specification or an author decision. Where one would have to
@@ -13,8 +13,8 @@ repositories or at a cited source, **A** = assumption or estimate.
 - loaf `lotse-integration` is 2 commits ahead of `main` (e7be3f4, 9c6747f; 148 files, +13 372). Uncommitted on the branch:
   the Architecture page, the model-size display, record entries, the Lotse release pin.
 - `/prj/loaf` `main` has **staged, uncommitted** work from another session (Activity count in the sidebar, records,
-  `docs/research.md`) in files that the branch also changes: `Sidebar.svelte`, `help.ts`, `luntu_browser.py`,
-  `docs/research.md`, both records. Once committed, the fast-forward is gone and a tested merge is needed.
+  `docs/luntu/research.md`) in files that the branch also changes: `Sidebar.svelte`, `help.ts`, `luntu_browser.py`,
+  `docs/luntu/research.md`, both records. Once committed, the fast-forward is gone and a tested merge is needed.
 - Docker-free suite on the branch plus its uncommitted files: 1806 run, 1075 ok, 731 skipped, 0 failed (team lead).
   No verification record entry or audit exists for the branch yet. v0.17.0's gate ran every group (1757 of 1757, 1 h 59 min).
 - The drafted wording (amendments RES-2, SYS-7, RUI-10, RUI-27; LTS-1 to LTS-11; Q1, Q2, B-Q1 to B-Q4) is not in
@@ -47,7 +47,7 @@ Blocking unless marked. Order: Lotse release first, then loaf main, then the mer
 | F4 | Specification | The author approves, amends or rejects the drafted wording, with D2 and LTS-2 reconciled for Liger (question A4). Approved wording goes into `requirements.md`. The change to `development.md` is confirmed. | author |
 | F5 | Merged-state gate | images built from the merged state in a disposable namespace (`rc18`). `loaf test --badges` passes every group, including GPU, browser in light and dark, the offline wheel check, and Debian 12 and 13. Real GPU run of a step with modules. Refusal paths hold: Lotse off, unknown module, MS-SWIFT mismatch, backend unavailable. The default namespace is untouched. | verification (fresh) |
 | F6 | Audit | fresh auditor; risks first: plugins as mounted code with the job's rights, the Lotse copy in `models-training` archives, the probe worker's lack of egress, data loss on repeat and resume | auditor (fresh) |
-| F7 | Records and docs | development and verification records; `quality-assurance.md` traceability for LTS-*; `docs/research.md` Lotse section (being updated; the Architecture page stays out of the docs); the README guide row points at the guide, not the proposal; README stats; `cli-help.md` only if options changed | documentation |
+| F7 | Records and docs | development and verification records; `quality-assurance.md` traceability for LTS-*; `docs/luntu/research.md` Lotse section (being updated; the Architecture page stays out of the docs); the README guide row points at the guide, not the proposal; README stats; `cli-help.md` only if options changed | documentation |
 | F8 | Clean tree, release | no build output in the package tree; the author commits, bumps loaf to 0.18.0, fast-forwards `main`, tags, pushes with the gh scripts, and retires the worktree | author |
 
 ## 3. K1: the next milestone

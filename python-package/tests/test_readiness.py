@@ -72,7 +72,7 @@ class ReadinessTests(StockDefaultsTestCase):
                     readiness.check_volume(None, "image", "ollama", models=True)
 
     # Status inspects both profiles and recognizes the deployment's published port.
-    @optional("slow")
+    @optional("extended")
     def test_status_checks_both_profiles_and_recognizes_the_deployments_port(self):
         models = "loaf-v2-models"
         webui = "loaf-v2-chats"

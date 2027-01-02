@@ -25,12 +25,10 @@ from uuid import uuid4
 
 from loaf import training
 from loaf.testgroups import optional
+from loaf.testing import TestImage, images
 from tests import DATA
-from tests.docker_support import TEST_TAG
+from tests.docker_support import TEST_TAG, kept_build, recipe_digest
 
-# A prebuilt worker image per variant, such as a disposable build's; by default the test builds its own tagged copy.
-IMAGE_OVERRIDES = {"loaf-swift-cpu": os.environ.get("LOAF_TEST_SWIFT_CPU_IMAGE"),
-                   "loaf-swift-cuda": os.environ.get("LOAF_TEST_SWIFT_CUDA_IMAGE")}
 OLLAMA_IMAGE = os.environ.get("LOAF_TEST_OLLAMA_IMAGE", f"loaf/ollama-offline:{TEST_TAG}")
 # Qwen3 states its attention head size, which the llama.cpp runner of Ollama loads; the Qwen2 variant it cannot.
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
@@ -53,6 +51,9 @@ OLLAMA_CHAT = dedent("""\
         answers.append(json.load(urlopen(request)))
     print(json.dumps(answers))
     """)
+
+
+SWIFT = DATA / "docker" / "swift"
 
 
 def docker(*args, timeout=900):
@@ -144,6 +145,22 @@ class SwiftWorkspace:
         return json.loads(self.exports.joinpath(*parts).read_text(encoding="utf-8"))
 
 
+# The worker image of one Dockerfile target, which Luntu can enable and switch to on its Images page, so that its test image
+# is kept as loaf-test-swift-VARIANT:HASH until loaf clean. LOAF_TEST_SWIFT_CPU_IMAGE and LOAF_TEST_SWIFT_CUDA_IMAGE
+# name a prebuilt one instead, such as a disposable build's. test_luntu_runner trains with the same images.
+def swift_worker(target, variant):
+    def build(tag):
+        docker("build", "--target", target, "--tag", tag, str(SWIFT), timeout=3600)
+
+    return TestImage(f"MS-SWIFT worker ({variant})", kept_build(f"swift-{variant}", build), keep=True,
+                     tag=lambda: f"loaf-test-swift-{variant}:{recipe_digest(SWIFT, extra=target)}",
+                     override=f"LOAF_TEST_SWIFT_{variant.upper()}_IMAGE")
+
+
+SWIFT_WORKERS = {target: swift_worker(target, variant)
+                 for target, variant in (("loaf-swift-cpu", "cpu"), ("loaf-swift-cuda", "cuda"))}
+
+
 class SwiftWorkerCase(unittest.TestCase):
     __test__ = False
     # The Dockerfile target under test: the CPU worker for the CPU case, the vLLM worker for the GPU case.
@@ -151,11 +168,7 @@ class SwiftWorkerCase(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        cls.image = IMAGE_OVERRIDES[cls.TARGET]
-        if not cls.image:
-            cls.image = f"loaf/swift:test-{uuid4().hex[:8]}"
-            docker("build", "--target", cls.TARGET, "--tag", cls.image, str(DATA / "docker" / "swift"), timeout=3600)
-            cls.addClassCleanup(subprocess.run, ["docker", "image", "rm", cls.image], capture_output=True)
+        cls.image = SWIFT_WORKERS[cls.TARGET].ensure(cls)
         # One download serves every case; each workspace works on a copy.
         folder = Path(tempfile.mkdtemp(prefix="loaf-swift-model-"))
         cls.addClassCleanup(shutil.rmtree, folder, True)
@@ -174,6 +187,7 @@ class SwiftWorkerCase(unittest.TestCase):
 
 # RES-4
 @optional("cpu")
+@images(SWIFT_WORKERS["loaf-swift-cpu"])
 class SwiftCpuEndToEndTests(SwiftWorkerCase):
     __test__ = True
     TARGET = "loaf-swift-cpu"

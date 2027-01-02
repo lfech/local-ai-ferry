@@ -1,9 +1,9 @@
 # Exports and imports by purpose
 
-[Project overview](../../../README.md) · [Export and import](../../transfer.md)
+[Project overview](../../../README.md) · [Export and import](../../loaf/transfer.md)
 
 **Done.** The author approved the dialog and step 1 on 2026-12-28 (v0.16.0), and steps 2 and 3 the same day (v0.17.0).
-[How it works](../../transfer.md#backups-in-luntu)
+[How it works](../../loaf/transfer.md#backups-in-luntu)
 
 *New export* used to start with an empty list of parts grouped by storage: project files, images, volumes. The user had to
 know what each volume holds. The proposal asks one question first, *What is it for?*, and sorts the parts by the one
@@ -118,7 +118,7 @@ v0.16.0 does all of this. It needed no archive format beyond that of the encrypt
 | --- | --- |
 | Dataset sources (`[luntu] sources_dir`) | A type of their own, `datasets-sources`, off by default because they can be large |
 | New types, and an import that adds to a filled volume | Yes: BAK-4, BAK-5 and RST-3 changed |
-| Passwords in an encrypted export | Yes: account hashes, first password, OpenLIT and export password. The keys between the services stay ([Passwords and secrets](../../transfer.md#passwords-and-secrets)) |
+| Passwords in an encrypted export | Yes: account hashes, first password, OpenLIT and export password. The keys between the services stay ([Passwords and secrets](../../loaf/transfer.md#passwords-and-secrets)) |
 | The `[transfer] default_*` lists | One setting, `default_export`, names purposes or types; stored lists go on. `default_images_included` stays |
 
 Steps 2 and 3 share one new archive format: 7, and 8 when encrypted.

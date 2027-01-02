@@ -28,6 +28,7 @@ import unittest
 
 from loaf import testgroups
 from loaf.testgroups import optional
+from loaf.testing import TestImage, images
 from tests import CACHE, DATA, KEPT
 
 HARNESS = Path(__file__).parent / "power_loss"
@@ -107,15 +108,19 @@ def build_image(tag):
         pass
 
 
+# The system disk, which loaf test builds before the suites.
+SYSTEM_DISK = TestImage("Power-loss system disk", build_image, tag=image_tag, keep=True)
+
+
 @optional("power-loss")
+@images(SYSTEM_DISK)
 class PowerLossTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         name = "full" if testgroups.FULL else "small"
         guest = load_guest()
         cls.profile = {"name": name, **PROFILES[name], **profile_events(guest), "jobs": machines()}
-        tag = image_tag()
-        build_image(tag)
+        tag = SYSTEM_DISK.ensure(cls)
         folder = Path(mkdtemp(prefix="loaf-power-loss-", dir=Path.home()))
         cls.addClassCleanup(shutil.rmtree, folder, ignore_errors=True)
         for source in ("guest.py", "vm.py"):

@@ -1,10 +1,10 @@
 # Advanced training: open items
 
 [Project overview](../../README.md) · [Implemented research platform](done/llm-research/README.md) ·
-[Research guide](../research.md) · [Requirements](../specification/requirements.md#9-research)
+[Research guide](../luntu/research.md) · [Requirements](../specification/requirements.md#9-research)
 
 Status: in development. The parts that needed no decision are done in v0.17.0: exact-match and abstention scores, and the
-comparison of an evaluation dataset with the training data ([research guide](../research.md#tell-knowledge-from-style)). The
+comparison of an evaluation dataset with the training data ([research guide](../luntu/research.md#tell-knowledge-from-style)). The
 author decided the open questions on 2026-12-28 ([decisions](#decisions-of-the-author)).
 
 ## Goal

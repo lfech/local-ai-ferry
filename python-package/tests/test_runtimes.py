@@ -28,6 +28,20 @@ class RuntimesFileTests(unittest.TestCase):
         # A bare mean of an older file counts as one run.
         self.assertEqual(runtimes.sample({"mean": 10.0}, 10.0, 0.3)["runs"], 2)
 
+    # A bare mean of an older launcher and a blend of one with samples, whose mean lies outside the samples' range, are
+    # stale: the estimate of a blend is its last sample. A moving mean of samples is not stale.
+    def test_a_stale_mean_is_found_and_estimated_by_its_last_sample(self):
+        blended = {"mean": 2180.6, "min": 0.0008, "max": 0.0008, "last": 0.0008, "runs": 2}
+        measured = runtimes.sample(runtimes.sample(None, 10.0, 0.25), 20.0, 0.25)
+        self.assertTrue(runtimes.stale({"mean": 2907.0}))
+        self.assertTrue(runtimes.stale(blended))
+        self.assertFalse(runtimes.stale(measured))
+        self.assertFalse(runtimes.stale({"mean": 1000, "runs": 3}))
+        self.assertFalse(runtimes.stale(None))
+        self.assertEqual(runtimes.estimate(blended), 0.0008)
+        self.assertEqual(runtimes.estimate({"mean": 2907.0}), 2907.0)
+        self.assertEqual(runtimes.estimate(measured), measured["mean"])
+
     # Unusable entries are dropped, bare numbers become entries, and a file that is not an object is refused.
     def test_load_keeps_valid_entries_only(self):
         self.path.write_text(json.dumps({

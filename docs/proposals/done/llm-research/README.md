@@ -1,6 +1,6 @@
 # LLM research platform and Luntu: summary of what was implemented
 
-[Project overview](../../../../README.md) · [Research guide](../../../research.md) · [Requirements](../../../specification/requirements.md#9-research) ·
+[Project overview](../../../../README.md) · [Research guide](../../../luntu/research.md) · [Requirements](../../../specification/requirements.md#9-research) ·
 [Author test](author-test.md) · [Open items: advanced training](../../advanced-training.md) ·
 [Development record](../../../records/development.md) · [Verification record](../../../records/verification.md)
 
@@ -8,7 +8,7 @@ Status: implemented in v0.14.0 and verified on CPU and on the RTX 4070 Ti SUPER 
 ([author-test.md](author-test.md)) is the author's own and keeps its result table. This page replaces the research
 hub, platform proposal, Luntu evaluation and design, implementation to-do, development state and the knowledge-base
 evaluation with its pilot to-do. The parts that were not built moved to [advanced training](../../advanced-training.md).
-The guide for users is [research.md](../../../research.md); this page records the decisions and where they live.
+The guide for users is [research.md](../../../luntu/research.md); this page records the decisions and where they live.
 
 ## Decisions taken
 
@@ -45,8 +45,8 @@ The guide for users is [research.md](../../../research.md); this page records th
 | `loaf/swift` worker | `swift pt`, `sft`, `rlhf`, export, promotion, EvalScope, `swift infer` for generation; offline, `--network none` | `data/docker/swift/` (RES-2, RES-4) |
 | `loaf/dataprep` worker | Prepare a source folder into a PT dataset | `data/docker/dataprep/` (RUI-15, RUI-16) |
 | Recipes | PT and SFT as LoRA, QLoRA (bitsandbytes) and full; preference tuning DPO (LoRA, QLoRA, full), ORPO, SimPO, CPO, KTO | `luntu/recipes.py`, `workers/` (RUI-12, RUI-14) |
-| Storage | `models-research`, `research-datasets`, `models-training`, `luntu` volumes and a read-only host `sources_dir` | [Storage](../../../research.md#storage); archive types `models-research`, `research-datasets`, `models-training`, `luntu` |
-| CLI | `loaf research ...` | `cli.py`; options in [cli-help.md](../../../cli-help.md#research) |
+| Storage | `models-research`, `research-datasets`, `models-training`, `luntu` volumes and a read-only host `sources_dir` | [Storage](../../../luntu/research.md#storage); archive types `models-research`, `research-datasets`, `models-training`, `luntu` |
+| CLI | `loaf research ...` | `cli.py`; options in [cli-help.md](../../../loaf/cli-help.md#research) |
 
 ## What a researcher can do
 

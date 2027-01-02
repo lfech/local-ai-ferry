@@ -1,15 +1,17 @@
 """Run Docker test commands with captured output and bounded waits."""
 
 import dataclasses
+import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 from unittest.mock import patch
+from uuid import uuid4
 
 from loaf import acceleration, cli, config, readiness, transfer
 from loaf.testing import Precondition
-from tests import DATA, ROOT
+from tests import CACHE, DATA, ROOT
 
 
 # The downloader, serving and WebUI images of the default deployment. LOAF_TEST_TAG selects other ones, so that new images
@@ -163,3 +165,41 @@ def poll_fixture_health(services):
             health.update(interval="1s", start_interval="1s", retries=health["retries"] * 5)
             if health.get("start_period") in (None, "0s", 0):
                 health["start_period"] = "1s"
+
+
+# --- Builders of test images (loaf.testing.TestImage), which loaf test builds before the suites ---
+
+# Twelve hex digits of the hash of a recipe's files, for the tag of a kept image: a changed recipe gets a new image.
+def recipe_digest(folder, extra=""):
+    digest = hashlib.sha256(extra.encode())
+    for path in sorted(path for path in Path(folder).rglob("*") if path.is_file() and "__pycache__" not in path.parts):
+        digest.update(path.relative_to(folder).as_posix().encode() + b"\0")
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+# Wrap the build of a kept image: remove the older tags of its repository, and record it in the test cache as
+# RECORD.image, from which loaf clean removes it.
+def kept_build(record, build):
+    def run(tag):
+        build(tag)
+        repository = tag.rpartition(":")[0]
+        older = command(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}", repository]).split()
+        for name in set(older) - {tag}:
+            subprocess.run(["docker", "image", "rm", name], capture_output=True)
+        CACHE.mkdir(parents=True, exist_ok=True)
+        (CACHE / f"{record}.image").write_text(tag + "\n", encoding="utf-8")
+    return run
+
+
+# The namespace NAME of a warm-up: a build that fills Docker's build cache for a test and starts no container.
+def warm_up_name():
+    return f"test-images-{uuid4().hex[:8]}"
+
+
+# Remove the images that loaf built for a namespace NAME: every loaf/IMAGE:NAME. The build cache keeps their layers.
+def remove_namespace_images(name):
+    images = command(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}",
+                      "--filter", f"reference=loaf/*:{name}"]).split()
+    if images:
+        subprocess.run(["docker", "image", "rm", *images], capture_output=True)

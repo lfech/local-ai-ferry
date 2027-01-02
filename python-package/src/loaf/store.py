@@ -61,6 +61,11 @@ MANAGES = "x.users"
 MISSING_COPY = "has no copy in the secrets folder of Luntu's volume"
 # The fact that marks service files which a committed change has written and not placed yet.
 WAITING_FILES = "waiting_files"
+# The image pins that the administrator chose on purpose (a JSON list of fields), and those whose shipped value they kept
+# (a JSON object of field and shipped value); pins.py reads them.
+PINS_CHOSEN = "pins_chosen"
+PINS_DECLINED = "pins_declined"
+PIN_FACTS = (PINS_CHOSEN, PINS_DECLINED)
 # The secret that encrypts exports, and the fact that names the account whose password it was made from.
 EXPORT_PASSWORD, EXPORT_ACCOUNT = "export-password", "export_password_account"
 # The secrets that an encrypted export can carry: those that a person enters somewhere. The keys between the services stay,
@@ -115,7 +120,7 @@ class Store:
 
     # The methods that RemoteStore may call.
     REMOTE = ("exists", "stored", "snapshot", "fill", "save", "mark_applied", "settings", "pending", "applied",
-              "secret_times", "facts", "accounts", "add_account", "set_facts", "export_accounts", "imported_accounts",
+              "secret_times", "facts", "probe", "accounts", "add_account", "set_facts", "export_accounts", "imported_accounts",
               "merge_accounts", "write_files", "vault", "seal", "show_secrets", "renew_secret", "replace_password",
               "delete_account", "derive_export_password", "connect", "service_files", "export_passwords", "remove_export_password",
               "portable_secrets", "imported_secrets", "change_account", "commands",
@@ -210,6 +215,11 @@ class Store:
 
     def facts(self) -> dict[str, str]:
         return {row["name"]: row["value"] for row in self.db.execute("SELECT name, value FROM facts")}
+
+    def probe(self) -> dict:
+        """The settings with the facts about image pins, for the host's read of one command."""
+        facts = self.facts()
+        return {"settings": self.settings(), "facts": {name: facts[name] for name in PIN_FACTS if name in facts}}
 
     def snapshot(self) -> dict:
         """What loaf needs for one command, read at once: of the secrets only the names."""
@@ -879,6 +889,23 @@ def stored(path: str | os.PathLike | None = None) -> dict[str, str] | None:
         raise StoreError(f"Cannot read the settings database: {exc}") from exc
 
 
+def probe(path: str | os.PathLike | None = None) -> dict | None:
+    """Store.probe without creating or modifying the database; None when it does not exist."""
+    database = Path(path or database_path())
+    if not database.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=20)) as reader:
+            reader.row_factory = sqlite3.Row
+            settings = {setting_name(row["section"], row["key"]): row["value"] for row in
+                        reader.execute("SELECT section, key, value FROM settings ORDER BY section, key")}
+            facts = {row["name"]: row["value"] for row in reader.execute(
+                f"SELECT name, value FROM facts WHERE name IN ({', '.join('?' for _ in PIN_FACTS)})", PIN_FACTS)}
+    except sqlite3.Error as exc:
+        raise StoreError(f"Cannot read the settings database: {exc}") from exc
+    return {"settings": settings, "facts": facts}
+
+
 # Answer one call of RemoteStore on standard input.
 def main() -> int:
     os.umask(0o002)
@@ -893,6 +920,8 @@ def main() -> int:
             answer = exists()
         elif method == "stored":
             answer = stored()
+        elif method == "probe":
+            answer = probe()
         else:
             with closing(Store(database_path())) as store:
                 answer = getattr(store, method)(*request["arguments"], **request["options"])

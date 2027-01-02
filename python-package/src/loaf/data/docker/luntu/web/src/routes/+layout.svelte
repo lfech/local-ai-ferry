@@ -15,6 +15,7 @@
 	import AccountPanel from '../lib/AccountPanel.svelte';
 	import Offer from '../lib/Offer.svelte';
 	import SealDialog from '../lib/SealDialog.svelte';
+	import PinDialog from '../lib/PinDialog.svelte';
 	import { progressPercent } from '../lib/util';
 
 	let { children } = $props();
@@ -132,7 +133,7 @@
 <NewProject bind:this={np} />
 {#if app.panel}<AccountPanel />{/if}
 {#if !app.signedOut}
-	{#if app.sealing}<SealDialog />{/if}
+	{#if app.sealing}<SealDialog />{:else if app.pinning}<PinDialog />{/if}
 	<Confirm />
 {/if}
 <CommandBar />

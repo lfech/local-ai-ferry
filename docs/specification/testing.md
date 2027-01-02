@@ -3,14 +3,14 @@
 [Project overview](../../README.md)
 
 Run the tests in Debian or Debian in WSL2, from the project directory with the
-[editable package installed in `data/.venv`](../installation.md#source-checkout).
+[editable package installed in `data/.venv`](../loaf/installation.md#source-checkout).
 The suite uses Python's standard `unittest` runner.
 See the [verification record](../records/verification.md) for dated results.
 Activate the virtualenv with `source data/.venv/bin/activate`.
 The default `loaf setup` installs the packages for the terminal server API
 tests; `loaf setup test-packages` refreshes them alone.
 
-[Test packages](../installation.md#test-packages)
+[Test packages](../loaf/installation.md#test-packages)
 
 ## Run the baseline
 
@@ -22,13 +22,13 @@ loaf test -vv
 
 `loaf test` runs the **baseline**. Every baseline test finishes within 0.5 s
 on the reference host and needs no Docker (VER-3). Every other test belongs to
-one optional part, which a part word adds: a longer test to `slow`, the
+one optional part, which a part word adds: a longer test to `extended`, the
 launcher's previews of every workflow in a disposable project to `docker` with
 the Debian package workflows (`loaf test docker`). Test projects use a
 namespace of their own and small example data, never the host's deployment.
 Independent tests of the Docker, network, CPU, GPU, browser and power loss
 parts can run together with `[tests] jobs` (default `2`; set `1` for a fully
-sequential run). [Test selection](../cli-help.md#test)
+sequential run). [Test selection](../loaf/cli-help.md#test)
 
 The default report shows one overall counter: the progress bar, the outcome
 counts and the ETA. `-v` adds each test suite with its own counter and ETA.
@@ -67,7 +67,7 @@ baseline. A suite holds the tests of one group in one part.
 | Part | Needs | Badge |
 | --- | --- | --- |
 | `baseline` | the Docker-free host and the test packages; at most 0.5 s a test | Baseline |
-| `slow` | the same host; over 0.5 s a test | Slow |
+| `extended` | the same host; over 0.5 s a test | Extended |
 | `docker` | Docker Engine, Compose, the built images and `dpkg-deb`; no internet | Docker |
 | `network` | the internet (Hugging Face, npm, PyPI); the MCPO workflow also Docker | Network |
 | `cpu` | Docker, the images, model serving and the research worker on the CPU | CPU workflows |
@@ -79,7 +79,7 @@ A test is in the one part that names what it needs most; the part's
 prerequisites cover the rest, so `gpu` implies Docker. `loaf test` runs the
 baseline; part words add parts, group words and test names narrow the
 selection, and the runtime options filter it by the estimated runtimes, as the
-[CLI reference](../cli-help.md#test) describes. `loaf test all -network
+[CLI reference](../loaf/cli-help.md#test) describes. `loaf test all -network
 -browser -power-loss` is the full check of an air-gapped host. The runner
 leaves out what the selection does not hold: such tests are neither run nor
 counted as skipped.
@@ -93,7 +93,7 @@ runtime. The steps of the browser workflow keep their fixed order, because
 each one builds on the one before. A test that no group holds runs last in its
 part as an "Unregistered tests" suite.
 
-The baseline and `slow` suites always run sequentially. Suites of the other
+The baseline and `extended` suites always run sequentially. Suites of the other
 parts whose tests all belong to classes without a class or module fixture and
 are not fixed-order run concurrently, up to `[tests] jobs` workers (default
 `2`; `LOAF_TEST_JOBS` overrides it), with longer estimated tests starting
@@ -101,9 +101,9 @@ first. The suite headings and summaries stay separate, while the live progress
 shows one overall counter for the parallel batch. Suites with a class or module
 fixture, `fixed_order` classes and asyncio test cases stay sequential.
 
-The GitHub Verify workflow runs `loaf test baseline slow`. Run `slow` before a
+The GitHub Verify workflow runs `loaf test baseline extended`. Run `extended` before a
 release and after a change of Luntu's training, its runner or the data
-preparation. In a direct `unittest` run, a `slow` test runs; a test of a part
+preparation. In a direct `unittest` run, an `extended` test runs; a test of a part
 that needs more than the host skips and names the command that runs it, such
 as `Run: loaf test docker test_docker.DockerTests`.
 
@@ -111,13 +111,13 @@ A new test module or class needs an entry in `testgroups.py`; the baseline test
 `test_testgroups` fails on a test that no group holds, on an unknown part name
 and on a test module that still reads a `RUN_*_TESTS` variable. After every run
 and in `--dry-run`, a note names each baseline test whose moving mean is above
-1 s and each `slow` test below 0.25 s, so that its decorator can move.
+1 s and each `extended` test below 0.25 s, so that its decorator can move.
 
 ## Runtime estimates
 
 Each part has a capability score, the rough runtime of one of its tests in
-seconds on the reference host: baseline 0.02, slow 0.8, docker 0.5, network
-60, cpu 30, gpu 25, browser 190, power-loss 2600. It is a heuristic work score
+seconds on the reference host: baseline 0.02, extended 0.8, docker 0.5, network
+60, cpu 30, gpu 25, browser 190, power-loss 105. It is a heuristic work score
 for the test, not an AI model benchmark. The host factor is fitted through the origin from real
 measurements:
 
@@ -138,6 +138,16 @@ Note: real runtime measurements do not exist for 6/522 test cases. Estimates may
 
 The denominator counts the tests that are not statically skipped.
 
+A run saves the runtime of a test that passed or failed as expected; a failed,
+erred or skipped test and a class or module fixture that raised keep their
+estimate. An entry without a run count, the measurement of an older launcher,
+counts as a measurement, but its next sample replaces it instead of entering
+its mean. So does the next sample of an entry whose mean lies outside the range
+of its own samples, a blend of such a measurement with new samples; until then
+its last sample is its estimate. The power-loss score is half of the 213 s that
+the small profile takes on the reference host, since its two tests share one
+pool of machines (`--full`: 382 s).
+
 The runtime options `--max-runtime`, `--min-runtime` and `--max-total-runtime`
 select by these estimates. Class and module fixtures are timed under
 `MODULE.CLASS.setUpClass` and count with the tests that need them: a test with
@@ -145,7 +155,7 @@ the fixtures it needs when it runs alone for `--max-runtime` and
 `--min-runtime`, each fixture once for `--max-total-runtime`; an unmeasured
 fixture counts like one test of its part. Without a part word, the options
 start from the parts whose prerequisites this host has, and always keep
-`baseline` and `slow`. `loaf test --dry-run` prints the selection and its
+`baseline` and `extended`. `loaf test --dry-run` prints the selection and its
 predicted time without running it.
 
 ```bash
@@ -160,7 +170,8 @@ name it, such as `loaf test test_package`. Standard unittest discovery works
 from the checkout root too.
 On Python 3.12 or newer, add `--durations 10` to a direct unittest run to
 report the ten slowest cases. Wall-clock time also includes fixture setup
-and cleanup, such as image builds and model downloads.
+and cleanup, such as model downloads; image builds are the
+[Test images](#test-images) step.
 
 ```bash
 data/.venv/bin/python -m unittest discover -s python-package/tests -t python-package -p 'test_package.py' -bv
@@ -172,10 +183,71 @@ Run documentation checks separately when editing a guide.
 (cd python-package && ../data/.venv/bin/python -m unittest tests.test_documentation)
 ```
 
+## Test images
+
+`loaf test` builds the images that the selected tests need in a group of its
+own, `Test images`, after the baseline part and right before the first suite
+that needs one, or before the parallel batch when a suite in it needs one
+(VER-4). It builds one image at a time and never beside a suite, so that no
+build counts as the runtime of a test. A test class or method declares its
+images with `@images(...)` of `loaf.testing`, and its fixture asks for the same
+`TestImage`, which is then ready at once.
+
+| Image | Tag | Part | Stays |
+| --- | --- | --- | --- |
+| Playwright browser | `loaf-workflow-browser:HASH` | `browser` | until `loaf clean` |
+| Browser workflow deployment | none, a warm-up of the workflow's `loaf build` | `browser` | build cache |
+| Power-loss system disk | `loaf-power-loss:HASH` | `power-loss` | until `loaf clean` |
+| MS-SWIFT worker (cpu), (cuda) | `loaf-test-swift-cpu:HASH`, `loaf-test-swift-cuda:HASH` | `cpu`, `gpu` | until `loaf clean` |
+| Document preparation | `loaf-test-dataprep:HASH` | `cpu`, `gpu` | until `loaf clean` |
+| Luntu | `loaf/luntu:test-TOKEN` | `cpu`, `gpu` | this run |
+| Debian 12-slim and 13-slim dependencies | `loaf-test-debian:12-slim-test-TOKEN` | `docker` | this run |
+| Ollama ROCm recipe, only with `ollama/ollama:0.40.26-rocm` on the host | `loaf-test/ollama-rocm:test-TOKEN` | `docker` | this run |
+| MCPO workflow | none, a warm-up of the test's Compose build | `network` | build cache |
+
+Besides the browser's and the power-loss machine's, the kept images are those
+of the images that an administrator can enable on Luntu's Images page; Luntu's
+own image belongs to every research deployment and goes with the run. A kept
+image is tagged by the hash of its recipe and recorded in
+`data/tests/cache/NAME.image` for `loaf clean`; a changed recipe builds a new
+one and removes the older tag. The run removes its other images after the last
+suite, also after `Ctrl-C`. A warm-up builds in a namespace
+`loaf-test-images-TOKEN` of its own, starts no container and removes its images
+right after the build: it leaves Docker's build cache, which the test's own
+`loaf build` or Compose build then hits. `LOAF_TEST_SWIFT_CPU_IMAGE`,
+`LOAF_TEST_SWIFT_CUDA_IMAGE`, `LOAF_TEST_DATAPREP_IMAGE` and
+`LOAF_TEST_LUNTU_IMAGE` name prebuilt images instead. The group never builds
+the deployment images (`loaf/*:latest`, or the tag of `LOAF_TEST_TAG`): they
+stay the prerequisite of the `docker`, `cpu`, `gpu` and `browser` parts, which
+`loaf build` makes.
+
+Each image reports `PASS`, `PASS (kept)` for a kept image that was there,
+`PASS (VARIABLE)` for a prebuilt one, `SKIP` where it cannot be built, or
+`ERROR`. A failed build does not stop the run: each class or test that needs
+the image errs at once with `The test image NAME failed to build; see Test
+images.`, without a second build, and `loaf test failed` reruns them. The group
+counts in no badge.
+
+The build times go to the step `test-images` of the
+[runtimes file](../loaf/configuration.md#runtimes-file), not to the tests. The
+estimate of a build is its last one, else its mean, else 120 s: a build takes
+seconds with a warm cache and many minutes with a cold one, and the state of
+the cache usually lasts from one run to the next. The ETA counts the builds;
+the host factor and the note on unmeasured tests leave them out. `--dry-run`
+prints a line such as `Test images: 7, predicted 4m10s`, with `-v` each image
+with its last build, and asks Docker nothing. The runtime options select by the
+test runtimes alone, so that a selection does not depend on the build cache.
+A test or fixture whose sample holds 30 s or more of an image build of its own
+keeps its estimate, and the run ends with a note such as
+`Note: 1 runtimes were not saved: images were built inside them: test_dataprep.DataprepCpuTests.setUpClass`.
+
+A cold cache needs the internet for the builds, also for the Debian dependency
+images of the `docker` part; kept images and a warm cache need none.
+
 ## Debian smoke checks
 
 Run these checks after [starting the offline stack on Debian](../../README.md#quick-setup).
-Use a login with [Docker access](../debian.md#docker-access). These commands
+Use a login with [Docker access](../loaf/debian.md#docker-access). These commands
 use the default namespace and port.
 For a configured deployment, `loaf status` checks serving prerequisites and
 lists its containers. `loaf run offline` prints its browser address.
@@ -200,7 +272,7 @@ On a host without NVIDIA GPU access, run `loaf status --cpu` and
 message. Ollama's process list should report `100% CPU` while the model is
 loaded.
 
-[CPU serving](../launcher.md#serve-on-cpu)
+[CPU serving](../loaf/launcher.md#serve-on-cpu)
 
 ## Docker configuration and real shell scripts
 
@@ -248,7 +320,7 @@ Fixture services probe readiness every second using the packaged health
 checks. The model fixtures stage their data in `/var/tmp` by default, or
 `/tmp` when `[tests] use_memory_tmp` is enabled. Allow at least 1 GB in the
 selected scratch filesystem and space for the model volumes in Docker.
-[Model test scratch space](../configuration.md#model-test-scratch-space)
+[Model test scratch space](../loaf/configuration.md#model-test-scratch-space)
 [IBM Granite GGUF weights](https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF)
 
 ```bash
@@ -293,7 +365,7 @@ loaf test test_mcpo -v
 ```
 
 The workflow is in the part `network`, so `loaf test network` includes it. The
-definition, planner and database tests run in the baseline. [MCPO setup](../mcpo.md)
+definition, planner and database tests run in the baseline. [MCPO setup](../loaf/mcpo.md)
 
 ## Web search checks
 
@@ -307,7 +379,7 @@ data/.venv/bin/python python-package/tests/web_search_e2e.py    # Open WebUI web
 
 ## Terminal server checks
 
-The optional [terminal server Docker checks](../terminal-server.md#acceptance-checks) are
+The optional [terminal server Docker checks](../loaf/terminal-server.md#acceptance-checks) are
 in the part `docker` (`loaf test docker test_terminal_server`) and need Docker Engine 26+ and locally built
 `loaf/open-webui:latest` and `loaf/open-terminal:latest` images from the current
 checkout. Rebuild the terminal image after changes to the provisioner. The
@@ -403,12 +475,12 @@ separate test deployment, select the same settings in Luntu's Configuration
 page and run `loaf build`. A compatible NVIDIA host driver and container runtime
 are required for the GPU check.
 
-When the Docker builder can use a cached Ollama 0.40.18 source image, pass
+When the Docker builder can use a cached Ollama 0.40.26 source image, pass
 its reference with `--ollama-source`. The image must contain the runtime
 files for the selected recipe.
 
 [Model and quantization](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF) ·
-[Ollama build selection](../configuration.md#select-an-ollama-build-recipe) ·
+[Ollama build selection](../loaf/configuration.md#select-an-ollama-build-recipe) ·
 [Open WebUI image variants](https://docs.openwebui.com/getting-started/quick-start/#image-variants)
 
 ## Check the model example specifiers
@@ -454,8 +526,9 @@ loaf test browser --full -v
 
 The part has two profiles. The **small** one, the default, imports the two pinned models with `loaf model import` from
 `data/tests/cache/`, which its first run fills from Hugging Face and `loaf clean` removes. The **full** one (`--full`)
-downloads them with `loaf download models`, as a user does; a release takes it. Both build the images with `loaf build`
-and run every browser step in one Playwright container, whose image stays as `loaf-workflow-browser:HASH` until
+downloads them with `loaf download models`, as a user does; a release takes it. The [Test images](#test-images) step
+builds the images of the deployment once; the workflow's own `loaf build` then takes seconds. Both run every browser
+step in one Playwright container, whose image, built in the same step, stays as `loaf-workflow-browser:HASH` until
 `loaf clean`; the Open WebUI session of a step is saved and reused by the next one, with the sign-in form as the
 fall-back. The durations of every `loaf` command and browser step, with the milestones of each step, go to
 `loaf-browser-workflow-timings.log` in the folder for kept test files (`/var/tmp` by default). On the reference host
@@ -468,7 +541,7 @@ screenshots and the container logs.
 
 ## Power loss check
 
-The optional part `power-loss` verifies RST-6 and the table [What a failure leaves](../transfer.md#what-a-failure-leaves)
+The optional part `power-loss` verifies RST-6 and the table [What a failure leaves](../loaf/transfer.md#what-a-failure-leaves)
 with real resets: an import with `--replace` that adds research models and replaces the own datasets, and an export of
 both. It runs them in small virtual machines (QEMU) with Docker and the checkout's loaf, cuts the power of a machine,
 starts it again and checks it: the volumes hold the old or the new files and never a mix, the note of an interrupted
@@ -499,8 +572,8 @@ One preparation serves both transfers; every trial starts from it on its own dis
 transfers share one pool of `POWER_LOSS_JOBS` machines (default 4, fewer when the free memory holds fewer; about
 1.2 GB each). The machines use the host's processor through `/dev/kvm`, which the container gets as a device without
 an added capability; without it, or with `POWER_LOSS_KVM=0`, the processor is emulated and the check takes many times
-longer. The machine's system disk is built once, which needs the internet, and kept as the Docker image
-`loaf-power-loss:HASH` until `loaf clean`; loaf's source reaches the machine on a second, read-only disk at each run.
+longer. The machine's system disk is built once in the [Test images](#test-images) step, which needs the internet, and
+kept as the Docker image `loaf-power-loss:HASH` until `loaf clean`; loaf's source reaches the machine on a second, read-only disk at each run.
 The last line of the run sums it up, for example `power-loss small: import 9/9, export 5/5, 14 MiB, eager writeback,
 kvm, 4 at once`; the whole output stays in `loaf-power-loss.log` in the folder for kept test files.
 
@@ -509,7 +582,7 @@ launcher copy), the writeback of a large working set and a reset from outside th
 them. Neither covers a drive that loses its own write cache. `test_transfer_failures` stays the fast baseline beside
 the real resets.
 
-[Training workflow](../research.md#the-workflow-in-short)
+[Training workflow](../luntu/research.md#the-workflow-in-short)
 
 ## Check a release candidate
 
@@ -552,16 +625,16 @@ python3 python-package/tests/release_handoff.py data/dist/loaf \
     --keep exports/release-handoff-fixture
 ```
 
-[Release workflow](../releases.md)
+[Release workflow](../loaf/releases.md)
 
 ## README test badges
 
-The README shows one badge per part, eight in all: Baseline, Slow, Docker,
+The README shows one badge per part, eight in all: Baseline, Extended, Docker,
 Network, CPU workflows, GPU workflows, Browser Workflow and Power loss. Each
 shows the latest recorded local date and time and the pass count of its part
 and links to the environment and results. Run `loaf test all --badges` to
 record a run of every part, or name the parts, such as `loaf test baseline
-slow --badges`. It generates the SVGs in `docs/badges/`, adds an entry with a
+extended --badges`. It generates the SVGs in `docs/badges/`, adds an entry with a
 group × part table to the [test run record](../records/testing.md) and updates
 the README links. Use `-v` to display individual results as usual. A badge
 counts whole parts: `--badges` takes part words only, without groups, test
@@ -569,7 +642,7 @@ names, runtime options, `last` or `failed`. A badge that says *not run yet*
 belongs to a part that no badge run has covered.
 
 The [GitHub Verify workflow](../../.github/workflows/verify.yml) runs
-`loaf test baseline slow` on Python 3.10, 3.11 and 3.13 and smoke-tests a wheel
+`loaf test baseline extended` on Python 3.10, 3.11 and 3.13 and smoke-tests a wheel
 on each. On Python 3.13 it runs `loaf setup test-packages` first, so the
 provisioner and runner tests run too, and builds the Debian package and
 installs it on Debian 12 and 13 (`loaf test test_debian`). A failed check does

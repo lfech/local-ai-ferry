@@ -14,7 +14,7 @@ The review reported 461 discovered tests with one skip and a passing overall res
 
 ## 2. P0 — Data integrity, recovery and critical failure modes
 
-- [x] **P0-01: Define backup and restore invariants.** Specify consistency, completeness, integrity, atomicity boundaries, permitted mutations, failure semantics and recovery guarantees. Define the authoritative state after every failure phase. Include existing destination data, fresh destinations and selective restore. Done 2026-12-27: Invariants per phase: [Transfer](../transfer.md#what-a-failure-leaves).
+- [x] **P0-01: Define backup and restore invariants.** Specify consistency, completeness, integrity, atomicity boundaries, permitted mutations, failure semantics and recovery guarantees. Define the authoritative state after every failure phase. Include existing destination data, fresh destinations and selective restore. Done 2026-12-27: Invariants per phase: [Transfer](../loaf/transfer.md#what-a-failure-leaves).
 - [ ] **P0-02: Produce a transfer failure-mode analysis.** Enumerate failure modes by operation phase, affected state, severity, detection, mitigation, recovery and verification evidence. Link all critical failure modes to tests.
 - [ ] **P0-03: Implement systematic interruption and fault-injection tests.** Exercise real filesystems and Docker resources where applicable, not only mocked calls: State 2026-12-27: full disk, read-only target, I/O errors, a stopped daemon and a failing rollback are tested on real filesystems and volumes (`test_transfer_failures`), and a medium that is removed during export and import. Files are flushed to the disk before they get their final name; `test_power_loss` resets a virtual machine during an import and an export. State 2027-01-01: the power loss check cuts at every named on-disk state of the import (9 events) and the export (5 events), detected with inotify inside the machine, in a small profile by default and with 8 added time cuts per transfer and 96 MiB in the full profile (`loaf test power-loss --full`, release); a renamed state fails its timing run. ([Power loss check](../specification/testing.md#power-loss-check))
   - [ ] Abrupt power loss or equivalent hard reset during backup and restore; distinguish process termination from true storage durability testing.
@@ -36,10 +36,10 @@ The review reported 461 discovered tests with one skip and a passing overall res
 
 ## 3. P0 — Security and isolation assurance
 
-- [x] **P0-08: Establish a threat model.** Define assets, adversaries, trust boundaries, privileges and attack surfaces: host installation, Docker socket/daemon, terminal workspaces, MCP tools, WebUI accounts, API credentials, backup archives, dependencies and external networking. Done 2026-12-27: [Threat model](../threat-model.md).
+- [x] **P0-08: Establish a threat model.** Define assets, adversaries, trust boundaries, privileges and attack surfaces: host installation, Docker socket/daemon, terminal workspaces, MCP tools, WebUI accounts, API credentials, backup archives, dependencies and external networking. Done 2026-12-27: [Threat model](../loaf/threat-model.md).
 - [ ] **P0-09: Verify privilege boundaries.** Test unauthorized host access, privilege escalation, container escape exposure, access to the Docker socket, unsafe mounts and cross-deployment interference. Document which guarantees are delegated to Docker, the host and upstream components.
 - [ ] **P0-10: Verify cross-account isolation.** Test workspace ownership, file and credential access, API authorization, terminal sessions, shared tools and persistent storage with multiple distinct accounts. Include negative authorization cases.
-- [ ] **P0-11: Establish the offline security contract.** Clearly distinguish offline functionality from network isolation. Verify absence of unauthorized egress in an externally enforced isolated test environment; exercise DNS, HTTP(S), tools, model pulls, telemetry and other relevant network paths. Document host firewall/network requirements rather than treating an application flag as an air-gap guarantee. State 2026-12-27: the contract is in the [threat model](../threat-model.md#what-offline-means); the test in an externally isolated environment is open.
+- [ ] **P0-11: Establish the offline security contract.** Clearly distinguish offline functionality from network isolation. Verify absence of unauthorized egress in an externally enforced isolated test environment; exercise DNS, HTTP(S), tools, model pulls, telemetry and other relevant network paths. Document host firewall/network requirements rather than treating an application flag as an air-gap guarantee. State 2026-12-27: the contract is in the [threat model](../loaf/threat-model.md#what-offline-means); the test in an externally isolated environment is open.
 - [ ] **P0-12: Protect backup secrets.** Inventory credentials and sensitive data in archives and logs; specify permissions, encryption-at-rest guidance or support, key handling, safe storage and restoration behavior. Test secret leakage and redaction.
 - [ ] **P0-13: Obtain independent security review.** Arrange review by a qualified reviewer independent of the implementation, including targeted penetration testing where appropriate. Track findings, remediation, retest evidence and residual risk. Do not equate automated scanning with penetration testing.
 
@@ -105,7 +105,7 @@ These are project-specific proposals, not certification requirements. Define the
 - [ ] **P1-16: Establish reproducible builds.** Pin toolchains, dependency versions and container image digests where feasible. Build identical release inputs independently and compare outputs; document unavoidable nondeterminism and platform-specific artifacts.
 - [ ] **P1-17: Produce dependency inventories and SBOMs.** Include Python packages, OS packages, container images and bundled components. Record version, source, digest and applicable license; include upstream components within the declared distribution scope. State 2026-12-27: `loaf-sbom.cdx.json` of each release covers the locked packages, upstream images and runtime; OS packages inside images and licenses are open.
 - [ ] **P1-18: Verify release authenticity and provenance.** Build on existing signed commits and attestations; verify artifact signatures/attestations and trust roots during download and offline handoff. Document key rotation and compromise handling.
-- [x] **P1-19: Automate vulnerability monitoring.** Scan dependencies, images and bundled packages; define severity thresholds, exception expiry and response workflow. Document how disconnected installations receive security updates. Done 2026-12-27: Dependabot and the workflow `vulnerability-scan.yml`; severity and offline updates in [Releases](../releases.md#inventory-and-vulnerabilities).
+- [x] **P1-19: Automate vulnerability monitoring.** Scan dependencies, images and bundled packages; define severity thresholds, exception expiry and response workflow. Document how disconnected installations receive security updates. Done 2026-12-27: Dependabot and the workflow `vulnerability-scan.yml`; severity and offline updates in [Releases](../loaf/releases.md#inventory-and-vulnerabilities).
 - [ ] **P1-20: Establish release evidence packages.** Archive commit SHA, configuration, test environment, exact artifact hashes, test results, coverage, known anomalies, SBOM, provenance and release approval. Provide a clear mapping from released artifacts to verification evidence.
 - [ ] **P1-21: Require independent release review where feasible.** Separate implementation and approval for critical changes; record review findings and closure. If staffing prevents independence, document the limitation rather than implying it exists.
 
@@ -137,13 +137,13 @@ These are project-specific proposals, not certification requirements. Define the
 ## 10. Review references and limitations
 
 - [LoAF repository](https://github.com/lfech/local-ai-ferry)
-- [Testing record](/docs/records/testing.md)
-- [Verification record](/docs/records/verification.md)
-- [Verification specification](/docs/specification/testing.md)
-- [Transfer documentation](/docs/transfer.md)
-- [Transfer implementation](/python-package/src/loaf/transfer.py)
-- [Transfer tests](/python-package/tests/test_transfer.py)
-- [Release handoff test](/python-package/tests/release_handoff.py)
+- [Testing record](testing.md)
+- [Verification record](verification.md)
+- [Verification specification](../specification/testing.md)
+- [Transfer documentation](../loaf/transfer.md)
+- [Transfer implementation](../../python-package/src/loaf/transfer.py)
+- [Transfer tests](../../python-package/tests/test_transfer.py)
+- [Release handoff test](../../python-package/tests/release_handoff.py)
 
 This backlog translates the preceding repository-based review into proposed work and acceptance criteria. The review did not independently execute the test suite, audit the complete source tree, measure coverage or perform penetration testing. Repository links point to the moving `main` branch; pin evidence to exact commits when completing the tasks. Reconcile this backlog with existing implementation and verification records before assigning work, so verified capabilities are credited rather than unnecessarily reimplemented.
 

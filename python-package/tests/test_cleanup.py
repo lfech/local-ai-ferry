@@ -139,6 +139,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.put(self.project / "data/tests/cache/power-loss.image", b"loaf-power-loss:0123456789ab\n")
         self.put(self.project / "data/tests/cache/browser.image", b"loaf-workflow-browser:ba9876543210\n")
         self.put(self.project / "data/tests/cache/other.image", b"loaf/luntu:latest\n")
+        self.put(self.project / "data/tests/cache/swift-cpu.image", b"loaf-test-swift-cpu:00112233aabb\n")
         kept = self.put(self.project / "data/tests/runtime_measurements.json", b"{}")
         docker = []
         real = subprocess.run
@@ -157,7 +158,8 @@ class CleanupTests(StockDefaultsTestCase):
             code, output = self.invoke()
         self.assertEqual(code, 0, output)
         self.assertEqual(docker, [["docker", "image", "rm", "loaf-workflow-browser:ba9876543210"],
-                                  ["docker", "image", "rm", "loaf-power-loss:0123456789ab"]])
+                                  ["docker", "image", "rm", "loaf-power-loss:0123456789ab"],
+                                  ["docker", "image", "rm", "loaf-test-swift-cpu:00112233aabb"]])
         self.assertFalse(model.exists())
         self.assertTrue(kept.is_file())
 

@@ -2,6 +2,7 @@
 	import { app, can, Loader, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
 	import SealBanner from '../../../lib/SealBanner.svelte';
+	import PinBanner from '../../../lib/PinBanner.svelte';
 	import Loading from '../../../lib/Loading.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { matches } from '../../../lib/util';
@@ -175,6 +176,7 @@
 		{/if}
 	{/snippet}
 	<SealBanner />
+	<PinBanner review />
 	{#if note}<p class="card small" role="status" data-testid="config-note">{note}</p>{/if}
 	{#if data && section}
 		<input class="find" type="search" bind:value={query} placeholder="Search {all.length} settings" aria-label="Search settings" autocomplete="off" spellcheck="false" data-testid="config-search" data-help="list.search" />

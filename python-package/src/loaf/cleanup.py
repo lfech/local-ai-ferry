@@ -25,9 +25,10 @@ PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env"}
 STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar")
 # What the end-to-end tests keep between runs: the browser workflow's models and, in NAME.image, the Docker images of the
-# power-loss machine and of the browser, which clean removes with the folder.
+# power-loss machine, of the browser and the test images of the worker images that Luntu can enable (the MS-SWIFT worker
+# in its CPU and CUDA variants, the document preparation), which clean removes with the folder.
 TEST_CACHE = Path("dist/tests/cache")
-TEST_IMAGE = re.compile(r"loaf-(power-loss|workflow-browser):[0-9a-f]{12}")
+TEST_IMAGE = re.compile(r"loaf-(power-loss|workflow-browser|test-swift-cpu|test-swift-cuda|test-dataprep):[0-9a-f]{12}")
 
 
 # A directory that is its own real path, not a symlink through it.

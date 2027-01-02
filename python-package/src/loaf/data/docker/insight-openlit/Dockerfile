@@ -7,7 +7,7 @@ FROM ${OPENLIT_CLICKHOUSE_IMAGE}
 COPY clickhouse-config.xml /etc/clickhouse-server/config.d/openlit.xml
 # Without the minute-long system.metric_log collection, the server stops within seconds.
 COPY system-logs.xml /etc/clickhouse-server/config.d/system-logs.xml
-COPY --chmod=0755 clickhouse-init.sh /docker-entrypoint-initdb.d/openlit-init.sh
+COPY clickhouse-init.sql /docker-entrypoint-initdb.d/openlit-init.sql
 
 # Keep the upstream license alongside the derived image.
 COPY LICENSE-APACHE-2.0.txt /usr/share/doc/loaf-openlit/LICENSE-APACHE-2.0.txt

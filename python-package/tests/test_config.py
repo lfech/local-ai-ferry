@@ -422,7 +422,7 @@ class ConfigTests(StockDefaultsTestCase):
             compose.repository_source(repository)
 
     # Only an enabled deb line pointing at the repository suppresses the generated source.
-    @optional("slow")
+    @optional("extended")
     def test_only_an_active_repository_uri_overrides_the_generated_source(self):
         repository = self.project / "mirror"
         repository.mkdir()
@@ -751,6 +751,61 @@ class ConfigCommandTests(unittest.TestCase):
         self.assertIn("openwebui.port = 3400", text)
         self.assertNotIn("openwebui.port = 3300", text)
 
+    # The image pins that an earlier release's first start stored (pins.py).
+    OLD_SWIFT = {"images.swift_image": "python:3.12-slim-bookworm", "images.swift_image_hash": "1a" * 32}
+
+    def pinned(self, facts=None, stored=None):
+        return (patch.object(cli.luntu, "stored_settings", return_value=self.OLD_SWIFT if stored is None else stored),
+                patch.object(cli.luntu, "pin_facts", return_value=facts or {}))
+
+    def test_list_names_the_image_pins_that_differ(self):
+        shipped = cli.pins.shipped_texts(False)
+        for facts, state in (({}, "(new pin)"), ({"pins_chosen": '["swift_image"]'}, "(your pin)")):
+            stored, chosen = self.pinned(facts)
+            with self.subTest(state=state), stored, chosen, redirect_stdout(io.StringIO()) as output:
+                cli.config_command(self.args, self.scope, self.compose, ["list"], timeout=300)
+            text = output.getvalue()
+            self.assertIn(f"Image pins that differ from loaf {assets.release_version()}:", text)
+            self.assertIn(f"  images.swift_image = python:3.12-slim-bookworm@sha256:{'1a' * 32}  ships "
+                          f"{shipped['images.swift_image']}@sha256:{shipped['images.swift_image_hash']}  {state}", text)
+            self.assertIn("Adopt or keep them on Luntu's Images page.", text)
+        stored, chosen = self.pinned(stored={"openwebui.port": "3400"})
+        with stored, chosen, redirect_stdout(io.StringIO()) as output:
+            cli.config_command(self.args, self.scope, self.compose, ["list"], timeout=300)
+        self.assertNotIn("Image pins", output.getvalue())
+
+    def test_status_names_only_offered_pins(self):
+        args = SimpleNamespace(dry_run=False, cpu=True, attach=False, mode="status")
+        for facts, shown in (({}, True), ({"pins_chosen": '["swift_image"]'}, False)):
+            stored, chosen = self.pinned(facts)
+            with self.subTest(shown=shown), stored, chosen, patch.object(cli, "report_settings"), \
+                    patch.object(cli.readiness, "check", return_value=True), redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(cli.status_command(args, self.scope, compose=self.compose, steps=[]), 0)
+            line = f"Image pins  1 new in loaf {assets.release_version()}, not adopted: MS-SWIFT worker (Luntu > Images)"
+            self.assertEqual(line in output.getvalue().splitlines(), shown)
+
+    def test_build_names_the_new_pin_and_refuses_a_worker_base_of_another_python(self):
+        args = SimpleNamespace(dry_run=True, with_apt_repos=False, mode="build", no_cache=False)
+        stored, chosen = self.pinned()
+        old = config.Settings(**{**vars(self.settings), "swift_image": "python:3.12-slim-bookworm", "swift_mode": "cpu"})
+        scope = cli.Scope(self.project, self.config_dir, None, self.layers, old, "loaf-demo", "demo", False)
+        with stored, chosen, patch.object(cli, "execute_plan") as executed, patch.object(cli.subprocess, "run") as run, \
+                redirect_stdout(io.StringIO()) as output, \
+                self.assertRaisesRegex(config.ConfigError, r"cannot build on python:3.12-slim-bookworm \(\[images\] "
+                                                           r"swift_image\): its packaged hash locks are CPython 3.14"):
+            cli.build_command(args, scope, self.compose, ["swift"])
+        executed.assert_not_called()
+        run.assert_not_called()
+        self.assertIn("Note: MS-SWIFT worker builds on python:3.12-slim-bookworm ([images] swift_image), not on "
+                      f"{cli.pins.shipped_texts(False)['images.swift_image']} that loaf", output.getvalue())
+        # The cuda variant builds on the vLLM image, whose Python loaf does not know.
+        cuda = cli.Scope(self.project, self.config_dir, None, self.layers, config.Settings(
+            **{**vars(old), "swift_mode": "cuda"}), "loaf-demo", "demo", False)
+        stored, chosen = self.pinned()
+        with stored, chosen, patch.object(cli, "execute_plan") as executed, redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.build_command(args, cuda, self.compose, ["swift"]), 0)
+        executed.assert_called_once()
+
     def test_config_only_lists_and_rejects_editing(self):
         for operands in (["set", "openwebui.port=3300"], ["apply"], ["ui-2-cli"], ["cli-2-ui"], ["list", "extra"]):
             with self.subTest(operands=operands), redirect_stdout(io.StringIO()), \
@@ -910,13 +965,22 @@ class StoreBackendReadTests(unittest.TestCase):
         self.addCleanup(luntu.clear_settings_cache)
         with patch.object(luntu, "volume_exists", return_value=True), \
                 patch.object(luntu, "remote") as remote:
-            current, older = MagicMock(), MagicMock()
-            current.stored.side_effect = luntu.store.StoreError("unknown method")
+            current, reader, older = MagicMock(), MagicMock(), MagicMock()
+            current.probe.side_effect = luntu.store.StoreError("unknown method")
+            reader.stored.side_effect = luntu.store.StoreError("unknown method")
             older.settings.return_value = {"webui.port": "3210"}
-            remote.side_effect = [current, older]
+            remote.side_effect = [current, reader, older]
             self.assertEqual(luntu.stored_settings(project, "probe"), {"webui.port": "3210"})
             self.assertEqual(remote.call_args_list, [call(project, "probe", readonly=True),
-                                                     call(project, "probe")])
+                                                     call(project, "probe", readonly=True), call(project, "probe")])
+            # An image without the probe has no facts about image pins.
+            self.assertEqual(luntu.pin_facts(project, "probe"), {})
+        luntu.clear_settings_cache(project, "probe")
+        with patch.object(luntu, "volume_exists", return_value=True), \
+                patch.object(luntu, "remote") as remote:
+            remote.return_value.probe.side_effect = luntu.store.StoreError("unknown method")
+            remote.return_value.stored.return_value = {"webui.port": "3211"}
+            self.assertEqual(luntu.stored_settings(project, "probe"), {"webui.port": "3211"})
 
     def test_stored_settings_uses_the_read_only_backend_and_missing_volume_is_none(self):
         from loaf import luntu
@@ -932,10 +996,14 @@ class StoreBackendReadTests(unittest.TestCase):
         luntu.clear_settings_cache(project, "probe")
         with patch.object(luntu, "volume_exists", return_value=True), \
                 patch.object(luntu, "remote") as remote:
-            remote.return_value.stored.return_value = {"openwebui.port": "3210"}
+            remote.return_value.probe.return_value = {"settings": {"openwebui.port": "3210"},
+                                                      "facts": {"pins_chosen": "[\"swift_image\"]"}}
             self.assertEqual(luntu.stored_settings(project, "probe"), {"openwebui.port": "3210"})
+            self.assertEqual(luntu.pin_facts(project, "probe"), {"pins_chosen": "[\"swift_image\"]"})
             remote.assert_called_once_with(project, "probe", readonly=True)
             self.assertTrue(luntu.has_store(project, "probe"))
+        luntu.clear_settings_cache(project, "probe")
+        self.assertNotIn((str(project), "probe"), luntu._PIN_FACTS_CACHE)
 
 
 class FormerExportListTests(unittest.TestCase):

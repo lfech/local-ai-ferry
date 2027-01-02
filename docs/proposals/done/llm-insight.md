@@ -1,7 +1,7 @@
 # Live model research and insight: summary
 
 Summary · 3–5 December 2026 · branch `llm-research` → `local-ai-ferry-research` ·
-[Research guide](../../research.md) · [Insight guide](../../insight.md) ·
+[Research guide](../../luntu/research.md) · [Insight guide](../../loaf/insight.md) ·
 [Development record](../../records/development.md) · [Verification record](../../records/verification.md) ·
 Next proposal: [research and adaptation platform](llm-research/README.md)
 
@@ -105,7 +105,7 @@ research runs are observable in browser dashboards.
   insight and login profiles, `loaf/research` image, archive types `research`, `research-runs`,
   `insight-langfuse`, `insight-openlit` and `login`; `testing.md` lacks the research gate. Needs the author's
   edit; the login part is drafted in the [login service proposal](../rejected/login-service.md).
-- **AGENTS.md documentation map** has no rows for [research](../../research.md) and [insight](../../insight.md).
+- **AGENTS.md documentation map** has no rows for [research](../../luntu/research.md) and [insight](../../loaf/insight.md).
 - **Dashboard access.** Restrict Langfuse, and OpenLIT if chosen, to administrators, for example through a
   Rauthy group on their clients. Today every login account is a Langfuse viewer of all traces.
 - **Licences.** GPU chat recipe after a license review (candidates: Qwen2.5-7B-Instruct with the

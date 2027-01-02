@@ -1,7 +1,7 @@
 # Lotse in Luntu: layout in the workflow and drafted specification
 
 [Project overview](../../README.md) · [Advanced training](advanced-training.md) ·
-[Requirements](../specification/requirements.md#9-research) · [Research guide](../research.md#trainings-and-their-stages)
+[Requirements](../specification/requirements.md#9-research) · [Research guide](../luntu/research.md#trainings-and-their-stages)
 
 2026-12-31 · **System engineer decision and drafted specification wording.** The author approved the wording on
 2027-01-01; it is in `requirements.md` section 9.5 (LTS-1 to LTS-11) with the amendments, with four changes: LTS-2 and
@@ -802,7 +802,7 @@ share files. U5 goes to an infrastructure developer. No package changes `require
 **U4 — Switches and states in Configuration.**
 
 - *Files:* `config.py`, `controls.py`, `system.py`, `lotse.py` (`report`), `cli.py` (the environment), `data/config/luntu.ini`,
-  `data/compose.yml`; `routes/system/config/+page.svelte`, `web/src/lib/system.ts`, `web/mock/system.mjs`; `docs/configuration.md`;
+  `data/compose.yml`; `routes/system/config/+page.svelte`, `web/src/lib/system.ts`, `web/mock/system.mjs`; `docs/loaf/configuration.md`;
   `tests/test_lotse.py`, `tests/luntu_browser.py`.
 - *Accepted when* the switches are greyed while Lotse is off, a switch turned on for a planned backend shows its
   sentence, a change recreates only Luntu and its runner, the settings table test of `test_documentation` passes, and a

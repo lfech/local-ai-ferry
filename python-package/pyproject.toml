@@ -85,6 +85,7 @@ loaf = [
     "data/lotse/lotse/shims/*.py",
     "data/packaging/debian/*",
     "data/docker/insight-openlit/*.xml",
+    "data/docker/insight-openlit/*.sql",
     "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",
     "data/docker/insight-openlit-app/*.js",
     # Only release builds add the standalone executable, which backups carry.
@@ -93,7 +94,8 @@ loaf = [
     # holds the files.
     "data/config/model-examples/*.ini",
     "data/README.md",
-    "data/docs/*.md",
+    "data/docs/loaf/*.md",
+    "data/docs/luntu/*.md",
     "data/docs/specification/requirements.md",
     "data/docs/specification/testing.md",
     "data/docs/examples/*",

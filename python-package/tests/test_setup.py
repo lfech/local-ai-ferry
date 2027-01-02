@@ -196,7 +196,7 @@ class SetupTests(StockDefaultsTestCase):
             compose.assert_not_called()
             actions["install_venv"].assert_not_called()
             self.assertIn("apt-get failed (exit 7)", errors.getvalue())
-            self.assertIn("docs/debian.md", errors.getvalue())
+            self.assertIn("docs/loaf/debian.md", errors.getvalue())
 
     # An install dry run creates no virtualenv, files or lock.
     def test_install_dry_run_creates_no_environment_or_lock(self):

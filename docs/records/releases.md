@@ -1,5 +1,24 @@
 # Releases of Local AI Ferry
 
+## 2027-01-02 — Local AI Ferry v0.18.0
+
+Lotse arrives in Luntu as an optional training backend, off by default: a module panel in the training step and a
+"Trained by" row choose MS-SWIFT, TRL or the Lotse engine per step, and checks refuse a step that its backend cannot run.
+Every image moves to its latest official release, among them Ollama 0.40.26, Open Terminal 0.19.5 and ClickHouse 26.12,
+and the vulnerability check fails on every finding that an update fixes. After an upgrade, Luntu asks which new image
+versions to adopt, at sign-in and on the Images and Configuration pages, and the CLI names them. Ollama keeps its GPU
+kernel cache, so the first answer after a restart takes seconds. One runtimes file gives the progress bars their
+estimates. `loaf test` selects parts and groups with words, builds the test images in their own step, and runs the
+baseline in about 70 s; the power-loss check takes about 3.5 minutes instead of 86. The guides moved to `docs/loaf`,
+`docs/luntu` and `docs/lotse`.
+
+Fixed: an evaluation did not start because its model name was refused; the time limit of terminal commands; OpenLIT's
+ClickHouse on the image without a shell; the common licenses in the Debian copyright file.
+
+Changed: adopt the new image versions in Luntu before `loaf build`; the `run_*_tests` settings are gone, `loaf test --cpu`
+is `loaf test cpu` and the part `slow` is `extended`; Luntu reads Lotse manifests of format 3 only.
+[Upgrade](../loaf/upgrade.md)
+
 ## 2026-12-28 — Local AI Ferry v0.17.0
 
 An import now adds to a host that already has data: research models and downloaded datasets that the host lacks arrive beside
@@ -31,7 +50,7 @@ Changed: archives have format 7, encrypted ones 8, and exports of v0.16 import o
 `[transfer] default_export` replaces the lists of default types; the first `loaf setup` after the upgrade downloads the
 installers again, or records the present cache with `--accept-cache`; restoring accounts in Luntu, also with projects, needs
 the permission *Manage users*.
-[Exports and imports](../transfer.md) · [Upgrade](../upgrade.md)
+[Exports and imports](../loaf/transfer.md) · [Upgrade](../loaf/upgrade.md)
 
 ## 2026-12-28 — Local AI Ferry v0.16.1
 
@@ -51,15 +70,15 @@ shows the saved export password once with each export that it encrypts, and `loa
 
 Changed: a restore in Luntu and `loaf import --replace` add chat models and no longer delete those that the export lacks
 (`--delete` does); the default export holds every part, also trainings and the research worker; the containers are `luntu-ui` and `luntu-gate`; the example model lists have no `models.` in their names; a new
-host without internet needs `loaf run offline` once. [Encrypted exports](../transfer.md#encrypted-exports) ·
-[Threat model](../threat-model.md)
+host without internet needs `loaf run offline` once. [Encrypted exports](../loaf/transfer.md#encrypted-exports) ·
+[Threat model](../loaf/threat-model.md)
 
 ## 2026-12-23 — Local AI Ferry v0.15.0
 
 Luntu stays usable with many trainings, checkpoints, models and exports: pages start with what is running and what can be
 done, and their lists below have a search and pages. New are the page of all trainings, the three-step Publish to Chat, the
 Help tool (`?` or `F1`) that explains the next clicked element, info symbols and a searchable guide. Releases no longer
-attach a source archive of their own; GitHub and Gitea offer the one of the tag. [Research guide](../research.md#find-your-way-in-luntu)
+attach a source archive of their own; GitHub and Gitea offer the one of the tag. [Research guide](../luntu/research.md#find-your-way-in-luntu)
 
 ## Unreleased — `llm-research` branch
 
@@ -67,7 +86,7 @@ Adds request-scoped LoRA experiments on Ollama's serving runner and the local
 research controller. OpenLIT is the default dashboard, with administrator-only
 browser access. Langfuse is off by default and remains available for archive
 migration. Research configuration, runs and telemetry stores have separate
-backup types. [Research guide](../research.md) · [Langfuse migration](../insight.md)
+backup types. [Research guide](../luntu/research.md) · [Langfuse migration](../loaf/insight.md)
 
 ## 2026-12-04 06:53 CET — Local AI Ferry v0.11.0
 

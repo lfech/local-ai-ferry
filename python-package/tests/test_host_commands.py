@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from loaf import accounts, activity, cli, config, dockeraccess, interrupts, luntu, resources, store, training, transfer
+from loaf import accounts, activity, cli, config, dockeraccess, interrupts, luntu, pins, resources, store, training, transfer
 from tests import StockDefaultsTestCase
 
 ADMIN = {"id": "admin", "name": "admin", "permissions": list(accounts.ALL), "blocked": False}
@@ -428,6 +428,34 @@ class FormerReleaseTests(HostCase):
         database.set_facts({cli.REPORTED_SETTINGS: "broken"})
         self.assertIn("9999", self.report())
 
+    # IMG-4: run and restart name each new pin of a release once; a pin of a later release is named again.
+    def test_a_start_names_each_new_image_pin_once(self):
+        database = store.Store(str(self.project / "loaf.db"))
+        self.addCleanup(database.close)
+        luntu.remote.return_value = database
+        scope = SimpleNamespace(project_dir=self.project, namespace="loaf", layer_dirs=(), system_mode=False)
+        worker = {"image": "swift", "name": "swift_image", "field": "swift_image", "label": "MS-SWIFT worker",
+                  "current": "python:3.12-slim", "shipped": "python:3.14-slim", "state": pins.OFFERED}
+        own = {**worker, "field": "webui_image", "label": "Open WebUI", "state": pins.OWN}
+        entries = [worker, own]
+
+        def report():
+            with patch.object(cli, "pin_report", return_value=entries), redirect_stderr(io.StringIO()) as errors:
+                cli.report_new_pins(scope)
+            return errors.getvalue()
+
+        first = report()
+        self.assertIn("ships new image pins for MS-SWIFT worker.", first)
+        self.assertNotIn("Open WebUI", first)
+        self.assertEqual(report(), "")
+        entries[0] = {**worker, "shipped": "python:3.15-slim"}
+        self.assertIn("MS-SWIFT worker", report())
+        self.assertEqual(report(), "")
+        database.set_facts({cli.REPORTED_PINS: "broken"})
+        self.assertIn("MS-SWIFT worker", report())
+        entries[0] = {**worker, "state": pins.KEPT}
+        self.assertEqual(report(), "")
+
     def test_a_difference_that_cannot_be_recorded_is_not_printed_and_fails_nothing(self):
         self.stored = {"webui.port": "9999", "openwebui.port": "8818"}
         self.database.facts.return_value = {}
@@ -446,8 +474,10 @@ class FormerReleaseTests(HostCase):
             with patch.object(cli, "start_luntu", side_effect=error or (lambda args, scope, *_, **__: scope)), \
                     patch.object(luntu, "in_guard", return_value=guard), patch.object(cli, "remember_run"), \
                     patch.object(cli, "running_services", return_value=set()), \
-                    patch.object(cli, "report_unused_settings") as report:
-                return self.invoke(*arguments)[0], report.call_count
+                    patch.object(cli, "report_unused_settings") as report, patch.object(cli, "report_new_pins") as pins:
+                code = self.invoke(*arguments)[0]
+                self.assertEqual(pins.call_count, report.call_count)
+                return code, report.call_count
         self.assertEqual(start("run", "luntu"), (0, 1))
         self.assertEqual(start("restart", "luntu"), (0, 1))
         self.assertEqual(start("run", "luntu", "--dry-run"), (0, 0))
@@ -570,7 +600,7 @@ class BareRunTests(HostCase):
                 patch.object(cli, "service_plan", return_value=[]) as plan, patch.object(cli, "prepare_services"), \
                 patch.object(cli, "missing_images", return_value=[]), patch.object(transfer, "recover_import"), \
                 patch.object(cli, "running_services", return_value=set()), patch.object(cli, "report_unused_settings"), \
-                patch.object(cli, "record_cpu"), patch.object(cli.acceleration, "overlay", return_value=None):
+                patch.object(cli, "report_new_pins"), patch.object(cli, "record_cpu"), patch.object(cli.acceleration, "overlay", return_value=None):
             code, output, errors = self.invoke(*arguments)
         self.assertEqual(code, 0, errors)
         self.written = [call.args[0]["last_run"] for call in facts.set_facts.call_args_list if "last_run" in call.args[0]]

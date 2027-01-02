@@ -12,7 +12,7 @@ import shutil
 import socket
 from typing import Any, Sequence
 
-from . import accounts, assets, config, controls, insight, inventory, lotse, luntu, models, packagelocks, services, store, training, transfer
+from . import accounts, assets, config, controls, insight, inventory, lotse, luntu, models, packagelocks, pins, services, store, training, transfer
 from .engine import Engine, EngineError
 from .store import RemoteStore, Store
 from .typed import present
@@ -265,6 +265,12 @@ class View:
     def defaults(self) -> dict[str, str]:
         return config.layer_texts(assets.config_dir(), system=self.scope.system_mode)
 
+    # The image pins that differ from those that this release ships: offered (new), own or kept.
+    def pins(self) -> dict:
+        defaults = self.defaults()
+        return {"release": assets.release_version(),
+                "report": pins.report({**defaults, **self.texts}, defaults, self.store.facts())}
+
     # Which settings cannot be saved, and what saving and applying them would do.
     def check(self, changes: dict[str, str]) -> dict:
         try:
@@ -308,6 +314,7 @@ class View:
     # --- Images ---
     def images(self, building: Sequence[str] = ()) -> dict:
         defaults = self.scope.load(self.defaults())
+        report = self.pins()["report"]
         entries = []
         for image in services.IMAGES:
             found = [self.engine.image(tag) for tag in image.tags(self.namespace)]
@@ -333,6 +340,8 @@ class View:
                 "size": max((entry["Size"] for entry in found if entry), default=None), "time": max((time for time in map(utc, times) if time), default=None),
                 "state": "building" if image.id in building else "ready" if ready else "missing",
                 "needed": image.needed(self.settings), "delete": any(found) and keeper is None, "reason": keeper,
+                "pins": [{key: entry[key] for key in ("field", "label", "current", "shipped", "state")}
+                         for entry in report if entry["image"] == image.id],
                 **({"variants": self.variants(image.id in building)} if image.id == "swift" else {})})
         leftovers = self.leftovers()
         cache = self.engine.build_cache()

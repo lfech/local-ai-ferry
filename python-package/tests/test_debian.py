@@ -10,8 +10,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 
-from loaf import assets
-from loaf.testing import Precondition
+from loaf import assets, testing
+from loaf.testing import Precondition, TestImage, images
 from loaf.testgroups import optional
 from tests import ROOT, TESTS_DIR
 from tests.docker_support import DOCKER_ENGINE, command
@@ -51,6 +51,13 @@ def dependency_image(base: str, tag: str) -> str:
             input=f"FROM {base}\nENV DEBIAN_FRONTEND=noninteractive\n"
                   f"RUN apt-get update -qq && {install} && rm -rf /var/lib/apt/lists/*\n")
     return tag
+
+
+# The dependency image of each Debian release for this run, which loaf test builds before the suites and removes after.
+DEBIAN_IMAGES = {base: TestImage(f"Debian {base.split(':')[1]} dependencies",
+                                 lambda tag, base=base: dependency_image(base, tag),
+                                 tag=f"loaf-test-debian:{base.split(':')[1]}-{testing.RUN_TAG}")
+                 for base in ("debian:12-slim", "debian:13-slim")}
 
 
 # PKG-1, PKG-3, PKG-5, CFG-6
@@ -95,7 +102,7 @@ class DebianPackageTests(unittest.TestCase):
                      "./usr/lib/python3/dist-packages/loaf/data/config/luntu.ini",
                      "./usr/lib/python3/dist-packages/loaf/data/config/cli.ini",
                      "./usr/lib/python3/dist-packages/loaf/data/standalone/loaf",
-                     "./usr/lib/python3/dist-packages/loaf/data/docs/installation.md"):
+                     "./usr/lib/python3/dist-packages/loaf/data/docs/loaf/installation.md"):
             self.assertIn(path, files)
         self.assertNotIn("./etc/loaf/config.ini", files)
         self.assertNotIn("__pycache__", files)
@@ -118,19 +125,18 @@ class DebianPackageTests(unittest.TestCase):
                          command(["dpkg-deb", "--contents", str(self.package)]).count("\n"))
 
     # Install, upgrade, remove, reinstall and purge the package in clean Debian 12 and 13 containers.
+    @images(*DEBIAN_IMAGES.values())
     def test_package_installs_runs_and_purges_on_debian_12_and_13(self):
         # The host's Docker client, if it runs in the container, shows the message for an unreachable daemon.
         client = shutil.which("docker")
         mounts = ["--mount", f"type=bind,source={Path(client).resolve()},target=/opt/docker-cli/docker,readonly"] \
             if client else []
         def check(image):
-            tag = f"loaf-test-debian:{image.split(':')[1]}-{os.getpid()}"
-            self.addCleanup(subprocess.run, ["docker", "image", "rm", tag], capture_output=True)
             return command([
                 "docker", "run", "--rm", "--pull", "never",
                 "--mount", f"type=bind,source={self.output},target=/deb,readonly",
                 "--mount", f"type=bind,source={TESTS_DIR / 'debian_package_checks.sh'},target=/checks.sh,readonly",
-                *mounts, dependency_image(image, tag), "sh", "/checks.sh",
+                *mounts, DEBIAN_IMAGES[image].ensure(self), "sh", "/checks.sh",
             ], timeout=900)
 
         with ThreadPoolExecutor(max_workers=2) as workers:

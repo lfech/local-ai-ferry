@@ -36,11 +36,6 @@
         <ttl>event_date + INTERVAL 7 DAY DELETE</ttl>
     </query_log>
 
-    <!-- Configure system log levels -->
-    <system_log>
-        <level>warning</level>
-    </system_log>
-
     <!-- Reduce metric log verbosity -->
     <metric_log>
         <collect_interval_milliseconds>60000</collect_interval_milliseconds>

@@ -9,6 +9,42 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-02 03:40 CET — v0.18.0: all test parts on the release working tree, fixes of the run, test images
+
+- Scope: the v0.18.0 release state (Lotse in Luntu, test selection and faster end-to-end tests, latest upstream images,
+  the image pin notice, the docs under `docs/loaf`, `docs/luntu` and `docs/lotse`), plus the fixes of this run and the
+  `Test images` step of `loaf test` (VER-4, [proposal](../proposals/test-images.md)).
+- Environment: WSL2, Python 3.13.2 (`data/.venv`), NVIDIA RTX 4070 Ti SUPER; a fresh local deployment from `loaf build`
+  of the release commit's working tree. The tests ran against that working tree and these locally built images, not
+  against the release artifacts (wheel, standalone executable, Debian package).
+- Observed: `loaf test all --badges` (2027-01-02 02:10, [test record](testing.md)) ran 1879 cases in 1 h 39 min: 1873
+  passed, 2 skipped, 2 failed. After the fixes below, only the affected tests were rerun: 225 tests of the touched
+  modules (native accounts, restore destinations, Docker, config, gate, documentation, package, readiness, deployment)
+  and, after the `loaf test` change, 488 tests of the changed runner and test modules, `loaf test docker test_debian`
+  (7/7, both images from the build cache before the suite) and `loaf test network test_mcpo` (6/6). `loaf test`
+  (baseline) passed 1709 of 1709. ruff and both mypy runs are clean. The Docker and Baseline badges and the record
+  were updated by hand for these reruns.
+- Findings: ClickHouse 26.12 has no shell and refuses unknown settings, so OpenLIT's ClickHouse never became healthy:
+  its schema is now SQL for `clickhouse docker-init`, the health check uses `clickhouse local`, and OpenLIT's former
+  `system_log` block is gone. The offline wheel check backed up the tests folder instead of the checkout, so it fell
+  back to the requirements of an installed Debian package; it backs up the checkout now.
+- Findings on the runtimes: the ETA came from 102 entries measured before the faster tests (power loss 86 min instead
+  of about 3.5 min) and from image builds after a cleared build cache (browser `test_1` 1030 s instead of 54 s). Stale
+  entries are now replaced by their next sample, and images build in their own step after the baseline.
+- Skips: the ROCm recipe (`ollama/ollama:0.40.26-rocm` not pulled) and the schema of the worker image (`loaf/swift:rx`
+  not present). Not run: `--fresh-runtimes` for the cpu, gpu, browser and power-loss parts, and a cold build of the
+  kept swift and dataprep test images; AMD hardware.
+
+## 2027-01-01 23:50 CET — License review of the images and the release build (moved from the guides)
+
+- Scope: the assessment in [Commercial use](../loaf/commercial-use.md) (release build: standalone executable, wheel,
+  Debian package; release workflow; default deployment recipes; locally built images) and the hand-over reading in
+  [Images and licenses, section 4](../loaf/images.md#4-passing-images-on-what-to-do-and-what-to-leave-out).
+- Checked on 2027-01-01 against Local AI Ferry v0.18.0 and its images, as the guides stated until this entry (commits
+  `f7d7e25` and `9e70701`). Not checked: `loaf/ollama` in `full` mode and the ROCm variant.
+- The guides no longer name a release or date; this record does. Repeat the review when a pin or a recipe changes
+  the image contents, and add an entry here.
+
 ## 2026-12-29 03:23 CET — Count of the running commands beside Activity
 
 - Scope: the number beside Activity in the sidebar. Environment: Node 24.24.0 and Playwright containers, no network, fixture server.
@@ -339,7 +375,7 @@ Older entries use the current command and project names in examples.
 - `tests.test_requirements` passed (15 tests) after updating the stale setting names and the RES-1/RUI-1 statements
   in `docs/specification/requirements.md`.
 - A grep of current guides found no `[webui]`, `[terminal_server]`, `[web_search]`, `[research.training]`,
-  `[research.ui]` or `[insight.*]` setting references outside the intentional rename table in `docs/upgrade.md`.
+  `[research.ui]` or `[insight.*]` setting references outside the intentional rename table in `docs/loaf/upgrade.md`.
 - No Docker, GPU, browser or badge run was performed; `docs/records/testing.md` was left unchanged.
 
 ## 2026-12-22 09:20 CET — Configuration moves into Luntu's settings database

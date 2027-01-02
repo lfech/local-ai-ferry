@@ -3,6 +3,11 @@
 [Project overview](../../README.md) · [Lotse in Luntu](lotse-in-luntu.md) · [Next milestone](next-milestone.md) ·
 [Test selection](test-selection.md)
 
+**Status (2027-01-01, after v0.18.0):** partly done, differently than planned. Lotse's documentation is in
+[`docs/lotse/`](../lotse/README.md); its Python package stays vendored in `python-package/src/loaf/data/lotse/`; the
+GitHub repository is archived, not deleted. The history import, the `lotse/` folder and the engine's move are open.
+[What was done and what is left](#status-after-v0180)
+
 2027-01-01 · **System engineer decision, for the author's review.** The decisions below are the system engineer's.
 None of them changes the specification or an author decision; where one would have to change, it is listed under
 [questions](#questions-for-the-author) with a default. **V** = verified in the trees or at a cited source, **A** =
@@ -162,7 +167,7 @@ Owner per step: team lead unless named. Each step has its check; stop at a faile
    `mock/lotse-manifest.json` equals `python -m lotse manifest`. If setuptools does not follow the directory link,
    stop and return to the system engineer (fallback: copy in a `build_py` step).
 10. **Fix paths** (documentation writer, explorer for the inventory): `grep -rn "/prj/lotse\|vendor-lotse\|release.json"`
-    outside `lotse/docs/records`, `lotse/docs/reports` and `lotse/data`; update AGENTS.md, `docs/research.md`,
+    outside `lotse/docs/records`, `lotse/docs/reports` and `lotse/data`; update AGENTS.md, `docs/luntu/research.md`,
     `lotse-in-luntu.md`, `next-milestone.md` (F2 and L3 change: no vendoring, Lotse tags become `lotse-vX.Y.Z` in
     loaf), Lotse's README and proposals. Records and reports keep their historical paths; a one-line note in
     `lotse/README.md` says that `/prj/lotse/…` in them now means `lotse/…`, and how to read the older history.
@@ -204,3 +209,22 @@ Owner per step: team lead unless named. Each step has its check; stop at a faile
   `lotse/python-package/src/lotse/__init__.py` and tag `lotse-vX.Y.Z` in loaf; or let Lotse follow loaf's version.
 - **Q8 Unsigned commits.** If gpg is locked, may steps 2, 3 and 6 commit unsigned (`-c commit.gpgsign=false`)?
 - **Q9 Rust in CI.** Add `cargo test --release` to `verify.yml` (time not yet measured, **A**: a few minutes)?
+
+## Status after v0.18.0
+
+Recorded 2027-01-01 with the docs reorganization of v0.18.0. It changes none of the decisions above; it says where
+the tree stands, so that the steps can resume from there.
+
+| Item of this plan | State |
+| --- | --- |
+| Lotse's docs and README in loaf | Done in another place: `docs/lotse/` instead of `lotse/docs/`, next to `docs/loaf/` and `docs/luntu/`. The pages are copied from the working tree of the Lotse repository at commit `fc7f5f9`, with its uncommitted changes to `README.md` and `issues/resolutions.md` and the new proposal `knowledge-gain.md`. Links to pages now point inside `docs/lotse/`, links to Python modules to the vendored copy, and links to other repository files to the archived repository at that commit. A note at the top of [Lotse's README](../lotse/README.md) says so. |
+| Python package | Not moved. v0.18.0 ships the vendored copy in `python-package/src/loaf/data/lotse/`, pinned by `release.json` and written by `scripts/vendor-lotse.py` (section 4 stays open). |
+| Rust engine, scripts, examples, tests | Not moved; they remain in the archived repository and in the local checkout. |
+| History (`git subtree add`, section 3) | Not done. |
+| Repository `lfech/lotse` (Q4) | Archived and private, not deleted (author, 2027-01-01). Its data stays in the local checkout's `data/` (about 58 GB), outside loaf. |
+| Licenses (the author's "merge the files like licenses") | Open: Lotse's `LICENSE.txt` and `THIRD_PARTY_NOTICES.txt` are linked from its README at the archived commit, not merged into loaf's files. |
+
+Next, when the author resumes this plan: section 6 from step 2 on. Steps 1, 3 and the `lotse-integration` branch
+no longer apply, because that branch is merged into `main`; the import (step 6) then targets `main`, and step 8 keeps
+the docs in `docs/lotse/` instead of `lotse/docs/`. Step 14 is replaced by the archive.
+

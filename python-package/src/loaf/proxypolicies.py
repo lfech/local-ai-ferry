@@ -6,7 +6,7 @@ networks are refused. The values that decide about host paths come from the prox
 loaf sets, never from the client.
 
 The guard's policy is narrower than the raw socket, not a complete boundary: the guard may build and load images, also
-the one that the proxies run, and writes the project folder. docs/threat-model.md names what remains.
+the one that the proxies run, and writes the project folder. docs/loaf/threat-model.md names what remains.
 """
 
 from __future__ import annotations

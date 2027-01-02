@@ -122,7 +122,7 @@ x-terminal-secrets: &terminal-secrets
 
 # A Docker socket proxy (loaf/dockerproxy.py): these services alone mount the host's Docker socket. Each serves one client
 # through a socket in a volume that only the two mount, without a network. Root owns the host's socket; group 1000 is the
-# client's, which opens the proxy's socket (SYS-6, docs/threat-model.md).
+# client's, which opens the proxy's socket (SYS-6, docs/loaf/threat-model.md).
 x-docker-proxy: &docker-proxy
   scale: 1
   image: loaf/luntu:${LOAF_NAMESPACE:-latest}
@@ -428,7 +428,6 @@ services:
     environment:
       CLICKHOUSE_USER: default
       CLICKHOUSE_PASSWORD_FILE: /run/secrets/openlit-clickhouse
-      CLICKHOUSE_DATABASE: openlit
       # The entrypoint runs the init scripts only on an empty volume. Leaving this unset skips the temporary
       # server on later starts, which otherwise delays OpenLIT by about a minute.
     volumes:
@@ -441,7 +440,9 @@ services:
           subpath: secrets/clickhouse
     networks: [insight-openlit]
     healthcheck:
-      test: [CMD-SHELL, 'clickhouse-client --host=insight-openlit-clickhouse --user=default --password="$$(cat /run/secrets/openlit-clickhouse)" --query="SELECT 1"']
+      # The image has no shell: clickhouse local signs in over HTTP with the password file. The service name, not
+      # localhost, so the temporary server of the first start, which listens only on localhost, does not count.
+      test: [CMD, clickhouse, local, --query, "SELECT * FROM url('http://insight-openlit-clickhouse:8123/?query=SELECT%201', 'LineAsString', headers('X-ClickHouse-User'='default', 'X-ClickHouse-Key'=file('/run/secrets/openlit-clickhouse')))"]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -622,7 +623,7 @@ services:
           subpath: secrets/guard
       # The project and its settings folder at their own paths, which Compose and the daemon resolve on the host. Of the
       # project only the settings and the folders below are writable: a checkout and its data/.venv are code that the
-      # owner runs (docs/threat-model.md).
+      # owner runs (docs/loaf/threat-model.md).
       - type: bind
         source: ${LOAF_PROJECT_DIR:-/nonexistent}
         target: ${LOAF_PROJECT_DIR:-/nonexistent}
@@ -667,7 +668,7 @@ services:
   # The command guard's Docker socket proxy: it forwards the guard's calls for this deployment only and refuses privileged
   # containers, host namespaces, foreign resources and host paths outside the folders below, which it sees read-only to
   # refuse links that lead out of them (loaf/proxypolicies.py). Only the host's loaf creates it: the guard cannot replace
-  # its own connection. docs/threat-model.md names what a taken-over guard can still do.
+  # its own connection. docs/loaf/threat-model.md names what a taken-over guard can still do.
   luntu-guard-proxy:
     <<: *docker-proxy
     profiles: [luntu]

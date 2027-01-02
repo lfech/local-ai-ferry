@@ -486,24 +486,24 @@ class GuideTests(unittest.TestCase):
     def test_links_point_into_the_exported_docs_or_the_release(self):
         files = {
             PurePosixPath("README.md"): None,
-            PurePosixPath("docs/launcher.md"): None,
+            PurePosixPath("docs/loaf/launcher.md"): None,
         }
         with tempfile.TemporaryDirectory() as folder:
             guide = Path(folder) / "guide.md"
             guide.write_text(
-                "[R](../README.md) [S](launcher.md#select-models) [C](../python-package/src/loaf/data/compose.yml) "
-                "[W](../.github/workflows/verify.yml) [U](https://example.invalid/x) [A](#local)\n"
-                "[RR](/README.md) [RS](/docs/launcher.md#L2) [RW](/.github/workflows/verify.yml#L3)\n",
+                "[R](../../README.md) [S](launcher.md#select-models) [C](../../python-package/src/loaf/data/compose.yml) "
+                "[W](../../.github/workflows/verify.yml) [U](https://example.invalid/x) [A](#local)\n"
+                "[RR](/README.md) [RS](/docs/loaf/launcher.md#L2) [RW](/.github/workflows/verify.yml#L3)\n",
                 encoding="utf-8",
             )
-            files[PurePosixPath("docs/guide.md")] = guide
-            rendered = docs.render(PurePosixPath("docs/guide.md"), files, "https://git.example/loaf/blob/v1")
+            files[PurePosixPath("docs/loaf/guide.md")] = guide
+            rendered = docs.render(PurePosixPath("docs/loaf/guide.md"), files, "https://git.example/loaf/blob/v1")
         self.assertEqual(rendered, (
-            "[R](README.md) [S](launcher.md#select-models) "
+            "[R](../README.md) [S](launcher.md#select-models) "
             "[C](https://git.example/loaf/blob/v1/python-package/src/loaf/data/compose.yml) "
             "[W](https://git.example/loaf/blob/v1/.github/workflows/verify.yml) [U](https://example.invalid/x) "
             "[A](#local)\n"
-            "[RR](README.md) [RS](launcher.md#L2) [RW](https://git.example/loaf/blob/v1/.github/workflows/verify.yml#L3)\n"
+            "[RR](../README.md) [RS](launcher.md#L2) [RW](https://git.example/loaf/blob/v1/.github/workflows/verify.yml#L3)\n"
         ))
 
     # Export stamps its release and only replaces another release's files.
@@ -518,8 +518,8 @@ class GuideTests(unittest.TestCase):
                 for name in ("ollama_tool_history.py", "markdown_normalizer.py", "metadata_id_debug.py",
                              "LICENSE.fu-jie.txt"):
                     self.assertTrue((functions / name).is_file(), name)
-                self.assertIn("(examples/functions/ollama_tool_history.py)",
-                              (project / "docs/open-webui.md").read_text(encoding="utf-8"))
+                self.assertIn("(../examples/functions/ollama_tool_history.py)",
+                              (project / "docs/loaf/open-webui.md").read_text(encoding="utf-8"))
                 self.assertTrue((project / "docs/loaf.1").is_file())
                 self.assertFalse(list(project.glob("docs/*-record.md")))
                 # Guides of another release and directories without a stamp stay unless force replaces them.

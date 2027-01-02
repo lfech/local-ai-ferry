@@ -414,7 +414,7 @@ def _amd_report(compose: Compose, reporter: _Reporter, images: list[str]) -> Non
         print_result("OK", "Visible GPUs", settings.rocr_visible_devices or "all")
 
     # Without the host devices and libraries, probing images would only produce misleading failures.
-    hint = "See docs/launcher.md#serve-on-amd-gpus."
+    hint = "See docs/loaf/launcher.md#serve-on-amd-gpus."
     if missing:
         reporter.fail("Host devices and libraries", f"missing {', '.join(map(str, missing))}. {hint}")
         for image in images:

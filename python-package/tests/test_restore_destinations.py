@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from loaf import luntu, transfer
 from loaf.testgroups import optional
-from tests import TESTS_DIR
+from tests import ROOT, TESTS_DIR
 
 WHEELS = ("aiohttp-3.11.16", "httpx-0.28.1", "open_terminal-0.17.20")
 
@@ -103,7 +103,7 @@ class OfflineWheelRestoreTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
                     patch("loaf.transfer.toolkit_files", return_value=[]), \
                     patch("loaf.transfer.prepare_python_wheels", return_value=[]):
-                transfer.backup(TESTS_DIR, archive, lambda: None, types=("config", "installers"),
+                transfer.backup(ROOT, archive, lambda: None, types=("config", "installers"),
                                 config_dir=TESTS_DIR / "fixtures/defaults")
             saved = transfer.open_archive(archive)
             for label, layout in (("source", "checkout"), ("standalone", "standalone"), ("debian", "system")):

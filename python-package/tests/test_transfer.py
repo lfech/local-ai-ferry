@@ -374,7 +374,7 @@ class TransferTests(StockDefaultsTestCase):
         return (transfer.INSTALLER_ARCHIVE_ROOT / path.relative_to(self.cache)).as_posix()
 
     # A full backup writes every type and restore applies each one to a new project.
-    @optional("slow")
+    @optional("extended")
     def test_backup_writes_a_typed_archive_and_restore_applies_every_type(self):
         # A scratch TMPDIR proves that staging is cleaned up after the backup.
         scratch = self.project.parent / "scratch"
@@ -480,7 +480,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(positions, sorted(positions), progress)
 
     # Type aliases select archive members, and terminal always brings the WebUI data.
-    @optional("slow")
+    @optional("extended")
     def test_types_and_aliases_select_members_and_terminal_adds_webui(self):
         for arguments, members, docker in (
             (("project",), ["config.tar", "installers.tar"], False),
@@ -855,7 +855,7 @@ class TransferTests(StockDefaultsTestCase):
             with self.subTest(old=old), self.assertRaises(transfer.TransferError) as raised:
                 transfer.validate_manifest(manifest, 3, "export.tar.gz")
             self.assertIn(f"{old} type, which this release names {new}", str(raised.exception))
-            self.assertIn("docs/upgrade.md", str(raised.exception))
+            self.assertIn("docs/loaf/upgrade.md", str(raised.exception))
             self.assertNotIn("unexpected item", str(raised.exception))
         # Format 3 types that kept their names still validate.
         manifest = {"format": transfer.ARCHIVE_FORMAT, "version": 3, "deployment": "loaf",
@@ -903,7 +903,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(list(self.volumes), ["loaf-research"])
 
     # A backup that skips the terminal restores with the terminal disabled and its connection removed.
-    @optional("slow")
+    @optional("extended")
     def test_no_terminal_server_backup_restores_without_the_terminal(self):
         self.add_terminal_volume()
         self.settings.write_text("# Local settings\n[open_terminal]\n# The terminal is on here.\nenabled = true\n",
@@ -1275,7 +1275,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Changed, old or newer archives fail before Docker or the project is touched.
     # BAK-1: loaf.json stays readable, everything else needs the export password.
-    @optional("slow")
+    @optional("extended")
     def test_encrypted_exports_open_only_with_their_password(self):
         cheap(self)
         # Small blocks, so that damage can lie behind the first one, which tells whether the password is right.

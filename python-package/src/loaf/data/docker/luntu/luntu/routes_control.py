@@ -29,6 +29,7 @@ PROXIES = (
     ("GET", "/system/images", False),
     ("GET", "/system/images/leftovers", False),
     ("POST", "/system/images/digest", True),
+    ("POST", "/system/images/pins/keep", True),
     ("GET", "/system/volumes", False),
     ("GET", "/system/secrets", False),
     ("GET", "/system/models", False),
@@ -103,4 +104,5 @@ class ControlRoutes(Handlers):
             "permissions": answer.get("permissions") if isinstance(answer.get("permissions"), list) else [],
             "role": answer.get("role"),
             "secrets": answer.get("secrets") if isinstance(answer.get("secrets"), dict) else None,
+            "pins": answer.get("pins") if isinstance(answer.get("pins"), dict) else None,
         })

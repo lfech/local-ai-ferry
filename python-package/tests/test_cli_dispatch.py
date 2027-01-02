@@ -65,7 +65,7 @@ SETUP_FORCE = ("--force replaces only what the parts named on the command line w
                "for example: loaf setup config --force")
 
 # Operand errors: the command word, its subcommand and its operands.
-TEST_WORDS = ("Parts: all, baseline, slow, docker, network, cpu, gpu, browser, power-loss; groups: config, setup, cli, "
+TEST_WORDS = ("Parts: all, baseline, extended, docker, network, cpu, gpu, browser, power-loss; groups: config, setup, cli, "
               "models, services, luntu, research, lotse, transfer, packaging, workflow; tests start with test_.")
 OPERAND_ERRORS = (
     (["run", "--link-docker-project"], cli.NO_DOCKER_PROJECT),
@@ -88,6 +88,7 @@ OPERAND_ERRORS = (
                                              "h, such as 500ms, 0.5s, 5min or 1h"),
     (["status", "--docker-project"], "unrecognized arguments: --docker-project"),
     (["online"], "loaf online is now loaf run online."),
+    (["test", "baseline", "slow"], "The test part slow is now extended: loaf test extended."),
     (["bogus"], f"argument mode: invalid choice: 'bogus' (choose from {', '.join(cli.COMMAND_HELP)})"),
     (["setup", "terminal-server-key"], "setup part terminal-server-key is gone: the first 'loaf run' creates every secret, "
                                        "and 'loaf secrets renew NAME' replaces one."),
@@ -431,8 +432,8 @@ class DispatchTests(DispatchTestCase):
               "names": [], "max_total_runtime": 300.0, "dry_run": True}),
             (["tests.test_config.ConfigTests", "test_debian"],
              {"parts": list(cli.testgroups.PART_NAMES), "names": ["test_config.ConfigTests", "test_debian"]}),
-            (["+docker", "slow", "--min-runtime", "500ms", "--max-runtime", "0.1h"],
-             {"parts": ["slow", "docker"], "min_runtime": 0.5, "max_runtime": 360.0}),
+            (["+docker", "extended", "--min-runtime", "500ms", "--max-runtime", "0.1h"],
+             {"parts": ["extended", "docker"], "min_runtime": 0.5, "max_runtime": 360.0}),
             (["failed"], {"parts": list(cli.testgroups.PART_NAMES), "failed": True, "full": False}),
             (["power-loss", "browser", "--full"], {"parts": ["browser", "power-loss"], "full": True}),
             (["failed", "--full"], {"failed": True, "full": True}),
@@ -454,7 +455,7 @@ class DispatchTests(DispatchTestCase):
             run.return_value.returncode = 0
             code, _, errors = self.run_cli("test", "--max-runtime", "500ms")
         self.assertEqual(code, 0, errors)
-        self.assertEqual(json.loads(run.call_args.args[0][-1])["parts"], ["baseline", "slow", "docker", "network"])
+        self.assertEqual(json.loads(run.call_args.args[0][-1])["parts"], ["baseline", "extended", "docker", "network"])
         self.assertIn("Leaving out the parts cpu, gpu, browser, power-loss, whose prerequisites are missing", errors)
 
     # last repeats the most recent selection with words or runtime options; a plain run does not replace it.

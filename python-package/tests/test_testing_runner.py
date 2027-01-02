@@ -76,12 +76,33 @@ class RunnerTests(unittest.TestCase):
         test = f"{self.package}.test_sample.SampleTests.test_one"
         for fresh, expected in ((False, 0.75 * 1000), (True, 0)):
             with self.subTest(fresh=fresh):
-                path.write_text(json.dumps({"tests": {test: {"mean": 1000, "runs": 3}}}), encoding="utf-8")
+                entry = {"mean": 1000, "last": 1000, "min": 900, "max": 1100, "runs": 3}
+                path.write_text(json.dumps({"tests": {test: entry}}), encoding="utf-8")
                 code, text, _ = self.run_suite(fresh_runtimes=fresh)
                 self.assertEqual(code, 0, text)
                 self.assertAlmostEqual(testing.load_measurements(path)[test], expected, delta=1)
                 # Either way the run counts in the entry's history.
                 self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["tests"][test]["runs"], 4)
+
+    # A bare mean of an older launcher and a blended mean are replaced by the next sample; a failed test keeps its entry.
+    def test_a_stale_mean_is_replaced_and_a_failed_test_keeps_its_estimate(self):
+        self.add("sample", PASSING + "    def test_two(self): pass\n")
+        self.add("failing", FAILING)
+        path = self.runtime / testing.RUNTIME_FILE
+        one, two = (f"{self.package}.test_sample.SampleTests.test_{name}" for name in ("one", "two"))
+        failed = f"{self.package}.test_failing.FailingTests.test_fails"
+        blended = {"mean": 2180.6, "min": 0.0008, "max": 0.0008, "last": 0.0008, "runs": 2}
+        measured = {"mean": 5.0, "last": 5.0, "min": 5.0, "max": 5.0, "runs": 1, "updated": "2027-01-01T00:00:00+00:00"}
+        path.write_text(json.dumps({"tests": {one: {"mean": 2907.0}, two: blended, failed: measured}}), encoding="utf-8")
+        self.assertEqual(testing.load_measurements(path)[two], 0.0008)
+        code, text, _ = self.run_suite()
+        self.assertEqual(code, 1, text)
+        stored = json.loads(path.read_text(encoding="utf-8"))["tests"]
+        self.assertLess(stored[one]["mean"], 1)
+        self.assertEqual(stored[one]["runs"], 1)
+        self.assertLess(stored[two]["mean"], 0.5)
+        self.assertEqual((stored[two]["runs"], stored[two]["max"]), (3, 0.0008))
+        self.assertEqual(stored[failed], measured)
 
     def test_a_failing_suite_exits_one_and_names_the_failure_even_without_verbosity(self):
         self.add("failing", FAILING)
@@ -176,7 +197,7 @@ class TerminalServerDockerTests(unittest.TestCase):
         self.assertIn("\nTotal\n  OK (2 passed)", text)
 
     # A test of a part that the selection leaves out is deselected, not skipped; a plain unittest run skips it at call
-    # time and names the command that runs it, while a slow test runs there.
+    # time and names the command that runs it, while an extended test runs there.
     def test_an_unselected_part_is_deselected(self):
         self.add("training", PASSING)
         self.add("docker", """\
@@ -185,7 +206,7 @@ from loaf.testgroups import optional
 class DockerTests(unittest.TestCase):
     @optional("docker")
     def test_container(self): pass
-    @optional("slow")
+    @optional("extended")
     def test_slow(self): pass
 """)
         code, text, _ = self.run_suite(verbose=2)
@@ -196,10 +217,10 @@ class DockerTests(unittest.TestCase):
         self.assertIn("Ran 1 test", text)
         self.assertIn("Research and training\n", text)
 
-        code, text, _ = self.run_suite(verbose=2, parts=("docker", "slow"))
+        code, text, _ = self.run_suite(verbose=2, parts=("docker", "extended"))
         self.assertEqual(code, 0, text)
         self.assertIn("Setup and deployment (docker)\n", text)
-        self.assertLess(text.index("Setup and deployment (slow)"), text.index("Setup and deployment (docker)"))
+        self.assertLess(text.index("Setup and deployment (extended)"), text.index("Setup and deployment (docker)"))
         self.assertIn("DockerTests.test_container ... PASS", text)
         self.assertIn("Ran 2 tests", text)
 
@@ -317,26 +338,27 @@ class BrokenFixtureTests(unittest.TestCase):
         self.assertIn("Ran 1 test", text)
         self.assertNotIn("test_skipped", text)
 
-    # The moving mean of a baseline test above 1 s, and of a slow test below 0.25 s, gets a note after the run.
+    # The moving mean of a baseline test above 1 s, and of an extended test below 0.25 s, gets a note after the run.
     def test_a_test_that_drifts_out_of_its_part_gets_a_note(self):
         self.add("config", """\
 import unittest
 from loaf.testgroups import optional
 class ConfigTests(unittest.TestCase):
     def test_grew(self): pass
-    @optional("slow")
+    @optional("extended")
     def test_shrank(self): pass
     def test_fine(self): pass
 """)
-        stored = {f"{self.package}.test_config.ConfigTests.test_grew": 9.0,
+        # A measured entry; a bare mean of an older launcher would be replaced by this run's sample.
+        stored = {f"{self.package}.test_config.ConfigTests.test_grew": {"mean": 9.0, "min": 9.0, "max": 9.0, "runs": 4},
                   f"{self.package}.test_config.ConfigTests.test_shrank": 0.0,
                   f"{self.package}.test_config.ConfigTests.test_fine": 0.0}
         (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps({"tests": stored}), encoding="utf-8")
-        code, text, _ = self.run_suite(parts=("baseline", "slow"))
+        code, text, _ = self.run_suite(parts=("baseline", "extended"))
         self.assertEqual(code, 0, text)
-        self.assertIn('Note: 1 baseline tests take more than 1 s; mark them @optional("slow"):\n'
+        self.assertIn('Note: 1 baseline tests take more than 1 s; mark them @optional("extended"):\n'
                       "  test_config.ConfigTests.test_grew (", text)
-        self.assertIn('Note: 1 slow tests take less than 0.25 s; remove their @optional("slow"):\n'
+        self.assertIn('Note: 1 extended tests take less than 0.25 s; remove their @optional("extended"):\n'
                       "  test_config.ConfigTests.test_shrank (", text)
         self.assertNotIn("test_fine", text)
 
@@ -364,6 +386,224 @@ class ConfigTests(unittest.TestCase):
             self.assertIsNone(testing.load_last(self.runtime), text)
 
     # --full: the tests read the profile, the summary and the record name it, and its runtimes stay apart.
+    # Fake test images for the Test images group: each build only writes to the log; an image without a tag needs no
+    # Docker. Sample modules import them from the package's images module.
+    def add_images(self):
+        log = self.root / "log"
+        log.write_text("", encoding="utf-8")
+        environment = patch.dict(os.environ, {"SAMPLE_LOG": str(log)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        (self.tests / "images.py").write_text("""\
+import os
+from pathlib import Path
+import time
+from loaf import testing
+from loaf.testing import TestImage
+
+LOG = Path(os.environ["SAMPLE_LOG"])
+
+# Appending keeps the lines of parallel tests whole.
+def log(text):
+    with LOG.open("a") as handle:
+        handle.write(text + ",")
+
+def builder(name, error=None, seconds=0):
+    def build(reference):
+        log(f"build {name}")
+        time.sleep(seconds)
+        if error:
+            raise RuntimeError(error)
+    return build
+
+A = TestImage("Image A", builder("A"))
+B = TestImage("Image B", builder("B"))
+UNUSED = TestImage("Image C", builder("C"))
+BROKEN = TestImage("Broken image", builder("broken", error="no network"))
+SLOW = TestImage("Undeclared image", builder("slow", seconds=0.05))
+TAGGED = TestImage("Tagged image", builder("tagged"), tag="sample/tagged:" + testing.RUN_TAG)
+KEPT = TestImage("Kept image", builder("kept"), tag="sample/kept:0123456789ab", keep=True)
+""", encoding="utf-8")
+        return log
+
+    def sample(self, source):
+        return f"import unittest\nfrom loaf.testgroups import optional\nfrom loaf.testing import images\n" \
+               f"from {self.package}.images import *\n{source}"
+
+    # The images of the selected tests build once each, after the baseline and right before the first suite that needs
+    # one; their builds go to the step test-images, not to the tests. A nested run gives the outer run its images back.
+    def test_images_build_once_before_the_first_suite_that_needs_them(self):
+        log = self.add_images()
+        self.add("config", self.sample("""\
+class ConfigTests(unittest.TestCase):
+    def test_baseline(self): log("baseline")
+@optional("docker")
+class ConfigDockerTests(unittest.TestCase):
+    def test_docker(self): log("docker config")
+"""))
+        self.add("docker", self.sample("""\
+@optional("docker")
+@images(A)
+class DockerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        log("suite")
+        A.ensure(cls)
+    def test_a(self): A.ensure(self)
+    @images(B, A)
+    def test_b(self): B.ensure(self)
+"""))
+        self.add("dataprep", self.sample("""\
+@optional("cpu")
+@images(UNUSED)
+class DataprepCpuTests(unittest.TestCase):
+    def test_c(self): UNUSED.ensure(self)
+"""))
+        outer = testing._image_run
+        code, text, _ = self.run_suite(verbose=1, jobs=1, parts=("baseline", "docker"))
+        self.assertEqual(code, 0, text)
+        self.assertIs(testing._image_run, outer)
+        self.assertEqual(log.read_text(encoding="utf-8"), "baseline,docker config,build A,build B,suite,")
+        self.assertLess(text.index("\nTest images\n"), text.index("\nSetup and deployment (docker)\n"))
+        self.assertGreater(text.index("\nTest images\n"), text.index("\nConfiguration and credentials (docker)\n"))
+        path = self.runtime / testing.RUNTIME_FILE
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(set(stored["steps"][testing.IMAGE_STEP]), {"Image A", "Image B"})
+        self.assertFalse({"Image A", "Image B"} & set(stored["tests"]))
+        # -vv reports each test and saves no runtimes.
+        before = path.read_text(encoding="utf-8")
+        code, text, _ = self.run_suite(verbose=2, jobs=1, parts=("baseline", "docker"))
+        self.assertEqual(code, 0, text)
+        self.assertIn("Image A ... PASS", text)
+        self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    # The images of the parallel batch are built before the batch, not beside it.
+    def test_images_of_parallel_suites_build_before_the_batch(self):
+        log = self.add_images()
+        self.add("terminal_server", self.sample("""\
+@optional("docker")
+class TerminalServerDockerTests(unittest.TestCase):
+    def test_terminal(self): log("terminal")
+"""))
+        self.add("mcpo", self.sample("""\
+@optional("network")
+class McpoWorkflowTests(unittest.TestCase):
+    @images(A)
+    def test_mcpo(self): A.ensure(self); log("mcpo")
+"""))
+        code, text, _ = self.run_suite(jobs=2, parts=("docker", "network"))
+        self.assertEqual(code, 0, text)
+        self.assertTrue(log.read_text(encoding="utf-8").startswith("build A,"), log.read_text(encoding="utf-8"))
+
+    # A failed build is one error in Test images; its dependent class errs at once, with no second build, and loaf test
+    # failed reruns the class.
+    def test_a_failed_image_errs_its_dependents_without_a_second_build(self):
+        log = self.add_images()
+        self.add("docker", self.sample("""\
+@optional("docker")
+@images(BROKEN)
+class DockerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): BROKEN.ensure(cls)
+    def test_a(self): pass
+    def test_b(self): pass
+@optional("docker")
+@images(BROKEN)
+class ShellHelperTests(unittest.TestCase):
+    def test_c(self): BROKEN.ensure(self)
+"""))
+        code, text, _ = self.run_suite(parts=("docker",))
+        self.assertEqual(code, 1, text)
+        self.assertEqual(log.read_text(encoding="utf-8"), "build broken,")
+        self.assertIn("Broken image ... ERROR", text)
+        self.assertIn("no network", text)
+        self.assertIn("failed to build; see Test images", text)
+        self.assertCountEqual(testing.load_failed(self.runtime),
+                              ["test_docker.DockerTests", "test_docker.ShellHelperTests.test_c"])
+
+    # A failed precondition stops the run before any image is built.
+    def test_a_failed_precondition_stops_before_the_images(self):
+        log = self.add_images()
+        self.add("docker", self.sample("""\
+from loaf.testing import Precondition
+def missing(): raise AssertionError("Install the tool.")
+@optional("docker")
+@images(A)
+class DockerTests(unittest.TestCase):
+    preconditions = (Precondition("Sample tool", missing),)
+    def test_a(self): A.ensure(self)
+"""))
+        code, text, _ = self.run_suite(parts=("docker",))
+        self.assertEqual(code, 1, text)
+        self.assertEqual(log.read_text(encoding="utf-8"), "")
+
+    # An image that a fixture builds itself, undeclared, has its build noted: the fixture's sample is not saved.
+    def test_a_build_inside_a_fixture_drops_its_sample_with_a_note(self):
+        self.add_images()
+        self.add("docker", self.sample("""\
+@optional("docker")
+class DockerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): SLOW.ensure(cls)
+    def test_a(self): pass
+"""))
+        with patch.object(testing, "BUILD_NOTE_SECONDS", 0.01):
+            code, text, _ = self.run_suite(parts=("docker",))
+        self.assertEqual(code, 0, text)
+        self.assertIn("Note: 1 runtimes were not saved: images were built inside them: "
+                      "test_docker.DockerTests.setUpClass", text)
+        stored = json.loads((self.runtime / testing.RUNTIME_FILE).read_text(encoding="utf-8"))["tests"]
+        self.assertIsNone(stored[f"{self.package}.test_docker.DockerTests.setUpClass"])
+        self.assertIsNotNone(stored[f"{self.package}.test_docker.DockerTests.test_a"])
+
+    # The run removes the tagged images that it built, also after Ctrl-C; a kept image stays.
+    def test_built_images_are_removed_after_an_interrupt_and_kept_ones_stay(self):
+        log = self.add_images()
+        self.add("docker", self.sample("""\
+@optional("docker")
+@images(TAGGED, KEPT)
+class DockerTests(unittest.TestCase):
+    def test_a(self): raise KeyboardInterrupt
+"""))
+        with patch.object(testing.subprocess, "run",
+                          side_effect=lambda args, **_: testing.subprocess.CompletedProcess(args, 1)) as docker:
+            code, text, _ = self.run_suite(parts=("docker",))
+        self.assertEqual(code, 130, text)
+        self.assertEqual(log.read_text(encoding="utf-8"), "build tagged,build kept,")
+        calls = [call.args[0] for call in docker.call_args_list]
+        self.assertIn(["docker", "image", "inspect", "sample/kept:0123456789ab"], calls)
+        self.assertEqual([args for args in calls if args[:3] == ["docker", "image", "rm"]],
+                         [["docker", "image", "rm", f"sample/tagged:{testing.RUN_TAG}"]])
+
+    # The dry run names the images with their last build, or the default for one never built, and builds nothing.
+    def test_a_dry_run_predicts_the_images_from_their_last_build(self):
+        log = self.add_images()
+        self.add("docker", self.sample("""\
+@optional("docker")
+@images(A, B)
+class DockerTests(unittest.TestCase):
+    def test_a(self): pass
+"""))
+        (self.runtime / testing.RUNTIME_FILE).write_text(json.dumps(
+            {"steps": {testing.IMAGE_STEP: {"Image A": {"mean": 400.0, "last": 3.0, "runs": 2}}}}), encoding="utf-8")
+        code, text, shown = self.run_suite(verbose=1, dry_run=True, parts=("docker",))
+        self.assertEqual(code, 0, text)
+        self.assertIn("Test images: 2, predicted 2m03s\n", shown)
+        self.assertIn("      3.000s  image      Image A\n", shown)
+        self.assertIn("    120.000s* image      Image B\n", shown)
+        self.assertEqual(log.read_text(encoding="utf-8"), "")
+
+    # An image counts in the ETA with its prediction, but neither in the host factor nor in the note on measurements.
+    def test_progress_counts_images_in_the_eta_only(self):
+        case = testing.ImageCase(testing.TestImage("Image A", lambda reference: None))
+        test = unittest.FunctionTestCase(lambda: None)
+        progress = testing.TestProgress([(testing.IMAGE_GROUP, [case]), ("Group", [test])], {},
+                                        images={"Image A": 50.0})
+        self.assertEqual(progress.estimate("Image A"), 50.0)
+        self.assertEqual((progress.scored, progress.unmeasured), ({test.id()}, {test.id()}))
+        progress.samples["Image A"] = 900.0
+        self.assertEqual(progress.host_factor(), 1.0)
+
     def test_the_full_profile_is_named_and_measured_apart(self):
         self.add("power_loss", """\
 import os

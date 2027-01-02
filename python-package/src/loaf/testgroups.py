@@ -31,7 +31,7 @@ class Part(NamedTuple):
 BASELINE = "baseline"
 # A baseline test finishes within this many seconds on the reference host and needs no Docker.
 BASELINE_LIMIT = 0.5
-# The drift note names a baseline test above twice the limit and a slow test below half of it, so that a test near the
+# The drift note names a baseline test above twice the limit and an extended test below half of it, so that a test near the
 # limit does not flap between the parts.
 DRIFT_ABOVE = 2 * BASELINE_LIMIT
 DRIFT_BELOW = BASELINE_LIMIT / 2
@@ -39,7 +39,7 @@ DRIFT_BELOW = BASELINE_LIMIT / 2
 # The groups in the order in which their tests run within a part.
 GROUPS = (
     Group("config", "Configuration and credentials", (
-        "test_secrets", "test_vault", "test_exportcrypt", "test_config")),
+        "test_secrets", "test_vault", "test_exportcrypt", "test_config", "test_pins")),
     Group("setup", "Setup and deployment", (
         "test_installcache", "test_deployment", "test_cleanup", "test_cleanup_dist", "test_locks", "test_setup", "test_runtimes",
         "test_readiness", "test_docker.ComposeContractTests", "test_docker.BuiltImageTests",
@@ -72,19 +72,20 @@ GROUPS = (
 # prerequisites cover the rest, so gpu implies Docker.
 PARTS = (
     Part(BASELINE, "Baseline", 0.02, BASELINE, f"the Docker-free host and the test packages; at most {BASELINE_LIMIT:g} s"),
-    Part("slow", "Slow", 0.8, BASELINE, f"the Docker-free host and the test packages; over {BASELINE_LIMIT:g} s"),
+    Part("extended", "Extended", 0.8, BASELINE, f"the Docker-free host and the test packages; over {BASELINE_LIMIT:g} s"),
     Part("docker", "Docker", 0.5, "docker", "Docker Engine, Compose, built images and dpkg-deb; no internet"),
     Part("network", "Network", 60.0, "network", "the internet (Hugging Face, npm, PyPI); MCPO also Docker"),
     Part("cpu", "CPU workflows", 30.0, "cpu", "Docker, images, model serving and the research worker on the CPU"),
     Part("gpu", "GPU workflows", 25.0, "gpu", "the same on the configured GPU"),
     Part("browser", "Browser workflow", 190.0, "browser", "Docker, an NVIDIA GPU, the internet and Chromium"),
-    Part("power-loss", "Power loss", 2600.0, "power-loss", "a virtual machine (QEMU); the internet for the first build"),
+    # Its two tests share one pool of machines: 213 s for the small profile on the reference host, 382 s with --full.
+    Part("power-loss", "Power loss", 105.0, "power-loss", "a virtual machine (QEMU); the internet for the first build"),
 )
 PART_NAMES = tuple(part.name for part in PARTS)
 PARTS_BY_NAME = {part.name: part for part in PARTS}
 GROUP_IDS = tuple(group.id for group in GROUPS)
 # The parts whose tests need more than the host: a plain unittest run skips them unless the runner enabled them.
-RESOURCE_PARTS = tuple(name for name in PART_NAMES if name not in (BASELINE, "slow"))
+RESOURCE_PARTS = tuple(name for name in PART_NAMES if name not in (BASELINE, "extended"))
 SELECTORS = {selector: (group, priority) for group in GROUPS for priority, selector in enumerate(group.selectors)}
 
 # The parts whose tests come in two profiles: small by default, full with loaf test --full, as a release check takes
@@ -170,10 +171,10 @@ def _guard_class(case: Any, part: str) -> None:
 
 
 def optional(part: str):
-    """Put a test method or class into an optional part: @optional("slow"), @optional("docker").
+    """Put a test method or class into an optional part: @optional("extended"), @optional("docker").
 
     loaf test runs it only when the part is selected. In a plain unittest run a test of a resource part skips at call
-    time, a slow test runs.
+    time, an extended test runs.
     """
     if part not in PART_NAMES or part == BASELINE:
         raise ValueError(f"@optional takes one of {', '.join(PART_NAMES[1:])}, not {part!r}.")

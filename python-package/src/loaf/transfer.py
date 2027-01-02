@@ -846,7 +846,7 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
         if kind in RENAMED_TYPES:
             raise TransferError(f"{name} contains the {kind} type, which this release names {RENAMED_TYPES[kind]}. "
                                 "Archives of the renamed volumes are not imported; see \"Move data to the renamed "
-                                "volumes\" in docs/upgrade.md.")
+                                "volumes\" in docs/loaf/upgrade.md.")
         if kind not in TYPES or kind in kinds or not isinstance(members, list) or not members:
             raise invalid(f"unexpected item {kind!r}.")
         kinds.add(kind)

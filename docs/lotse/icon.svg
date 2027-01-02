@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256" role="img" aria-label="Lotse: a controllable subspace in a parameter grid">
+  <rect width="256" height="256" rx="52" fill="#131a2a"/>
+
+  <!-- parameters that stay as they are -->
+  <g fill="#52607d">
+    <circle cx="44" cy="44" r="10"/><circle cx="86" cy="44" r="10"/><circle cx="128" cy="44" r="10"/><circle cx="170" cy="44" r="10"/><circle cx="212" cy="44" r="10"/>
+    <circle cx="44" cy="86" r="10"/><circle cx="86" cy="86" r="10"/><circle cx="128" cy="86" r="10"/><circle cx="170" cy="86" r="10"/><circle cx="212" cy="86" r="10"/>
+    <circle cx="44" cy="128" r="10"/><circle cx="86" cy="128" r="10"/><circle cx="128" cy="128" r="10"/><circle cx="170" cy="128" r="10"/><circle cx="212" cy="128" r="10"/>
+    <circle cx="44" cy="170" r="10"/><circle cx="86" cy="170" r="10"/><circle cx="128" cy="170" r="10"/><circle cx="170" cy="170" r="10"/><circle cx="212" cy="170" r="10"/>
+    <circle cx="44" cy="212" r="10"/><circle cx="86" cy="212" r="10"/><circle cx="128" cy="212" r="10"/><circle cx="170" cy="212" r="10"/><circle cx="212" cy="212" r="10"/>
+  </g>
+
+  <!-- the tilted subspace -->
+  <path d="M82 76 L228 96 L174 180 L28 160 Z" fill="#1d8f86" fill-opacity="0.93" stroke="#6ff0dc" stroke-width="6" stroke-linejoin="round"/>
+
+  <!-- the one change, inside the subspace -->
+  <path d="M78 148 L158 116" fill="none" stroke="#ffd166" stroke-width="15" stroke-linecap="round"/>
+  <path d="M188 104 L162 137 L146 97 Z" fill="#ffd166" stroke="#ffd166" stroke-width="6" stroke-linejoin="round"/>
+  <circle cx="78" cy="148" r="13" fill="#ffffff"/>
+</svg>

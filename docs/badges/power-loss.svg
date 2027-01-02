@@ -1,13 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="169" height="32" viewBox="0 0 169 32" role="img" aria-labelledby="title">
-  <title id="title">Power loss · new part — not run yet</title>
-  <clipPath id="badge"><rect width="169" height="32" rx="3"/></clipPath>
+<svg xmlns="http://www.w3.org/2000/svg" width="188" height="32" viewBox="0 0 188 32" role="img" aria-labelledby="title">
+  <title id="title">Power loss · 2027-01-02 02:10 — 2/2 passed</title>
+  <clipPath id="badge"><rect width="188" height="32" rx="3"/></clipPath>
   <g clip-path="url(#badge)">
-    <rect width="169" height="32" fill="#424a53"/>
-    <rect x="82" width="87" height="32" fill="#6e7781"/>
+    <rect width="188" height="32" fill="#424a53"/>
+    <rect x="108" width="80" height="32" fill="#1a7f37"/>
   </g>
   <g fill="#fff" font-family="Verdana, Arial, sans-serif" font-size="11" text-anchor="middle">
-    <text x="41" y="13">Power loss</text>
-    <text x="41" y="25" font-size="9.5" fill="#e5e7eb">new part</text>
-    <text x="125.5" y="20">not run yet</text>
+    <text x="54" y="13">Power loss</text>
+    <text x="54" y="25" font-size="9.5" fill="#e5e7eb">2027-01-02 02:10</text>
+    <text x="148" y="20">2/2 passed</text>
   </g>
 </svg>

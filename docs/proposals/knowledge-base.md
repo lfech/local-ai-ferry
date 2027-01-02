@@ -1,9 +1,9 @@
 # Knowledge base: retrieval beside training, and which data goes where
 
 [Project overview](../../README.md) · [Advanced training](advanced-training.md) · [Next milestone](next-milestone.md) ·
-[Open WebUI guide](../open-webui.md) · [Research guide](../research.md#tell-knowledge-from-style) ·
-[Requirements](../specification/requirements.md) · Lotse reports: `docs/reports/knowledge-gain/measurement.md`,
-`data.md` and `docs/reports/rescore-light.md` in the Lotse repository
+[Open WebUI guide](../loaf/open-webui.md) · [Research guide](../luntu/research.md#tell-knowledge-from-style) ·
+[Requirements](../specification/requirements.md) · Lotse reports: [measurement](../lotse/reports/knowledge-gain/measurement.md) ·
+[data](../lotse/reports/knowledge-gain/data.md) · [rescore light](../lotse/reports/rescore-light.md)
 
 2027-01-01 · **System engineer design.** Nothing is implemented. This work comes after the loaf 0.18.0 release.
 **Approved by the author on 2027-01-01:** the requirement wording of [section 5](#5-requirements-tests-steps-effort-risks),
@@ -228,8 +228,8 @@ of retrieved text. On trained documents it measures the sum of both.
 | Luntu About | A new page, "Training or knowledge base?", beside *Dataset file support*: the table of section 3 in plain words, with an example folder |
 | Luntu prepare dialog and result | One line of UI text: "Facts to look up go to a knowledge base; style and procedures to training. Check each label before you confirm." The model option explains that it only suggests. |
 | `docs/knowledge.md` (new guide, listed in the README guide table) | 1. What a knowledge base does in chat. 2. Training data or knowledge base (the table, the rules, the evidence in short). 3. Letting a model suggest, and its limits. 4. Building, rebuilding and deleting. 5. Access in Open WebUI. 6. Settings. 7. Backups. 8. Offline. 9. Measuring: retrieval against fine-tuning. |
-| `docs/research.md` | A short section that links to the guide and to the knowledge check |
-| `docs/configuration.md`, `docs/cli-help.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/transfer.md` | `[knowledge]` keys; `loaf knowledge` options; the service and its networks; the server's trust boundary and the injection risk; the archive type |
+| `docs/luntu/research.md` | A short section that links to the guide and to the knowledge check |
+| `docs/loaf/configuration.md`, `docs/loaf/cli-help.md`, `docs/loaf/architecture.md`, `docs/loaf/threat-model.md`, `docs/loaf/transfer.md` | `[knowledge]` keys; `loaf knowledge` options; the service and its networks; the server's trust boundary and the injection risk; the archive type |
 
 ## 5. Requirements, tests, steps, effort, risks
 

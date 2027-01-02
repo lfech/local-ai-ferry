@@ -9,7 +9,7 @@ import pwd
 import re
 
 SOCKET = "/var/run/docker.sock"
-GUIDE = "More: docs/debian.md, section Docker access."
+GUIDE = "More: docs/loaf/debian.md, section Docker access."
 
 
 def on_wsl() -> bool:

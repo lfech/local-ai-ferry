@@ -390,7 +390,7 @@ class FakeOllama:
 
 
 # EXP-5, EXP-9, RUI-6
-@optional("slow")
+@optional("extended")
 class RegisterScriptTests(unittest.TestCase):
     """register.py checks and registers exports through a local HTTP stand-in for Ollama, without Docker."""
 

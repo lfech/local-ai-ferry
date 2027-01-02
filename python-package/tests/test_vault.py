@@ -128,7 +128,7 @@ class StoreTests(unittest.TestCase):
             self.assertEqual((self.root / "secrets" / service / "openlit-clickhouse").read_text(), "renewed-value-0123456789")
 
     # BAK-1: the export password follows the account that it comes from, also while the secrets are encrypted.
-    @optional("slow")
+    @optional("extended")
     def test_the_export_password_comes_from_an_administrator(self):
         files = {**FILES, "export": {store.EXPORT_PASSWORD: store.EXPORT_PASSWORD}}
         self.store.renew_secret(store.EXPORT_PASSWORD, "random-value", files)
@@ -348,7 +348,7 @@ class StoreTests(unittest.TestCase):
 
 
 class CostTests(unittest.TestCase):
-    @optional("slow")
+    @optional("extended")
     def test_the_hash_and_the_key_have_the_same_cost(self):
         stored = accounts.hash_password(PASSWORD)
         self.assertTrue(stored.startswith("scrypt$65536$8$1$"))
@@ -470,7 +470,7 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         for value in (self.password, test_guard.GATE_KEY, "scrypt$"):
             self.assertNotIn(value, trail)
 
-    @optional("slow")
+    @optional("extended")
     async def test_the_export_password_follows_the_own_password(self):
         export = lambda: self.store.show_secrets(names=[store.EXPORT_PASSWORD]).get(store.EXPORT_PASSWORD)
         await self.post("secrets/derive", {"password": "wrong"}, expect=400)

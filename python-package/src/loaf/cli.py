@@ -25,7 +25,7 @@ from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
 from . import (accounts, acceleration, activity, apt, assets, backups, basepull, cleanup, completion, config, controls, deployment, dockeraccess, docs, insight, installcache,
-               integrations, interrupts, inventory, lotse, luntu, luntu_api, mcpo, models, packagelocks, readiness, resources, runtimes, services, setup, snapshots,
+               integrations, interrupts, inventory, lotse, luntu, luntu_api, mcpo, models, packagelocks, pins, readiness, resources, runtimes, services, setup, snapshots,
                statusline, store, testdeps, testgroups, training, transfer, websearch)
 from .locks import AlreadyRunningError, project_lock
 from .progress import wait_status
@@ -79,6 +79,8 @@ sys.exit(run(sys.argv[2], verbose=int(sys.argv[3]), write_badges=sys.argv[4] == 
 # What loaf test repeats or reruns instead of a selection of its own.
 TEST_LAST, TEST_FAILED = "last", "failed"
 TEST_PARTS = ("all", *testgroups.PART_NAMES)
+# The former name of the extended part, which gets a pointer.
+TEST_FORMER_SLOW = "slow"
 TEST_RUNTIME_OPTIONS = ("min_runtime", "max_runtime", "max_total_runtime")
 
 
@@ -628,7 +630,7 @@ class DockerQueryError(RuntimeError):
     """Docker could not report the deployment's running containers."""
 
 
-DOCKER_ACCESS_HINT = "Check 'docker version' and see docs/debian.md for Docker access."
+DOCKER_ACCESS_HINT = "Check 'docker version' and see docs/loaf/debian.md for Docker access."
 
 
 # Probe Docker access after a failure without swallowing Compose's output.
@@ -1104,7 +1106,7 @@ RESEARCH_HELP["api"] = CommandHelp(
     "The JSON operand is the request body. --file FIELD=PATH uploads a file as a multipart form field and --field\n"
     "NAME=VALUE adds multipart text fields. --account selects a Luntu account by id or name; without it the first\n"
     "administrator account is used. The command runs with that account's permissions and prints the JSON answer.\n"
-    "Luntu's API routes are listed in docs/research.md (Luntu, the research web UI); 401/403 answers name the\n"
+    "Luntu's API routes are listed in docs/luntu/research.md (Luntu, the research web UI); 401/403 answers name the\n"
     "missing sign-in or permission.",
 )
 RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "[NAME]", "keep": "NAME VERSION",
@@ -1378,7 +1380,7 @@ def show_help(command: str | None, subcommand: str | None) -> None:
     options: tuple[str, ...] = ()
     if command is None:
         description = f"{__doc__}\n\n{help_listing('Commands', COMMAND_HELP)}"
-        notes = "Run 'loaf COMMAND --help' for command options.\nSee docs/cli-help.md for the full reference."
+        notes = "Run 'loaf COMMAND --help' for command options.\nSee docs/loaf/cli-help.md for the full reference."
     elif canonical == "integration" and subcommand is None:
         description = f"{COMMAND_HELP[canonical].summary}\n\n{help_listing('Integrations', INTEGRATION_HELP)}"
         notes = "Run 'loaf integration INTEGRATION --help' for integration options."
@@ -1981,7 +1983,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                     skipped.append(part)
             except (OSError, setup.SetupError, subprocess.CalledProcessError):
                 if part in HOST_PARTS:
-                    print("See docs/debian.md for Debian host setup.", file=sys.stderr)
+                    print("See docs/loaf/debian.md for Debian host setup.", file=sys.stderr)
                 raise
         launcher = project / transfer.LAUNCHER
         if (standalone and archive is not None and archive.executable is not None
@@ -2642,6 +2644,10 @@ def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step
         print(f"Mode        {'online' if scope.settings.online else 'offline'}", flush=True)
         print(f"Luntu       {insight.research_url(scope.settings.research_ui_port)}", flush=True)
         print(f"Open WebUI  {scope.settings.webui_url()}", flush=True)
+        if new := pins.offered(pin_report(scope)):
+            names = list(dict.fromkeys(entry["name"] for entry in new))
+            print(f"Image pins  {len(names)} new in loaf {assets.release_version()}, not adopted: {', '.join(names)} "
+                  "(Luntu > Images)", flush=True)
         report_settings(scope.layer_dirs, scope.project_dir / ".env" if scope.settings.docker_env_enable else None)
 
         ready = readiness.check(compose, cpu=args.cpu)
@@ -2941,6 +2947,8 @@ def check_former_files(config_dir: Path, namespace_name: str, *, selected: bool)
 
 # The fact that holds the differences which run and restart have reported.
 REPORTED_SETTINGS = "reported_settings"
+# The shipped pins that run and restart have named once, so each new pin of a release is named one time (IMG-4).
+REPORTED_PINS = "pins_reported"
 
 
 # Name the settings that were stored under a former name with another value than the one in force (GEN-4).
@@ -2971,6 +2979,52 @@ def report_unused_settings(scope: Scope) -> None:
     except (luntu.LuntuError, store.StoreError, OSError, TypeError):
         return
     warn_unused_settings(new)
+
+
+# Name each new image pin of this release once after run and restart; later starts stay quiet about the same value.
+def report_new_pins(scope: Scope) -> None:
+    try:
+        new = pins.offered(pin_report(scope))
+        if not new:
+            return
+        database = luntu.open_store(scope.project_dir, scope.namespace)
+        try:
+            reported = json.loads(database.facts().get(REPORTED_PINS, "{}"))
+        except ValueError:
+            reported = {}
+        if not isinstance(reported, dict):
+            reported = {}
+        unnamed = [entry for entry in new if reported.get(entry["field"]) != entry["shipped"]]
+        if not unnamed:
+            return
+        named = {**reported, **{entry["field"]: entry["shipped"] for entry in unnamed}}
+        database.set_facts({REPORTED_PINS: json.dumps(named, sort_keys=True)})
+    except (luntu.LuntuError, store.StoreError, OSError, TypeError):
+        return
+    labels = ", ".join(dict.fromkeys(entry["label"] for entry in unnamed))
+    print(f"Note: loaf {assets.release_version()} ships new image pins for {labels}. Adopt or keep them on Luntu's "
+          "Images page; 'loaf config list' shows them.", file=sys.stderr, flush=True)
+
+
+# The image pins of the database that differ from those that this release ships (pins.py). Only the database counts; without
+# one, or when it cannot be read, there are none.
+def pin_report(scope: Scope) -> list[dict]:
+    try:
+        stored = luntu.stored_settings(scope.project_dir, scope.namespace)
+        if stored is None:
+            return []
+        shipped = pins.shipped_texts(scope.system_mode)
+        return pins.report({**shipped, **stored}, shipped, luntu.pin_facts(scope.project_dir, scope.namespace))
+    except (luntu.LuntuError, store.StoreError, OSError):
+        return []
+
+
+# How a pin reads in a sentence: a base by its tag without the digest, a release with its label.
+def pin_text(entry: Mapping, key: str) -> str:
+    return entry[key].split("@sha256:", 1)[0] if pins.PIN[entry["field"]].hash else f"{entry['label']} {entry[key]}"
+
+
+PIN_STATES = {pins.OFFERED: "new pin", pins.OWN: "your pin", pins.KEPT: "kept"}
 
 
 # Every setting as text: the database's over those of the files.
@@ -3046,6 +3100,12 @@ def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str]
         for name in sorted(former):
             current = config.current_name(name)
             print(f"  {name} = {texts[name]}".rstrip() + (f"  (now {current})" if current else ""), flush=True)
+    if report := pin_report(scope):
+        print(f"\nImage pins that differ from loaf {assets.release_version()}:", flush=True)
+        for row in report:
+            print(f"  images.{row['field']} = {row['current']}  ships {row['shipped']}  ({PIN_STATES[row['state']]})",
+                  flush=True)
+        print("Adopt or keep them on Luntu's Images page.", flush=True)
     return 0
 
 
@@ -3257,7 +3317,7 @@ def prepare_services(args, scope: Scope, compose: Compose, chosen: Collection[st
         if missing := acceleration.missing_host_files(settings):
             raise acceleration.AccelerationError(
                 f"ROCm serving on {acceleration.platform(settings)} needs {', '.join(map(str, missing))}. "
-                "See docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu.")
+                "See docs/loaf/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu.")
     if "openlit" in chosen and not dry_run:
         luntu.require_openlit_image(scope.project_dir, scope.namespace)
     if "mcpo" in chosen and settings.mcpo_enabled:
@@ -3391,6 +3451,7 @@ def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
         remember_run(scope, compose, names)
     if args.mode in ("run", "restart") and not luntu.in_guard():
         report_unused_settings(scope)
+        report_new_pins(scope)
     settings = scope.settings
     entries = [("Luntu", insight.research_url(settings.research_ui_port))]
     if "webui" in others or "ollama" in others:
@@ -3418,6 +3479,14 @@ def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
 
 # Find or make the hash locks of the releases that the chosen images build from; offline without a lock this refuses (GEN-6).
 def prepare_locks(scope: Scope, compose: Compose, images: Sequence[services.Image]) -> None:
+    # The Python of a base must fit the packaged hash locks, which hold wheels of the shipped base's Python.
+    shipped = pins.shipped_texts(scope.system_mode)
+    for image in images:
+        if found := pins.python_problem(image, scope.settings, shipped):
+            text, strict = found
+            if strict:
+                raise config.ConfigError(text)
+            print(text, file=sys.stderr, flush=True)
     compose.locks = {}
     try:
         for image in images:
@@ -3447,6 +3516,13 @@ def build_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
                                                    or settings.terminal_server_apt_repository_dir):
         print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
               "it with the [open_terminal] APT settings.", flush=True)
+    # A pin left at an earlier release's default is named, because the build uses it.
+    chosen_ids = {image.id for image in chosen}
+    for entry in pins.offered(pin_report(scope)):
+        if entry["image"] in chosen_ids:
+            print(f"Note: {entry['name']} builds on {pin_text(entry, 'current')} ([images] {entry['field']}), not on "
+                  f"{pin_text(entry, 'shipped')} that loaf {assets.release_version()} ships. Adopt the new pin on Luntu's "
+                  "Images page, or keep yours there.", flush=True)
     prepare_locks(scope, compose, chosen)
     execute_plan(compose, [services.build_step(chosen, pull=args.mode == "upgrade", no_cache=args.no_cache)],
                  lock=None if locked else scope.project_dir, dry_run=args.dry_run)
@@ -4149,6 +4225,8 @@ def test_selection(parser, args, words: Sequence[str]) -> TestWords:
 
     part_words, groups, names = [], [], []
     for word in words:
+        if word.lstrip("+-") == TEST_FORMER_SLOW:
+            parser.error(f"The test part {TEST_FORMER_SLOW} is now extended: loaf test {word.replace('slow', 'extended')}.")
         if word.lstrip("+-") in TEST_PARTS:
             part_words.append(word)
         elif word in testgroups.GROUP_IDS:
@@ -4765,7 +4843,7 @@ def run_tests(parser, args, target: Target, settings: config.Settings, tests_pro
         parts = selection.parts.resolve(testgroups.PART_NAMES, aliases={"all": testgroups.PART_NAMES})
     elif runtime_limited:
         # Runtime limits alone take as much of every part as this host can run; the parts of the host always stay.
-        available = {testgroups.BASELINE, "slow",
+        available = {testgroups.BASELINE, "extended",
                      *testdeps.available_parts(testdeps.check(namespace, settings, python=deps_python))}
         parts = tuple(part for part in testgroups.PART_NAMES if part in available)
         if left_out := [part for part in testgroups.PART_NAMES if part not in available]:

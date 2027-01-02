@@ -170,7 +170,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
                 self.fail(f"command {identifier} stayed {entry['status']}")
             await asyncio.sleep(0.02)
 
-    @optional("slow")
+    @optional("extended")
     async def test_health_gate_authentication_and_blocked_accounts(self):
         response = await self.client.get("/health")
         self.assertEqual(response.status, 200)
@@ -246,12 +246,39 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         renewed = {**base, actor.ACTOR_HEADER: actor.issue(b"renewed-actor-key", "admin", accounts.ALL)}
         self.assertEqual((await self.client.get("/me", headers=renewed)).status, 200)
 
-    @optional("slow")
+    @optional("extended")
+    async def test_new_image_pins_are_asked_of_image_keepers_and_kept_with_an_audit(self):
+        self.store.save({"images.swift_image": "python:3.12-slim-bookworm", "images.swift_image_hash": "1a" * 32})
+        admin = (await self.call("GET", "/me"))["pins"]
+        self.assertEqual(([entry["field"] for entry in admin["offered"]], admin["ask"]), (["swift_image"], True))
+        self.assertEqual(admin["offered"][0]["current"], "python:3.12-slim-bookworm@sha256:" + "1a" * 32)
+        self.assertTrue((await self.call("GET", "/me", account="operator"))["pins"]["ask"])
+        # Without s.images the pins are information only; without s.view they are not listed.
+        viewer = (await self.call("GET", "/me", account="viewer"))["pins"]
+        self.assertEqual((len(viewer["offered"]), viewer["ask"]), (1, False))
+        self.assertEqual((await self.call("GET", "/me", account="researcher"))["pins"]["offered"], [])
+        images = (await self.call("GET", "/system/images", account="viewer"))["images"]
+        row = next(entry for entry in images if entry["id"] == "swift")
+        self.assertEqual([(entry["field"], entry["state"]) for entry in row["pins"]], [("swift_image", "offered")])
+
+        denied = await self.call("POST", "/system/images/pins/keep", account="viewer", body={}, expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.images".')
+        self.assertNotIn(store.PINS_DECLINED, self.store.facts())
+        kept = await self.call("POST", "/system/images/pins/keep", account="operator", body={})
+        self.assertEqual((kept["pins"]["offered"], kept["pins"]["ask"]), ([], False))
+        shipped = next(entry["shipped"] for entry in admin["offered"])
+        self.assertEqual(json.loads(self.store.facts()[store.PINS_DECLINED]), {"swift_image": shipped})
+        event = next(entry for entry in self.store.audit_events() if entry["kind"] == "images.pins.keep")
+        self.assertEqual(event["detail"]["pins"], {"swift_image": shipped})
+        self.assertEqual((await self.call("GET", "/me"))["pins"]["offered"], [])
+
+    @optional("extended")
     async def test_me_permissions_and_password(self):
         me = await self.call("GET", "/me")
         self.assertEqual(me, {"account": "admin", "name": "admin", "permissions": list(me["permissions"]),
                               "role": "Administrator",
-                              "secrets": {"sealed": False, "account": "admin", "ask": True}})
+                              "secrets": {"sealed": False, "account": "admin", "ask": True},
+                              "pins": {"release": me["pins"]["release"], "offered": [], "ask": False}})
         self.assertEqual(set(me["permissions"]), set(accounts.ALL))
         viewer = await self.call("GET", "/me", account="viewer")
         self.assertEqual(viewer["role"], "Viewer")
@@ -279,7 +306,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(account["revision"], 2)
         self.assertNotIn(accounts.FIRST_PASSWORD, self.store.secrets())
 
-    @optional("slow")
+    @optional("extended")
     async def test_accounts_api_permissions_and_rules(self):
         listed = await self.call("GET", "/accounts", account="viewer")
         self.assertEqual({entry["id"] for entry in listed}, set(PERMISSIONS))
@@ -374,7 +401,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         await self.call("DELETE", "/accounts/admin")
         self.assertIsNone(self.store.account("admin"))
 
-    @optional("slow")
+    @optional("extended")
     async def test_system_views_permissions_and_secrets(self):
         summary = await self.call("GET", "/system/summary", account="nobody")
         self.assertTrue(summary["guard"])
@@ -489,7 +516,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             denied = await self.call("GET", "/system/exports", account="nobody", expect=403)
             self.assertEqual(denied["error"], 'This account lacks the permission "r.publish".')
 
-    @optional("slow")
+    @optional("extended")
     async def test_audit_trail_records_actions_without_secrets(self):
         await self.sign_in("admin", "wrong-password-123", expect=401)
         created = await self.call("POST", "/auth/accounts", key=GATE_KEY, account="manager",

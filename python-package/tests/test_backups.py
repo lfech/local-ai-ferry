@@ -1202,7 +1202,7 @@ class PortableSecretTests(unittest.TestCase):
         self.source.change_account("gone", {"blocked": True})
 
     @unittest.skipUnless(importlib.util.find_spec("nacl"), "Needs PyNaCl, which Luntu's image has.")
-    @optional("slow")
+    @optional("extended")
     def test_only_passwords_that_people_enter_leave_also_when_they_are_encrypted(self):
         plain = self.source.portable_secrets(luntu.SECRET_FILES)
         self.assertEqual(sorted(plain["hashes"]), ["admin", "alice"])
@@ -1277,7 +1277,7 @@ class PortableSecretTests(unittest.TestCase):
                 target.remove_export_password(refused, files)
 
     @unittest.skipUnless(importlib.util.find_spec("nacl"), "Needs PyNaCl, which Luntu's image has.")
-    @optional("slow")
+    @optional("extended")
     def test_former_export_passwords_work_while_the_secrets_are_encrypted(self):
         files = luntu.SECRET_FILES
         self.source.seal("admin", "Admin-Pass-123")
@@ -1295,7 +1295,7 @@ class PortableSecretTests(unittest.TestCase):
         self.assertEqual([entry["value"] for entry in self.source.export_passwords(files)], ["sealed-new", "export-old"])
         self.assertEqual(len([name for name in self.source.secrets() if store.is_export_password(name)]), 2)
 
-    @optional("slow")
+    @optional("extended")
     def test_the_export_password_names_only_an_account_whose_password_makes_it(self):
         held = {**self.source.portable_secrets(luntu.SECRET_FILES), "export_account": "admin"}
         entries = [{key: account[key] for key in ("id", "name", "permissions")} for account in self.source.accounts()]
@@ -1306,7 +1306,7 @@ class PortableSecretTests(unittest.TestCase):
             target.merge_accounts(entries, accounts.NO_ACCOUNT, passwords=held, files=luntu.SECRET_FILES)
             self.assertEqual(target.facts().get(store.EXPORT_ACCOUNT), expected)
 
-    @optional("slow")
+    @optional("extended")
     def test_the_first_start_takes_the_passwords_and_removes_their_file(self):
         self.source.set_secrets({"export-password": "export-first"}, {"export-password": "2026-11-01T00:00:00Z"})
         self.source.renew_secret("export-password", "export-old", luntu.SECRET_FILES)

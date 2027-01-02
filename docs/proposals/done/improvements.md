@@ -15,10 +15,10 @@ dependency monitoring, the Debian upgrade test, stricter types and smaller funct
 The command guard sees the project's code read-only since 2026-12-28, but it still writes `data/install-cache`, because
 Luntu restores the *Installers* part of an export. `loaf setup` installs Python wheels and Debian packages from there, so a
 taken-over guard could still reach the host at the next setup
-([threat model](../../threat-model.md#what-a-taken-over-command-guard-can-still-do)).
+([threat model](../../loaf/threat-model.md#what-a-taken-over-command-guard-can-still-do)).
 
 Setup now compares every cached package with a hash that the guard cannot change, so Luntu keeps restoring *Installers*.
-[Checked installers](../../installation.md#checked-installers)
+[Checked installers](../../loaf/installation.md#checked-installers)
 
 That the guard builds and upgrades `loaf/luntu` stays as it is ([decision](../../issues/resolutions.md#problem-fix-decisions)).
 

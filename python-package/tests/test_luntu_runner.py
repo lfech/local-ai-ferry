@@ -23,9 +23,11 @@ import unittest
 import urllib.error
 from unittest import mock
 
-from loaf import actor
+from loaf import actor, testing
 from loaf.testgroups import optional
+from loaf.testing import TestImage, images
 from tests import DATA
+from tests.test_docker_swift import SWIFT_WORKERS
 
 LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
@@ -459,7 +461,7 @@ class SchemaClassificationTests(unittest.TestCase):
         self.assertTrue({"local_repo_path", "extra_eval_args", "external_plugins", "hub_token"} <= names)
         self.assertTrue(all(jobs.is_refused(name) for name in ("local_repo_path", "extra_eval_args")))
 
-    @optional("slow")
+    @optional("extended")
     def test_the_fixture_matches_the_schema_of_the_worker_image(self):
         import subprocess
         docker = shutil.which("docker")
@@ -2037,7 +2039,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("out of memory", job.autobatch["reason"])
 
     # RUI-11: a training attempt whose logged memory exceeds the GPU limit is stopped and retried with a smaller batch.
-    @optional("slow")
+    @optional("extended")
     async def test_a_memory_guard_stops_a_spilling_attempt_and_halves_the_batch(self):
         gpus = [{"index": 0, "name": "t", "total_mib": 80 * 1024, "free_mib": 80 * 1024}]
         docker = SpillingDocker(hold=True, gpus=gpus)
@@ -3173,7 +3175,7 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
 
 
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
-@optional("slow")
+@optional("extended")
 class DockerClientTests(unittest.IsolatedAsyncioTestCase):
     """The Docker API client's limits: a request has the session's limit, but waiting for a container has none."""
 
@@ -3247,7 +3249,7 @@ class LuntuEndToEndCase:
 
     @classmethod
     def setUpClass(cls):
-        from tests.test_docker_swift import FILES, IMAGE_OVERRIDES, MODEL, REVISION
+        from tests.test_docker_swift import FILES, MODEL, REVISION
         from urllib.request import urlopen
         from uuid import uuid4
         cls.cleanups = []
@@ -3256,7 +3258,7 @@ class LuntuEndToEndCase:
         cls.root = Path(tempfile.mkdtemp(prefix="luntu-e2e-"))
         cls.cleanups.append(lambda: shutil.rmtree(cls.root, ignore_errors=True))
         try:
-            cls.build_images(IMAGE_OVERRIDES)
+            cls.build_images()
             model = cls.root / "tiny"
             model.mkdir()
             for name in FILES:
@@ -3267,18 +3269,11 @@ class LuntuEndToEndCase:
             cls.tearDownClass()
             raise
 
+    # The test images come from the Test images group of loaf test (LUNTU_TEST_IMAGE, SWIFT_WORKERS).
     @classmethod
-    def build_images(cls, overrides):
-        cls.luntu_image = os.environ.get("LOAF_TEST_LUNTU_IMAGE")
-        if not cls.luntu_image:
-            cls.luntu_image = f"loaf/luntu:test-{cls.token}"
-            cls.docker("build", "--build-context", f"loaf={DATA.parent}", "--tag", cls.luntu_image, str(LUNTU), timeout=1800)
-            cls.cleanups.append(lambda: cls.docker("image", "rm", cls.luntu_image, check=False))
-        worker = overrides[cls.TARGET]
-        if not worker:
-            worker = f"loaf/swift:test-{cls.token}"
-            cls.docker("build", "--target", cls.TARGET, "--tag", worker, str(DATA / "docker" / "swift"), timeout=3600)
-            cls.cleanups.append(lambda: cls.docker("image", "rm", worker, check=False))
+    def build_images(cls):
+        cls.luntu_image = LUNTU_TEST_IMAGE.ensure(cls)
+        worker = SWIFT_WORKERS[cls.TARGET].ensure(cls)
         # A prebuilt worker without schema.py gets it in a thin layer, as the Dockerfile's COPY line does.
         if cls.has_no_schema(worker):
             context = cls.root / "worker"
@@ -3546,12 +3541,22 @@ class LuntuEndToEndCase:
         self.assertNotIn("'0'", runner)
 
 
+# The real Luntu image of this checkout for one run, loaf/luntu:test-TOKEN; LOAF_TEST_LUNTU_IMAGE names a prebuilt one.
+# Luntu is always part of a research deployment and no image that the Images page enables, so it is not kept.
+LUNTU_TEST_IMAGE = TestImage(
+    "Luntu", lambda tag: LuntuEndToEndCase.docker("build", "--build-context", f"loaf={DATA.parent}", "--tag", tag,
+                                                  str(LUNTU), timeout=1800),
+    tag=f"loaf/luntu:{testing.RUN_TAG}", override="LOAF_TEST_LUNTU_IMAGE")
+
+
 @optional("cpu")
+@images(LUNTU_TEST_IMAGE, SWIFT_WORKERS["loaf-swift-cpu"])
 class LuntuCpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
     pass
 
 
 @optional("gpu")
+@images(LUNTU_TEST_IMAGE, SWIFT_WORKERS["loaf-swift-cuda"])
 class LuntuGpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
     """The same training with the CUDA worker on the host's GPUs, the GPU probe, and the out-of-memory retries (RUI-11)."""
     TARGET, VARIANT, GPUS = "loaf-swift-cuda", "cuda", "all"

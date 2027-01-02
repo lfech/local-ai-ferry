@@ -18,14 +18,14 @@ from unittest import mock
 import zipfile
 
 from loaf.testgroups import optional
+from loaf.testing import TestImage, images
 from tests import DATA
+from tests.docker_support import kept_build, recipe_digest
 
 DATAPREP = DATA / "docker" / "dataprep"
 LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
 from luntu import jobs, template  # noqa: E402
-
-IMAGE_OVERRIDE = os.environ.get("LOAF_TEST_DATAPREP_IMAGE")
 
 
 def load(name):
@@ -557,17 +557,25 @@ def minimal_pdf(path):
     Path(path).write_bytes(bytes(out))
 
 
+# The hash locks come as named build contexts, which Compose provides for loaf's own builds.
+def build_dataprep(tag):
+    docker("build", "--build-context", f"docling_lock={DATAPREP}", "--build-context", f"datajuicer_lock={DATAPREP}",
+           "-t", tag, str(DATAPREP), timeout=3600)
+
+
+# The document preparation is an image that Luntu enables, so its test image is kept as loaf-test-dataprep:HASH until
+# loaf clean; LOAF_TEST_DATAPREP_IMAGE names a prebuilt one instead. The CPU and the GPU classes share it.
+DATAPREP_IMAGE = TestImage("Document preparation", kept_build("dataprep", build_dataprep), keep=True,
+                           tag=lambda: f"loaf-test-dataprep:{recipe_digest(DATAPREP)}",
+                           override="LOAF_TEST_DATAPREP_IMAGE")
+
+
 class DataprepImageCase:
     GPU = False
 
     @classmethod
     def setUpClass(cls):
-        cls.image = IMAGE_OVERRIDE or f"loaf/dataprep:test-{os.getpid()}"
-        cls.built = not IMAGE_OVERRIDE
-        if cls.built:
-            # The hash locks come as named build contexts, which Compose provides for loaf's own builds.
-            docker("build", "--build-context", f"docling_lock={DATAPREP}", "--build-context", f"datajuicer_lock={DATAPREP}",
-                   "-t", cls.image, str(DATAPREP), timeout=3600)
+        cls.image = DATAPREP_IMAGE.ensure(cls)
         cls.folder = Path(tempfile.mkdtemp(prefix="dataprep-live-"))
         cls.source = sample_folder(cls.folder / "repo")
         minimal_docx(cls.source / "docs" / "timetable.docx")
@@ -585,8 +593,6 @@ class DataprepImageCase:
     @classmethod
     def tearDownClass(cls):
         shutil.rmtree(cls.folder, ignore_errors=True)
-        if cls.built:
-            docker("rmi", cls.image, check=False)
 
     def test_the_sample_folder_becomes_a_corpus(self):
         rows = {row["path"]: row for row in corpus.read_jsonl(str(self.out / "data.jsonl"))}
@@ -609,11 +615,13 @@ class DataprepImageCase:
 
 
 @optional("cpu")
+@images(DATAPREP_IMAGE)
 class DataprepCpuTests(DataprepImageCase, unittest.TestCase):
     pass
 
 
 @optional("gpu")
+@images(DATAPREP_IMAGE)
 class DataprepGpuTests(DataprepImageCase, unittest.TestCase):
     GPU = True
 

@@ -201,15 +201,19 @@ def visible(project: Path, path: Path) -> bool:
 
 # Settings read from the Luntu backend, cached for one CLI process and cleared after a write.
 _SETTINGS_CACHE: dict[tuple[str, str], dict[str, str] | None] = {}
+# The facts about image pins (store.PIN_FACTS) that the same read brought.
+_PIN_FACTS_CACHE: dict[tuple[str, str], dict[str, str]] = {}
 
 
 def clear_settings_cache(project: Path | None = None, namespace: str | None = None) -> None:
     if project is None:
         _SETTINGS_CACHE.clear()
+        _PIN_FACTS_CACHE.clear()
         _UNREADABLE.clear()
     else:
         key = (str(Path(project).resolve()), namespace or config.DEPLOYMENT)
         _SETTINGS_CACHE.pop(key, None)
+        _PIN_FACTS_CACHE.pop(key, None)
         _UNREADABLE.pop(key, None)
 
 
@@ -253,24 +257,54 @@ def stored_settings(project: Path, namespace: str) -> dict[str, str] | None:
     key = (str(Path(project).resolve()), namespace)
     if key in _SETTINGS_CACHE:
         return _SETTINGS_CACHE[key]
+    facts: dict[str, str] = {}
     if in_guard():
         result = open_store(project, namespace).settings()
     elif not volume_exists(project, namespace):
         result = None
     else:
         try:
-            result = remote(project, namespace, readonly=True).stored()
-        except store.StoreError as exc:
-            if str(exc) != "unknown method":
-                raise
-            # Images built before the read-only probe only expose the writable settings method.
-            result = remote(project, namespace).settings()
+            probed = _probe(project, namespace)
+            result, facts = (probed["settings"], probed["facts"]) if probed is not None else (None, {})
         except LuntuError:
             # Without the image, name the command that builds it instead of Docker's error.
             require_image(namespace, project)
             raise
-    _SETTINGS_CACHE[key] = result
+    _SETTINGS_CACHE[key], _PIN_FACTS_CACHE[key] = result, facts
     return result
+
+
+# The read-only read of the settings with the facts about image pins. Images built before it fall back to the read-only
+# settings without facts, and those built before that to the writable settings method.
+def _probe(project: Path, namespace: str) -> dict | None:
+    try:
+        return remote(project, namespace, readonly=True).probe()
+    except store.StoreError as exc:
+        if str(exc) != "unknown method":
+            raise
+    try:
+        settings = remote(project, namespace, readonly=True).stored()
+    except store.StoreError as exc:
+        if str(exc) != "unknown method":
+            raise
+        settings = remote(project, namespace).settings()
+    return None if settings is None else {"settings": settings, "facts": {}}
+
+
+# The facts about image pins (store.PIN_FACTS) of the deployment's database; empty while it has none.
+def pin_facts(project: Path, namespace: str) -> dict[str, str]:
+    if in_guard():
+        target = open_store(project, namespace)
+        try:
+            facts = target.facts()
+        finally:
+            close = getattr(target, "close", None)
+            if callable(close):
+                close()
+        return {name: facts[name] for name in store.PIN_FACTS if name in facts}
+    if stored_settings(project, namespace) is None:
+        return {}
+    return dict(_PIN_FACTS_CACHE.get((str(Path(project).resolve()), namespace), {}))
 
 
 # The INI snapshot of the database settings that an export carries in config/settings.ini.
@@ -334,7 +368,7 @@ def remote(project: Path, namespace: str, *, readonly: bool = False, image: str 
             lines = result.stderr.strip().splitlines()
             raise LuntuError("Cannot read the settings database: "
                              + (lines[-1] if lines else f"the helper ended with {result.returncode}")) from None
-        if answer.get("error") == "unknown method" and request["method"] != "stored":
+        if answer.get("error") == "unknown method" and request["method"] not in ("stored", "probe"):
             raise LuntuError(f"The image {image} is older than this loaf and cannot do this. Nothing was changed. Build it "
                              "again with 'loaf build luntu', then run 'loaf run'.")
         if answer.get("kind") == "password":

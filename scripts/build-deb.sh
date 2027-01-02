@@ -160,6 +160,9 @@ install -m 644 "$debian/lintian-overrides" "$root/usr/share/lintian/overrides/lo
         printf ' libraries), and pip and setuptools (MIT, with MPL-2.0 and LGPL-3.0 parts\n'
         printf ' in source form). Run "loaf --license" or see LICENSE.txt of the release\n'
         printf ' for the full notices and source locations.\n'
+        printf ' .\n On Debian systems, the full texts of the Apache License 2.0, the LGPL 3.0\n'
+        printf ' and the MPL 2.0 are in /usr/share/common-licenses/Apache-2.0, LGPL-3 and\n'
+        printf ' MPL-2.0.\n'
     fi
 } > "$root/usr/share/doc/loaf/copyright"
 

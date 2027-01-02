@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 from loaf import acceleration, cli, config, luntu, readiness
 from loaf.testgroups import optional
+from loaf.testing import RUN_TAG, TestImage, image_exists, images
 from tests import DATA, StockDefaultsTestCase
 
 CPU_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="inference compute" id=cpu library=cpu '
@@ -260,6 +261,23 @@ class AccelerationTests(StockDefaultsTestCase):
                     self.assertIn("Open WebUI", output.getvalue())
 
 
+# The upstream image of the ROCm recipe, which the suite does not download.
+ROCM_UPSTREAM = "ollama/ollama:0.40.26-rocm"
+
+
+def rocm_upstream():
+    if not image_exists(ROCM_UPSTREAM):
+        raise unittest.SkipTest(f"Pull {ROCM_UPSTREAM} first; the suite does not download it.")
+    return True
+
+
+# The ROCm recipe for this run, built only when the upstream image is on the host.
+ROCM_RECIPE = TestImage("Ollama ROCm recipe", lambda tag: subprocess.run(
+    ["docker", "build", "--target", "loaf-ollama-rocm", "--build-arg", f"OLLAMA_IMAGE={ROCM_UPSTREAM}", "--build-arg",
+     "OLLAMA_MODE=rocm", "--tag", tag, str(DATA / "docker/ollama")], capture_output=True, text=True, check=True),
+    tag=f"loaf-test/ollama-rocm:{RUN_TAG}", available=rocm_upstream)
+
+
 # The Docker checks are opt-in, so they run in a Docker group after the standard suite.
 class AccelerationDockerTests(StockDefaultsTestCase):
     # The ROCm overlays replace NVIDIA reservations with AMD device mappings.
@@ -285,14 +303,11 @@ class AccelerationDockerTests(StockDefaultsTestCase):
     # The recipe trims upstream and reports CPU fallback without AMD hardware.
     @optional("docker")
     @unittest.skipUnless(shutil.which("docker"), "Docker builds the ROCm recipe from the local upstream image.")
+    @images(ROCM_RECIPE)
     def test_rocm_recipe_carries_the_runtime_and_reports_its_cpu_fallback(self):
-        upstream = "ollama/ollama:0.40.26-rocm"
-        if subprocess.run(["docker", "image", "inspect", upstream], capture_output=True).returncode:
-            self.skipTest(f"Pull {upstream} first; the suite does not download it.")
-        image = "loaf-test/ollama-rocm:recipe"
-        self.addCleanup(subprocess.run, ["docker", "image", "rm", "--force", image], capture_output=True)
-        subprocess.run(["docker", "build", "--target", "loaf-ollama-rocm", "--build-arg", f"OLLAMA_IMAGE={upstream}", "--build-arg", "OLLAMA_MODE=rocm", "--tag", image,
-                        str(DATA / "docker/ollama")], capture_output=True, text=True, check=True)
+        upstream = ROCM_UPSTREAM
+        # Without the upstream image on the host, the image and this test skip.
+        image = ROCM_RECIPE.ensure(self)
         sizes = {name: int(subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Size}}", name]))
                  for name in (image, upstream)}
         self.assertLess(sizes[image], sizes[upstream])
