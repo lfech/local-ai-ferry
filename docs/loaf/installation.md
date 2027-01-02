@@ -9,7 +9,7 @@ with the deployment files of its own installation. Prepare the host first:
 Docker, Docker access for your login and, for GPU inference, the NVIDIA
 driver.
 
-[Debian host setup](debian.md)
+[Debian host setup](debian.md) · [Quick start: every step per channel](quick-start.md)
 
 After the first start, create the Open WebUI administrator and add accounts within each
 application. For a deployment upgrading from the retired login service, back up and
@@ -68,16 +68,10 @@ metadata. Python preparation prints short status messages and shows pip's
 output when the step fails. Export bundles the wheels, their cache record and
 the venv packages for recovery.
 
-After recovering a Debian checkout, run the same bootstrap command. On a host
-without venv support, setup installs the cached venv packages of the same
-Debian release first. A complete wheel directory for the selected Python lets
-pip work offline.
-
-```bash
-PYTHONPATH=python-package/src python3 -m loaf install
-source data/.venv/bin/activate
-loaf --help
-```
+After recovering a Debian checkout, run the same bootstrap command as in
+[Source checkout](#source-checkout). On a host without venv support, setup
+installs the cached venv packages of the same Debian release first. A complete
+wheel directory for the selected Python lets pip work offline.
 
 The launcher and its build backend use pure-Python wheels. The destination
 Python must meet the packages' version requirements. To install the recovered
