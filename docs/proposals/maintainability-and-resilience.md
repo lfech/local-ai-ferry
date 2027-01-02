@@ -14,9 +14,9 @@ parts that would are listed under [Questions for the author](#questions-for-the-
 > repo, that previously scored low.
 
 The outside review of v0.18.0 (2027-01-02, reading only) scored lowest: ease of taking over the code 5.5, release
-reliability 5, upgrades 5, getting started 5, inference flexibility 5.5, training 6 and ease of operation 7. Items 1
-to 14 of [todo v0.19.0](../specification/todo.md#v0190) already take the review's findings. This proposal adds what
-makes those scores rise for good: it refines items 9, 12, 13 and 14 instead of repeating them, and leaves getting
+reliability 5, upgrades 5, getting started 5, inference flexibility 5.5, training 6 and ease of operation 7. The outside
+review's items of [todo v0.19.0](../specification/todo.md#v0190) already take its findings. This proposal adds what
+makes those scores rise for good: it refines items 2, 11, 29 and 35 instead of repeating them, and leaves getting
 started and the quick start to the documentation work of the same cycle.
 
 ## Answer in short
@@ -29,7 +29,7 @@ fix is a release gate bound to the released tree, with checks that the shipped d
 
 Taking over the code is hard less because of two long files than because of **hidden contracts**: 166 test patches of
 module globals, Luntu's guard calling CLI command functions with a hand-built `argparse` stand-in, and no map of
-which module keeps which invariant. The split of `cli.py` and `transfer.py` (item 12) is safe only with a guard that
+which module keeps which invariant. The split of `cli.py` and `transfer.py` (item 29) is safe only with a guard that
 fails when a patch stops reaching its target, and a move-only check that proves the bodies did not change.
 
 Upgrades hurt because every archive format change ends the readability of older exports, and the next plain format
@@ -38,7 +38,7 @@ explicit, golden archives and a rehearsal from the real previous release make ch
 Whether a release should also read the previous format is the author's choice: it conflicts with GEN-4.
 
 Operation lacks three checks: free space before a transfer, an unhealthy service failing `loaf status`, and a model
-check on demand. Log limits (item 9) get their values here.
+check on demand. Log limits (item 11) get their values here.
 
 ## What was found (verified, read-only)
 
@@ -68,7 +68,7 @@ launcher carried in an export reads and writes a newer settings database without
 ## Work packages
 
 Order: the guards (M-1, M-2, M-6) come first, because they make the split safe. The split of `transfer.py` (M-3) then
-`cli.py` (M-4, M-5) follows in short move-only steps; the behaviour items 1, 4 and 10 of the todo start on a file only
+`cli.py` (M-4, M-5) follows in short move-only steps; the behaviour items 32, 33 and 34 of the todo start on a file only
 after its step landed. The release gates (M-9 to M-13), the archive work (M-14, M-15, M-17, M-19) and operation
 (M-20, M-21, M-23) run in parallel to the split, since they touch other files. "Target" says where the package goes:
 the v0.19.0 todo, an issue for an author decision, or later.
@@ -77,15 +77,15 @@ the v0.19.0 todo, an issue for an author decision, or later.
 | --- | --- | :-: | --- | --- | --- |
 | M-1 | Patch where defined: a test that fails when a patch misses its target | S | take-over, release | SE | todo v0.19.0 |
 | M-2 | Tripwires: no Docker in the baseline, never the default namespace | S | release, take-over | SE (VER-3, passive rules) | todo v0.19.0 |
-| M-3 | Split `transfer.py` into the package `loaf.transfer` (refines item 12) | L | take-over | SE | todo v0.19.0 |
-| M-4 | Split `cli.py` into the package `loaf.cli` (refines item 12) | L | take-over | SE | todo v0.19.0 |
+| M-3 | Split `transfer.py` into the package `loaf.transfer` (refines item 29) | L | take-over | SE | todo v0.19.0 |
+| M-4 | Split `cli.py` into the package `loaf.cli` (refines item 29) | L | take-over | SE | todo v0.19.0 |
 | M-5 | Typed operations for Luntu's guard instead of `commands._args` | M | take-over, release | SE | todo v0.19.0 |
 | M-6 | Size, complexity and typing budgets that only shrink | S | take-over | SE | todo v0.19.0 |
 | M-7 | Code map: modules, invariants, guarding tests, where decisions live | M | take-over | SE | todo v0.19.0 |
-| M-8 | Critical-path register and review freshness (refines item 14) | M | take-over | SE; the review is the author's | todo v0.19.0 |
+| M-8 | Critical-path register and review freshness (refines item 35) | M | take-over | SE; the review is the author's | todo v0.19.0 |
 | M-9 | Release evidence bound to the released tree | M | release | author (testing.md, releases.md) | issue: author decision |
 | M-10 | The shipped defaults are the tested ones (`cuda-slim`) | S | release, training | author (test-images decision 1) | issue: author decision |
-| M-11 | Every fix names its regression test (with item 13) | S | release | SE; wording in development.md: author | todo v0.19.0 |
+| M-11 | Every fix names its regression test (with item 2) | S | release | SE; wording in development.md: author | todo v0.19.0 |
 | M-12 | Model origins × workers matrix | S | release, training | SE | todo v0.19.0 |
 | M-13 | Shared system deployment with two real users | M | release | SE | todo v0.19.0 |
 | M-14 | Archive format: encryption as a field, one registry, a schema snapshot | M | upgrades | SE | todo v0.19.0 |
@@ -97,7 +97,7 @@ the v0.19.0 todo, an issue for an author decision, or later.
 | M-20 | Free space before a transfer, and in `loaf status` | M | operation | SE (validate before mutate) | todo v0.19.0 |
 | M-21 | `loaf status` fails on an unhealthy or restarting service | S | operation | SE (STS-1 names services) | todo v0.19.0 |
 | M-22 | Model check on demand (`loaf models verify`) | M | operation, data safety | author (new CLI surface) | issue: author decision |
-| M-23 | Log limits: values and the check (refines item 9) | S | operation | SE | todo v0.19.0 |
+| M-23 | Log limits: values and the check (refines item 11) | S | operation | SE | todo v0.19.0 |
 | M-24 | An inference seam beside Ollama | L | inference | author (architecture) | later |
 
 Spawn budget for the todo packages: one developer per package, *backend* for M-1 to M-8, M-11, M-12, M-14, M-15,
@@ -138,10 +138,10 @@ of M-13, M-15 and M-17 are their own; none needs the GPU.
 - **Size and risk:** S; tests that call Docker without saying so surface at once and must be moved to their part.
 - **Order:** with M-1.
 
-### M-3 Split `transfer.py` (refines item 12)
+### M-3 Split `transfer.py` (refines item 29)
 
 - **Goal:** the archive trust boundary, the volume commit path and the format contract each sit in a file that one
-  person can review in a sitting, and that item 14's human review can name.
+  person can review in a sitting, and that item 35's human review can name.
 - **Decision (SE), target modules** (sizes from the current functions):
 
   | Module | Holds | Lines |
@@ -151,7 +151,7 @@ of M-13, M-15 and M-17 are their own; none needs the GPU.
   | `transfer/archive.py` | `Archive`, `open_archive`, streams, hashing reader and writer, keys, `check_member`, `unpack`, `write_archive` (the trust boundary) | ~650 |
   | `transfer/files.py` | project files, checkout, installers, staging and publishing | ~720 |
   | `transfer/volumes.py` | helper scripts, stash, rollback, commit, the import note, `recover_import` (the data-loss path) | ~700 |
-  | `transfer/payloads.py` | volume payload, MCPO, Modelfile and model-layer checks (item 1 lands here) | ~500 |
+  | `transfer/payloads.py` | volume payload, MCPO, Modelfile and model-layer checks (item 32 lands here) | ~500 |
   | `transfer/settings.py` | settings and secrets members | ~120 |
   | `transfer/export.py` | `backup` and its stages, review tables, `verify_backup` | ~750 |
   | `transfer/restore.py` | `import_targets`, `restore` and its stages | ~450 |
@@ -171,9 +171,9 @@ of M-13, M-15 and M-17 are their own; none needs the GPU.
 - **Size and risk:** L (three steps of about a day each). Risks: a patch left on the façade (M-1), a circular import
   (`manifest` depends on nothing in the package; `restore` and `export` depend on the rest, never the reverse), the
   code signature of the standalone (it covers the new files because it hashes the tree).
-- **Order:** after M-1 and M-2; before todo items 1, 4 and 10 touch these functions.
+- **Order:** after M-1 and M-2; before todo items 32, 33 and 34 touch these functions.
 
-### M-4 Split `cli.py` (refines item 12)
+### M-4 Split `cli.py` (refines item 29)
 
 - **Decision (SE), target modules:**
 
@@ -197,7 +197,7 @@ of M-13, M-15 and M-17 are their own; none needs the GPU.
   (`test_documentation.test_command_reference_covers_every_command_and_global_flag`), and the Debian package's
   checks on Debian 12 and 13.
 - **Size and risk:** L; the same risks as M-3; `parser.py` stays the largest module and is the least risky (pure).
-- **Order:** after M-3; item 4 (export encryption) and item 10 (restore warning) touch `transfer_commands.py` after
+- **Order:** after M-3; item 33 (export encryption) and item 34 (restore warning) touch `transfer_commands.py` after
   step (c).
 
 ### M-5 Typed operations for the guard
@@ -245,7 +245,7 @@ of M-13, M-15 and M-17 are their own; none needs the GPU.
   critical parts.
 - **Order:** after M-4, so that it maps the final modules.
 
-### M-8 Critical-path register and review freshness (refines item 14)
+### M-8 Critical-path register and review freshness (refines item 35)
 
 - **Goal:** make "reviewed by a person" a fact that a reader can check per file, and keep it true after changes.
 - **Decision (SE):** `docs/records/review.md` lists the critical paths: the Docker socket proxies (`dockerproxy.py`,
@@ -259,7 +259,7 @@ of M-13, M-15 and M-17 are their own; none needs the GPU.
   fix wait for the author.
 - **Files:** `docs/records/review.md`, `tests/test_documentation.py`.
 - **Acceptance test, first:** the test reports a registered file whose hash differs from its row.
-- **Size and risk:** M for the register; the review itself is the author's (item 14) and is not sized here.
+- **Size and risk:** M for the register; the review itself is the author's (item 35) and is not sized here.
 - **Order:** after M-3, so that the rows name the final files.
 
 ## Release reliability
@@ -276,10 +276,10 @@ What each December fault needed, and the gate that now catches its class:
 ### M-9 Release evidence bound to the released tree
 
 - **Goal:** a release can only be tagged when a complete, unedited run of the required parts passed on exactly the
-  tree that is tagged; item 5 then adds the installed artifacts to the same evidence.
+  tree that is tagged; item 26 then adds the installed artifacts to the same evidence.
 - **Proposal (needs the author):** `loaf test --badges` writes `data/tests/evidence.json`: commit, whether the tree was
   clean, the hash of the tracked files, the parts and profiles, counts, the names of failed and skipped tests, and the
-  digests of the artifacts that item 5 installs. `scripts/release.py` refuses to tag unless an evidence file matches
+  digests of the artifacts that item 26 installs. `scripts/release.py` refuses to tag unless an evidence file matches
   HEAD's tree, covers the required parts (proposed: `baseline`, `extended`, `docker`, `network`, `cpu`, `gpu`,
   `browser --full`, `power-loss --full`) with no failure and no skip in them. A rerun after a failure is allowed: it
   writes its own evidence for the same tree, and the union must cover every failed test; a change of the tree needs a
@@ -310,7 +310,7 @@ What each December fault needed, and the gate that now catches its class:
 - **Decision (SE) for the mechanism:** from v0.19.0 on, every "Fixed" line of a development record entry names its
   regression test (`module.Class.test_name`), which the record already does in places ("Regression test in the
   baseline: ..."). `test_documentation` checks that each named test exists. The test must fail on the faulty code
-  (QA P1-07); the developer shows it in the hand-back. Item 13's missing `research_model_folder` test is the first.
+  (QA P1-07); the developer shows it in the hand-back. Item 2's missing `research_model_folder` test is the first.
   The rule's wording in `development.md` needs the author.
 - **Files:** `tests/test_documentation.py`; after approval `docs/specification/development.md`.
 - **Acceptance test, first:** a record entry with an unknown test name fails the documentation test.
@@ -324,7 +324,7 @@ What each December fault needed, and the gate that now catches its class:
   checkpoint of each. A new origin or worker must be added to the table, or the test names the missing pair.
 - **Files:** `tests/test_swift_export.py` or a new `tests/test_model_origins.py`; `data/docker/swift/swift_common.py`
   only if a worker does not yet use its shared functions.
-- **Acceptance test, first:** the matrix with `evaluate.research_model_folder` and `/models/hub/NAME` (item 13).
+- **Acceptance test, first:** the matrix with `evaluate.research_model_folder` and `/models/hub/NAME` (item 2).
 - **Size and risk:** S; none.
 
 ### M-13 Shared system deployment with two real users
@@ -355,7 +355,7 @@ What each December fault needed, and the gate that now catches its class:
      writes with the snapshot; a change fails until the format number is raised and the snapshot and the registry
      are updated in the same change. Accidental changes are caught; intended ones become explicit.
   4. **At most one format change per release.** v0.19.0's source manifest (Core functionality 3) and any change of
-     items 1 or 4 share one number.
+     items 32 or 33 share one number.
   Rejected: a minor version that old readers may ignore (needs readers that tolerate unknown members, which the
   trust checks rightly refuse).
 - **Files:** `transfer/manifest.py` (after M-3 step a), `config.py`, `tests/test_transfer.py`,
@@ -438,7 +438,7 @@ What each December fault needed, and the gate that now catches its class:
 
 - **Decision (SE):** preflight fails when an enabled service that runs is `unhealthy`, or restarted three or more times
   in the last ten minutes; `starting` is a warning. It reads the health and restart count that `compose ps` and
-  `docker inspect` already return. Model content stays out of status (item 13, STS-1); M-22 is the check for it.
+  `docker inspect` already return. Model content stays out of status (item 2, STS-1); M-22 is the check for it.
 - **Files:** `readiness.py`, `tests/test_readiness.py`.
 - **Acceptance test, first:** mocked `compose ps` with an unhealthy `open-webui` fails preflight and names it.
 - **Size and risk:** S; a service that is slow to become healthy fails status for a while, which is then true.
@@ -446,11 +446,11 @@ What each December fault needed, and the gate that now catches its class:
 ### M-22 Model check on demand
 
 - **For the author:** `loaf models verify [NAME]` (and a button on Luntu's Models page) streams every blob of the
-  chosen models through the SHA-256 hasher of item 1, in a network-less helper, and names damaged ones with the way to
+  chosen models through the SHA-256 hasher of item 32, in a network-less helper, and names damaged ones with the way to
   replace them. **Recommendation:** yes; it answers the review's "status passes with a damaged model" without making
   status slow. Needs the author: a new command and a requirement beside STS-1.
 
-### M-23 Log limits (refines item 9)
+### M-23 Log limits (refines item 11)
 
 - **Decision (SE):** every service of every compose file gets the `local` log driver with `max-size: 10m` and
   `max-file: 3` through one `x-logging` block in `compose.yml`; the runner's workers (`template.py`) get `20m` and `3`,
@@ -464,14 +464,14 @@ What each December fault needed, and the gate that now catches its class:
 
 ### M-24 An inference seam beside Ollama (later)
 
-Ollama is the only inference server, and RUI-6 says it is never wrapped. Document search in chat (item 14, KNW-1 to
+Ollama is the only inference server, and RUI-6 says it is never wrapped. Document search in chat (item 35, KNW-1 to
 KNW-5) does more for the score than a second server. **Recommendation for later:** after K1 and the knowledge base,
 an optional OpenAI-compatible connection in Open WebUI to a second local server (llama.cpp or vLLM), configured
 through settings, with its own image pin and test; no change to the Ollama path.
 
 ## Risks
 
-- **The split and the behaviour items at the same time.** Items 1, 4 and 10 touch the same functions. The order above
+- **The split and the behaviour items at the same time.** Items 32, 33 and 34 touch the same functions. The order above
   puts each behaviour item after the split step of its file; the team lead holds the file ownership.
 - **Move-only claims that are not.** `check-move.py` reports every changed body, so a review reads only those.
 - **Longer releases.** M-9 adds a full run on the tagged tree; M-17 one upgrade rehearsal. Both are bounded by the

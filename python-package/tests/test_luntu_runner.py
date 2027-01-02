@@ -527,7 +527,7 @@ class SchemaClassificationTests(unittest.TestCase):
         self.assertEqual(jobs.argument_vector(typed)[:3], ["--seed", "-1", "--target_modules"])
 
     def test_non_finite_numbers_are_refused_everywhere(self):
-        """v0.19.0 item 3: NaN and infinity are refused in lists and JSON values, nested too; finite values pass."""
+        """v0.19.0, done: NaN and infinity are refused in lists and JSON values, nested too; finite values pass."""
         fields = {"target_modules": field("target_modules", "list"), "learning_rate": field("learning_rate", "float"),
                   "eval_generation_config": field("eval_generation_config", "json"),
                   "lr_scheduler_kwargs": field("lr_scheduler_kwargs", "json")}
@@ -550,7 +550,7 @@ class SchemaClassificationTests(unittest.TestCase):
         self.assertEqual(typed["target_modules"], ["q_proj", 1.5, -2])
 
     def test_request_bodies_refuse_the_non_finite_constants(self):
-        """v0.19.0 item 3: `NaN`, `Infinity` and `-Infinity` are no JSON; a finite body still parses."""
+        """v0.19.0, done: `NaN`, `Infinity` and `-Infinity` are no JSON; a finite body still parses."""
         from luntu import jsonbody
 
         class Request:
