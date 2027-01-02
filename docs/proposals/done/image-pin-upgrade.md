@@ -1,7 +1,7 @@
 # New image pins after a loaf upgrade: detection, notice, CLI and build precheck
 
-[Project overview](../../README.md) · [Configuration: pin image versions](../loaf/configuration.md#pin-image-versions) ·
-[Upgrade](../loaf/upgrade.md) · [Requirements](../specification/requirements.md)
+[Project overview](../../../README.md) · [Configuration: pin image versions](../../loaf/configuration.md#pin-image-versions) ·
+[Upgrade](../../loaf/upgrade.md) · [Requirements](../../specification/requirements.md)
 
 2027-01-01 · **System engineer decision (senior system engineer), for the author's review.** The decisions below are
 the system engineer's, not the author's. They implement the author's order for the re-tagged v0.18.0. One spec

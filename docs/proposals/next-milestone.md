@@ -1,6 +1,6 @@
 # Next milestone: the merge into loaf main (M0), then K1 "knowledge you can measure, on your own data"
 
-[Project overview](../../README.md) · [Lotse in Luntu](lotse-in-luntu.md) · [Advanced training](advanced-training.md) ·
+[Project overview](../../README.md) · [Lotse in Luntu](done/lotse-in-luntu.md) · [Advanced training](advanced-training.md) ·
 [Lotse's next steps](../lotse/proposals/next-steps.md)
 
 2027-01-01 · **System engineer decision (senior), for the author's review.** Every decision below is the senior system

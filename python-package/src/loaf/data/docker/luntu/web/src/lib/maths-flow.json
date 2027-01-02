@@ -8,27 +8,27 @@
  "sources": [
   {
    "label": "Confirmation rounds C1 and C2",
-   "path": "/prj/lotse/docs/reports/c1.md"
+   "path": "docs/lotse/reports/c1.md"
   },
   {
    "label": "Development record, 20:05 and 21:55 entries",
-   "path": "/prj/lotse/docs/records/development.md"
+   "path": "docs/lotse/records/development.md"
   },
   {
    "label": "Evaluation of the evaluation (wiki axis)",
-   "path": "/prj/lotse/docs/reports/next-steps/evaluation.md"
+   "path": "docs/lotse/reports/next-steps/evaluation.md"
   },
   {
    "label": "Evidence",
-   "path": "/prj/lotse/docs/reports/evidence.md"
+   "path": "docs/lotse/reports/evidence.md"
   },
   {
    "label": "Triage 1",
-   "path": "/prj/lotse/docs/reports/triage-1.md"
+   "path": "docs/lotse/reports/triage-1.md"
   },
   {
    "label": "Retest R1",
-   "path": "/prj/lotse/docs/reports/r1.md"
+   "path": "docs/lotse/reports/r1.md"
   }
  ],
  "phases": [

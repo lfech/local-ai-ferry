@@ -1,7 +1,7 @@
 # Lotse in Luntu: layout in the workflow and drafted specification
 
-[Project overview](../../README.md) · [Advanced training](advanced-training.md) ·
-[Requirements](../specification/requirements.md#9-research) · [Research guide](../luntu/research.md#trainings-and-their-stages)
+[Project overview](../../../README.md) · [Advanced training](../advanced-training.md) ·
+[Requirements](../../specification/requirements.md#9-research) · [Research guide](../../luntu/research.md#trainings-and-their-stages)
 
 2026-12-31 · **System engineer decision and drafted specification wording.** The author approved the wording on
 2027-01-01; it is in `requirements.md` section 9.5 (LTS-1 to LTS-11) with the amendments, with four changes: LTS-2 and
@@ -13,7 +13,7 @@ MS-SWIFT, TRL and the Lotse engine has [its own section](#choosing-the-training-
 
 ## The author's decisions that this builds on
 
-As relayed by the team lead on 2026-12-31. They are not in [resolutions](../issues/resolutions.md); this file does not add
+As relayed by the team lead on 2026-12-31. They are not in [resolutions](../../issues/resolutions.md); this file does not add
 them there.
 
 | Id | Decision |

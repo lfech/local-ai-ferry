@@ -9,6 +9,16 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2027-01-02 15:29 CET — Documentation order and links
+
+Proposals are now ordered by state: open ones in `docs/proposals/`, implemented ones in `docs/proposals/done/` (five
+moved there; `open-webui-agent-settings.md` moved back, Issue 55), rejected ones in `docs/proposals/rejected/`. The
+user guides stay in `docs/loaf/` and `docs/luntu/`, since `loaf docs`, the CLI hints and the packaging name those
+paths. `tests.test_documentation` now checks every relative link, reference link, HTML `href`/`src` and `#anchor` in
+every Markdown file of the repository, and the `docs/` paths that code, scripts, workflows and agent prompts name.
+System engineer decisions: no `docs/README.md` index (the root README is the map, and `loaf setup docs` writes it
+there), no subfolders in `docs/loaf`, and the proposal folder names the state.
+
 ## 2027-01-02 02:55 CET — Test images built before the suites
 
 - `loaf test` builds the images that the selected tests declare (`@images`, `testing.TestImage`) in a `Test images`
@@ -22,7 +32,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Estimate hygiene: a bare mean of an older launcher and a blended mean are replaced by the next sample, a blend
   estimates with its last sample, and failed tests and fixtures keep their estimate. The `loaf test all` estimate on
   this host drops from 2h37m to 1h44m. The power-loss score is 105 s (213 s small profile, two tests).
-- System engineer decision (senior): the plan, now [docs/proposals/test-images.md](../proposals/test-images.md).
+- System engineer decision (senior): the plan, now [docs/proposals/test-images.md](../proposals/done/test-images.md).
   The terminal test `test_restart_applies_both_apt_settings_to_new_chat_containers` also removes its image tags at
   interpreter exit; 5 leftover `test-apt-restart` tags were removed.
 
@@ -123,7 +133,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 ## 2027-01-01 13:45 CET — Test selection wording approved into the specification
 
-- The author approved the drafted specification wording of [test selection](../proposals/test-selection.md) step 9
+- The author approved the drafted specification wording of [test selection](../proposals/done/test-selection.md) step 9
   ("yes, approval also covers the test-selection wording"); the proposal's header says so. `requirements.md`: CFG-8
   keeps "the test settings" in `cli.ini` instead of "the switches for tests"; new **VER-3**, marked met: a baseline
   test needs only the Docker-free host and takes at most 0.5 s on the reference host, every other test belongs to one
@@ -171,7 +181,7 @@ tests.test_documentation` 243 OK, 9 skipped. 2027-01-01 13:30 CET.
 
 ## 2027-01-01 15:30 CET — Fast end-to-end tests: power-loss and browser profiles
 
-- Implemented the system engineer's [fast end-to-end tests](../proposals/fast-e2e-tests.md). The author approved the
+- Implemented the system engineer's [fast end-to-end tests](../proposals/done/fast-e2e-tests.md). The author approved the
   proposal on 2027-01-01 ("Blanko approval for fast test proposal hereby given"), which covers its `testing.md`
   wording; its questions take the system engineer's defaults: `--full`, small by default; the release check uses
   `--full`; the cached models and the power-loss image stay until `loaf clean`; the reset from inside the machine counts
@@ -199,14 +209,14 @@ tests.test_documentation` 243 OK, 9 skipped. 2027-01-01 13:30 CET.
   (import 9/9, export 5/5, before 356 s plus a 175 s image build), `loaf test power-loss --full` 382 s (17/17, 13/13),
   `loaf test browser` 999 s (cache fill) and 772 s, before 1114 s; one run failed in test 6 at a stale session, fixed
   by the fall-back; `loaf test` 1665 tests OK in 65 s. Measurements in the proposal's
-  [measured runtimes](../proposals/fast-e2e-tests.md#measured-runtimes).
+  [measured runtimes](../proposals/done/fast-e2e-tests.md#measured-runtimes).
 - Finding for the system engineer: a new Ollama container compiles its GPU kernels at the first load (89 s warm-up plus
   a slow first prompt, 60–180 s per first answer), in tests 2, 3 and 6 and at every user start; a kept CUDA JIT cache
   (`CUDA_CACHE_PATH` on a volume) would need a compose change.
 
 ## 2027-01-01 12:52 CET — loaf test: semantic groups, parts and runtime limits
 
-- Implemented the system engineer's [test selection](../proposals/test-selection.md) with its defaults (system
+- Implemented the system engineer's [test selection](../proposals/done/test-selection.md) with its defaults (system
   engineer decisions, open for the author's review): eleven groups in `testgroups.py` (config, setup, cli, models,
   services, luntu, research, lotse, transfer, packaging, workflow), eight parts (baseline, slow, docker, network, cpu,
   gpu, browser, power-loss), the `@optional(PART)` decorator on 63 slow tests and on every class or method that the

@@ -166,6 +166,18 @@ covered since the parts replaced the earlier suites.
 
 ## Guides
 
+Each topic is explained in one guide; the others link to it. The folders under `docs/`:
+
+| Folder | Holds | Audience |
+| --- | --- | --- |
+| `loaf/`, `luntu/` | The user guides of loaf and of Luntu; every install channel carries them with the requirements and the verification guide, and `loaf docs` shows them | users and operators |
+| `specification/` | Requirements, development and verification process, the to-do of the current cycle | contributors |
+| `issues/` | Developer findings, the author's decisions and the upstream dependency inventory | contributors |
+| `records/` | Dated history: development, verification, test runs, releases and security; older entries in `archive.tar.gz` | contributors |
+| `proposals/` | Designs: open ones at the top, implemented ones in `done/`, rejected ones in `rejected/` | contributors |
+| `lotse/` | Lotse's own guides, specification, records and reports | Lotse contributors |
+| `examples/`, `badges/` | Example model lists, functions and MCPO definitions; the test badges | guides and this README |
+
 **Start here**
 
 | Guide | What you will find |
@@ -244,24 +256,24 @@ Where Local AI Ferry may go next, and what became of earlier ideas. If you would
 
 | Proposal | What it is about |
 | --- | --- |
-| [New image pins after an upgrade](docs/proposals/image-pin-upgrade.md) | How Luntu and loaf tell that an upgrade brought new image pins, the notice after sign-in, the hints on the Images page and the build precheck |
+| [Knowledge base](docs/proposals/knowledge-base.md) | A knowledge base that Luntu builds from your datasets and Open WebUI searches in chat, the retrieval baseline for training, and which documents go to training or to the knowledge base |
+| [Maintainability and resilience](docs/proposals/maintainability-and-resilience.md) | Release gates, the cli/transfer split, archive format policy and operation checks that lift the low v0.18.0 review scores |
 | [Next milestone](docs/proposals/next-milestone.md) | Merge checklist for loaf 0.18.0 and milestone K1, knowledge you can measure on your own data, for the author's review |
 | [Advanced training](docs/proposals/advanced-training.md) | Teach a model your own knowledge base and show that it beats plain retrieval |
 | [Lotse in loaf](docs/proposals/lotse-monorepo.md) | Plan to move Lotse's source and history into loaf in place of the vendored copy; its docs are in `docs/lotse/` since v0.18.0 and its repository is archived |
-| [Test selection](docs/proposals/test-selection.md) | Tests in semantic groups, a 0.5 s baseline, optional parts instead of the `RUN_*_TESTS` switches, and runtime limits for `loaf test` |
-| [Test images](docs/proposals/test-images.md) | `loaf test` builds the images of the selected tests before their suites, so that no build counts as test runtime, and which test images stay between runs |
-| [Fast end-to-end tests](docs/proposals/fast-e2e-tests.md) | Power-loss resets at the named on-disk states of import and export, run in parallel, and a small default and a full release profile for the power-loss and browser tests |
-| [Knowledge base](docs/proposals/knowledge-base.md) | A knowledge base that Luntu builds from your datasets and Open WebUI searches in chat, the retrieval baseline for training, and which documents go to training or to the knowledge base |
-| [Maintainability and resilience](docs/proposals/maintainability-and-resilience.md) | Release gates, the cli/transfer split, archive format policy and operation checks that lift the low v0.18.0 review scores |
-| [Agent settings](docs/proposals/done/open-webui-agent-settings.md) | Agent-capable Open WebUI defaults for local models |
+| [Agent settings](docs/proposals/open-webui-agent-settings.md) | Agent-capable Open WebUI defaults for local models |
 | [Research author test](docs/proposals/done/llm-research/author-test.md) | The research path walked step by step on a GPU host, with a results table |
 
 **Implemented**
 
 | Proposal | What it brought |
 | --- | --- |
+| [New image pins after an upgrade](docs/proposals/done/image-pin-upgrade.md) | How Luntu and loaf tell that an upgrade brought new image pins, the notice after sign-in, the hints on the Images page and the build precheck |
+| [Test images](docs/proposals/done/test-images.md) | `loaf test` builds the images of the selected tests before their suites, so that no build counts as test runtime, and which test images stay between runs |
+| [Fast end-to-end tests](docs/proposals/done/fast-e2e-tests.md) | Power-loss resets at the named on-disk states of import and export, run in parallel, and a small default and a full release profile for the power-loss and browser tests |
+| [Test selection](docs/proposals/done/test-selection.md) | Tests in semantic groups, a 0.5 s baseline, optional parts instead of the `RUN_*_TESTS` switches, and runtime limits for `loaf test` |
+| [Lotse in Luntu](docs/proposals/done/lotse-in-luntu.md) | Where Lotse's training modules sit in Luntu's workflow and the backend choice, with the reasons behind requirements section 9.5 |
 | [Luntu and the research platform](docs/proposals/done/llm-research/README.md) | Training, evaluation and export of models in the web UI |
-| [Lotse in Luntu](docs/proposals/lotse-in-luntu.md) | Where Lotse's training modules sit in Luntu's workflow and the backend choice, with the reasons behind requirements section 9.5 |
 | [Encrypted secrets](docs/proposals/done/secret-encryption.md) | Secrets encrypted with the administrator's password; its specification wording awaits approval |
 | [Exports by purpose](docs/proposals/done/export-purposes.md) | One dialog for export and import: Transfer, Local data or Full backup, with a saved or entered password |
 | [Improvements](docs/proposals/done/improvements.md) | Checked installer cache and power-loss runs, after the threat model, socket proxies, failure tests and type checks |

@@ -1,7 +1,7 @@
 # Lotse in the loaf repository: one tree, one history, no vendoring
 
-[Project overview](../../README.md) · [Lotse in Luntu](lotse-in-luntu.md) · [Next milestone](next-milestone.md) ·
-[Test selection](test-selection.md)
+[Project overview](../../README.md) · [Lotse in Luntu](done/lotse-in-luntu.md) · [Next milestone](next-milestone.md) ·
+[Test selection](done/test-selection.md)
 
 **Status (2027-01-01, after v0.18.0):** partly done, differently than planned. Lotse's documentation is in
 [`docs/lotse/`](../lotse/README.md); its Python package stays vendored in `python-package/src/loaf/data/lotse/`; the
@@ -103,7 +103,7 @@ not installed. With 8 commits the cost of subtree's weaker path history is small
   lists only tracked and non-ignored files and stores links as links (V, `transfer.checkout_paths`). Both are
   re-checked in the gate, because `lotse/data` points at the 58 GB.
 
-**Tests** (aligned with [test selection](test-selection.md): groups by subject, parts by need). Lotse's
+**Tests** (aligned with [test selection](done/test-selection.md): groups by subject, parts by need). Lotse's
 `python-package/tests` package is also called `tests` and has modules named like loaf's (`test_config`, `test_cli`),
 so `loaf test` runs it in a subprocess with `cwd lotse/python-package` and reads per-test times back (JSON), so that
 `--max-runtime` and the badges work.

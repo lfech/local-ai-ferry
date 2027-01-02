@@ -23,7 +23,7 @@ def checkout_tests():
         yield from testing.test_cases(unittest.defaultTestLoader.loadTestsFromModule(module))
 
 
-# Image builds that stay in their tests (docs/proposals/test-images.md, item 12): a thin layer of seconds on another
+# Image builds that stay in their tests (docs/proposals/done/test-images.md, item 12): a thin layer of seconds on another
 # image, or the rebuilt provisioner that the test itself verifies. A module's function, by module and function name.
 THIN_BUILDS = {("test_luntu_runner", "build_images"),
                ("test_mcpo", "test_prepare_serve_and_restore_without_a_registry"),

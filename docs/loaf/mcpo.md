@@ -1,5 +1,7 @@
 # MCPO tool server
 
+[Project overview](../../README.md) · [Configuration](configuration.md) · [CLI reference](cli-help.md)
+
 MCPO connects pinned npm and Python Model Context Protocol servers to Open WebUI as
 OpenAPI tools. The `[mcpo] enabled` setting selects whether it runs; the
 shipped defaults leave it off

@@ -141,7 +141,7 @@ installed is not offered. That is an interface change for the ferry: it needs a 
 `lotse-in-luntu` proposal before the UI developer builds it.
 
 **In Luntu (system engineer decision, 2026-12-31, awaiting the author's review):** the section "Choosing the training
-backend per step" of the ferry's `docs/proposals/lotse-in-luntu.md` has the settings, the choice per training step, the
+backend per step" of the ferry's `docs/proposals/done/lotse-in-luntu.md` has the settings, the choice per training step, the
 layout and the work packages. It replaces "not offered" above: Luntu shows a backend that is off, not installed or not
 built yet disabled with its reason. Its table "What Lotse provides first" (L1 to L7) adds work here: manifest fields to A1's
 result, and to T1 and M3 the arguments that Luntu always sends (among them `adapters`, to continue a LoRA checkpoint),

@@ -18,9 +18,20 @@ def guides():
     return sorted((ROOT / "docs").rglob("*.md"))
 
 
-# Root documents plus every guide, the set whose links must resolve.
+# Folders that hold no documents of the repository: generated data, builds, installed packages and history.
+SKIPPED_DIRS = {".git", ".venv", "node_modules", "build", "dist", ".svelte-kit", "__pycache__", "install-cache"}
+
+
+# Every Markdown file of the repository that is not a link to another one: root documents, guides, agent prompts and
+# showcase pages, the set whose links must resolve. The checkout's data/ folder belongs to the deployment (CFG-9).
 def documents():
-    return [ROOT / name for name in ("README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md")] + guides()
+    found = []
+    for folder, names, files in os.walk(ROOT):
+        here = Path(folder)
+        names[:] = sorted(name for name in names if name not in SKIPPED_DIRS and not name.endswith(".egg-info")
+                          and not (here == ROOT and name == "data"))
+        found += [here / name for name in sorted(files) if name.endswith(".md") and not (here / name).is_symlink()]
+    return found
 
 
 # Split Markdown into prose and fenced code blocks with their language.
@@ -61,14 +72,20 @@ def heading_anchors(text):
         occurrence = seen.get(slug, 0)
         seen[slug] = occurrence + 1
         anchors.add(f"{slug}-{occurrence}" if occurrence else slug)
+    # Explicit HTML anchors, such as <a id="name"></a>.
+    anchors.update(re.findall(r"<[a-z][^>]*\s(?:id|name)=\"([^\"]+)\"", "".join(prose)))
     return anchors
 
 
-# Yield the parsed target of every inline link in the prose.
+# Yield the parsed target of every link in the prose: inline links and images, reference definitions, and the href
+# and src attributes of HTML, which GitHub resolves the same way.
 def markdown_links(path):
-    prose, _ = markdown_parts(path.read_text(encoding="utf-8"))
-    for target in re.findall(r"\]\(([^)]+)\)", "".join(prose)):
-        yield urlsplit(target.strip("<>"))
+    prose = "".join(markdown_parts(path.read_text(encoding="utf-8"))[0])
+    targets = re.findall(r"\]\(([^)]+)\)", prose)
+    targets += re.findall(r"^ {0,3}\[[^\]]+\]:\s*(\S+)", prose, re.M)
+    targets += re.findall(r"<[a-z][^>]*\s(?:href|src)=\"([^\"]+)\"", prose)
+    for target in targets:
+        yield urlsplit(target.strip("<>").split(" ", 1)[0])
 
 
 # GitHub and VS Code line references: #L12 or #L12-L20.
@@ -106,6 +123,54 @@ def local_link_problems(path, root=ROOT, *, anchors_for=None):
     return problems
 
 
+# A repository path under docs/ named in code, with an optional heading; a glob such as docs/loaf/*.md is allowed.
+DOC_PATH = re.compile(r"(?<![\w.-])docs/(?:badges|examples|issues|loaf|lotse|luntu|proposals|records|specification)"
+                      r"(?:/[\w.*-]*[\w*])*(?:#[\w-]+)?")
+
+# Code, packaging, scripts and workflows whose doc paths must exist. The tests hold fixtures of made-up guides, and the
+# vendored Lotse (data/lotse, written by scripts/vendor-lotse.py) names paths of its own repository.
+CODE_FOLDERS = ("python-package/src/loaf", "scripts", ".github", ".gitea", ".claude", ".kilo", ".codex")
+CODE_FILES = ("python-package/pyproject.toml",)
+CODE_SKIPPED = ("python-package/src/loaf/data/lotse", "python-package/src/loaf/data/docs")
+CODE_SUFFIXES = {".py", ".sh", ".ts", ".js", ".mjs", ".svelte", ".json", ".toml", ".yml", ".yaml", ".ini", ".txt", ".html",
+                 ".cfg", ""}
+
+
+# Yield the text files of code and packaging that may name doc paths.
+def code_files(root=ROOT):
+    skipped = {root / name for name in CODE_SKIPPED}
+    for name in CODE_FILES:
+        if (root / name).is_file():
+            yield root / name
+    for name in CODE_FOLDERS:
+        for folder, names, files in os.walk(root / name):
+            here = Path(folder)
+            names[:] = sorted(entry for entry in names if entry not in SKIPPED_DIRS and here / entry not in skipped)
+            for entry in sorted(files):
+                path = here / entry
+                if path.suffix in CODE_SUFFIXES and not path.is_symlink():
+                    yield path
+
+
+# Collect doc paths named in one file that match no file, folder or heading of the repository.
+def code_path_problems(path, root=ROOT, *, anchors_for=None):
+    if anchors_for is None:
+        anchors_for = lambda target: heading_anchors(target.read_text(encoding="utf-8"))
+    try:
+        text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        return []
+    problems = []
+    for named in dict.fromkeys(DOC_PATH.findall(text)):
+        name, _, fragment = named.partition("#")
+        matches = sorted(root.glob(name)) if "*" in name else [root / name] if (root / name).exists() else []
+        if not matches:
+            problems.append(f"Missing target: {named}")
+        elif fragment and matches[0].suffix == ".md" and fragment not in anchors_for(matches[0].resolve()):
+            problems.append(f"Missing heading: {named}")
+    return problems
+
+
 # DOC-1, PKG-5
 class DocumentationTests(unittest.TestCase):
     # Every guide must have balanced fences and only resolvable local links.
@@ -119,6 +184,18 @@ class DocumentationTests(unittest.TestCase):
                 self.assertEqual(local_link_problems(path, anchors_for=anchors_for), [])
 
     # The CLI reference must document every command and global flag.
+    # Every doc path that code, packaging, scripts, workflows and agent prompts name must exist, with its heading.
+    def test_doc_paths_named_in_code_resolve(self):
+        @cache
+        def anchors_for(target):
+            return heading_anchors(target.read_text(encoding="utf-8"))
+
+        files = list(code_files())
+        self.assertIn(ROOT / "python-package/src/loaf/docs.py", files)
+        for path in files:
+            with self.subTest(path=path.relative_to(ROOT).as_posix()):
+                self.assertEqual(code_path_problems(path, anchors_for=anchors_for), [])
+
     def test_command_reference_covers_every_command_and_global_flag(self):
         from loaf import cli
 
@@ -253,6 +330,27 @@ class DocumentationTests(unittest.TestCase):
                 "Missing target: /source.md", "Missing heading: /my%20guide.md#absent",
                 "Missing line: /my%20guide.md#L2", "Missing line: /docs/source.md#L3-L1",
             ])
+
+    # Reference definitions, HTML links and images count as links; HTML ids count as headings; code names doc paths.
+    def test_link_validator_reads_references_html_and_code(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "docs/loaf").mkdir(parents=True)
+            (root / "docs/loaf/guide.md").write_text('# Guide\n<a id="kept"></a>\n', encoding="utf-8")
+            guide = root / "docs/loaf/source.md"
+            guide.write_text(
+                "[ok][ref]\n\n[ref]: guide.md#kept\n[gone]: missing.md\n"
+                '<img src="missing.svg"> <a href="guide.md#absent">x</a> <a href="https://example.invalid/">y</a>\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(local_link_problems(guide, root), [
+                "Missing target: missing.md", "Missing target: missing.svg", "Missing heading: guide.md#absent",
+            ])
+            code = root / "tool.py"
+            code.write_text('"docs/loaf/guide.md#kept" "docs/loaf/*.md" "docs/loaf/none.md" "docs/loaf/guide.md#no"\n'
+                            '"data/docs/loaf/*.md" "/elsewhere/docs/reports/x.md"\n', encoding="utf-8")
+            self.assertEqual(code_path_problems(code, root),
+                             ["Missing target: docs/loaf/none.md", "Missing heading: docs/loaf/guide.md#no"])
 
     # Fences hide headings and links; an unclosed fence is an error.
     def test_fences_hide_headings_and_links_and_require_matching_closures(self):

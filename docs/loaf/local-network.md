@@ -1,5 +1,7 @@
 # Open WebUI on your local network
 
+[Project overview](../../README.md) · [Configuration](configuration.md) · [CLI reference](cli-help.md)
+
 > [!WARNING]
 > When you publish Open WebUI on your LAN, you are responsible for which devices
 > can reach it. Create the first admin account locally and keep sign-in enabled.

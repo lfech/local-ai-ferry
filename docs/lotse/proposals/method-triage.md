@@ -429,7 +429,7 @@ In the repository (`/prj/lotse`):
 4. Modules that pass confirmation go to `ready`. Their measured numbers go into `pros`/`cons` with the setting
    they were measured in ("Qwen3-0.6B, 1 epoch, corpus-v2").
 
-In Luntu (the ferry side; it follows the layout in [`docs/proposals/lotse-in-luntu.md`](../../proposals/lotse-in-luntu.md)):
+In Luntu (the ferry side; it follows the layout in [`docs/proposals/done/lotse-in-luntu.md`](../../proposals/done/lotse-in-luntu.md)):
 1. A withdrawn module disappears from the module list, because the list comes from the manifest.
 2. Otherwise it is removed completely, as if it never existed (no list, no special message), per the pre-v1.0.0
    rule: a draft or preset that names it is refused like any module the server does not offer.

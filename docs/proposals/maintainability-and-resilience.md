@@ -406,7 +406,7 @@ What each December fault needed, and the gate that now catches its class:
   such an image, loaf first writes an export of the affected types (`chats`, `telemetry`) into the exports folder with
   the current launcher; a failed export stops the adoption. It reuses tested export and import paths, and the carried
   launcher restores it. It costs the size of the chat database per adoption. Needs the author: it adds behaviour to the
-  approved pin adoption ([image-pin-upgrade.md](image-pin-upgrade.md)).
+  approved pin adoption ([image-pin-upgrade.md](done/image-pin-upgrade.md)).
 
 ### M-19 Schema version of the settings database
 

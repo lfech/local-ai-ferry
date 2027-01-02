@@ -1,13 +1,13 @@
 # Test images: build before the suites, measure apart from the tests
 
-[Project overview](../../README.md) · [Verification guide](../specification/testing.md) ·
-[CLI reference](../loaf/cli-help.md#test) · [Requirements](../specification/requirements.md#12-verification) ·
+[Project overview](../../../README.md) · [Verification guide](../../specification/testing.md) ·
+[CLI reference](../../loaf/cli-help.md#test) · [Requirements](../../specification/requirements.md#12-verification) ·
 [Test selection](test-selection.md)
 
 2027-01-02 · **Senior system engineer decision, with the author's decisions of 2027-01-02** ([below](#author-decisions)).
 Implemented in v0.18.0: `testing.py` (the Test images group), `runtimes.py` (estimate hygiene), the declarations in the
-test modules, VER-1 and VER-4 in the [requirements](../specification/requirements.md#12-verification) and the
-[Test images](../specification/testing.md#test-images) section of the verification guide. The findings below are those
+test modules, VER-1 and VER-4 in the [requirements](../../specification/requirements.md#12-verification) and the
+[Test images](../../specification/testing.md#test-images) section of the verification guide. The findings below are those
 of the planning, made while `loaf test all --badges` ran; [As built](#as-built) lists where the implementation differs.
 
 ## Author decisions

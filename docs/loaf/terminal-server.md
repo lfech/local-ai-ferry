@@ -1,5 +1,7 @@
 # Per-user terminal server in Open WebUI
 
+[Project overview](../../README.md) · [Configuration](configuration.md) · [CLI reference](cli-help.md)
+
 The optional terminal server runs on native Debian and Debian in WSL2 with
 Docker Engine **26 or newer** and Compose **2.26.1 or newer**. On Engine 26 and 27, each workspace uses an internal bridge with
 `com.docker.network.bridge.inhibit_ipv4=true`. Engine 28 and newer use

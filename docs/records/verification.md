@@ -13,7 +13,7 @@ Older entries use the current command and project names in examples.
 
 - Scope: the v0.18.0 release state (Lotse in Luntu, test selection and faster end-to-end tests, latest upstream images,
   the image pin notice, the docs under `docs/loaf`, `docs/luntu` and `docs/lotse`), plus the fixes of this run and the
-  `Test images` step of `loaf test` (VER-4, [proposal](../proposals/test-images.md)).
+  `Test images` step of `loaf test` (VER-4, [proposal](../proposals/done/test-images.md)).
 - Environment: WSL2, Python 3.13.2 (`data/.venv`), NVIDIA RTX 4070 Ti SUPER; a fresh local deployment from `loaf build`
   of the release commit's working tree. The tests ran against that working tree and these locally built images, not
   against the release artifacts (wheel, standalone executable, Debian package).

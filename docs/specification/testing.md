@@ -246,7 +246,7 @@ images of the `docker` part; kept images and a warm cache need none.
 
 ## Debian smoke checks
 
-Run these checks after [starting the offline stack on Debian](../../README.md#quick-setup).
+Run these checks after [starting the offline stack on Debian](../loaf/quick-start.md#cli-path).
 Use a login with [Docker access](../loaf/debian.md#docker-access). These commands
 use the default namespace and port.
 For a configured deployment, `loaf status` checks serving prerequisites and

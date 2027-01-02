@@ -1,7 +1,7 @@
 # Test selection: semantic groups, parts and runtime limits
 
-[Project overview](../../README.md) · [Verification guide](../specification/testing.md) ·
-[CLI reference](../loaf/cli-help.md#test) · [Requirements](../specification/requirements.md#12-verification)
+[Project overview](../../../README.md) · [Verification guide](../../specification/testing.md) ·
+[CLI reference](../../loaf/cli-help.md#test) · [Requirements](../../specification/requirements.md#12-verification)
 
 2027-01-01 · **System engineer decision and drafted specification wording.** The author approved the wording on
 2027-01-01; it is in `requirements.md` (CFG-8 "the test settings", a new VER-3), `testing.md` (*Run the baseline*,

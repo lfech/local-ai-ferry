@@ -116,7 +116,7 @@
 - Options: when Luntu's *Adopt and rebuild* or `loaf build` adopts a new pin of such an image, first write an export
   of `chats` and `telemetry` with the current launcher and stop the adoption if it fails; or leave it to the guide.
 - Recommendation (senior system engineer): the automatic export; it costs the size of the chat database per
-  adoption and adds behaviour to the approved pin adoption (`docs/proposals/image-pin-upgrade.md`).
+  adoption and adds behaviour to the approved pin adoption (`docs/proposals/done/image-pin-upgrade.md`).
 - Waits: M-18 (no todo item until approved).
 
 ### Issue 44: Model integrity: `loaf status` or `loaf models verify` (2027-01-02)
@@ -265,6 +265,8 @@ Corrections that change `docs/specification`; each needs the author's approval:
 - Options: decide it and update the status; or move it back to `docs/proposals/` and its README row.
 - Recommendation: the author says where it belongs; the writer then moves it and keeps the links working.
 - Waits: no todo item.
+- Done 2027-01-02 (senior system engineer decision): moved back to `docs/proposals/`, since none of its `[webui]`
+  keys exist in the code or `luntu.ini`; it stays open for the author's decision on its content.
 
 ### Deferred items
 

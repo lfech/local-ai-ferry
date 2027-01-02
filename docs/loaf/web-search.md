@@ -1,5 +1,7 @@
 # Web search for Open WebUI
 
+[Project overview](../../README.md) · [Configuration](configuration.md) · [CLI reference](cli-help.md)
+
 Open WebUI's web search is optional and needs a search backend. loaf can run a
 small, keyless **SearXNG** service and make it the backend for every model, so
 web search works with the slim Open WebUI image, which no longer ships its own
